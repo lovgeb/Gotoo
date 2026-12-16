@@ -777,6 +777,6 @@ struct AsyncDirectoryLoadingTests {
         #expect(menu.items.count == 1)
         let item = try #require(menu.items.first)
         #expect(!item.isEnabled)
-        #expect(item.title.contains("没有权限"))
+        #expect(item.title.contains(GotooL10n.text("dirLoad.error.permissionDenied.short", defaultValue: "No permission to read this folder")))
     }
 }

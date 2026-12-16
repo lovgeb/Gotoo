@@ -2215,8 +2215,8 @@ struct CloudAndDrivesTests {
             hasOtherPane: false,
             isCloudDirectory: true
         )
-        let cloudTrashIdx = cloudOnlyMenu.items.firstIndex { $0.title == "移到云端废纸篓" }
-        let cloudDeleteIdx = cloudOnlyMenu.items.firstIndex { $0.title == "永久删除…" }
+        let cloudTrashIdx = cloudOnlyMenu.items.firstIndex { $0.title == GotooL10n.text("contextMenu.cloudTrash", defaultValue: "Move to Cloud Trash") }
+        let cloudDeleteIdx = cloudOnlyMenu.items.firstIndex { $0.title == GotooL10n.text("contextMenu.deletePermanentlyEllipsis", defaultValue: "Delete Permanently…") }
         #expect(cloudTrashIdx != nil && cloudDeleteIdx == cloudTrashIdx.map { $0 + 1 })
         if let cloudDeleteIdx {
             let cloudDeleteItem = cloudOnlyMenu.items[cloudDeleteIdx]
@@ -2277,7 +2277,7 @@ struct CloudAndDrivesTests {
 
         firedTags.removeAll()
         let fpOnlyMenu = ctxMenu.buildMenu(for: [localCloudOnly], directory: fpDir, hasClipboard: false, hasOtherPane: false)
-        for item in fpOnlyMenu.items where item.title == "立即下载到本地" {
+        for item in fpOnlyMenu.items where item.title == GotooL10n.text("contextMenu.cloudDownloadNow", defaultValue: "Download Now") {
             if let target = item.target as AnyObject?, let action = item.action {
                 _ = target.perform(action, with: item)
             }
@@ -2286,7 +2286,7 @@ struct CloudAndDrivesTests {
 
         firedTags.removeAll()
         let fpMatMenu = ctxMenu.buildMenu(for: [localMaterialized], directory: fpDir, hasClipboard: false, hasOtherPane: false)
-        for item in fpMatMenu.items where item.title == "移除本地下载" {
+        for item in fpMatMenu.items where item.title == GotooL10n.text("contextMenu.cloudRemoveDownload", defaultValue: "Remove Download") {
             if let target = item.target as AnyObject?, let action = item.action {
                 _ = target.perform(action, with: item)
             }
@@ -3368,7 +3368,7 @@ struct CloudAndDrivesTests {
             Issue.record("Expected cancelled upload to fail")
             return
         }
-        #expect(cancelErr.message == "任务已取消")
+        #expect(cancelErr.message == GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled"))
         #expect(transport.activeTransferHandlerCount == 0)
     }
 

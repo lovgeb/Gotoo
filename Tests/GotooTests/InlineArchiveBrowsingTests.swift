@@ -184,14 +184,14 @@ struct InlineArchiveBrowsingTests {
             isArchiveDirectory: true
         )
         let titles = selMenu.items.map { $0.title }
-        #expect(titles.contains("打开"))
-        #expect(titles.contains("快速查看"))
-        #expect(titles.contains("解压所选到此处"))
-        #expect(titles.contains("解压到另一窗格"))
-        #expect(titles.contains("解压到指定文件夹…"))
-        #expect(selMenu.items.first(where: { $0.title == "重命名" })?.isEnabled == false)
-        #expect(selMenu.items.first(where: { $0.title == "移到废纸篓" })?.isEnabled == false)
-        #expect(selMenu.items.first(where: { $0.title == "立即删除…" })?.isEnabled == false)
+        #expect(titles.contains(GotooL10n.text("contextMenu.open", defaultValue: "Open")))
+        #expect(titles.contains(GotooL10n.text("contextMenu.quickLook", defaultValue: "Quick Look")))
+        #expect(titles.contains(GotooL10n.text("contextMenu.archiveExtractSelectedHere", defaultValue: "Extract Selected Here")))
+        #expect(titles.contains(GotooL10n.text("contextMenu.archiveExtractToOtherPane", defaultValue: "Extract to Other Pane")))
+        #expect(titles.contains(GotooL10n.text("contextMenu.archiveExtractToFolder", defaultValue: "Extract to Folder…")))
+        #expect(selMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.rename", defaultValue: "Rename") })?.isEnabled == false)
+        #expect(selMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.moveToTrash", defaultValue: "Move to Trash") })?.isEnabled == false)
+        #expect(selMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…") })?.isEnabled == false)
 
         let bgMenu = helper.buildMenu(
             for: [],
@@ -200,9 +200,9 @@ struct InlineArchiveBrowsingTests {
             hasOtherPane: true,
             isArchiveDirectory: true
         )
-        #expect(bgMenu.items.first(where: { $0.title == "新建文件夹" })?.isEnabled == false)
-        #expect(bgMenu.items.first(where: { $0.title == "粘贴" })?.isEnabled == false)
-        #expect(bgMenu.items.first(where: { $0.title == "解压全部到此处" })?.isEnabled == true)
+        #expect(bgMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.newFolder", defaultValue: "New Folder") })?.isEnabled == false)
+        #expect(bgMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.paste", defaultValue: "Paste") })?.isEnabled == false)
+        #expect(bgMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.archiveExtractAllHere", defaultValue: "Extract All Here") })?.isEnabled == true)
 
         let localArchive = FileEntry(url: archiveURL, name: "release-assets.zip", isDirectory: false, fileSize: 4096)
         let localMenu = helper.buildMenu(
@@ -211,8 +211,8 @@ struct InlineArchiveBrowsingTests {
             hasClipboard: false,
             hasOtherPane: false
         )
-        let archiveSub = localMenu.items.first(where: { $0.title == "归档与压缩" })?.submenu
-        #expect(archiveSub?.items.contains(where: { $0.title == "用系统归档工具打开" && $0.isEnabled }) == true)
+        let archiveSub = localMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.archive", defaultValue: "Archive & Compress") })?.submenu
+        #expect(archiveSub?.items.contains(where: { $0.title == GotooL10n.text("contextMenu.openArchiveWithSystem", defaultValue: "Open with System Archive Utility") && $0.isEnabled }) == true)
     }
 
     @Test("FileDragDrop rejects drops into archives and vends NSFilePromiseProvider for archive files")

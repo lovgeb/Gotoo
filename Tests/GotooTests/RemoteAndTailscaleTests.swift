@@ -311,10 +311,10 @@ struct RemoteAndTailscaleTests {
         }
         prefs.showPage(.remoteHosts)
         let texts = prefs.renderedTextsInBodyForTesting
-        #expect(texts.contains("当前服务状态"))
-        #expect(texts.contains("启用内置 Tailscale 服务"))
-        #expect(texts.contains("控制服务器 URL"))
-        #expect(texts.contains("Auth Key 免密注册"))
+        #expect(texts.contains(GotooL10n.text("prefs.remoteHosts.serviceStatusTitle", defaultValue: "Current Service Status")))
+        #expect(texts.contains(GotooL10n.text("prefs.remoteHosts.enableEmbeddedTitle", defaultValue: "Enable Built-in Tailscale Service")))
+        #expect(texts.contains(GotooL10n.text("prefs.remoteHosts.controlUrlTitle", defaultValue: "Control Server URL")))
+        #expect(texts.contains(GotooL10n.text("prefs.remoteHosts.authKeyLabel", defaultValue: "Auth Key Enrollment")))
     }
 
     @Test("ConnectServerWindowController validates host/port and toggles allowInsecureTLS for WebDAV HTTPS")
@@ -556,48 +556,64 @@ struct RemoteAndTailscaleTests {
         let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 220, height: 900))
         let menu = NSMenu()
 
+        let connectSrvTitle = GotooL10n.text("sidebar.menu.connectServerEllipsis", defaultValue: "Connect Server…")
+        let sectionsMenuTitle = GotooL10n.text("sidebar.menu.sections", defaultValue: "Sidebar Sections")
+        let showHiddenTitle = GotooL10n.text("sidebar.menu.showHiddenItems", defaultValue: "Show Hidden Items")
+        let tailscaleSettingsTitle = GotooL10n.text("sidebar.menu.tailscaleSettings", defaultValue: "Tailscale Settings…")
+        let hideRemoteSectionTitle = String(
+            format: GotooL10n.text("sidebar.menu.hideSection", defaultValue: "Hide \"%@\" Section"),
+            SidebarToggleableSection.remoteServers.displayTitle
+        )
+        let hideTailscaleSectionTitle = String(
+            format: GotooL10n.text("sidebar.menu.hideSection", defaultValue: "Hide \"%@\" Section"),
+            SidebarToggleableSection.tailscale.displayTitle
+        )
+
         // 1. Remote Servers section header & child item menus
         let srvSection = SidebarNode(id: "sec-srv", kind: .section, title: "远程服务器")
         sidebar.populateContextMenu(menu, for: srvSection)
         let srvTitles = menu.items.map(\.title)
-        #expect(srvTitles.contains("连接服务器…"))
-        #expect(srvTitles.contains("隐藏「远程服务器」分组"))
-        let connectSrvItem = menu.items.first(where: { $0.title == "连接服务器…" })
+        #expect(srvTitles.contains(connectSrvTitle))
+        #expect(srvTitles.contains(hideRemoteSectionTitle))
+        let connectSrvItem = menu.items.first(where: { $0.title == connectSrvTitle })
         #expect(connectSrvItem?.keyEquivalent.isEmpty == false)
-        let sectionsSub = menu.items.first(where: { $0.title == "侧栏分组" })?.submenu
-        #expect(sectionsSub?.items.filter { !$0.isSeparatorItem }.map(\.title) == ["云端存储", "磁盘卷", "远程服务器", "Tailscale", "显示隐藏项"])
+        let sectionsSub = menu.items.first(where: { $0.title == sectionsMenuTitle })?.submenu
+        #expect(
+            sectionsSub?.items.filter { !$0.isSeparatorItem }.map(\.title)
+                == SidebarToggleableSection.allCases.map(\.displayTitle) + [showHiddenTitle]
+        )
 
         let sshChild = SidebarNode(id: "sshcfg-studio", kind: .sshConfigHost, title: "studio", sshConfigAlias: "studio")
         sidebar.populateContextMenu(menu, for: sshChild)
-        #expect(menu.items.map(\.title).contains("隐藏「远程服务器」分组"))
-        #expect(menu.items.map(\.title).contains("侧栏分组"))
+        #expect(menu.items.map(\.title).contains(hideRemoteSectionTitle))
+        #expect(menu.items.map(\.title).contains(sectionsMenuTitle))
 
         let serverChild = SidebarNode(id: "srv-demo", kind: .server, title: "Demo", serverID: UUID())
         sidebar.populateContextMenu(menu, for: serverChild)
-        #expect(menu.items.map(\.title).contains("隐藏「远程服务器」分组"))
-        #expect(menu.items.map(\.title).contains("侧栏分组"))
+        #expect(menu.items.map(\.title).contains(hideRemoteSectionTitle))
+        #expect(menu.items.map(\.title).contains(sectionsMenuTitle))
 
         // 2. Tailscale section header, child node, and status placeholder menus
         let tsSection = SidebarNode(id: "sec-tailscale", kind: .section, title: "Tailscale")
         sidebar.populateContextMenu(menu, for: tsSection)
         let tsTitles = menu.items.map(\.title)
-        #expect(tsTitles.contains("Tailscale 设置…"))
-        #expect(tsTitles.contains("隐藏「Tailscale」分组"))
-        #expect(tsTitles.contains("侧栏分组"))
+        #expect(tsTitles.contains(tailscaleSettingsTitle))
+        #expect(tsTitles.contains(hideTailscaleSectionTitle))
+        #expect(tsTitles.contains(sectionsMenuTitle))
 
         let tsChild = SidebarNode(id: "ts-peer-1", kind: .tailscaleNode, title: "Studio", tailscaleNodeID: "peer-1", isOnline: true)
         sidebar.populateContextMenu(menu, for: tsChild)
-        #expect(menu.items.map(\.title).contains("隐藏「Tailscale」分组"))
-        #expect(menu.items.map(\.title).contains("侧栏分组"))
+        #expect(menu.items.map(\.title).contains(hideTailscaleSectionTitle))
+        #expect(menu.items.map(\.title).contains(sectionsMenuTitle))
 
         let tsStatusNode = SidebarNode(id: "ts-status", kind: .tailscaleStatus, title: "未登录")
         sidebar.populateContextMenu(menu, for: tsStatusNode)
-        #expect(menu.items.map(\.title).contains("隐藏「Tailscale」分组"))
-        #expect(menu.items.map(\.title).contains("侧栏分组"))
+        #expect(menu.items.map(\.title).contains(hideTailscaleSectionTitle))
+        #expect(menu.items.map(\.title).contains(sectionsMenuTitle))
 
         // 3. Blank-area menu allows restoring hidden sections
         sidebar.populateContextMenu(menu, for: nil)
-        #expect(menu.items.map(\.title).contains("侧栏分组"))
+        #expect(menu.items.map(\.title).contains(sectionsMenuTitle))
 
         // 4. Real NSWindow + NSEvent menu(for:) hit-test path on section headers & child rows
         let win = NSWindow(
@@ -664,66 +680,72 @@ struct RemoteAndTailscaleTests {
             (sidebar.outlineView.item(atRow: $0) as? SidebarNode)?.id == "sec-srv"
         }
         let srvMenu = try rightClickMenu(atRow: try #require(srvSecRow))
-        #expect(srvMenu.items.map(\.title).contains("隐藏「远程服务器」分组"))
+        #expect(srvMenu.items.map(\.title).contains(hideRemoteSectionTitle))
 
         let sshChildRow = (0..<sidebar.outlineView.numberOfRows).first {
             (sidebar.outlineView.item(atRow: $0) as? SidebarNode)?.id == "sshcfg-studio"
         }
         let sshMenu = try rightClickMenu(atRow: try #require(sshChildRow))
-        #expect(sshMenu.items.map(\.title).contains("隐藏「studio」"))
-        #expect(sshMenu.items.map(\.title).contains("隐藏「远程服务器」分组"))
+        #expect(sshMenu.items.map(\.title).contains(String(format: GotooL10n.text("sidebar.menu.hideItem", defaultValue: "Hide \"%@\""), "studio")))
+        #expect(sshMenu.items.map(\.title).contains(hideRemoteSectionTitle))
 
         let tsSecRow = (0..<sidebar.outlineView.numberOfRows).first {
             (sidebar.outlineView.item(atRow: $0) as? SidebarNode)?.id == "sec-tailscale"
         }
         let tsMenu = try rightClickMenu(atRow: try #require(tsSecRow))
-        #expect(tsMenu.items.map(\.title).contains("隐藏「Tailscale」分组"))
-        #expect(tsMenu.items.map(\.title).contains(where: { $0.hasPrefix("显示隐藏项") }))
+        #expect(tsMenu.items.map(\.title).contains(hideTailscaleSectionTitle))
+        #expect(tsMenu.items.map(\.title).contains(where: { $0.hasPrefix(showHiddenTitle) }))
 
         let tsChildRow = (0..<sidebar.outlineView.numberOfRows).first {
             (sidebar.outlineView.item(atRow: $0) as? SidebarNode)?.id == "ts-peer-win-test"
         }
         let tsChildMenu = try rightClickMenu(atRow: try #require(tsChildRow))
-        #expect(tsChildMenu.items.map(\.title).contains("隐藏「Studio」"))
-        #expect(tsChildMenu.items.map(\.title).contains("隐藏「Tailscale」分组"))
+        #expect(tsChildMenu.items.map(\.title).contains(String(format: GotooL10n.text("sidebar.menu.hideItem", defaultValue: "Hide \"%@\""), "Studio")))
+        #expect(tsChildMenu.items.map(\.title).contains(hideTailscaleSectionTitle))
 
         let hiddenSSHNode = SidebarNode(id: "sshcfg-hidden", kind: .sshConfigHost, title: "legacy-box", sshConfigAlias: "legacy-box", isHiddenItem: true)
         sidebar.populateContextMenu(menu, for: hiddenSSHNode)
-        #expect(menu.items.map(\.title).contains("取消隐藏「legacy-box」"))
+        #expect(menu.items.map(\.title).contains(String(format: GotooL10n.text("sidebar.menu.unhideItem", defaultValue: "Unhide \"%@\""), "legacy-box")))
 
         // 5. Preferences consolidates all sidebar visibility toggles above the fold on .locations only
         let prefs = PreferencesWindowController(restoreLastCategory: false)
+        let sidebarVisSection = GotooL10n.text("prefs.section.locations.sidebarVisibility", defaultValue: "Sidebar Section Visibility")
+        let showRemoteTitle = GotooL10n.text("prefs.locations.showRemoteTitle", defaultValue: "Show \"Remote Servers\" Section in Sidebar")
+        let showTailscaleTitle = GotooL10n.text("prefs.locations.showTailscaleTitle", defaultValue: "Show \"Tailscale\" Section in Sidebar")
+        let showCloudTitle = GotooL10n.text("prefs.locations.showCloudTitle", defaultValue: "Show \"Cloud Storage\" Section in Sidebar")
+        let showVolumesTitle = GotooL10n.text("prefs.locations.showVolumesTitle", defaultValue: "Show \"Volumes\" Section in Sidebar")
+        let showHiddenItemsTitle = GotooL10n.text("prefs.locations.showHiddenItemsTitle", defaultValue: "Show Individually Hidden Sidebar Items")
 
         prefs.showPage(.locations)
         let locTexts = prefs.renderedTextsInBodyForTesting
-        #expect(locTexts.contains("侧栏分组显示与隐藏"))
-        #expect(locTexts.contains("在侧栏显示「远程服务器」分组"))
-        #expect(locTexts.contains("在侧栏显示「Tailscale」分组"))
-        #expect(locTexts.contains("在侧栏显示「云端存储」分组"))
-        #expect(locTexts.contains("在侧栏显示「磁盘卷」分组"))
-        #expect(locTexts.contains("在侧栏显示已隐藏的单条项目"))
-        let locRemoteY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: "在侧栏显示「远程服务器」分组"))
-        let locTailscaleY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: "在侧栏显示「Tailscale」分组"))
-        let locShowHiddenY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: "在侧栏显示已隐藏的单条项目"))
+        #expect(locTexts.contains(sidebarVisSection))
+        #expect(locTexts.contains(showRemoteTitle))
+        #expect(locTexts.contains(showTailscaleTitle))
+        #expect(locTexts.contains(showCloudTitle))
+        #expect(locTexts.contains(showVolumesTitle))
+        #expect(locTexts.contains(showHiddenItemsTitle))
+        let locRemoteY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: showRemoteTitle))
+        let locTailscaleY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: showTailscaleTitle))
+        let locShowHiddenY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: showHiddenItemsTitle))
         #expect(locRemoteY <= 440)
         #expect(locTailscaleY <= 440)
         #expect(locShowHiddenY <= 440)
 
         prefs.showPage(.remoteHosts)
         let remoteTexts = prefs.renderedTextsInBodyForTesting
-        #expect(!remoteTexts.contains("在侧栏显示「远程服务器」分组"))
-        #expect(!remoteTexts.contains("在侧栏显示「Tailscale」分组"))
-        #expect(!remoteTexts.contains("在侧栏显示已隐藏的单条项目"))
+        #expect(!remoteTexts.contains(showRemoteTitle))
+        #expect(!remoteTexts.contains(showTailscaleTitle))
+        #expect(!remoteTexts.contains(showHiddenItemsTitle))
 
         prefs.showPage(.interface)
         let interfaceTexts = prefs.renderedTextsInBodyForTesting
-        #expect(!interfaceTexts.contains("在侧栏显示「远程服务器」分组"))
-        #expect(!interfaceTexts.contains("在侧栏显示「Tailscale」分组"))
-        #expect(!interfaceTexts.contains("在侧栏显示「云端存储」分组"))
-        #expect(!interfaceTexts.contains("在侧栏显示「磁盘卷」分组"))
+        #expect(!interfaceTexts.contains(showRemoteTitle))
+        #expect(!interfaceTexts.contains(showTailscaleTitle))
+        #expect(!interfaceTexts.contains(showCloudTitle))
+        #expect(!interfaceTexts.contains(showVolumesTitle))
 
-        let searchHits = PreferenceSearchIndex.search("隐藏")
-        #expect(searchHits.contains(where: { $0.pageID == .locations && $0.sectionTitle == "侧栏分组显示与隐藏" }))
+        let searchHits = PreferenceSearchIndex.search("Tailscale")
+        #expect(searchHits.contains(where: { $0.pageID == .locations && $0.sectionTitle == sidebarVisSection }))
     }
 
     @MainActor

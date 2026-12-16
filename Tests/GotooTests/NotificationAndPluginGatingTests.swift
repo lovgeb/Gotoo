@@ -261,26 +261,34 @@ struct NotificationAndPluginGatingTests {
 
         // Sidebar status card displays real enabled plugin count without preview badges
         let statusSummary = prefs.serviceStatusCardForTesting.statusSummaryText
-        #expect(statusSummary.contains("已启用"))
-        #expect(statusSummary.contains("个插件"))
+        let expectedPluginsEnabled = String(
+            format: GotooL10n.text("prefs.serviceCard.pluginsEnabled", defaultValue: "%lld plugins enabled"),
+            Int64(PluginManager.shared.enabledPlugins.count)
+        )
+        #expect(statusSummary.contains(expectedPluginsEnabled))
         #expect(!statusSummary.contains("插件预览"))
         #expect(!statusSummary.contains("P1 预览"))
 
         // Service Hub renders active overview + live plugin status + diagnostics + bundled spec link
         prefs.showPage(.serviceHub)
         let hubTexts = prefs.renderedTextsInBodyForTesting
-        #expect(hubTexts.contains("数据目录与 MCP 诊断"))
-        #expect(hubTexts.contains("插件运行时与社区"))
-        #expect(hubTexts.contains(where: { $0.contains("已启用") && $0.contains("个插件") }))
+        #expect(hubTexts.contains(GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics")))
+        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.plugins", defaultValue: "Plugin Runtime & Community")))
+        let expectedHubPluginPrefix = String(
+            format: GotooL10n.text("prefs.serviceHub.pluginsEnabledCount", defaultValue: "%lld enabled · %lld discovered"),
+            Int64(PluginManager.shared.enabledPlugins.count),
+            Int64(PluginManager.shared.loadedPlugins.count)
+        )
+        #expect(hubTexts.contains(where: { $0.contains(expectedHubPluginPrefix) }))
         #expect(!hubTexts.contains("P1 预览"))
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "重载插件") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "插件与社区…") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "配置目录") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "语义索引") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "MCP 待审") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "复制 MCP 配置") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "打开规范文档") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "导出诊断包…") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.reloadPlugins", defaultValue: "Reload Plugins")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.openPlugins", defaultValue: "Plugins & Community…")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.configDir", defaultValue: "Config Folder")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.indexDir", defaultValue: "Semantic Index")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.mcpPending", defaultValue: "MCP Pending")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.copyMcp", defaultValue: "Copy MCP Config")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…")) == true)
 
         // Plugins page renders built-in calculator card and live toggles (zero preview badges)
         prefs.showPage(.plugins)
@@ -288,35 +296,45 @@ struct NotificationAndPluginGatingTests {
         #expect(!pluginTexts.contains("P1 预览"))
         #expect(pluginTexts.contains("灵算计算器"))
         #expect(pluginTexts.contains("内置"))
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "启用 Gotoo 插件系统") == true)
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "允许从 GitHub 开放社区安装插件") == true)
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "启用插件：灵算计算器") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "安装本地插件…") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "重新扫描") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "打开") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "恢复官方源") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "开发者调试…") == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: GotooL10n.text("prefs.plugins.enableSystemTitle", defaultValue: "Enable Gotoo Plugin System")) == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: GotooL10n.text("prefs.plugins.enableRegistryTitle", defaultValue: "Allow Installing Plugins from GitHub Community")) == true)
+        #expect(
+            prefs.toggleIsEnabledInBodyForTesting(
+                accessibilityLabel: String(
+                    format: GotooL10n.text("prefs.plugins.enableToggleAccessibility", defaultValue: "Enable plugin: %@"),
+                    "灵算计算器"
+                )
+            ) == true
+        )
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.plugins.installLocalBtn", defaultValue: "Install Local Plugin…")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.plugins.rescanBtn", defaultValue: "Rescan")) == true)
+        let openPluginBtnTitle = GotooL10n.text("prefs.plugins.openBtn", defaultValue: "Open")
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: openPluginBtnTitle) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.plugins.resetRegistryBtn", defaultValue: "Reset Official Registry")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.plugins.openDevBtn", defaultValue: "Developer Tools…")) == true)
         #expect(prefs.textFieldIsEnabledInBodyForTesting(placeholder: PluginSystemSettings.defaultRegistryURL) == true)
 
         // Disabling calculator via PluginManager updates runtime + preferences state
         PluginManager.shared.setPluginEnabled("com.gotoo.calculator", enabled: false)
         #expect(PluginManager.shared.enabledRightPanelPlugins.contains(where: { $0.id == "com.gotoo.calculator" }) == false)
         prefs.showPage(.plugins)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "打开") == false)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: openPluginBtnTitle) == false)
         PluginManager.shared.setPluginEnabled("com.gotoo.calculator", enabled: true)
         #expect(PluginManager.shared.enabledRightPanelPlugins.contains(where: { $0.id == "com.gotoo.calculator" }) == true)
 
         // Notifications page wires live plugin reminders switch & delivery style to NotificationService
         prefs.showPage(.notifications)
         let notifTexts = prefs.renderedTextsInBodyForTesting
+        let allowPluginRemindersTitle = GotooL10n.text("prefs.notifications.pluginRemindersTitle", defaultValue: "Allow Plugin Scheduled & Smart Reminders")
+        let deliveryStyleTitle = GotooL10n.text("prefs.notifications.deliveryStyleTitle", defaultValue: "Reminder Delivery Style")
         #expect(!notifTexts.contains("P1 预览"))
-        #expect(notifTexts.contains("允许插件发送定时与智能提醒"))
-        #expect(notifTexts.contains("提醒呈现方式"))
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "批量文件任务完成时发送提醒") == true)
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "安装包自动安装完成后发送提醒") == true)
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "允许插件发送定时与智能提醒") == true)
-        #expect(prefs.segmentedIsEnabledInBodyForTesting(accessibilityLabel: "提醒呈现方式") == true)
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "启用免打扰时段") == true)
+        #expect(notifTexts.contains(allowPluginRemindersTitle))
+        #expect(notifTexts.contains(deliveryStyleTitle))
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: GotooL10n.text("prefs.notifications.batchTasksTitle", defaultValue: "Notify When Batch File Tasks Finish")) == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: GotooL10n.text("prefs.notifications.autoInstallTitle", defaultValue: "Notify After Auto-Installing Packages")) == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: allowPluginRemindersTitle) == true)
+        #expect(prefs.segmentedIsEnabledInBodyForTesting(accessibilityLabel: deliveryStyleTitle) == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: GotooL10n.text("prefs.notifications.dndEnableTitle", defaultValue: "Enable Quiet Hours")) == true)
 
         let delivery = RecordedNotificationDelivery()
         let notifService = NotificationService(
@@ -356,18 +374,18 @@ struct NotificationAndPluginGatingTests {
         prefs.showPage(.developer)
         let devTexts = prefs.renderedTextsInBodyForTesting
         #expect(!devTexts.contains("P1 预览"))
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "启用插件开发者模式") == true)
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "允许 WKWebView 审查器（Inspect Element）") == true)
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "输出详细插件运行时日志") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "添加本地目录…") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "立即重载全部") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "插件目录") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "插件数据") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "复制 MCP 配置") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "导出诊断包…") == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: GotooL10n.text("prefs.developer.enableModeTitle", defaultValue: "Enable Plugin Developer Mode")) == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: GotooL10n.text("prefs.developer.webInspectorTitle", defaultValue: "Allow WKWebView Inspector (Inspect Element)")) == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: GotooL10n.text("prefs.developer.verboseLogTitle", defaultValue: "Verbose Plugin Runtime Logging")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.developer.addLocalDirBtn", defaultValue: "Add Local Folder…")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.developer.reloadAllBtn", defaultValue: "Reload All Now")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.developer.btn.pluginsDir", defaultValue: "Plugins Folder")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.developer.btn.pluginDataDir", defaultValue: "Plugin Data")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.copyMcp", defaultValue: "Copy MCP Config")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…")) == true)
 
         // Relocated VoiceOver toggle remains enabled on General
         prefs.showPage(.general)
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "播报非必要后台状态更新（VoiceOver）") == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: GotooL10n.text("prefs.general.a11y.nonEssentialTitle", defaultValue: "Announce Non-Essential Background Updates (VoiceOver)")) == true)
     }
 }

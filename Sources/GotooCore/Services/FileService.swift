@@ -12,10 +12,11 @@ public struct FileOpError: Error, Sendable {
     public var localizedDescription: String { message }
 
     public var inlineSummary: String {
-        guard let recoverySuggestion, !recoverySuggestion.isEmpty else {
-            return message
-        }
-        return "\(message)。\(recoverySuggestion)"
+        UserFacingError(
+            message: message,
+            recoverySuggestion: recoverySuggestion,
+            technicalDetail: technicalDetail
+        ).inlineSummary
     }
 
     public init(message: String, recoverySuggestion: String? = nil, technicalDetail: String? = nil) {
@@ -89,60 +90,119 @@ public enum DirectoryLoadError: Error, Equatable, Sendable {
     public var title: String {
         switch self {
         case .permissionDenied:
-            return "无法访问此文件夹"
+            return GotooL10n.text("dirLoad.error.permissionDenied.title", defaultValue: "Unable to Access This Folder")
         case .notFound:
-            return "找不到此文件夹"
+            return GotooL10n.text("dirLoad.error.notFound.title", defaultValue: "Folder Not Found")
         case .notADirectory:
-            return "此路径不是文件夹"
+            return GotooL10n.text("dirLoad.error.notADirectory.title", defaultValue: "This Path Is Not a Folder")
         case .volumeUnavailable:
-            return "此宗卷或驱动器不可用"
+            return GotooL10n.text("dirLoad.error.volumeUnavailable.title", defaultValue: "This Volume or Drive Is Unavailable")
         case .readFailed:
-            return "无法读取此文件夹"
+            return GotooL10n.text("dirLoad.error.readFailed.title", defaultValue: "Unable to Read This Folder")
         }
     }
 
     public var detailMessage: String {
         switch self {
         case .permissionDenied:
-            return "macOS 隐私保护或目录权限限制了 Gotoo 读取「\(displayName)」。请在“系统设置 › 隐私与安全性”中授予完全磁盘访问权限后重试。"
+            return String(
+                format: GotooL10n.text(
+                    "dirLoad.error.permissionDenied.detail",
+                    defaultValue:
+                        "macOS privacy protection or folder permissions prevented Gotoo from reading \"%@\". Grant Full Disk Access in System Settings › Privacy & Security and try again."
+                ),
+                displayName
+            )
         case .notFound:
-            return "目录「\(displayName)」不存在，或已被移动、重命名或删除。"
+            return String(
+                format: GotooL10n.text(
+                    "dirLoad.error.notFound.detail",
+                    defaultValue: "The folder \"%@\" does not exist, or it has been moved, renamed, or deleted."
+                ),
+                displayName
+            )
         case .notADirectory:
-            return "路径「\(displayName)」指向的是文件而非目录，无法作为文件夹浏览。"
+            return String(
+                format: GotooL10n.text(
+                    "dirLoad.error.notADirectory.detail",
+                    defaultValue: "The path \"%@\" points to a file rather than a folder and cannot be browsed as a folder."
+                ),
+                displayName
+            )
         case .volumeUnavailable:
-            return "外接驱动器或网络宗卷「\(displayName)」已断开连接，请重新挂载后重试。"
+            return String(
+                format: GotooL10n.text(
+                    "dirLoad.error.volumeUnavailable.detail",
+                    defaultValue: "The external drive or network volume \"%@\" is disconnected. Reconnect it and try again."
+                ),
+                displayName
+            )
         case .readFailed(_, let message):
-            return message.isEmpty ? "读取「\(displayName)」时发生未知错误。" : message
+            return message.isEmpty
+                ? String(
+                    format: GotooL10n.text(
+                        "dirLoad.error.readFailed.detail",
+                        defaultValue: "An unknown error occurred while reading \"%@\"."
+                    ),
+                    displayName
+                )
+                : message
         }
     }
 
     public var shortReason: String {
         switch self {
         case .permissionDenied:
-            return "没有权限读取此目录"
+            return GotooL10n.text("dirLoad.error.permissionDenied.short", defaultValue: "No permission to read this folder")
         case .notFound:
-            return "此目录已不存在"
+            return GotooL10n.text("dirLoad.error.notFound.short", defaultValue: "This folder no longer exists")
         case .notADirectory:
-            return "此路径不是目录"
+            return GotooL10n.text("dirLoad.error.notADirectory.short", defaultValue: "This path is not a folder")
         case .volumeUnavailable:
-            return "此宗卷当前不可用"
+            return GotooL10n.text("dirLoad.error.volumeUnavailable.short", defaultValue: "This volume is currently unavailable")
         case .readFailed(_, let message):
-            return message.isEmpty ? "读取目录时发生 I/O 错误" : message
+            return message.isEmpty
+                ? GotooL10n.text("dirLoad.error.readFailed.short", defaultValue: "I/O error while reading folder")
+                : message
         }
     }
 
     public var statusMessage: String {
         switch self {
         case .permissionDenied:
-            return "无权访问「\(displayName)」· 请在系统设置中授予完全磁盘访问权限"
+            return String(
+                format: GotooL10n.text(
+                    "dirLoad.error.permissionDenied.status",
+                    defaultValue: "No permission to access \"%@\" · Grant Full Disk Access in System Settings"
+                ),
+                displayName
+            )
         case .notFound:
-            return "路径不存在 · \(displayName)"
+            return String(
+                format: GotooL10n.text("dirLoad.error.notFound.status", defaultValue: "Path not found · %@"),
+                displayName
+            )
         case .notADirectory:
-            return "目标不是文件夹 · \(displayName)"
+            return String(
+                format: GotooL10n.text("dirLoad.error.notADirectory.status", defaultValue: "Target is not a folder · %@"),
+                displayName
+            )
         case .volumeUnavailable:
-            return "宗卷不可用 · \(displayName)"
+            return String(
+                format: GotooL10n.text("dirLoad.error.volumeUnavailable.status", defaultValue: "Volume unavailable · %@"),
+                displayName
+            )
         case .readFailed(_, let message):
-            return message.isEmpty ? "无法读取「\(displayName)」" : "无法读取「\(displayName)」· \(message)"
+            return message.isEmpty
+                ? String(
+                    format: GotooL10n.text("dirLoad.error.readFailed.status", defaultValue: "Unable to read \"%@\""),
+                    displayName
+                )
+                : String(
+                    format: GotooL10n.text("dirLoad.error.readFailed.statusDetail", defaultValue: "Unable to read \"%@\" · %@"),
+                    displayName,
+                    message
+                )
         }
     }
 
@@ -887,12 +947,13 @@ public enum FileService {
                 }
             }
             let kindAsc = (sortKey == .kind) ? ascending : true
+            let folderGroupTitle = GotooL10n.text("fileService.group.folder", defaultValue: "Folders")
             var orderedKeys = buckets.keys.sorted {
                 let cmp = $0.localizedStandardCompare($1)
                 return kindAsc ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
             }
             if folderPlacement == .mixed && !folderItems.isEmpty {
-                buckets["文件夹"] = folderItems
+                buckets[folderGroupTitle] = folderItems
                 orderedKeys = buckets.keys.sorted {
                     let cmp = $0.localizedStandardCompare($1)
                     return kindAsc ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
@@ -900,20 +961,21 @@ public enum FileService {
             }
             var result: [FileEntryGroup] = []
             if folderPlacement == .top && !folderItems.isEmpty {
-                result.append(FileEntryGroup(id: "kind:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+                result.append(FileEntryGroup(id: "kind:__folder__", title: folderGroupTitle, entries: sortBucket(folderItems)))
             }
             for k in orderedKeys {
                 if let items = buckets[k], !items.isEmpty {
-                    let gid = k == "文件夹" && folderPlacement == .mixed ? "kind:__folder__" : "kind:\(k)"
+                    let gid = k == folderGroupTitle && folderPlacement == .mixed ? "kind:__folder__" : "kind:\(k)"
                     result.append(FileEntryGroup(id: gid, title: k, entries: sortBucket(items)))
                 }
             }
             if folderPlacement == .bottom && !folderItems.isEmpty {
-                result.append(FileEntryGroup(id: "kind:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+                result.append(FileEntryGroup(id: "kind:__folder__", title: folderGroupTitle, entries: sortBucket(folderItems)))
             }
             return result
 
         case .fileExtension:
+            let folderGroupTitle = GotooL10n.text("fileService.group.folder", defaultValue: "Folders")
             var folderItems: [FileEntry] = []
             var noExtItems: [FileEntry] = []
             var buckets: [String: [FileEntry]] = [:]
@@ -933,7 +995,7 @@ public enum FileService {
             }
             var result: [FileEntryGroup] = []
             if folderPlacement == .top && !folderItems.isEmpty {
-                result.append(FileEntryGroup(id: "ext:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+                result.append(FileEntryGroup(id: "ext:__folder__", title: folderGroupTitle, entries: sortBucket(folderItems)))
             }
             for k in orderedKeys {
                 if let items = buckets[k], !items.isEmpty {
@@ -941,13 +1003,19 @@ public enum FileService {
                 }
             }
             if folderPlacement == .mixed && !folderItems.isEmpty {
-                result.append(FileEntryGroup(id: "ext:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+                result.append(FileEntryGroup(id: "ext:__folder__", title: folderGroupTitle, entries: sortBucket(folderItems)))
             }
             if !noExtItems.isEmpty {
-                result.append(FileEntryGroup(id: "ext:__none__", title: "无扩展名", entries: sortBucket(noExtItems)))
+                result.append(
+                    FileEntryGroup(
+                        id: "ext:__none__",
+                        title: GotooL10n.text("fileService.group.noExtension", defaultValue: "No Extension"),
+                        entries: sortBucket(noExtItems)
+                    )
+                )
             }
             if folderPlacement == .bottom && !folderItems.isEmpty {
-                result.append(FileEntryGroup(id: "ext:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+                result.append(FileEntryGroup(id: "ext:__folder__", title: folderGroupTitle, entries: sortBucket(folderItems)))
             }
             return result
 
@@ -959,7 +1027,16 @@ public enum FileService {
             let start30Days = cal.date(byAdding: .day, value: -30, to: startToday) ?? startToday
             let refYear = cal.component(.year, from: referenceDate)
 
-            let bucketTitles = ["今天", "昨天", "过去 7 天", "过去 30 天", "今年", "去年", "更早", "无日期"]
+            let bucketTitles = [
+                GotooL10n.text("fileService.group.date.today", defaultValue: "Today"),
+                GotooL10n.text("fileService.group.date.yesterday", defaultValue: "Yesterday"),
+                GotooL10n.text("fileService.group.date.last7Days", defaultValue: "Previous 7 Days"),
+                GotooL10n.text("fileService.group.date.last30Days", defaultValue: "Previous 30 Days"),
+                GotooL10n.text("fileService.group.date.thisYear", defaultValue: "This Year"),
+                GotooL10n.text("fileService.group.date.lastYear", defaultValue: "Last Year"),
+                GotooL10n.text("fileService.group.date.earlier", defaultValue: "Earlier"),
+                GotooL10n.text("fileService.group.date.noDate", defaultValue: "No Date"),
+            ]
             var buckets: [Int: [FileEntry]] = [:]
 
             for e in entries {
@@ -1009,14 +1086,15 @@ public enum FileService {
             }
 
         case .size:
+            let folderGroupTitle = GotooL10n.text("fileService.group.folder", defaultValue: "Folders")
             let bucketTitles = [
-                "超大 (> 1 GB)",
-                "大文件 (100 MB – 1 GB)",
-                "中等 (10 MB – 100 MB)",
-                "较小 (1 MB – 10 MB)",
-                "小文件 (< 1 MB)",
-                "空文件 (0 字节)",
-                "未知大小",
+                GotooL10n.text("fileService.group.size.huge", defaultValue: "Huge (> 1 GB)"),
+                GotooL10n.text("fileService.group.size.large", defaultValue: "Large (100 MB – 1 GB)"),
+                GotooL10n.text("fileService.group.size.medium", defaultValue: "Medium (10 MB – 100 MB)"),
+                GotooL10n.text("fileService.group.size.smallMedium", defaultValue: "Small-Medium (1 MB – 10 MB)"),
+                GotooL10n.text("fileService.group.size.small", defaultValue: "Small (< 1 MB)"),
+                GotooL10n.text("fileService.group.size.empty", defaultValue: "Empty (0 bytes)"),
+                GotooL10n.text("fileService.group.size.unknown", defaultValue: "Unknown Size"),
             ]
             var folderItems: [FileEntry] = []
             var buckets: [Int: [FileEntry]] = [:]
@@ -1049,7 +1127,7 @@ public enum FileService {
             }
             var result: [FileEntryGroup] = []
             if folderPlacement == .top && !folderItems.isEmpty {
-                result.append(FileEntryGroup(id: "size:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+                result.append(FileEntryGroup(id: "size:__folder__", title: folderGroupTitle, entries: sortBucket(folderItems)))
             }
             for idx in sizedIndices {
                 if let items = buckets[idx], !items.isEmpty {
@@ -1057,13 +1135,13 @@ public enum FileService {
                 }
             }
             if folderPlacement == .mixed && !folderItems.isEmpty {
-                result.append(FileEntryGroup(id: "size:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+                result.append(FileEntryGroup(id: "size:__folder__", title: folderGroupTitle, entries: sortBucket(folderItems)))
             }
             if let unknown = buckets[6], !unknown.isEmpty {
                 result.append(FileEntryGroup(id: "size:6", title: bucketTitles[6], entries: sortBucket(unknown)))
             }
             if folderPlacement == .bottom && !folderItems.isEmpty {
-                result.append(FileEntryGroup(id: "size:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+                result.append(FileEntryGroup(id: "size:__folder__", title: folderGroupTitle, entries: sortBucket(folderItems)))
             }
             return result
 
@@ -1089,7 +1167,13 @@ public enum FileService {
                 }
             }
             if !untagged.isEmpty {
-                result.append(FileEntryGroup(id: "tag:__none__", title: "无标签", entries: sortBucket(untagged)))
+                result.append(
+                    FileEntryGroup(
+                        id: "tag:__none__",
+                        title: GotooL10n.text("fileService.group.noTag", defaultValue: "No Tag"),
+                        entries: sortBucket(untagged)
+                    )
+                )
             }
             return result
         }
@@ -1163,11 +1247,20 @@ public enum FileService {
     @discardableResult
     public static func createNewFolder(at directory: URL, name: String) -> Result<URL, FileOpError> {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isValidItemName(trimmed) else { return .failure(FileOpError(message: "无效的文件夹名称")) }
+        guard isValidItemName(trimmed) else {
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.invalidFolderName", defaultValue: "Invalid folder name")))
+        }
         let target = directory.appendingPathComponent(trimmed)
         let fm = FileManager.default
         if itemExistsAtPath(target.path, fm: fm) {
-            return .failure(FileOpError(message: "已存在同名条目：\(trimmed)"))
+            return .failure(
+                FileOpError(
+                    message: String(
+                        format: GotooL10n.text("fileOp.error.itemAlreadyExists", defaultValue: "An item with the same name already exists: %@"),
+                        trimmed
+                    )
+                )
+            )
         }
         do {
             try fm.createDirectory(at: target, withIntermediateDirectories: false)
@@ -1180,11 +1273,20 @@ public enum FileService {
     @discardableResult
     public static func createNewFile(at directory: URL, name: String, content: Data = Data()) -> Result<URL, FileOpError> {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isValidItemName(trimmed) else { return .failure(FileOpError(message: "无效的文件名称")) }
+        guard isValidItemName(trimmed) else {
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.invalidFileName", defaultValue: "Invalid file name")))
+        }
         let target = directory.appendingPathComponent(trimmed)
         let fm = FileManager.default
         if itemExistsAtPath(target.path, fm: fm) {
-            return .failure(FileOpError(message: "已存在同名条目：\(trimmed)"))
+            return .failure(
+                FileOpError(
+                    message: String(
+                        format: GotooL10n.text("fileOp.error.itemAlreadyExists", defaultValue: "An item with the same name already exists: %@"),
+                        trimmed
+                    )
+                )
+            )
         }
         do {
             try content.write(to: target, options: .atomic)
@@ -1256,7 +1358,14 @@ public enum FileService {
         let rawName = expandTemplateVariables(customName ?? template.fileNamePattern, now: now)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard isValidItemName(rawName) else {
-            return .failure(FileOpError(message: "模板生成的文件名无效：\(rawName)"))
+            return .failure(
+                FileOpError(
+                    message: String(
+                        format: GotooL10n.text("fileOp.error.invalidTemplateFilename", defaultValue: "Invalid filename generated by template: %@"),
+                        rawName
+                    )
+                )
+            )
         }
         let fm = FileManager.default
         let target = uniqueTarget(directory, rawName, fm)
@@ -1275,7 +1384,7 @@ public enum FileService {
     public static func newFolderWithSelection(
         _ entries: [FileEntry],
         in directory: URL,
-        folderName: String = "新建文件夹"
+        folderName: String = GotooL10n.text("fileService.defaultNewFolderName", defaultValue: "New Folder")
     ) -> Result<URL, FileOpError> {
         newFolderWithSelectionMoving(entries, in: directory, folderName: folderName).map(\.folder)
     }
@@ -1283,11 +1392,11 @@ public enum FileService {
     public static func newFolderWithSelectionMoving(
         _ entries: [FileEntry],
         in directory: URL,
-        folderName: String = "新建文件夹"
+        folderName: String = GotooL10n.text("fileService.defaultNewFolderName", defaultValue: "New Folder")
     ) -> Result<(folder: URL, moved: [(from: URL, to: URL)]), FileOpError> {
         let trimmed = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isValidItemName(trimmed) else {
-            return .failure(FileOpError(message: "无效的文件夹名称"))
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.invalidFolderName", defaultValue: "Invalid folder name")))
         }
         let fm = FileManager.default
         let targetFolder = uniqueTarget(directory, trimmed, fm)
@@ -1321,7 +1430,7 @@ public enum FileService {
         let fm = FileManager.default
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isValidItemName(trimmed) else {
-            return .failure(FileOpError(message: "无效的文件名称"))
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.invalidFileName", defaultValue: "Invalid file name")))
         }
         let parent = url.deletingLastPathComponent()
         let target = parent.appendingPathComponent(trimmed)
@@ -1329,7 +1438,14 @@ public enum FileService {
         // 大小写仅改变时（APFS 默认大小写不敏感）直接允许 moveItem
         let sameCaseInsensitive = target.path.lowercased() == url.path.lowercased()
         if !sameCaseInsensitive && fm.fileExists(atPath: target.path) {
-            return .failure(FileOpError(message: "已存在同名条目：\(trimmed)"))
+            return .failure(
+                FileOpError(
+                    message: String(
+                        format: GotooL10n.text("fileOp.error.itemAlreadyExists", defaultValue: "An item with the same name already exists: %@"),
+                        trimmed
+                    )
+                )
+            )
         }
         do {
             try fm.moveItem(at: url, to: target)
@@ -1354,15 +1470,36 @@ public enum FileService {
         for (src, newName) in nonTrivial {
             let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard isValidItemName(trimmed) else {
-                return .failure(FileOpError(message: "无效目标名称：\(newName)"))
+                return .failure(
+                    FileOpError(
+                        message: String(
+                            format: GotooL10n.text("fileOp.error.invalidTargetName", defaultValue: "Invalid target name: %@"),
+                            newName
+                        )
+                    )
+                )
             }
             let target = src.deletingLastPathComponent().appendingPathComponent(trimmed).standardizedFileURL
             let targetLower = target.path.lowercased()
             if !seenTargetsLower.insert(targetLower).inserted {
-                return .failure(FileOpError(message: "目标名称重复：\(trimmed)"))
+                return .failure(
+                    FileOpError(
+                        message: String(
+                            format: GotooL10n.text("fileOp.error.duplicateTargetName", defaultValue: "Duplicate target name: %@"),
+                            trimmed
+                        )
+                    )
+                )
             }
             if itemExistsAtPath(target.path, fm: fm) && !sourcePathsLower.contains(targetLower) {
-                return .failure(FileOpError(message: "已存在同名条目：\(trimmed)"))
+                return .failure(
+                    FileOpError(
+                        message: String(
+                            format: GotooL10n.text("fileOp.error.itemAlreadyExists", defaultValue: "An item with the same name already exists: %@"),
+                            trimmed
+                        )
+                    )
+                )
             }
             normalizedItems.append((src, trimmed))
         }
@@ -1457,13 +1594,25 @@ public enum FileService {
     ) -> Result<[(from: URL, to: URL)], FileOpError> {
         let fm = FileManager.default
         guard fm.fileExists(atPath: destination.path) else {
-            return .failure(FileOpError(message: "目标目录不存在：\(destination.path)"))
+            return .failure(
+                FileOpError(
+                    message: String(
+                        format: GotooL10n.text("fileOp.error.destDirNotFound", defaultValue: "Destination folder does not exist: %@"),
+                        destination.path
+                    )
+                )
+            )
         }
         var copied: [(from: URL, to: URL)] = []
         var failures: [String] = []
         for src in urls {
             if isSelfOrDescendant(source: src, destination: destination) {
-                failures.append("\(src.lastPathComponent)：不能将文件夹复制到自身或子目录内")
+                failures.append(
+                    formatItemFailure(
+                        name: src.lastPathComponent,
+                        reason: GotooL10n.text("fileOp.error.copyIntoSelf", defaultValue: "Cannot copy a folder into itself or a subfolder")
+                    )
+                )
                 continue
             }
             guard let target = resolveTarget(destination: destination, name: src.lastPathComponent, policy: conflict, fm: fm) else {
@@ -1482,7 +1631,7 @@ public enum FileService {
                             isCancelled: { false },
                             onBytesCopied: { _ in }
                         ) {
-                            failures.append("\(src.lastPathComponent)：\(err.message)")
+                            failures.append(formatItemFailure(name: src.lastPathComponent, reason: err.message))
                             continue
                         }
                         copied.append((src, target))
@@ -1502,7 +1651,7 @@ public enum FileService {
                 }
                 copied.append((src, target))
             } catch {
-                failures.append("\(src.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)")
+                failures.append(formatItemFailure(name: src.lastPathComponent, reason: UserFacingErrorMapper.map(error).message))
             }
         }
         if failures.isEmpty {
@@ -1526,13 +1675,25 @@ public enum FileService {
     ) -> Result<[(from: URL, to: URL)], FileOpError> {
         let fm = FileManager.default
         guard fm.fileExists(atPath: destination.path) else {
-            return .failure(FileOpError(message: "目标目录不存在：\(destination.path)"))
+            return .failure(
+                FileOpError(
+                    message: String(
+                        format: GotooL10n.text("fileOp.error.destDirNotFound", defaultValue: "Destination folder does not exist: %@"),
+                        destination.path
+                    )
+                )
+            )
         }
         var moved: [(from: URL, to: URL)] = []
         var failures: [String] = []
         for src in urls {
             if isSelfOrDescendant(source: src, destination: destination) {
-                failures.append("\(src.lastPathComponent)：不能将文件夹移动到自身或子目录内")
+                failures.append(
+                    formatItemFailure(
+                        name: src.lastPathComponent,
+                        reason: GotooL10n.text("fileOp.error.moveIntoSelf", defaultValue: "Cannot move a folder into itself or a subfolder")
+                    )
+                )
                 continue
             }
             if src.deletingLastPathComponent().standardizedFileURL.path.lowercased() == destination.standardizedFileURL.path.lowercased() {
@@ -1557,7 +1718,7 @@ public enum FileService {
                             isCancelled: { false },
                             onBytesCopied: { _ in }
                         ) {
-                            failures.append("\(src.lastPathComponent)：\(err.message)")
+                            failures.append(formatItemFailure(name: src.lastPathComponent, reason: err.message))
                             continue
                         }
                         try fm.removeItem(at: src)
@@ -1577,7 +1738,7 @@ public enum FileService {
                 }
                 moved.append((src, target))
             } catch {
-                failures.append("\(src.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)")
+                failures.append(formatItemFailure(name: src.lastPathComponent, reason: UserFacingErrorMapper.map(error).message))
             }
         }
         if failures.isEmpty {
@@ -1605,7 +1766,7 @@ public enum FileService {
                 try fm.copyItem(at: entry.url, to: target)
                 created.append(target)
             } catch {
-                failures.append("\(entry.name)：\(UserFacingErrorMapper.map(error).message)")
+                failures.append(formatItemFailure(name: entry.name, reason: UserFacingErrorMapper.map(error).message))
             }
         }
         return failures.isEmpty ? .success(created) : .failure(FileOpError(message: failures.joined(separator: "\n")))
@@ -1616,7 +1777,11 @@ public enum FileService {
     public static func makeAlias(_ entry: FileEntry) -> Result<URL, FileOpError> {
         let fm = FileManager.default
         let parent = entry.url.deletingLastPathComponent()
-        let aliasURL = uniqueTarget(parent, "\(entry.name) 替身", fm)
+        let aliasName = String(
+            format: GotooL10n.text("fileService.aliasNameFormat", defaultValue: "%@ alias"),
+            entry.name
+        )
+        let aliasURL = uniqueTarget(parent, aliasName, fm)
         do {
             let bookmark = try entry.url.bookmarkData(
                 options: [.suitableForBookmarkFile],
@@ -1633,7 +1798,11 @@ public enum FileService {
     public static func makeSymbolicLink(_ entry: FileEntry) -> Result<URL, FileOpError> {
         let fm = FileManager.default
         let parent = entry.url.deletingLastPathComponent()
-        let linkURL = uniqueTarget(parent, "\(entry.name) 符号链接", fm)
+        let symlinkName = String(
+            format: GotooL10n.text("fileService.symlinkNameFormat", defaultValue: "%@ symlink"),
+            entry.name
+        )
+        let linkURL = uniqueTarget(parent, symlinkName, fm)
         do {
             try fm.createSymbolicLink(at: linkURL, withDestinationURL: entry.url)
             return .success(linkURL)
@@ -1644,7 +1813,11 @@ public enum FileService {
 
     public static func makeHardLink(_ entry: FileEntry) -> Result<URL, FileOpError> {
         guard !entry.isDirectory else {
-            return .failure(FileOpError(message: "macOS 不支持对文件夹创建硬链接"))
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("fileOp.error.hardlinkDirectoryUnsupported", defaultValue: "macOS does not support creating hard links to folders")
+                )
+            )
         }
         let fm = FileManager.default
         let parent = entry.url.deletingLastPathComponent()
@@ -1659,7 +1832,7 @@ public enum FileService {
 
     public static func toggleExecutable(_ entry: FileEntry) -> Result<Bool, FileOpError> {
         guard !entry.isDirectory else {
-            return .failure(FileOpError(message: "请选择普通文件"))
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.selectRegularFile", defaultValue: "Please select a regular file")))
         }
         let fm = FileManager.default
         do {
@@ -1681,7 +1854,7 @@ public enum FileService {
             do {
                 try fm.setAttributes([.modificationDate: date], ofItemAtPath: entry.url.path)
             } catch {
-                failures.append("\(entry.name)：\(UserFacingErrorMapper.map(error).message)")
+                failures.append(formatItemFailure(name: entry.name, reason: UserFacingErrorMapper.map(error).message))
             }
         }
         return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
@@ -1711,7 +1884,9 @@ public enum FileService {
     ) -> Result<FolderOperationResult, FileOpError> {
         let fm = FileManager.default
         let dirs = folders.filter(\.isDirectory)
-        guard !dirs.isEmpty else { return .failure(FileOpError(message: "没有可合并的文件夹")) }
+        guard !dirs.isEmpty else {
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.noFoldersToMerge", defaultValue: "No folders to merge")))
+        }
         let destinationExisted = itemExistsAtPath(destination.path, fm: fm)
         var moved: [(from: URL, to: URL)] = []
         var trashedFolders: [(original: URL, trashed: URL)] = []
@@ -1749,7 +1924,9 @@ public enum FileService {
     public static func flattenFolders(_ folders: [FileEntry]) -> Result<FolderOperationResult, FileOpError> {
         let fm = FileManager.default
         let dirs = folders.filter(\.isDirectory)
-        guard !dirs.isEmpty else { return .failure(FileOpError(message: "请选择至少一个文件夹")) }
+        guard !dirs.isEmpty else {
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.selectAtLeastOneFolder", defaultValue: "Please select at least one folder")))
+        }
         var moved: [(from: URL, to: URL)] = []
         var trashedFolders: [(original: URL, trashed: URL)] = []
         do {
@@ -1847,7 +2024,14 @@ public enum FileService {
             defer { try? reader.close() }
 
             guard fm.createFile(atPath: tempURL.path, contents: nil) else {
-                return .failure(FileOpError(message: "无法创建临时文件：\(destination.lastPathComponent)"))
+                return .failure(
+                    FileOpError(
+                        message: String(
+                            format: GotooL10n.text("fileOp.error.createTempFileFailed", defaultValue: "Unable to create temporary file: %@"),
+                            destination.lastPathComponent
+                        )
+                    )
+                )
             }
             let writer = try FileHandle(forWritingTo: tempURL)
             var closedWriter = false
@@ -1858,10 +2042,10 @@ public enum FileService {
             let blockSize = max(16 * 1024, chunkSize)
             while true {
                 if let waitIfPaused, !waitIfPaused() {
-                    return .failure(FileOpError(message: "任务已取消"))
+                    return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
                 }
                 if isCancelled() {
-                    return .failure(FileOpError(message: "任务已取消"))
+                    return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
                 }
                 guard let chunk = try reader.read(upToCount: blockSize), !chunk.isEmpty else {
                     break
@@ -1921,10 +2105,10 @@ public enum FileService {
     ) -> OpResult {
         let fm = FileManager.default
         if isSelfOrDescendant(source: source, destination: destination) {
-            return .failure(FileOpError(message: "不能将文件夹复制到自身或子目录内"))
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.copyIntoSelf", defaultValue: "Cannot copy a folder into itself or a subfolder")))
         }
         if let waitIfPaused, !waitIfPaused() {
-            return .failure(FileOpError(message: "任务已取消"))
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
         }
         let vals = try? source.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
         if vals?.isSymbolicLink == true {
@@ -1970,11 +2154,11 @@ public enum FileService {
             while let item = enumerator.nextObject() as? URL {
                 if let waitIfPaused, !waitIfPaused() {
                     if createdFreshDest { try? fm.removeItem(at: destination) }
-                    return .failure(FileOpError(message: "任务已取消"))
+                    return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
                 }
                 if isCancelled() {
                     if createdFreshDest { try? fm.removeItem(at: destination) }
-                    return .failure(FileOpError(message: "任务已取消"))
+                    return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
                 }
                 let itemPath = item.resolvingSymlinksInPath().standardizedFileURL.path
                 guard itemPath.hasPrefix(basePrefix) else { continue }
@@ -2029,7 +2213,9 @@ public enum FileService {
     ) -> OpResult {
         let fm = FileManager.default
         if isSelfOrDescendant(source: source, destination: destination) {
-            return .failure(FileOpError(message: "不能将文件夹合并到自身或子目录内"))
+            return .failure(
+                FileOpError(message: GotooL10n.text("fileOp.error.mergeIntoSelf", defaultValue: "Cannot merge a folder into itself or a subfolder"))
+            )
         }
         let effectiveFilePolicy: ConflictPolicy = (fileConflictPolicy == .merge) ? .keepBoth : fileConflictPolicy
         do {
@@ -2041,10 +2227,10 @@ public enum FileService {
             )
             for child in children {
                 if let waitIfPaused, !waitIfPaused() {
-                    return .failure(FileOpError(message: "任务已取消"))
+                    return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
                 }
                 if isCancelled() {
-                    return .failure(FileOpError(message: "任务已取消"))
+                    return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
                 }
                 let name = child.lastPathComponent
                 let candidate = destination.appendingPathComponent(name)
@@ -2168,7 +2354,14 @@ public enum FileService {
                 return setxattr(url.path, finderCommentAttr, base, data.count, 0, XATTR_NOFOLLOW)
             }
             if rc != 0 {
-                return .failure(FileOpError(message: "保存 Finder 备注失败 (errno \(errno))"))
+                return .failure(
+                FileOpError(
+                    message: String(
+                        format: GotooL10n.text("fileOp.error.saveFinderCommentFailed", defaultValue: "Failed to save Finder comment (errno %d)"),
+                        errno
+                    )
+                )
+            )
             }
             return .success(())
         } catch {
@@ -2388,25 +2581,25 @@ public enum FileService {
 
         public var chineseName: String {
             switch self {
-            case .red: return "红色"
-            case .orange: return "橙色"
-            case .yellow: return "黄色"
-            case .green: return "绿色"
-            case .blue: return "蓝色"
-            case .purple: return "紫色"
-            case .gray: return "灰色"
+            case .red: return "红色"  // l10n-ignore: Finder tag xattr compatibility
+            case .orange: return "橙色"  // l10n-ignore: Finder tag xattr compatibility
+            case .yellow: return "黄色"  // l10n-ignore: Finder tag xattr compatibility
+            case .green: return "绿色"  // l10n-ignore: Finder tag xattr compatibility
+            case .blue: return "蓝色"  // l10n-ignore: Finder tag xattr compatibility
+            case .purple: return "紫色"  // l10n-ignore: Finder tag xattr compatibility
+            case .gray: return "灰色"  // l10n-ignore: Finder tag xattr compatibility
             }
         }
 
         public var aliases: [String] {
             switch self {
-            case .red: return ["Red", "红色"]
-            case .orange: return ["Orange", "橙色"]
-            case .yellow: return ["Yellow", "黄色"]
-            case .green: return ["Green", "绿色"]
-            case .blue: return ["Blue", "蓝色"]
-            case .purple: return ["Purple", "紫色"]
-            case .gray: return ["Gray", "Grey", "灰色"]
+            case .red: return ["Red", "红色"]  // l10n-ignore: Finder tag xattr compatibility
+            case .orange: return ["Orange", "橙色"]  // l10n-ignore: Finder tag xattr compatibility
+            case .yellow: return ["Yellow", "黄色"]  // l10n-ignore: Finder tag xattr compatibility
+            case .green: return ["Green", "绿色"]  // l10n-ignore: Finder tag xattr compatibility
+            case .blue: return ["Blue", "蓝色"]  // l10n-ignore: Finder tag xattr compatibility
+            case .purple: return ["Purple", "紫色"]  // l10n-ignore: Finder tag xattr compatibility
+            case .gray: return ["Gray", "Grey", "灰色"]  // l10n-ignore: Finder tag xattr compatibility
             }
         }
 
@@ -2794,13 +2987,13 @@ public enum FileService {
     public static func finderTagShortLabel(for tagName: String) -> String {
         let trimmed = tagName.trimmingCharacters(in: .whitespacesAndNewlines)
         switch trimmed.lowercased() {
-        case "红色": return "红"
-        case "橙色": return "橙"
-        case "黄色": return "黄"
-        case "绿色": return "绿"
-        case "蓝色": return "蓝"
-        case "紫色": return "紫"
-        case "灰色": return "灰"
+        case "红色": return "红"  // l10n-ignore: Finder tag xattr compatibility
+        case "橙色": return "橙"  // l10n-ignore: Finder tag xattr compatibility
+        case "黄色": return "黄"  // l10n-ignore: Finder tag xattr compatibility
+        case "绿色": return "绿"  // l10n-ignore: Finder tag xattr compatibility
+        case "蓝色": return "蓝"  // l10n-ignore: Finder tag xattr compatibility
+        case "紫色": return "紫"  // l10n-ignore: Finder tag xattr compatibility
+        case "灰色": return "灰"  // l10n-ignore: Finder tag xattr compatibility
         case "red": return "Rd"
         case "orange": return "Or"
         case "yellow": return "Yl"
@@ -2816,32 +3009,34 @@ public enum FileService {
     /// VoiceOver 朗读标签的统一无障碍文案。
     public static func finderTagAccessibilityLabel(for tagName: String) -> String {
         let trimmed = tagName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "标签" : "标签：\(trimmed)"
+        return trimmed.isEmpty
+            ? GotooL10n.text("fileService.tag.accessibilityDefault", defaultValue: "Tag")
+            : String(format: GotooL10n.text("fileService.tag.accessibilityNamed", defaultValue: "Tag: %@"), trimmed)
     }
 
     public static func finderTagColor(for tagName: String) -> NSColor {
         let lower = tagName.lowercased()
-        if lower.contains("红") || lower.contains("red") || lower.contains("urgent") || lower.contains("重要") {
+        if lower.contains("红") || lower.contains("red") || lower.contains("urgent") || lower.contains("重要") {  // l10n-ignore: Finder tag heuristic matching
             return .systemRed
         }
-        if lower.contains("橙") || lower.contains("orange") || lower.contains("work") || lower.contains("工作") || lower.contains("票据") || lower.contains("财务") {
+        if lower.contains("橙") || lower.contains("orange") || lower.contains("work") || lower.contains("工作") || lower.contains("票据") || lower.contains("财务") {  // l10n-ignore: Finder tag heuristic matching
             return .systemOrange
         }
-        if lower.contains("黄") || lower.contains("yellow") || lower.contains("压缩") || lower.contains("备份") {
+        if lower.contains("黄") || lower.contains("yellow") || lower.contains("压缩") || lower.contains("备份") {  // l10n-ignore: Finder tag heuristic matching
             return .systemYellow
         }
-        if lower.contains("绿") || lower.contains("green") || lower.contains("归档") || lower.contains("软件") || lower.contains("代码") {
+        if lower.contains("绿") || lower.contains("green") || lower.contains("归档") || lower.contains("软件") || lower.contains("代码") {  // l10n-ignore: Finder tag heuristic matching
             return .systemGreen
         }
-        if lower.contains("蓝") || lower.contains("blue") || lower.contains("个人") || lower.contains("文档") || lower.contains("目录") {
+        if lower.contains("蓝") || lower.contains("blue") || lower.contains("个人") || lower.contains("文档") || lower.contains("目录") {  // l10n-ignore: Finder tag heuristic matching
             return .systemBlue
         }
-        if lower.contains("紫") || lower.contains("purple") || lower.contains("图片") || lower.contains("截图") || lower.contains("影音") || lower.contains("视频")
-            || lower.contains("音频")
+        if lower.contains("紫") || lower.contains("purple") || lower.contains("图片") || lower.contains("截图") || lower.contains("影音") || lower.contains("视频")  // l10n-ignore: Finder tag heuristic matching
+            || lower.contains("音频")  // l10n-ignore: Finder tag heuristic matching
         {
             return .systemPurple
         }
-        if lower.contains("灰") || lower.contains("gray") || lower.contains("grey") || lower.contains("其他") {
+        if lower.contains("灰") || lower.contains("gray") || lower.contains("grey") || lower.contains("其他") {  // l10n-ignore: Finder tag heuristic matching
             return .systemGray
         }
         return .systemTeal
@@ -2874,21 +3069,23 @@ public enum FileService {
         password: String? = nil,
         processHandler: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
-        guard !items.isEmpty else { return .failure(FileOpError(message: "没有选择要压缩的条目")) }
+        guard !items.isEmpty else {
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.noItemsToCompress", defaultValue: "No items selected to compress")))
+        }
         let fm = FileManager.default
         let normalizedArchiveURL = archiveURL.standardizedFileURL
         let archivePath = normalizedArchiveURL.path
         guard normalizedArchiveURL.isFileURL, archivePath.hasPrefix("/") else {
-            return .failure(FileOpError(message: "无效的归档目标路径"))
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.invalidArchivePath", defaultValue: "Invalid archive destination path")))
         }
         let archiveDir = normalizedArchiveURL.deletingLastPathComponent()
         guard fm.fileExists(atPath: archiveDir.path) else {
-            return .failure(FileOpError(message: "目标目录不存在"))
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.destDirMissing", defaultValue: "Destination folder does not exist")))
         }
 
         let firstURL = items[0].url.standardizedFileURL
         guard firstURL.isFileURL else {
-            return .failure(FileOpError(message: "无效的压缩条目路径"))
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.invalidCompressItemPath", defaultValue: "Invalid path for item to compress")))
         }
         let commonParent = firstURL.deletingLastPathComponent()
         let commonParentPath = commonParent.path
@@ -2897,15 +3094,33 @@ public enum FileService {
         relativeNames.reserveCapacity(items.count)
         for item in items {
             guard isValidItemName(item.name) else {
-                return .failure(FileOpError(message: "无效的压缩条目名称：\(item.name)"))
+                return .failure(
+                    FileOpError(
+                        message: String(
+                            format: GotooL10n.text("fileOp.error.invalidCompressItemName", defaultValue: "Invalid item name for compression: %@"),
+                            item.name
+                        )
+                    )
+                )
             }
             let itemURL = item.url.standardizedFileURL
             guard itemURL.isFileURL, itemURL.deletingLastPathComponent().path == commonParentPath else {
-                return .failure(FileOpError(message: "所有待压缩条目必须位于同一目录"))
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text("fileOp.error.compressItemsSameDir", defaultValue: "All items to compress must be in the same folder")
+                    )
+                )
             }
             let actualName = itemURL.lastPathComponent
             guard isValidItemName(actualName), actualName == item.name else {
-                return .failure(FileOpError(message: "无效的压缩条目名称：\(item.name)"))
+                return .failure(
+                    FileOpError(
+                        message: String(
+                            format: GotooL10n.text("fileOp.error.invalidCompressItemName", defaultValue: "Invalid item name for compression: %@"),
+                            item.name
+                        )
+                    )
+                )
             }
             relativeNames.append(actualName)
         }
@@ -2923,7 +3138,14 @@ public enum FileService {
             if !excludePatterns.isEmpty {
                 for pat in excludePatterns {
                     guard !pat.isEmpty, !pat.contains("\0"), !pat.hasPrefix("-"), !pat.hasPrefix("@") else {
-                        return .failure(FileOpError(message: "无效的排除规则：\(pat)"))
+                        return .failure(
+                            FileOpError(
+                                message: String(
+                                    format: GotooL10n.text("fileOp.error.invalidExcludePattern", defaultValue: "Invalid exclude pattern: %@"),
+                                    pat
+                                )
+                            )
+                        )
                     }
                 }
                 args.append("-x")
@@ -2940,7 +3162,14 @@ public enum FileService {
             var args: [String] = []
             for pat in excludePatterns {
                 guard !pat.isEmpty, !pat.contains("\0") else {
-                    return .failure(FileOpError(message: "无效的排除规则：\(pat)"))
+                    return .failure(
+                        FileOpError(
+                            message: String(
+                                format: GotooL10n.text("fileOp.error.invalidExcludePattern", defaultValue: "Invalid exclude pattern: %@"),
+                                pat
+                            )
+                        )
+                    )
                 }
                 args.append("--exclude=\(pat)")
             }
@@ -2969,12 +3198,21 @@ public enum FileService {
             let fullErrData = errBox.snapshot()
             if process.terminationReason == .uncaughtSignal {
                 try? fm.removeItem(at: normalizedArchiveURL)
-                return .failure(FileOpError(message: "压缩已取消"))
+                return .failure(FileOpError(message: GotooL10n.text("fileOp.error.compressCancelled", defaultValue: "Compression cancelled")))
             }
             if process.terminationStatus != 0 {
                 let err = String(data: fullErrData, encoding: .utf8) ?? ""
                 let msg = err.trimmingCharacters(in: .whitespacesAndNewlines)
-                return .failure(FileOpError(message: msg.isEmpty ? "压缩失败 (exit \(process.terminationStatus))" : msg))
+                return .failure(
+                    FileOpError(
+                        message: msg.isEmpty
+                            ? String(
+                                format: GotooL10n.text("fileOp.error.compressFailedExit", defaultValue: "Compression failed (exit %d)"),
+                                process.terminationStatus
+                            )
+                            : msg
+                    )
+                )
             }
             return .success(())
         } catch {
@@ -2996,14 +3234,24 @@ public enum FileService {
         do {
             try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         } catch {
-            return .failure(FileOpError.from(error, action: "创建解压目录"))
+            return .failure(
+                FileOpError.from(
+                    error,
+                    action: GotooL10n.text("fileOp.action.createExtractDir", defaultValue: "Create extraction folder")
+                )
+            )
         }
 
         let stagingDir: URL
         do {
             stagingDir = try ArchiveBrowseService.makeStagingDirectory(appropriateFor: destination)
         } catch {
-            return .failure(FileOpError.from(error, action: "创建临时暂存目录"))
+            return .failure(
+                FileOpError.from(
+                    error,
+                    action: GotooL10n.text("fileOp.action.createStagingDir", defaultValue: "Create temporary staging folder")
+                )
+            )
         }
         defer { try? fm.removeItem(at: stagingDir) }
 
@@ -3038,12 +3286,21 @@ public enum FileService {
             errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
             let fullErrData = errBox.snapshot()
             if process.terminationReason == .uncaughtSignal {
-                return .failure(FileOpError(message: "解压已取消"))
+                return .failure(FileOpError(message: GotooL10n.text("fileOp.error.extractCancelled", defaultValue: "Extraction cancelled")))
             }
             if process.terminationStatus != 0 {
                 let err = String(data: fullErrData, encoding: .utf8) ?? ""
                 let msg = err.trimmingCharacters(in: .whitespacesAndNewlines)
-                return .failure(FileOpError(message: msg.isEmpty ? "解压失败 (exit \(process.terminationStatus))" : msg))
+                return .failure(
+                    FileOpError(
+                        message: msg.isEmpty
+                            ? String(
+                                format: GotooL10n.text("fileOp.error.extractFailedExit", defaultValue: "Extraction failed (exit %d)"),
+                                process.terminationStatus
+                            )
+                            : msg
+                    )
+                )
             }
 
             if case .failure(let containmentErr) = ArchiveBrowseService.verifyExtractedContainment(in: stagingDir) {
@@ -3097,7 +3354,7 @@ public enum FileService {
             if avail > 0 {
                 freeText = fmt.string(fromByteCount: avail)
             } else if vals?.volumeIsReadOnly == true {
-                freeText = "只读"
+                freeText = GotooL10n.text("fileService.volume.readOnly", defaultValue: "Read-only")
             } else {
                 freeText = nil
             }
@@ -3196,10 +3453,20 @@ public enum FileService {
             return .conflict
         }
         if let dlError = values.ubiquitousItemDownloadingError {
-            return .error(UserFacingErrorMapper.map(dlError, action: "下载云端文件").message)
+            return .error(
+                UserFacingErrorMapper.map(
+                    dlError,
+                    action: GotooL10n.text("fileOp.action.downloadCloudFile", defaultValue: "Download cloud file")
+                ).message
+            )
         }
         if let ulError = values.ubiquitousItemUploadingError {
-            return .error(UserFacingErrorMapper.map(ulError, action: "上传云端文件").message)
+            return .error(
+                UserFacingErrorMapper.map(
+                    ulError,
+                    action: GotooL10n.text("fileOp.action.uploadCloudFile", defaultValue: "Upload cloud file")
+                ).message
+            )
         }
         if values.ubiquitousItemIsDownloading == true {
             return .downloading(nil)
@@ -3416,7 +3683,12 @@ public enum FileService {
         for trashedURL in urls {
             guard trashedURL.isFileURL else { continue }
             guard itemExistsAtPath(trashedURL.path, fm: fm) else {
-                failures.append("\(trashedURL.lastPathComponent)：废纸篓中未找到该项目")
+                failures.append(
+                    formatItemFailure(
+                        name: trashedURL.lastPathComponent,
+                        reason: GotooL10n.text("fileOp.error.trashItemNotFound", defaultValue: "Item not found in Trash")
+                    )
+                )
                 continue
             }
 
@@ -3445,7 +3717,7 @@ public enum FileService {
                     try? journal?.markOperationRolledBack(opID: record.opID)
                     restoredPairs.append((from: trashedURL, to: target))
                 } catch {
-                    failures.append("\(trashedURL.lastPathComponent)：\(error.localizedDescription)")
+                    failures.append(formatItemFailure(name: trashedURL.lastPathComponent, reason: error.localizedDescription))
                 }
             } else {
                 switch fallback(trashedURL) {
@@ -3454,7 +3726,7 @@ public enum FileService {
                 case .automationDenied:
                     automationDenied = true
                 case .failed(let message):
-                    failures.append("\(trashedURL.lastPathComponent)：\(message)")
+                    failures.append(formatItemFailure(name: trashedURL.lastPathComponent, reason: message))
                 }
             }
         }
@@ -3496,10 +3768,17 @@ public enum FileService {
 
     private static func putBackViaFinderAppleEvent(_ url: URL) -> FinderPutBackStatus {
         guard let source = buildFinderPutBackAppleScript(for: url) else {
-            return .failed("路径包含不支持的控制字符，无法通过访达放回原处")
+            return .failed(
+                GotooL10n.text(
+                    "fileOp.error.putBackControlChars",
+                    defaultValue: "Path contains unsupported control characters and cannot be put back via Finder"
+                )
+            )
         }
         guard let script = NSAppleScript(source: source) else {
-            return .failed("无法构建访达放回原处脚本")
+            return .failed(
+                GotooL10n.text("fileOp.error.putBackScriptFailed", defaultValue: "Unable to build Finder Put Back script")
+            )
         }
         var errorDict: NSDictionary?
         script.executeAndReturnError(&errorDict)
@@ -3508,7 +3787,12 @@ public enum FileService {
             if errorNumber == -1743 || errorNumber == -1744 {
                 return .automationDenied
             }
-            let message = (errorDict[NSAppleScript.errorMessage] as? String) ?? "访达放回原处失败（错误码 \(errorNumber)）"
+            let message =
+                (errorDict[NSAppleScript.errorMessage] as? String)
+                ?? String(
+                    format: GotooL10n.text("fileOp.error.putBackFailedCode", defaultValue: "Finder Put Back failed (error code %lld)"),
+                    Int64(errorNumber)
+                )
             return .failed(message)
         }
         return .restored
@@ -3533,7 +3817,7 @@ public enum FileService {
                 }
             } catch {
                 if firstError == nil {
-                    firstError = "\(item.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)"
+                    firstError = formatItemFailure(name: item.lastPathComponent, reason: UserFacingErrorMapper.map(error).message)
                 }
             }
         }
@@ -3576,15 +3860,20 @@ public enum FileService {
         }
     }
 
+    private static func formatItemFailure(name: String, reason: String) -> String {
+        String(format: GotooL10n.text("fileOp.error.itemFailure", defaultValue: "%@: %@"), name, reason)
+    }
+
     public static func uniqueCopyName(_ dest: URL, _ name: String, _ fm: FileManager = .default) -> URL {
         let ext = (name as NSString).pathExtension
         let base = ext.isEmpty ? name : (name as NSString).deletingPathExtension
-        let firstAlt = "\(base) 副本" + (ext.isEmpty ? "" : ".\(ext)")
+        let copySuffix = GotooL10n.text("fileService.copySuffix", defaultValue: "copy")
+        let firstAlt = "\(base) \(copySuffix)" + (ext.isEmpty ? "" : ".\(ext)")
         let firstURL = dest.appendingPathComponent(firstAlt)
         if !itemExistsAtPath(firstURL.path, fm: fm) { return firstURL }
         var i = 2
         while true {
-            let alt = "\(base) 副本 \(i)" + (ext.isEmpty ? "" : ".\(ext)")
+            let alt = "\(base) \(copySuffix) \(i)" + (ext.isEmpty ? "" : ".\(ext)")
             let url = dest.appendingPathComponent(alt)
             if !itemExistsAtPath(url.path, fm: fm) { return url }
             i += 1
