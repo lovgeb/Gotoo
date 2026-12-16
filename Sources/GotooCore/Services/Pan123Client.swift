@@ -992,7 +992,7 @@ public final class Pan123Client: Sendable {
 
     // MARK: - 双格式日期解析（ISO-8601 与 yyyy-MM-dd HH:mm:ss）
 
-    private static let dateParser = LockedPan123DateParser()
+    private static let posixDateParser = LockedPOSIXDateParser()
 
     public static func parseDate(_ raw: String?) -> Date? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1000,21 +1000,11 @@ public final class Pan123Client: Sendable {
         else {
             return nil
         }
-        return dateParser.parse(trimmed)
+        return LockedISO8601DateParser.parse(trimmed) ?? posixDateParser.parse(trimmed)
     }
 
-    private final class LockedPan123DateParser: @unchecked Sendable {
+    private final class LockedPOSIXDateParser: @unchecked Sendable {
         private let lock = NSLock()
-        private let isoWithFractional: ISO8601DateFormatter = {
-            let f = ISO8601DateFormatter()
-            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            return f
-        }()
-        private let isoStandard: ISO8601DateFormatter = {
-            let f = ISO8601DateFormatter()
-            f.formatOptions = [.withInternetDateTime]
-            return f
-        }()
         private let posixDateFormatter: DateFormatter = {
             let f = DateFormatter()
             f.locale = Locale(identifier: "en_US_POSIX")
@@ -1025,9 +1015,7 @@ public final class Pan123Client: Sendable {
 
         func parse(_ trimmed: String) -> Date? {
             lock.withLock {
-                isoWithFractional.date(from: trimmed)
-                    ?? isoStandard.date(from: trimmed)
-                    ?? posixDateFormatter.date(from: trimmed)
+                posixDateFormatter.date(from: trimmed)
             }
         }
     }

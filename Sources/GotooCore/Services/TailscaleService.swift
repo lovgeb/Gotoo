@@ -701,23 +701,8 @@ public enum TailscaleService {
         )
     }
 
-    private static let isoDateFormatterLock = NSLock()
-    nonisolated(unsafe) private static let isoFractionalFormatter: ISO8601DateFormatter = {
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fmt
-    }()
-    nonisolated(unsafe) private static let isoBasicFormatter: ISO8601DateFormatter = {
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime]
-        return fmt
-    }()
-
     static func parseISO8601Date(_ value: String) -> Date? {
-        guard !value.isEmpty else { return nil }
-        return isoDateFormatterLock.withLock {
-            isoFractionalFormatter.date(from: value) ?? isoBasicFormatter.date(from: value)
-        }
+        LockedISO8601DateParser.parse(value)
     }
 
     @MainActor
