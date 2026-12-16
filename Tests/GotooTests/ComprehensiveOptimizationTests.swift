@@ -376,7 +376,7 @@ struct ComprehensiveOptimizationTests {
     }
     @MainActor
     @Test("PaneState.selectedEntries resolves Miller Columns depth > 0 selection and moveToTrash(entries:) deletes target")
-    func millerColumnsSelectionAndMoveToTrash() throws {
+    func millerColumnsSelectionAndMoveToTrash() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -405,7 +405,8 @@ struct ComprehensiveOptimizationTests {
             wc.terminalPanel.terminateSession()
             wc.window?.orderOut(nil)
         }
-        wc.moveToTrash(entries: [deepEntry])
+        let trashTask = wc.moveToTrash(entries: [deepEntry])
+        await trashTask?.value
         #expect(!FileManager.default.fileExists(atPath: deepFile.path))
     }
 

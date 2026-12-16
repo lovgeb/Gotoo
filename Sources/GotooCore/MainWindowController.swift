@@ -114,6 +114,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     nonisolated(unsafe) private var activeAIIntentTask: Task<Void, Never>?
     private var aiIntentGeneration: UInt64 = 0
     private var indexActivityObserverID: UUID?
+    private var isEmptyingTrash = false
 
     public var isAIIntentRunning: Bool { activeAIIntentTask != nil }
     internal var aiIntentPlannerOverrideForTesting: ((String, URL, [URL]) async -> AIActionPlan)?
@@ -1285,7 +1286,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.showPreferences(page: .remoteHosts)
         }
         sidebarView.onDeleteServer = { [weak self] id in self?.state.deleteServer(id: id) }
-        sidebarView.onDropFiles = { [weak self] urls, node, isCopy in self?.handleSidebarDrop(urls: urls, node: node, forceCopy: isCopy) }
+        sidebarView.onDropFiles = { [weak self] urls, node, isCopy in
+            _ = self?.handleSidebarDrop(urls: urls, node: node, forceCopy: isCopy)
+        }
         sidebarView.onAddCloudDrive = { [weak self] in self?.openConnectCloudDrive() }
         sidebarView.onSelectCloudAccount = { [weak self] accountID in self?.selectCloudAccount(id: accountID) }
         sidebarView.onRefreshCloudQuota = { [weak self] accountID in
@@ -1323,7 +1326,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.showInfoDialog(for: entry)
         }
         sidebarView.onEmptyTrash = { [weak self] in
-            self?.emptyTrash()
+            _ = self?.emptyTrash()
         }
         sidebarView.onNavigateRight = { [weak self] in
             self?.focusActivePaneFromSidebar()
@@ -5184,67 +5187,86 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    public func duplicateSelected() {
+    private func paneExists(id paneID: UUID) -> Bool {
+        state.tabs.contains { tab in
+            tab.panes.contains { $0.id == paneID }
+        }
+    }
+
+    @discardableResult
+    public func duplicateSelected() -> Task<Void, Never>? {
         if let pane = state.activePane, pane.isBrowsingArchive {
             state.setStatus("压缩包为只读虚拟目录，无法制作副本", severity: .info)
-            return
+            return nil
         }
         if let pane = state.activePane,
             let cloudID = pane.activeCloudAccountID,
             let account = state.cloudAccount(id: cloudID)
         {
             let sel = activeSelection
-            guard !sel.isEmpty else { return }
+            guard !sel.isEmpty else { return nil }
             let targetFolderID = pane.cloudFolderID ?? account.rootFolderID
             copyCloudEntries(sel, toAccount: account, folderID: targetFolderID, paneID: pane.id, appendCopySuffix: true)
-            return
+            return nil
         }
         if let pane = state.activePane, pane.activeServerID != nil {
             state.setStatus("远程目录暂不支持制作副本", severity: .info)
-            return
+            return nil
         }
         let sel = activeSelection
-        guard !sel.isEmpty else { return }
-        switch FileService.duplicate(sel) {
-        case .success(let created):
-            state.undoService.record(.createdCopies(created, label: "制作副本 \(created.count) 项"))
-            state.setStatus("已制作副本 \(created.count) 项", severity: .success)
-            if let pane = state.activePane {
-                let dir = created.first?.deletingLastPathComponent() ?? activeTargetDirectory(for: pane)
-                reloadAndSelect(urls: created, inPane: pane.id, directory: dir)
-            } else {
-                refresh()
+        guard !sel.isEmpty else { return nil }
+        let targetPaneID = state.activePane?.id
+        let fallbackDir = state.activePane.map { activeTargetDirectory(for: $0) }
+        return Task.detached(priority: .userInitiated) { [weak self] in
+            let result = FileService.duplicate(sel)
+            await MainActor.run {
+                guard let self else { return }
+                switch result {
+                case .success(let created):
+                    self.state.undoService.record(.createdCopies(created, label: "制作副本 \(created.count) 项"))
+                    self.state.setStatus("已制作副本 \(created.count) 项", severity: .success)
+                    if let paneID = targetPaneID,
+                        let pane = self.state.activeTab?.panes.first(where: { $0.id == paneID })
+                    {
+                        let dir = created.first?.deletingLastPathComponent() ?? fallbackDir ?? self.activeTargetDirectory(for: pane)
+                        self.reloadAndSelect(urls: created, inPane: paneID, directory: dir)
+                    } else {
+                        self.refresh()
+                    }
+                case .failure(let err):
+                    self.state.setStatus(err.message, severity: .error)
+                }
             }
-        case .failure(let err):
-            state.setStatus(err.message, severity: .error)
         }
     }
 
-    public func moveToTrash(entries overrideEntries: [FileEntry]? = nil) {
+    @discardableResult
+    public func moveToTrash(entries overrideEntries: [FileEntry]? = nil) -> Task<Void, Never>? {
         if state.activePane?.isBrowsingArchive == true || (overrideEntries?.first?.isArchiveMember == true) {
             state.setStatus("压缩包为只读虚拟目录，无法移到废纸篓", severity: .info)
-            return
+            return nil
         }
         if let pane = state.activePane,
             let cloudID = pane.activeCloudAccountID,
             let account = state.cloudAccount(id: cloudID)
         {
             let sel = overrideEntries ?? activeSelection
-            guard !sel.isEmpty else { return }
+            guard !sel.isEmpty else { return nil }
             trashCloudEntries(sel, account: account, paneID: pane.id)
-            return
+            return nil
         }
         if let pane = state.activePane, pane.activeServerID != nil {
             deleteRemoteEntry(entries: overrideEntries)
-            return
+            return nil
         }
         let sel = overrideEntries ?? activeSelection
-        guard !sel.isEmpty else { return }
+        guard !sel.isEmpty else { return nil }
+        let targetPaneID = state.activePane?.id
         if state.settings.confirmDelete {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            return Task { @MainActor [weak self] in
+                guard self != nil else { return }
                 let confirmed = await WindowSheetCoordinator.confirm(
-                    in: self.window,
+                    in: self?.window,
                     title: "移到废纸篓？",
                     message: "将把 \(sel.count) 个项目移到废纸篓：\(sel.prefix(5).map(\.name).joined(separator: "、"))",
                     confirmTitle: "移到废纸篓",
@@ -5252,43 +5274,52 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     style: .warning
                 )
                 guard confirmed else { return }
-                self.performLocalMoveToTrash(sel)
+                let task = self?.performLocalMoveToTrash(sel, targetPaneID: targetPaneID)
+                await task?.value
             }
-            return
         }
-        performLocalMoveToTrash(sel)
+        return performLocalMoveToTrash(sel, targetPaneID: targetPaneID)
     }
 
-    private func performLocalMoveToTrash(_ sel: [FileEntry]) {
-        switch FileService.trashURLsReturningTrashed(sel.map(\.url)) {
-        case .success(let trashedPairs):
-            if !trashedPairs.isEmpty {
-                state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
-            }
-            let parentDirs = Set(sel.map { $0.url.deletingLastPathComponent() })
-            if let pid = state.activePane?.id {
-                state.updatePane(id: pid) {
-                    $0.selection = []
-                    $0.resolvedSelectedEntries = []
+    @discardableResult
+    private func performLocalMoveToTrash(_ sel: [FileEntry], targetPaneID: UUID?) -> Task<Void, Never> {
+        let urls = sel.map(\.url)
+        let count = sel.count
+        let parentDirs = Set(urls.map { $0.deletingLastPathComponent() })
+        return Task.detached(priority: .userInitiated) { [weak self] in
+            let result = FileService.trashURLsReturningTrashed(urls)
+            await MainActor.run {
+                guard let self else { return }
+                switch result {
+                case .success(let trashedPairs):
+                    if !trashedPairs.isEmpty {
+                        self.state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
+                    }
+                    if let pid = targetPaneID, self.paneExists(id: pid) {
+                        self.state.updatePane(id: pid) {
+                            $0.selection = []
+                            $0.resolvedSelectedEntries = []
+                        }
+                    }
+                    for dir in parentDirs {
+                        self.reloadVisiblePanesMatching(url: dir)
+                    }
+                    if let pid = targetPaneID, self.paneExists(id: pid) {
+                        self.reloadPane(pid)
+                    }
+                    self.resyncVisibleLocalPanes()
+                    let undoAction: StatusAction? =
+                        trashedPairs.isEmpty
+                        ? nil
+                        : StatusAction(title: "撤销") { [weak self] in
+                            self?.undoLastFileOp()
+                        }
+                    self.state.setStatus("已移到废纸篓：\(count) 项", severity: .success, action: undoAction)
+                case .failure(let err):
+                    self.state.setStatus(err.inlineSummary, severity: .error)
+                    UserFacingErrorMapper.presentAlert(title: "移到废纸篓失败", error: err, for: self.window)
                 }
             }
-            for dir in parentDirs {
-                reloadVisiblePanesMatching(url: dir)
-            }
-            if let pid = state.activePane?.id {
-                reloadPane(pid)
-            }
-            resyncVisibleLocalPanes()
-            let undoAction: StatusAction? =
-                trashedPairs.isEmpty
-                ? nil
-                : StatusAction(title: "撤销") { [weak self] in
-                    self?.undoLastFileOp()
-                }
-            state.setStatus("已移到废纸篓：\(sel.count) 项", severity: .success, action: undoAction)
-        case .failure(let err):
-            state.setStatus(err.inlineSummary, severity: .error)
-            UserFacingErrorMapper.presentAlert(title: "移到废纸篓失败", error: err, for: window)
         }
     }
 
@@ -5441,17 +5472,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         refresh()
     }
 
-    public func emptyTrash(confirm: Bool = true) {
-        let items = FileService.trashContents()
-        guard !items.isEmpty else {
-            state.setStatus("废纸篓已经是空的", severity: .info)
-            return
+    @discardableResult
+    public func emptyTrash(confirm: Bool = true) -> Task<Void, Never>? {
+        emptyTrash(confirm: confirm, in: nil)
+    }
+
+    @discardableResult
+    internal func emptyTrash(confirm: Bool = true, in trashURL: URL? = nil) -> Task<Void, Never>? {
+        guard !isEmptyingTrash else {
+            state.setStatus("正在清倒废纸篓…", severity: .info)
+            return nil
         }
-        if confirm {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+        isEmptyingTrash = true
+        return Task { @MainActor [weak self] in
+            let items = await Task.detached(priority: .userInitiated) {
+                FileService.trashContents(in: trashURL)
+            }.value
+            if items.isEmpty {
+                if let self {
+                    self.isEmptyingTrash = false
+                    self.state.setStatus("废纸篓已经是空的", severity: .info)
+                }
+                return
+            }
+            if confirm {
+                guard self != nil else { return }
                 let confirmed = await WindowSheetCoordinator.confirm(
-                    in: self.window,
+                    in: self?.window,
                     title: "清倒废纸篓？",
                     message: "废纸篓中有 \(items.count) 个项目，清倒后将永久抹除且无法恢复。",
                     confirmTitle: "清倒废纸篓",
@@ -5459,49 +5506,60 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     style: .critical,
                     isDestructive: true
                 )
-                guard confirmed else { return }
-                self.performEmptyTrash()
+                guard confirmed else {
+                    self?.isEmptyingTrash = false
+                    return
+                }
+                guard self != nil else { return }
+            } else if self == nil {
+                return
             }
-            return
+            let result = await Task.detached(priority: .userInitiated) {
+                FileService.emptyTrash(in: trashURL)
+            }.value
+            guard let self else { return }
+            self.isEmptyingTrash = false
+            self.finishEmptyTrash(result, trashURL: trashURL)
         }
-        performEmptyTrash()
     }
 
-    private func performEmptyTrash() {
-        switch FileService.emptyTrash() {
+    private func finishEmptyTrash(_ result: Result<Int, FileOpError>, trashURL: URL?) {
+        switch result {
         case .success(let count):
             state.setStatus("已清倒废纸篓（移除 \(count) 项）", severity: .success)
-            reloadVisiblePanesMatching(url: FileService.defaultTrashURL())
+            reloadVisiblePanesMatching(url: trashURL ?? FileService.defaultTrashURL())
             state.rebuildSidebarNodes()
         case .failure(let err):
             state.setStatus(err.inlineSummary, severity: .error)
         }
     }
 
-    public func deleteDirectly(entries overrideEntries: [FileEntry]? = nil) {
+    @discardableResult
+    public func deleteDirectly(entries overrideEntries: [FileEntry]? = nil) -> Task<Void, Never>? {
         if state.activePane?.isBrowsingArchive == true || (overrideEntries?.first?.isArchiveMember == true) {
             state.setStatus("压缩包为只读虚拟目录，无法删除条目", severity: .info)
-            return
+            return nil
         }
         if let pane = state.activePane,
             let cloudID = pane.activeCloudAccountID,
             let account = state.cloudAccount(id: cloudID)
         {
             let sel = overrideEntries ?? activeSelection
-            guard !sel.isEmpty else { return }
+            guard !sel.isEmpty else { return nil }
             deleteCloudEntriesPermanently(sel, account: account, paneID: pane.id)
-            return
+            return nil
         }
         if let pane = state.activePane, pane.activeServerID != nil {
             deleteRemoteEntry(entries: overrideEntries)
-            return
+            return nil
         }
         let sel = overrideEntries ?? activeSelection
-        guard !sel.isEmpty else { return }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        guard !sel.isEmpty else { return nil }
+        let targetPaneID = state.activePane?.id
+        return Task { @MainActor [weak self] in
+            guard self != nil else { return }
             let confirmed = await WindowSheetCoordinator.confirm(
-                in: self.window,
+                in: self?.window,
                 title: "永久删除 \(sel.count) 个项目？",
                 message: "此操作不可恢复，将直接从磁盘抹除。",
                 confirmTitle: "立即删除",
@@ -5510,31 +5568,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 isDestructive: true
             )
             guard confirmed else { return }
-            self.performDirectDelete(sel)
+            let task = self?.performDirectDelete(sel, targetPaneID: targetPaneID)
+            await task?.value
         }
     }
 
-    private func performDirectDelete(_ sel: [FileEntry]) {
-        switch FileService.delete(sel, directly: true) {
-        case .success:
-            let parentDirs = Set(sel.map { $0.url.deletingLastPathComponent() })
-            if let pid = state.activePane?.id {
-                state.updatePane(id: pid) {
-                    $0.selection = []
-                    $0.resolvedSelectedEntries = []
+    @discardableResult
+    internal func performDirectDelete(_ sel: [FileEntry], targetPaneID: UUID? = nil) -> Task<Void, Never> {
+        let resolvedPaneID = targetPaneID ?? state.activePane?.id
+        let count = sel.count
+        let parentDirs = Set(sel.map { $0.url.deletingLastPathComponent() })
+        return Task.detached(priority: .userInitiated) { [weak self] in
+            let result = FileService.delete(sel, directly: true)
+            await MainActor.run {
+                guard let self else { return }
+                switch result {
+                case .success:
+                    if let pid = resolvedPaneID, self.paneExists(id: pid) {
+                        self.state.updatePane(id: pid) {
+                            $0.selection = []
+                            $0.resolvedSelectedEntries = []
+                        }
+                    }
+                    for dir in parentDirs {
+                        self.reloadVisiblePanesMatching(url: dir)
+                    }
+                    if let pid = resolvedPaneID, self.paneExists(id: pid) {
+                        self.reloadPane(pid)
+                    }
+                    self.resyncVisibleLocalPanes()
+                    self.state.setStatus("已永久删除 \(count) 项", severity: .success)
+                case .failure(let err):
+                    self.state.setStatus(err.inlineSummary, severity: .error)
+                    UserFacingErrorMapper.presentAlert(title: "永久删除失败", error: err, for: self.window)
                 }
             }
-            for dir in parentDirs {
-                reloadVisiblePanesMatching(url: dir)
-            }
-            if let pid = state.activePane?.id {
-                reloadPane(pid)
-            }
-            resyncVisibleLocalPanes()
-            state.setStatus("已永久删除 \(sel.count) 项", severity: .success)
-        case .failure(let err):
-            state.setStatus(err.inlineSummary, severity: .error)
-            UserFacingErrorMapper.presentAlert(title: "永久删除失败", error: err, for: window)
         }
     }
 
@@ -5752,45 +5820,52 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         enqueueDroppedURLs(urls, to: dest, forceCopy: forceCopy)
     }
 
-    private func handleSidebarDrop(urls: [URL], node: SidebarNode, forceCopy: Bool) {
+    @discardableResult
+    internal func handleSidebarDrop(urls: [URL], node: SidebarNode, forceCopy: Bool) -> Task<Void, Never>? {
         if node.kind == .cloudAccount, let accountID = node.cloudAccountID {
             handleDropToCloudAccount(accountID: accountID, urls: urls)
-            return
+            return nil
         }
         if node.kind == .tag {
             let localURLs = urls.filter(\.isFileURL)
             guard !localURLs.isEmpty else {
                 state.setStatus("远程或云端项目暂不支持 Finder 标签", severity: .info)
-                return
+                return nil
             }
             let report = FileService.appendFinderTag(node.title, to: urls)
             state.recordUsedTags([node.title])
             reportTagOperation(report)
             refresh()
-            return
+            return nil
         }
         if node.kind == .trash {
             let fileURLs = urls.filter(\.isFileURL)
             guard !fileURLs.isEmpty else {
                 state.setStatus("云端项目请使用右键「移到云端废纸篓」", severity: .info)
-                return
+                return nil
             }
-            switch FileService.trashURLsReturningTrashed(fileURLs) {
-            case .failure(let err):
-                state.setStatus(err.message, severity: .error)
-            case .success(let trashedPairs):
-                if !trashedPairs.isEmpty {
-                    state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
+            return Task.detached(priority: .userInitiated) { [weak self] in
+                let result = FileService.trashURLsReturningTrashed(fileURLs)
+                await MainActor.run {
+                    guard let self else { return }
+                    switch result {
+                    case .failure(let err):
+                        self.state.setStatus(err.message, severity: .error)
+                    case .success(let trashedPairs):
+                        if !trashedPairs.isEmpty {
+                            self.state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
+                        }
+                        self.state.setStatus("已移到废纸篓：\(fileURLs.count) 项", severity: .success)
+                        self.reloadAllVisiblePanes()
+                        self.syncWorkspace()
+                        self.syncToolbarAndStatus()
+                    }
                 }
-                state.setStatus("已移到废纸篓：\(fileURLs.count) 项", severity: .success)
-                reloadAllVisiblePanes()
-                syncWorkspace()
-                syncToolbarAndStatus()
             }
-            return
         }
-        guard let path = node.path else { return }
+        guard let path = node.path else { return nil }
         enqueueDroppedURLs(urls, to: URL(fileURLWithPath: path), forceCopy: forceCopy)
+        return nil
     }
 
     private func enqueueDroppedURLs(_ urls: [URL], to dest: URL, forceCopy: Bool) {
@@ -7700,48 +7775,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             recordStashUserInteraction()
             state.addToStash(sel)
         case .mergeFolders:
-            let dirs = sel.filter(\.isDirectory)
-            guard let target = dirs.first?.url else { return }
-            switch FileService.mergeFolders(Array(dirs.dropFirst()), into: target, removeSources: true) {
-            case .success(let result):
-                let label = "合并文件夹至 \(target.lastPathComponent)"
-                var steps: [UndoService.Action] = []
-                if let createdDest = result.createdDestination {
-                    steps.append(.createdCopies([createdDest], label: label))
-                }
-                if !result.moved.isEmpty {
-                    steps.append(.moves(result.moved, label: label))
-                }
-                if !result.trashedFolders.isEmpty {
-                    steps.append(.trashed(result.trashedFolders, label: label))
-                }
-                if !steps.isEmpty {
-                    state.undoService.record(steps.count == 1 ? steps[0] : .composite(steps, label: label))
-                }
-                state.setStatus("已合并 \(result.moved.count) 个项目至 \(target.lastPathComponent)", severity: .success)
-                refresh()
-            case .failure(let err):
-                state.setStatus(err.message, severity: .error)
-            }
+            mergeSelectedFolders(sel)
         case .flattenFolders:
-            switch FileService.flattenFolders(sel) {
-            case .success(let result):
-                let label = "解散文件夹 \(sel.filter(\.isDirectory).count) 项"
-                var steps: [UndoService.Action] = []
-                if !result.moved.isEmpty {
-                    steps.append(.moves(result.moved, label: label))
-                }
-                if !result.trashedFolders.isEmpty {
-                    steps.append(.trashed(result.trashedFolders, label: label))
-                }
-                if !steps.isEmpty {
-                    state.undoService.record(steps.count == 1 ? steps[0] : .composite(steps, label: label))
-                }
-                state.setStatus("已扁平化提取 \(result.moved.count) 个文件", severity: .success)
-                refresh()
-            case .failure(let err):
-                state.setStatus(err.message, severity: .error)
-            }
+            flattenSelectedFolders(sel)
         case .setTag(let tag): applyTag(tag, to: sel)
         case .editTags: showTagEditorPopover(for: sel)
         case .invertSelection: invertSelection()
@@ -8309,6 +8345,71 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         convertImageWindow = ctrl
         ctrl.showWindow(nil)
         ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    @discardableResult
+    internal func mergeSelectedFolders(_ sel: [FileEntry]) -> Task<Void, Never>? {
+        let dirs = sel.filter(\.isDirectory)
+        guard let target = dirs.first?.url else { return nil }
+        let sources = Array(dirs.dropFirst())
+        return Task.detached(priority: .userInitiated) { [weak self] in
+            let result = FileService.mergeFolders(sources, into: target, removeSources: true)
+            await MainActor.run {
+                guard let self else { return }
+                switch result {
+                case .success(let folderResult):
+                    let label = "合并文件夹至 \(target.lastPathComponent)"
+                    var steps: [UndoService.Action] = []
+                    if let createdDest = folderResult.createdDestination {
+                        steps.append(.createdCopies([createdDest], label: label))
+                    }
+                    if !folderResult.moved.isEmpty {
+                        steps.append(.moves(folderResult.moved, label: label))
+                    }
+                    if !folderResult.trashedFolders.isEmpty {
+                        steps.append(.trashed(folderResult.trashedFolders, label: label))
+                    }
+                    if !steps.isEmpty {
+                        self.state.undoService.record(steps.count == 1 ? steps[0] : .composite(steps, label: label))
+                    }
+                    self.state.setStatus("已合并 \(folderResult.moved.count) 个项目至 \(target.lastPathComponent)", severity: .success)
+                    self.refresh()
+                case .failure(let err):
+                    self.state.setStatus(err.message, severity: .error)
+                    self.refresh()
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    internal func flattenSelectedFolders(_ sel: [FileEntry]) -> Task<Void, Never>? {
+        let dirCount = sel.filter(\.isDirectory).count
+        return Task.detached(priority: .userInitiated) { [weak self] in
+            let result = FileService.flattenFolders(sel)
+            await MainActor.run {
+                guard let self else { return }
+                switch result {
+                case .success(let folderResult):
+                    let label = "解散文件夹 \(dirCount) 项"
+                    var steps: [UndoService.Action] = []
+                    if !folderResult.moved.isEmpty {
+                        steps.append(.moves(folderResult.moved, label: label))
+                    }
+                    if !folderResult.trashedFolders.isEmpty {
+                        steps.append(.trashed(folderResult.trashedFolders, label: label))
+                    }
+                    if !steps.isEmpty {
+                        self.state.undoService.record(steps.count == 1 ? steps[0] : .composite(steps, label: label))
+                    }
+                    self.state.setStatus("已扁平化提取 \(folderResult.moved.count) 个文件", severity: .success)
+                    self.refresh()
+                case .failure(let err):
+                    self.state.setStatus(err.message, severity: .error)
+                    self.refresh()
+                }
+            }
+        }
     }
 
     public func transformSelectedImages(_ transform: ImageTransform) {
