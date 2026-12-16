@@ -664,96 +664,188 @@ public final class GoogleDriveClient: Sendable {
         folderID: String,
         cacheManager: CloudCacheManager? = nil
     ) async throws -> [FileEntry] {
+        try Task.checkCancellation()
         let resolvedFolderID = folderID.isEmpty ? account.rootFolderID : folderID
-
-        if resolvedFolderID == Self.sharedDrivesVirtualID {
-            return try await listSharedDrives(account: account)
-        }
-
         var entries: [FileEntry] = []
-
-        if resolvedFolderID == "root" || resolvedFolderID == account.rootFolderID {
-            if let sharedDrives = try? await listSharedDrivesPage(account: account, pageSize: 1, pageToken: nil),
-                !sharedDrives.drives.isEmpty
-            {
-                let virtualURL = CloudLocationURL.make(
-                    provider: .googleDrive,
-                    accountID: account.id,
-                    remoteID: Self.sharedDrivesVirtualID
-                )
-                entries.append(
-                    FileEntry(
-                        url: virtualURL,
-                        name: "共享云端硬盘 (Shared Drives)",
-                        isDirectory: true,
-                        localizedKind: "共享云端硬盘",
-                        isRemote: true,
-                        remoteID: Self.sharedDrivesVirtualID,
-                        mimeType: "application/vnd.google-apps.folder",
-                        cloudSyncState: .cloudOnly,
-                        sizeOnDisk: nil
-                    ))
-            }
+        for try await page in listDirectoryPages(
+            account: account,
+            folderID: resolvedFolderID,
+            cacheManager: cacheManager
+        ) {
+            entries.append(contentsOf: page)
         }
-
-        let escaped = Self.escapeDriveQuery(resolvedFolderID)
-        let query = "'\(escaped)' in parents and trashed = false"
-        var pageToken: String? = nil
-        var seenPageTokens = Set<String>()
-        var pagesFetched = 0
-
-        repeat {
-            try Task.checkCancellation()
-            var items = [
-                URLQueryItem(name: "q", value: query),
-                URLQueryItem(name: "supportsAllDrives", value: "true"),
-                URLQueryItem(name: "includeItemsFromAllDrives", value: "true"),
-                URLQueryItem(name: "pageSize", value: "200"),
-                URLQueryItem(name: "fields", value: "nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime,parents,trashed,md5Checksum,driveId)"),
-            ]
-            if let pageToken, !pageToken.isEmpty {
-                items.append(URLQueryItem(name: "pageToken", value: pageToken))
-            }
-            let url = try makeAPIURL(account: account, path: "/drive/v3/files", queryItems: items)
-            let (data, http) = try await withAuthorizedRequest(account: account) { _ in
-                URLRequest(url: url, timeoutInterval: 25)
-            }
-            guard (200...299).contains(http.statusCode) else {
-                throw Self.parseAPIError(data: data, statusCode: http.statusCode, fallbackPrefix: "读取 Google Drive 目录失败")
-            }
-            let listResp = try JSONDecoder().decode(DriveFileListResponse.self, from: data)
-            for item in listResp.files ?? [] where item.trashed != true {
-                entries.append(makeFileEntry(from: item, account: account, cacheManager: cacheManager))
-            }
-            pagesFetched += 1
-            guard let nextToken = listResp.nextPageToken,
-                !nextToken.isEmpty,
-                nextToken != pageToken,
-                seenPageTokens.insert(nextToken).inserted
-            else {
-                break
-            }
-            pageToken = nextToken
-        } while pagesFetched < Self.maxPaginationPages
-
-        return sortEntries(entries, sharedDrivesFirst: true)
+        try Task.checkCancellation()
+        return sortEntries(entries, sharedDrivesFirst: resolvedFolderID != Self.sharedDrivesVirtualID)
     }
 
-    private func listSharedDrives(account: CloudDriveAccount) async throws -> [FileEntry] {
-        var entries: [FileEntry] = []
+    public func listDirectoryPages(
+        account: CloudDriveAccount,
+        folderID: String,
+        cacheManager: CloudCacheManager? = nil
+    ) -> AsyncThrowingStream<[FileEntry], Error> {
+        AsyncThrowingStream { continuation in
+            let producerTask = Task {
+                do {
+                    let resolvedFolderID = folderID.isEmpty ? account.rootFolderID : folderID
+
+                    if resolvedFolderID == Self.sharedDrivesVirtualID {
+                        try await self.streamSharedDrivesPages(account: account, continuation: continuation)
+                        continuation.finish()
+                        return
+                    }
+
+                    let isRoot = resolvedFolderID == "root" || resolvedFolderID == account.rootFolderID
+                    let escaped = Self.escapeDriveQuery(resolvedFolderID)
+                    let query = "'\(escaped)' in parents and trashed = false"
+                    var pageToken: String? = nil
+                    var seenPageTokens = Set<String>()
+                    var pagesFetched = 0
+
+                    while pagesFetched < Self.maxPaginationPages {
+                        try Task.checkCancellation()
+                        var pageEntries: [FileEntry] = []
+                        let nextToken: String?
+
+                        if pagesFetched == 0 && isRoot {
+                            async let hasSharedDrives = self.probeHasSharedDrives(account: account)
+                            async let firstPage = self.fetchFilesPage(
+                                account: account,
+                                query: query,
+                                pageToken: nil,
+                                cacheManager: cacheManager
+                            )
+                            let (sharedDrivesExist, pageResult) = try await (hasSharedDrives, firstPage)
+                            if sharedDrivesExist {
+                                pageEntries.append(self.makeSharedDrivesVirtualEntry(account: account))
+                            }
+                            pageEntries.append(contentsOf: pageResult.entries)
+                            nextToken = pageResult.nextPageToken
+                        } else {
+                            let pageResult = try await self.fetchFilesPage(
+                                account: account,
+                                query: query,
+                                pageToken: pageToken,
+                                cacheManager: cacheManager
+                            )
+                            pageEntries.append(contentsOf: pageResult.entries)
+                            nextToken = pageResult.nextPageToken
+                        }
+
+                        try Task.checkCancellation()
+                        continuation.yield(pageEntries)
+                        pagesFetched += 1
+
+                        guard let candidateToken = nextToken,
+                            !candidateToken.isEmpty,
+                            candidateToken != pageToken,
+                            seenPageTokens.insert(candidateToken).inserted
+                        else {
+                            break
+                        }
+                        pageToken = candidateToken
+                    }
+
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+
+            continuation.onTermination = { _ in
+                producerTask.cancel()
+            }
+        }
+    }
+
+    private func probeHasSharedDrives(account: CloudDriveAccount) async -> Bool {
+        guard
+            let sharedDrives = try? await listSharedDrivesPage(
+                account: account,
+                pageSize: 1,
+                pageToken: nil,
+                fields: "drives(id)"
+            )
+        else {
+            return false
+        }
+        return !sharedDrives.drives.isEmpty
+    }
+
+    private func makeSharedDrivesVirtualEntry(account: CloudDriveAccount) -> FileEntry {
+        let virtualURL = CloudLocationURL.make(
+            provider: .googleDrive,
+            accountID: account.id,
+            remoteID: Self.sharedDrivesVirtualID
+        )
+        return FileEntry(
+            url: virtualURL,
+            name: "共享云端硬盘 (Shared Drives)",
+            isDirectory: true,
+            localizedKind: "共享云端硬盘",
+            isRemote: true,
+            remoteID: Self.sharedDrivesVirtualID,
+            mimeType: "application/vnd.google-apps.folder",
+            cloudSyncState: .cloudOnly,
+            sizeOnDisk: nil
+        )
+    }
+
+    private func fetchFilesPage(
+        account: CloudDriveAccount,
+        query: String,
+        pageToken: String?,
+        cacheManager: CloudCacheManager?
+    ) async throws -> (entries: [FileEntry], nextPageToken: String?) {
+        var items = [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "supportsAllDrives", value: "true"),
+            URLQueryItem(name: "includeItemsFromAllDrives", value: "true"),
+            URLQueryItem(name: "pageSize", value: "200"),
+            URLQueryItem(name: "fields", value: "nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime,parents,trashed,md5Checksum,driveId)"),
+        ]
+        if let pageToken, !pageToken.isEmpty {
+            items.append(URLQueryItem(name: "pageToken", value: pageToken))
+        }
+        let url = try makeAPIURL(account: account, path: "/drive/v3/files", queryItems: items)
+        let (data, http) = try await withAuthorizedRequest(account: account) { _ in
+            URLRequest(url: url, timeoutInterval: 25)
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw Self.parseAPIError(data: data, statusCode: http.statusCode, fallbackPrefix: "读取 Google Drive 目录失败")
+        }
+        let listResp = try JSONDecoder().decode(DriveFileListResponse.self, from: data)
+        let pageEntries = (listResp.files ?? [])
+            .filter { $0.trashed != true }
+            .map { makeFileEntry(from: $0, account: account, cacheManager: cacheManager) }
+        return (entries: pageEntries, nextPageToken: listResp.nextPageToken)
+    }
+
+    private func streamSharedDrivesPages(
+        account: CloudDriveAccount,
+        continuation: AsyncThrowingStream<[FileEntry], Error>.Continuation
+    ) async throws {
         var pageToken: String? = nil
         var seenPageTokens = Set<String>()
         var pagesFetched = 0
 
         repeat {
             try Task.checkCancellation()
-            let resp = try await listSharedDrivesPage(account: account, pageSize: 100, pageToken: pageToken)
+            let resp = try await listSharedDrivesPage(
+                account: account,
+                pageSize: 100,
+                pageToken: pageToken,
+                fields: "nextPageToken,drives(id,name)"
+            )
+            var pageEntries: [FileEntry] = []
+            pageEntries.reserveCapacity(resp.drives.count)
             for drive in resp.drives {
                 let url = CloudLocationURL.make(provider: .googleDrive, accountID: account.id, remoteID: drive.id)
-                entries.append(
+                pageEntries.append(
                     FileEntry(
                         url: url,
-                        name: drive.name,
+                        name: drive.name ?? drive.id,
                         isDirectory: true,
                         localizedKind: "共享云端硬盘",
                         isRemote: true,
@@ -763,6 +855,8 @@ public final class GoogleDriveClient: Sendable {
                         sizeOnDisk: nil
                     ))
             }
+            try Task.checkCancellation()
+            continuation.yield(pageEntries)
             pagesFetched += 1
             guard let nextToken = resp.nextPageToken,
                 !nextToken.isEmpty,
@@ -773,16 +867,18 @@ public final class GoogleDriveClient: Sendable {
             }
             pageToken = nextToken
         } while pagesFetched < Self.maxPaginationPages
-
-        return sortEntries(entries, sharedDrivesFirst: false)
     }
 
     private func listSharedDrivesPage(
         account: CloudDriveAccount,
         pageSize: Int,
-        pageToken: String?
+        pageToken: String?,
+        fields: String
     ) async throws -> DriveSharedDrivesResponse {
-        var items = [URLQueryItem(name: "pageSize", value: "\(pageSize)")]
+        var items = [
+            URLQueryItem(name: "pageSize", value: "\(pageSize)"),
+            URLQueryItem(name: "fields", value: fields),
+        ]
         if let pageToken, !pageToken.isEmpty {
             items.append(URLQueryItem(name: "pageToken", value: pageToken))
         }
@@ -1480,6 +1576,7 @@ public final class GoogleDriveClient: Sendable {
             localizedKind: localizedKind,
             isRemote: true,
             remoteID: file.id,
+            remoteParentIDs: file.parents,
             mimeType: file.mimeType,
             cloudSyncState: syncState,
             sizeOnDisk: diskSize
@@ -1644,7 +1741,7 @@ private struct DriveAboutResponse: Decodable {
 private struct DriveSharedDrivesResponse: Decodable {
     struct DriveItem: Decodable {
         let id: String
-        let name: String
+        let name: String?
     }
     let nextPageToken: String?
     let drives: [DriveItem]

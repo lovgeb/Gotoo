@@ -825,6 +825,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public let isExecutable: Bool
     public let isRemote: Bool
     public let remoteID: String?
+    public let remoteParentIDs: [String]?
     public let mimeType: String?
     public let cloudSyncState: CloudSyncState?
     public let sizeOnDisk: Int64?
@@ -845,6 +846,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         isExecutable: Bool = false,
         isRemote: Bool = false,
         remoteID: String? = nil,
+        remoteParentIDs: [String]? = nil,
         mimeType: String? = nil,
         cloudSyncState: CloudSyncState? = nil,
         sizeOnDisk: Int64? = nil
@@ -872,6 +874,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         self.isExecutable = isExecutable
         self.isRemote = isRemote
         self.remoteID = remoteID
+        self.remoteParentIDs = remoteParentIDs
         self.mimeType = mimeType
         self.cloudSyncState = cloudSyncState
         self.sizeOnDisk = sizeOnDisk

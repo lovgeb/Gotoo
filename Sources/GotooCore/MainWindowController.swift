@@ -5580,7 +5580,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if src.activeCloudAccountID == dstCloudID {
                 if isMove {
                     let sourceParentIDs: [String]? = {
-                        guard let srcFolder = src.cloudFolderID,
+                        guard !src.isSearching,
+                            let srcFolder = src.cloudFolderID,
                             !srcFolder.isEmpty,
                             srcFolder != GoogleDriveClient.sharedDrivesVirtualID
                         else {
@@ -9942,16 +9943,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.refreshCloudQuota(for: account.id)
         }
 
-        Task { [weak self] in
+        let folderTitle = nextBreadcrumbs.last?.name ?? account.displayName
+        directoryLoadTaskByPane[paneID] = Task { @MainActor [weak self] in
             guard let self else { return }
-            let res = await self.state.cloudDriveService.listDirectory(account: account, folderID: resolvedFolderID)
-            await MainActor.run {
-                guard self.remoteLoadTokenByPane[paneID] == reqToken else { return }
-                switch res {
-                case .success(let items):
-                    let pane = self.state.activeTab?.panes.first(where: { $0.id == paneID })
+            defer {
+                if self.remoteLoadTokenByPane[paneID] == reqToken {
+                    self.directoryLoadTaskByPane.removeValue(forKey: paneID)
+                }
+            }
+
+            var accumulated: [FileEntry] = []
+            var seenIDs = Set<String>()
+            var receivedAnyPage = false
+
+            do {
+                let stream = self.state.cloudDriveService.listDirectoryPages(
+                    account: account,
+                    folderID: resolvedFolderID
+                )
+                for try await page in stream {
+                    guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
+                    receivedAnyPage = true
+                    for entry in page where seenIDs.insert(entry.id).inserted {
+                        accumulated.append(entry)
+                    }
+                    let pane = self.state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })
                     let sorted = FileService.sortEntries(
-                        items,
+                        accumulated,
                         by: pane?.sortKey ?? self.state.settings.defaultSortKey,
                         ascending: pane?.sortAscending ?? self.state.settings.defaultSortAscending,
                         folderPlacement: self.state.settings.folderPlacement
@@ -9963,25 +9981,40 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.syncTabBar()
                     self.syncWorkspace()
                     self.syncToolbarAndStatus()
-                    let folderTitle = nextBreadcrumbs.last?.name ?? account.displayName
-                    self.state.setStatus("\(sorted.count) 个项目 · \(folderTitle)", severity: .info)
-                case .failure(let err):
+                    self.state.setStatus("已加载 \(sorted.count) 个项目 · \(folderTitle)…", severity: .info)
+                }
+
+                guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
+                if !receivedAnyPage {
                     self.state.updatePane(id: paneID) { p in
-                        var actions: [PaneLoadAction] = [.retry, .reconnectCloud(accountID: account.id)]
-                        if p.canGoBack {
-                            actions.append(.goBack)
-                        }
-                        p.loadState = .failed(
-                            source: source,
-                            title: "读取云端目录失败",
-                            message: err.message,
-                            actions: actions
-                        )
+                        p.entries = []
+                        p.loadState = .idle
                     }
+                    self.syncTabBar()
                     self.syncWorkspace()
                     self.syncToolbarAndStatus()
-                    self.state.setStatus("读取云端目录失败：\(err.message)", severity: .error)
                 }
+                self.state.setStatus("\(accumulated.count) 个项目 · \(folderTitle)", severity: .info)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
+                let err = (error as? FileOpError) ?? FileOpError.from(error, action: "读取云盘目录")
+                self.state.updatePane(id: paneID) { p in
+                    var actions: [PaneLoadAction] = [.retry, .reconnectCloud(accountID: account.id)]
+                    if p.canGoBack {
+                        actions.append(.goBack)
+                    }
+                    p.loadState = .failed(
+                        source: source,
+                        title: "读取云端目录失败",
+                        message: err.message,
+                        actions: actions
+                    )
+                }
+                self.syncWorkspace()
+                self.syncToolbarAndStatus()
+                self.state.setStatus("读取云端目录失败：\(err.message)", severity: .error)
             }
         }
     }
@@ -10599,15 +10632,77 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return "\(stem) 副本.\(ext)"
     }
 
-    private func moveCloudURLs(_ urls: [URL], toAccount account: CloudDriveAccount, folderID: String, paneID: UUID) {
-        let allEntries = state.tabs.flatMap(\.panes).flatMap(\.entries)
-        let entries = urls.compactMap { url in
-            allEntries.first(where: { $0.url == url })
-                ?? CloudLocationURL.parse(url).map { parsed in
-                    FileEntry(url: url, name: parsed.remoteID, isDirectory: false, isRemote: true, remoteID: parsed.remoteID)
-                }
+    internal static func resolveCloudMoveInputs(
+        urls: [URL],
+        panes: [PaneState]
+    ) -> (entries: [FileEntry], sourcePaneID: UUID?, fallbackParentIDs: [String]?) {
+        var entryByURL: [URL: (entry: FileEntry, pane: PaneState)] = [:]
+        for pane in panes {
+            for entry in pane.entries where entryByURL[entry.url] == nil {
+                entryByURL[entry.url] = (entry, pane)
+            }
         }
-        moveCloudEntries(entries, toAccount: account, folderID: folderID, paneID: paneID, sourcePaneID: nil)
+
+        var entries: [FileEntry] = []
+        entries.reserveCapacity(urls.count)
+        var matchedPaneIDs = Set<UUID>()
+        var matchedPane: PaneState?
+        var matchedCount = 0
+
+        for url in urls {
+            if let matched = entryByURL[url] {
+                entries.append(matched.entry)
+                matchedPaneIDs.insert(matched.pane.id)
+                matchedPane = matched.pane
+                matchedCount += 1
+            } else if let parsed = CloudLocationURL.parse(url) {
+                entries.append(
+                    FileEntry(url: url, name: parsed.remoteID, isDirectory: false, isRemote: true, remoteID: parsed.remoteID)
+                )
+            }
+        }
+
+        let singleMatchedPane = (matchedPaneIDs.count == 1) ? matchedPane : nil
+        let sourcePaneID = singleMatchedPane?.id
+        let fallbackParentIDs: [String]? = {
+            guard matchedCount == entries.count,
+                let pane = singleMatchedPane,
+                !pane.isSearching,
+                let folder = pane.cloudFolderID,
+                !folder.isEmpty,
+                folder != GoogleDriveClient.sharedDrivesVirtualID
+            else {
+                return nil
+            }
+            return [folder]
+        }()
+        return (entries, sourcePaneID, fallbackParentIDs)
+    }
+
+    internal static func parentIDsByFileID(from entries: [FileEntry]) -> [String: [String]] {
+        var map: [String: [String]] = [:]
+        for entry in entries {
+            guard let fileID = entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID,
+                let parents = entry.remoteParentIDs,
+                !parents.isEmpty
+            else {
+                continue
+            }
+            map[fileID] = parents
+        }
+        return map
+    }
+
+    private func moveCloudURLs(_ urls: [URL], toAccount account: CloudDriveAccount, folderID: String, paneID: UUID) {
+        let resolved = Self.resolveCloudMoveInputs(urls: urls, panes: state.tabs.flatMap(\.panes))
+        moveCloudEntries(
+            resolved.entries,
+            toAccount: account,
+            folderID: folderID,
+            paneID: paneID,
+            sourcePaneID: resolved.sourcePaneID,
+            currentParentIDs: resolved.fallbackParentIDs
+        )
     }
 
     private func moveCloudEntries(
@@ -10622,10 +10717,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID
         }
         guard !targets.isEmpty else { return }
+        let perFileParentIDs = Self.parentIDsByFileID(from: entries)
         let resolvedParentIDs: [String]? =
             currentParentIDs
             ?? sourcePaneID.flatMap { id in
-                guard let folder = state.tabs.flatMap(\.panes).first(where: { $0.id == id })?.cloudFolderID,
+                guard let sourcePane = state.tabs.flatMap(\.panes).first(where: { $0.id == id }),
+                    !sourcePane.isSearching,
+                    let folder = sourcePane.cloudFolderID,
                     !folder.isEmpty,
                     folder != GoogleDriveClient.sharedDrivesVirtualID
                 else {
@@ -10640,7 +10738,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 account: account,
                 fileIDs: targets,
                 toParentID: folderID,
-                currentParentIDs: resolvedParentIDs
+                currentParentIDs: resolvedParentIDs,
+                parentIDsByFileID: perFileParentIDs.isEmpty ? nil : perFileParentIDs
             )
             await MainActor.run {
                 if let lastError = result.lastError {

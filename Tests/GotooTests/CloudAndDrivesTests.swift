@@ -3919,6 +3919,390 @@ struct CloudAndDrivesTests {
         }
         #expect(chunkPuts.current == 4)
     }
+
+    @MainActor
+    @Test("Google Drive move propagates FileEntry.remoteParentIDs for 20 items with 0 GET parents and preserves nil fallback")
+    func googleDriveMovePropagatesRemoteParentIDsAndPreservesNilFallback() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let cache = CloudCacheManager(rootDirectory: dir)
+        let service = CloudDriveService(
+            transport: transport,
+            secretStore: secrets,
+            cacheManager: cache,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "GDrive Move Parents",
+            customClientID: "cid-move-parents",
+            customBaseURL: "https://drive.mock.test"
+        )
+        service.googleClient.saveToken(
+            CloudOAuthToken(accessToken: "gd-move-tok", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
+        )
+
+        let getParentsCount = LockedBox<Int>(0)
+        let patchCount = LockedBox<Int>(0)
+        let removeParentsByFileID = LockedBox<[String: String]>([:])
+        let requestOrder = LockedBox<[String]>([])
+
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            let method = request.httpMethod ?? ""
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let qItems = Dictionary(
+                uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
+                    item.value.map { (item.name, $0) }
+                })
+
+            if method == "GET" && url.path == "/drive/v3/files" {
+                let files: [[String: Any]] = (1...20).map { idx in
+                    [
+                        "id": "item-\(idx)",
+                        "name": "Doc-\(idx).txt",
+                        "mimeType": "text/plain",
+                        "size": "128",
+                        "parents": ["parent-\(idx)"],
+                    ]
+                }
+                return try MockCloudTransport.jsonResponse(url: url, object: ["files": files])
+            }
+
+            if method == "GET" && qItems["fields"] == "parents" {
+                getParentsCount.withLock { $0 += 1 }
+                requestOrder.withLock { $0.append("GET:\(url.lastPathComponent)") }
+                return try MockCloudTransport.jsonResponse(url: url, object: ["parents": ["fetched-parent"]])
+            }
+
+            if method == "PATCH" {
+                let fileID = url.lastPathComponent
+                patchCount.withLock { $0 += 1 }
+                requestOrder.withLock { $0.append("PATCH:\(fileID)") }
+                if let rm = qItems["removeParents"] {
+                    removeParentsByFileID.withLock { $0[fileID] = rm }
+                }
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "id": fileID,
+                        "name": "\(fileID).txt",
+                        "mimeType": "text/plain",
+                        "parents": ["dst-folder"],
+                    ]
+                )
+            }
+
+            return try MockCloudTransport.jsonResponse(url: url, statusCode: 404, object: [:])
+        }
+
+        // 1. Listed entries preserve remoteParentIDs from DriveFile.parents
+        let listed = try await service.googleClient.listDirectory(account: account, folderID: "src-folder")
+        #expect(listed.count == 20)
+        for idx in 1...20 {
+            let match = listed.first(where: { $0.remoteID == "item-\(idx)" })
+            #expect(match?.remoteParentIDs == ["parent-\(idx)"])
+        }
+
+        // 2. Resolving 20 URLs from a searching pane keeps per-entry remoteParentIDs and skips GET parents
+        var searchPane = PaneState(
+            currentURL: CloudLocationURL.make(provider: .googleDrive, accountID: account.id, remoteID: "unrelated-folder"),
+            activeCloudAccountID: account.id,
+            cloudFolderID: "unrelated-folder"
+        )
+        searchPane.isSearching = true
+        searchPane.entries = listed
+
+        let resolved = MainWindowController.resolveCloudMoveInputs(urls: listed.map(\.url), panes: [searchPane])
+        #expect(resolved.sourcePaneID == searchPane.id)
+        #expect(resolved.fallbackParentIDs == nil)
+        let perFileParents = MainWindowController.parentIDsByFileID(from: resolved.entries)
+        #expect(perFileParents.count == 20)
+
+        let moveIDs = resolved.entries.compactMap(\.remoteID)
+        let moveRes = await service.move(
+            account: account,
+            fileIDs: moveIDs,
+            toParentID: "dst-folder",
+            currentParentIDs: resolved.fallbackParentIDs,
+            parentIDsByFileID: perFileParents
+        )
+        #expect(moveRes.isFullSuccess)
+        #expect(moveRes.succeededCount == 20)
+        #expect(patchCount.current == 20)
+        #expect(getParentsCount.current == 0)
+        for idx in 1...20 {
+            #expect(removeParentsByFileID.current["item-\(idx)"] == "parent-\(idx)")
+        }
+
+        // 3. External URL with remoteParentIDs == nil still falls back to GET parents before PATCH
+        requestOrder.withLock { $0.removeAll() }
+        let externalURL = CloudLocationURL.make(provider: .googleDrive, accountID: account.id, remoteID: "ext-1")
+        let externalResolved = MainWindowController.resolveCloudMoveInputs(urls: [externalURL], panes: [searchPane])
+        #expect(externalResolved.sourcePaneID == nil)
+        #expect(externalResolved.fallbackParentIDs == nil)
+        #expect(externalResolved.entries.first?.remoteParentIDs == nil)
+
+        let externalParents = MainWindowController.parentIDsByFileID(from: externalResolved.entries)
+        #expect(externalParents.isEmpty)
+        let fallbackRes = await service.move(
+            account: account,
+            fileIDs: ["ext-1"],
+            toParentID: "dst-folder",
+            currentParentIDs: externalResolved.fallbackParentIDs,
+            parentIDsByFileID: nil
+        )
+        #expect(fallbackRes.isFullSuccess)
+        #expect(getParentsCount.current == 1)
+        #expect(patchCount.current == 21)
+        #expect(removeParentsByFileID.current["ext-1"] == "fetched-parent")
+        #expect(requestOrder.current == ["GET:ext-1", "PATCH:ext-1"])
+    }
+
+    @Test("Google Drive root listDirectory runs /drive/v3/drives and /drive/v3/files concurrently with minimal fields")
+    func googleDriveRootProbeRunsConcurrentlyWithMinimalFields() async throws {
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let client = GoogleDriveClient(
+            transport: transport,
+            secretStore: secrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "GDrive Root Parallel",
+            customClientID: "cid-root-parallel",
+            customBaseURL: "https://drive.mock.test"
+        )
+        client.saveToken(
+            CloudOAuthToken(accessToken: "gd-root-tok", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
+        )
+
+        let inFlightPaths = LockedBox<Set<String>>([])
+        let sawConcurrentOverlap = LockedBox<Bool>(false)
+        let drivesFieldsByPageSize = LockedBox<[String: String]>([:])
+
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            let path = url.path
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let qItems = Dictionary(
+                uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
+                    item.value.map { (item.name, $0) }
+                })
+
+            inFlightPaths.withLock { paths in
+                paths.insert(path)
+                if paths.contains("/drive/v3/drives") && paths.contains("/drive/v3/files") {
+                    sawConcurrentOverlap.withLock { $0 = true }
+                }
+            }
+            defer {
+                inFlightPaths.withLock { _ = $0.remove(path) }
+            }
+
+            try? await Task.sleep(nanoseconds: 35_000_000)
+
+            if path == "/drive/v3/drives" {
+                let pageSize = qItems["pageSize"] ?? ""
+                if let fields = qItems["fields"] {
+                    drivesFieldsByPageSize.withLock { $0[pageSize] = fields }
+                }
+                if pageSize == "1" {
+                    // Minimal root probe response without `name`
+                    return try MockCloudTransport.jsonResponse(
+                        url: url,
+                        object: ["drives": [["id": "drv-1"]]]
+                    )
+                }
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["drives": [["id": "drv-1", "name": "Engineering Drive"]]]
+                )
+            }
+
+            if path == "/drive/v3/files" {
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "files": [
+                            [
+                                "id": "root-file-1",
+                                "name": "Roadmap.md",
+                                "mimeType": "text/markdown",
+                                "parents": ["root"],
+                            ]
+                        ]
+                    ]
+                )
+            }
+
+            return try MockCloudTransport.jsonResponse(url: url, statusCode: 404, object: [:])
+        }
+
+        let rootEntries = try await client.listDirectory(account: account, folderID: "root")
+        #expect(sawConcurrentOverlap.current)
+        #expect(drivesFieldsByPageSize.current["1"] == "drives(id)")
+        #expect(rootEntries.first?.remoteID == GoogleDriveClient.sharedDrivesVirtualID)
+        #expect(rootEntries.contains(where: { $0.remoteID == "root-file-1" && $0.remoteParentIDs == ["root"] }))
+
+        let sharedEntries = try await client.listDirectory(account: account, folderID: GoogleDriveClient.sharedDrivesVirtualID)
+        #expect(drivesFieldsByPageSize.current["100"] == "nextPageToken,drives(id,name)")
+        #expect(sharedEntries.count == 1)
+        #expect(sharedEntries.first?.name == "Engineering Drive")
+    }
+
+    @MainActor
+    @Test("Google Drive listDirectoryPages yields page 1 before page 2 finishes, stops on cancellation, and breaks on cyclic tokens")
+    func googleDriveListDirectoryPagesStreamsCancelsAndBreaksCycles() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let cache = CloudCacheManager(rootDirectory: dir)
+        let service = CloudDriveService(
+            transport: transport,
+            secretStore: secrets,
+            cacheManager: cache,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "GDrive Stream",
+            customClientID: "cid-stream",
+            customBaseURL: "https://drive.mock.test"
+        )
+        service.googleClient.saveToken(
+            CloudOAuthToken(accessToken: "gd-stream-tok", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
+        )
+
+        // 1. Page 1 (200 items) arrives before delayed page 2 finishes
+        let page2Finished = LockedBox<Bool>(false)
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let qItems = Dictionary(
+                uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
+                    item.value.map { (item.name, $0) }
+                })
+
+            if qItems["pageToken"] == "page-2" {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                page2Finished.withLock { $0 = true }
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "files": [
+                            ["id": "p2-1", "name": "Tail.txt", "mimeType": "text/plain", "parents": ["big-folder"]]
+                        ]
+                    ]
+                )
+            }
+
+            let page1Files: [[String: Any]] = (1...200).map { idx in
+                [
+                    "id": "p1-\(idx)",
+                    "name": "Item-\(idx).txt",
+                    "mimeType": "text/plain",
+                    "parents": ["big-folder"],
+                ]
+            }
+            return try MockCloudTransport.jsonResponse(
+                url: url,
+                object: [
+                    "nextPageToken": "page-2",
+                    "files": page1Files,
+                ]
+            )
+        }
+
+        var pageCounts: [Int] = []
+        var page1ArrivedBeforePage2Finished = false
+        for try await page in service.listDirectoryPages(account: account, folderID: "big-folder") {
+            pageCounts.append(page.count)
+            if pageCounts.count == 1 {
+                page1ArrivedBeforePage2Finished = !page2Finished.current
+            }
+        }
+        #expect(pageCounts == [200, 1])
+        #expect(page1ArrivedBeforePage2Finished)
+        #expect(page2Finished.current)
+
+        // 2. Cancelling consumer after page 1 stops immediately without yielding page 2
+        let cancelPage2Completed = LockedBox<Bool>(false)
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let qItems = Dictionary(
+                uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
+                    item.value.map { (item.name, $0) }
+                })
+            if qItems["pageToken"] == "cancel-p2" {
+                try await Task.sleep(nanoseconds: 200_000_000)
+                cancelPage2Completed.withLock { $0 = true }
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["files": [["id": "late-1", "name": "Late.txt", "mimeType": "text/plain"]]]
+                )
+            }
+            return try MockCloudTransport.jsonResponse(
+                url: url,
+                object: [
+                    "nextPageToken": "cancel-p2",
+                    "files": [["id": "early-1", "name": "Early.txt", "mimeType": "text/plain"]],
+                ]
+            )
+        }
+
+        var receivedBeforeCancel = 0
+        for try await page in service.listDirectoryPages(account: account, folderID: "cancel-folder") {
+            receivedBeforeCancel += page.count
+            break
+        }
+        try? await Task.sleep(nanoseconds: 40_000_000)
+        #expect(receivedBeforeCancel == 1)
+        #expect(!cancelPage2Completed.current)
+
+        // 3. Cyclic nextPageToken terminates cleanly
+        let cyclicCalls = LockedBox<Int>(0)
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let qItems = Dictionary(
+                uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
+                    item.value.map { (item.name, $0) }
+                })
+            cyclicCalls.withLock { $0 += 1 }
+            let token = qItems["pageToken"]
+            let next: String
+            switch token {
+            case nil: next = "tok-A"
+            case "tok-A": next = "tok-B"
+            default: next = "tok-A"
+            }
+            return try MockCloudTransport.jsonResponse(
+                url: url,
+                object: [
+                    "nextPageToken": next,
+                    "files": [["id": "cyc-\(cyclicCalls.current)", "name": "Cyc.txt", "mimeType": "text/plain"]],
+                ]
+            )
+        }
+
+        var cyclicPages = 0
+        for try await _ in service.listDirectoryPages(account: account, folderID: "cyclic-folder") {
+            cyclicPages += 1
+        }
+        #expect(cyclicPages == 3)
+        #expect(cyclicCalls.current == 3)
+    }
 }
 
 private final class SharedTransferMockURLProtocol: URLProtocol, @unchecked Sendable {
