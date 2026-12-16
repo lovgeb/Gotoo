@@ -560,6 +560,9 @@ public enum ArchiveBrowseService {
         if lower.hasSuffix(".zip") && safePaths.contains(where: { $0.hasPrefix("-") }) {
             return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
         }
+        if lower.hasSuffix(".rar") && safePaths.contains(where: { $0.hasPrefix("-") }) {
+            return .failure(FileOpError(message: "不支持以 '-' 开头的 RAR 条目路径"))
+        }
 
         if case .failure(let safetyErr) = validateSafeExtraction(of: archiveURL, to: destination) {
             return .failure(safetyErr)
@@ -596,7 +599,7 @@ public enum ArchiveBrowseService {
                 process.arguments = ["x", "-y", "-o\(stagingDir.path)", archiveURL.path, "--"] + safePaths
             case .unar(_, let unarPath):
                 process.executableURL = URL(fileURLWithPath: unarPath)
-                process.arguments = ["-f", "-D", "-o", stagingDir.path, archiveURL.path] + safePaths
+                process.arguments = ["-f", "-D", "-o", stagingDir.path, archiveURL.standardizedFileURL.path] + safePaths
             }
         } else if lower.hasSuffix(".zip") {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
@@ -990,7 +993,7 @@ public enum ArchiveBrowseService {
         switch rarTool {
         case .unar(let lsarPath, _):
             process.executableURL = URL(fileURLWithPath: lsarPath)
-            process.arguments = ["-j", url.path]
+            process.arguments = ["-j", url.standardizedFileURL.path]
             let res = runAndCapture(process, processBox: processBox)
             if processBox?.isCancelled == true {
                 return .failure(FileOpError(message: "任务已取消"))
