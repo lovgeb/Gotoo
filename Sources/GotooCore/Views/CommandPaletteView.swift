@@ -679,7 +679,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             if let onAsyncSemanticSearch, q.count >= 2 && !q.hasPrefix(">") {
                 setSemanticLoading(true)
                 semanticTask = Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: 85_000_000)
+                    try? await Task.sleep(for: .milliseconds(85))
                     guard !Task.isCancelled else { return }
                     let hits = await onAsyncSemanticSearch(q)
                     guard !Task.isCancelled else { return }

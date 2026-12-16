@@ -325,10 +325,9 @@ public final class AutoStashService {
         pollTask?.cancel()
         pollTask = nil
         guard isEnabled, let interval = fallbackPollInterval, interval > 0 else { return }
-        let sleepNanos = UInt64((interval * 1_000_000_000).rounded(.up))
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: sleepNanos)
+                try? await Task.sleep(for: .seconds(interval))
                 guard !Task.isCancelled, let self, self.isEnabled else { break }
                 self.ensureWatchersActiveAndScan()
             }
@@ -386,11 +385,10 @@ public final class AutoStashService {
 
         let earliest = pendingCandidates.values.map(\.checkAfter).min() ?? Date()
         let waitSeconds = max(0, earliest.timeIntervalSinceNow)
-        let sleepNanos = UInt64((waitSeconds * 1_000_000_000).rounded(.up))
 
         stabilityTask = Task { @MainActor [weak self] in
-            if sleepNanos > 0 {
-                try? await Task.sleep(nanoseconds: sleepNanos)
+            if waitSeconds > 0 {
+                try? await Task.sleep(for: .seconds(waitSeconds))
             }
             guard !Task.isCancelled else { return }
             self?.evaluatePendingCandidates()

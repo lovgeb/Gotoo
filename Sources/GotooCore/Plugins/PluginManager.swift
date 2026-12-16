@@ -460,7 +460,7 @@ public final class PluginManager {
     private func scheduleDebouncedHotReload() {
         pendingHotReloadTask?.cancel()
         pendingHotReloadTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 220_000_000)
+            try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled, let self else { return }
             self.pendingHotReloadTask = nil
             self.reloadAll()

@@ -938,7 +938,7 @@ public struct CloudRetryPolicy: Sendable, Equatable {
             }
             let wait = delay(forAttempt: attempt, response: response)
             if wait > 0 {
-                try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                try await Task.sleep(for: .seconds(wait))
             }
         }
         if let lastResult {

@@ -99,7 +99,7 @@ public struct SystemAppInstallerBackend: AppInstallerBackend, Sendable {
         }
 
         // Spotlight 或 Finder 偶发短时占用刚挂载的卷，短暂等待后重试一次（不使用 -force 避免强行中断占用进程）
-        try? await Task.sleep(nanoseconds: 250_000_000)
+        try? await Task.sleep(for: .milliseconds(250))
         let retry = await Self.runProcess(
             executablePath: "/usr/bin/hdiutil",
             arguments: ["detach", mountPoint.path]

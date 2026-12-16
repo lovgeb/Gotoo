@@ -1139,7 +1139,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         hoverExpandTask?.cancel()
         pendingHoverExpandSectionID = section.id
         hoverExpandTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 120_000_000)
+            try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, let self else { return }
             self.hoverExpandTask = nil
             guard self.isCompactRail, self.pendingHoverExpandSectionID == section.id else { return }
@@ -1159,7 +1159,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             return
         }
         hoverCollapseTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 180_000_000)
+            try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, let self else { return }
             self.hoverCollapseTask = nil
             guard self.isCompactRail, !self.isContextMenuOpen, let expandedID = self.hoverExpandedSectionID else { return }

@@ -736,7 +736,7 @@ public final class AppState {
             guard tailscalePollTask == nil else { return }
             tailscalePollTask = Task { [weak self] in
                 for _ in 0..<90 {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    try? await Task.sleep(for: .seconds(2))
                     guard !Task.isCancelled, let self else { return }
                     let snap = await TailscaleEmbeddedManager.shared.fetchStatus()
                     self.applyTailscaleSnapshot(snap)
