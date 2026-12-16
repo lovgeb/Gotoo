@@ -1196,18 +1196,18 @@ func runDial(args []string) int {
 		return 1
 	}
 
-	errCh := make(chan error, 2)
+	done := make(chan struct{}, 2)
 	go func() {
-		_, copyErr := io.Copy(conn, os.Stdin)
+		_, _ = io.Copy(conn, os.Stdin)
 		closeWrite(conn)
-		errCh <- copyErr
+		done <- struct{}{}
 	}()
 	go func() {
-		_, copyErr := io.Copy(os.Stdout, reader)
-		errCh <- copyErr
+		_, _ = io.Copy(os.Stdout, reader)
+		done <- struct{}{}
 	}()
 
-	<-errCh
+	<-done
 	return 0
 }
 
