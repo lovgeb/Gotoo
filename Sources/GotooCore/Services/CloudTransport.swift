@@ -5,6 +5,14 @@ import GotooAI
 
 public enum CloudURLValidator: Sendable {
 
+    public typealias DNSResolver = @Sendable (String) async throws -> [String]
+
+    private static let dnsQueue = DispatchQueue(
+        label: "com.gotoo.cloud.dns.resolver",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
     public static func normalizedHost(_ host: String) -> String {
         OutboundHostPolicy.normalizedHost(host)
     }
@@ -157,6 +165,172 @@ public enum CloudURLValidator: Sendable {
         return .success(newRequest)
     }
 
+    public static func systemResolveHost(_ host: String) async throws -> [String] {
+        let normalized = normalizedHost(host)
+        guard !normalized.isEmpty else {
+            throw FileOpError(message: "域名解析失败：主机名为空")
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            dnsQueue.async {
+                do {
+                    let addresses = try resolveHostSync(normalized)
+                    continuation.resume(returning: addresses)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    public static func validateResolvedAddresses(
+        _ addresses: [String],
+        forHost host: String,
+        allowLoopbackForTesting: Bool = false,
+        purpose: String = "云端请求地址"
+    ) throws {
+        guard !addresses.isEmpty else {
+            throw FileOpError(message: "\(purpose)域名解析未返回任何有效地址（\(host)）")
+        }
+        for rawIP in addresses {
+            let normalizedIP = normalizedHost(rawIP)
+            guard !normalizedIP.isEmpty else {
+                throw FileOpError(message: "\(purpose)域名解析返回无效地址（\(host)）")
+            }
+            if let ipv4 = parseIPv4HostOrder(normalizedIP) {
+                if isNonPublicIPv4(ipv4, includeLoopback: !allowLoopbackForTesting) {
+                    throw FileOpError(message: "\(purpose)域名解析到禁止访问的地址（\(host) -> \(normalizedIP)）")
+                }
+            } else if let ipv6Bytes = parseIPv6Bytes(normalizedIP) {
+                if isNonPublicIPv6(ipv6Bytes, includeLoopback: !allowLoopbackForTesting) {
+                    throw FileOpError(message: "\(purpose)域名解析到禁止访问的地址（\(host) -> \(normalizedIP)）")
+                }
+            } else {
+                throw FileOpError(message: "\(purpose)域名解析返回无效 IP 地址（\(host) -> \(rawIP)）")
+            }
+        }
+    }
+
+    @discardableResult
+    public static func validateWithDNS(
+        _ url: URL,
+        allowedHosts: Set<String> = [],
+        allowedDomainSuffixes: [String] = [],
+        allowLoopbackForTesting: Bool = false,
+        purpose: String = "云端请求地址",
+        dnsResolver: DNSResolver = systemResolveHost
+    ) async throws -> URL {
+        let validated = try validate(
+            url,
+            allowedHosts: allowedHosts,
+            allowedDomainSuffixes: allowedDomainSuffixes,
+            allowLoopbackForTesting: allowLoopbackForTesting,
+            purpose: purpose
+        )
+        let host = normalizedHost(validated.host ?? "")
+        let resolvedAddresses: [String]
+        do {
+            resolvedAddresses = try await dnsResolver(host)
+        } catch let err as FileOpError {
+            throw err
+        } catch {
+            throw FileOpError.from(error)
+        }
+        try validateResolvedAddresses(
+            resolvedAddresses,
+            forHost: host,
+            allowLoopbackForTesting: allowLoopbackForTesting,
+            purpose: purpose
+        )
+        return validated
+    }
+
+    public static func validateRedirectWithDNS(
+        from sourceURL: URL?,
+        responseURL: URL? = nil,
+        to newRequest: URLRequest,
+        allowedHosts: Set<String> = [],
+        allowedDomainSuffixes: [String] = [],
+        allowLoopbackForTesting: Bool = false,
+        dnsResolver: DNSResolver = systemResolveHost
+    ) async -> Result<URLRequest, FileOpError> {
+        let sanitized: URLRequest
+        switch validateRedirect(
+            from: sourceURL,
+            responseURL: responseURL,
+            to: newRequest,
+            allowedHosts: allowedHosts,
+            allowedDomainSuffixes: allowedDomainSuffixes,
+            allowLoopbackForTesting: allowLoopbackForTesting
+        ) {
+        case .success(let request):
+            sanitized = request
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        guard let rawHost = sanitized.url?.host else {
+            return .failure(FileOpError(message: "已阻止重定向：目标地址缺少有效主机名"))
+        }
+        let host = normalizedHost(rawHost)
+        do {
+            let resolvedAddresses = try await dnsResolver(host)
+            try validateResolvedAddresses(
+                resolvedAddresses,
+                forHost: host,
+                allowLoopbackForTesting: allowLoopbackForTesting,
+                purpose: "重定向目标地址"
+            )
+            return .success(sanitized)
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError.from(error))
+        }
+    }
+
+    private static func resolveHostSync(_ host: String) throws -> [String] {
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+
+        var resultPtr: UnsafeMutablePointer<addrinfo>?
+        let status = getaddrinfo(host, nil, &hints, &resultPtr)
+        guard status == 0 else {
+            let detail = gai_strerror(status).map { String(cString: $0) } ?? "code \(status)"
+            throw FileOpError(message: "域名解析失败（\(host)）：\(detail)")
+        }
+        guard let firstInfo = resultPtr else {
+            return []
+        }
+        defer { freeaddrinfo(firstInfo) }
+
+        var addresses: [String] = []
+        var cursor: UnsafeMutablePointer<addrinfo>? = firstInfo
+        while let infoPtr = cursor {
+            let info = infoPtr.pointee
+            if let sa = info.ai_addr {
+                switch Int32(sa.pointee.sa_family) {
+                case AF_INET where Int(info.ai_addrlen) >= MemoryLayout<sockaddr_in>.size:
+                    var addr = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                    var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                    if inet_ntop(AF_INET, &addr, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil {
+                        addresses.append(String(cString: buffer))
+                    }
+                case AF_INET6 where Int(info.ai_addrlen) >= MemoryLayout<sockaddr_in6>.size:
+                    var addr6 = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
+                    var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+                    if inet_ntop(AF_INET6, &addr6, &buffer, socklen_t(INET6_ADDRSTRLEN)) != nil {
+                        addresses.append(String(cString: buffer))
+                    }
+                default:
+                    break
+                }
+            }
+            cursor = info.ai_next
+        }
+        return addresses
+    }
+
     private static func effectivePort(for url: URL, scheme: String) -> Int? {
         if let port = url.port {
             return port
@@ -181,6 +355,15 @@ public protocol CloudHTTPTransport: Sendable {
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async -> OpResult
 
+    func download(
+        _ request: URLRequest,
+        to destination: URL,
+        allowedHosts: Set<String>,
+        allowedDomainSuffixes: [String],
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> OpResult
+
     func upload(
         _ request: URLRequest,
         bodyData: Data?,
@@ -188,6 +371,52 @@ public protocol CloudHTTPTransport: Sendable {
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async -> Result<(Data, HTTPURLResponse), FileOpError>
+
+    func upload(
+        _ request: URLRequest,
+        bodyData: Data?,
+        fromFile fileURL: URL?,
+        allowedHosts: Set<String>,
+        allowedDomainSuffixes: [String],
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> Result<(Data, HTTPURLResponse), FileOpError>
+}
+
+extension CloudHTTPTransport {
+    public func download(
+        _ request: URLRequest,
+        to destination: URL,
+        allowedHosts: Set<String>,
+        allowedDomainSuffixes: [String],
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> OpResult {
+        await download(
+            request,
+            to: destination,
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
+
+    public func upload(
+        _ request: URLRequest,
+        bodyData: Data?,
+        fromFile fileURL: URL?,
+        allowedHosts: Set<String>,
+        allowedDomainSuffixes: [String],
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> Result<(Data, HTTPURLResponse), FileOpError> {
+        await upload(
+            request,
+            bodyData: bodyData,
+            fromFile: fileURL,
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
 }
 
 // MARK: - URLSession 实现（支持 308 重定向抑制、重定向安全校验与流式进度）
@@ -195,7 +424,10 @@ public protocol CloudHTTPTransport: Sendable {
 public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Sendable {
 
     private let session: URLSession
+    private let allowedHosts: Set<String>
+    private let allowedDomainSuffixes: [String]
     private let allowLoopbackForTesting: Bool
+    private let dnsResolver: CloudURLValidator.DNSResolver
     private let transferSession: URLSession
     private let transferDelegate: CloudTransferDelegateMultiplexer
     private let transferQueue: OperationQueue
@@ -208,15 +440,24 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
 
     public init(
         configuration: URLSessionConfiguration = .ephemeral,
-        allowLoopbackForTesting: Bool = false
+        allowedHosts: Set<String> = [],
+        allowedDomainSuffixes: [String] = [],
+        allowLoopbackForTesting: Bool = false,
+        dnsResolver: @escaping CloudURLValidator.DNSResolver = CloudURLValidator.systemResolveHost
     ) {
+        self.allowedHosts = allowedHosts
+        self.allowedDomainSuffixes = allowedDomainSuffixes
         self.allowLoopbackForTesting = allowLoopbackForTesting
-        let redirectDelegate = HTTPRedirectPolicyDelegate { sourceURL, responseURL, request in
-            switch CloudURLValidator.validateRedirect(
+        self.dnsResolver = dnsResolver
+        let redirectDelegate = HTTPRedirectPolicyDelegate.makeAsync { sourceURL, responseURL, request in
+            switch await CloudURLValidator.validateRedirectWithDNS(
                 from: sourceURL,
                 responseURL: responseURL,
                 to: request,
-                allowLoopbackForTesting: allowLoopbackForTesting
+                allowedHosts: allowedHosts,
+                allowedDomainSuffixes: allowedDomainSuffixes,
+                allowLoopbackForTesting: allowLoopbackForTesting,
+                dnsResolver: dnsResolver
             ) {
             case .success(let sanitized):
                 return sanitized
@@ -229,7 +470,12 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
         let queue = OperationQueue()
         queue.name = "com.gotoo.cloud.transfer.delegate"
         queue.maxConcurrentOperationCount = 1
-        let delegate = CloudTransferDelegateMultiplexer()
+        let delegate = CloudTransferDelegateMultiplexer(
+            allowedHosts: allowedHosts,
+            allowedDomainSuffixes: allowedDomainSuffixes,
+            allowLoopbackForTesting: allowLoopbackForTesting,
+            dnsResolver: dnsResolver
+        )
         self.transferQueue = queue
         self.transferDelegate = delegate
         self.transferSession = URLSession(
@@ -244,11 +490,27 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
         transferSession.finishTasksAndInvalidate()
     }
 
+    private func effectiveAllowlist(
+        requestHosts: Set<String>,
+        requestDomainSuffixes: [String]
+    ) -> (hosts: Set<String>, domainSuffixes: [String]) {
+        if !requestHosts.isEmpty || !requestDomainSuffixes.isEmpty {
+            return (requestHosts, requestDomainSuffixes)
+        }
+        return (allowedHosts, allowedDomainSuffixes)
+    }
+
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         guard let url = request.url else {
             throw FileOpError(message: "无效的云端请求 URL")
         }
-        try CloudURLValidator.validate(url, allowLoopbackForTesting: allowLoopbackForTesting)
+        try await CloudURLValidator.validateWithDNS(
+            url,
+            allowedHosts: allowedHosts,
+            allowedDomainSuffixes: allowedDomainSuffixes,
+            allowLoopbackForTesting: allowLoopbackForTesting,
+            dnsResolver: dnsResolver
+        )
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw FileOpError(message: "无效的 HTTP 响应")
@@ -262,26 +524,62 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async -> OpResult {
+        await download(
+            request,
+            to: destination,
+            allowedHosts: [],
+            allowedDomainSuffixes: [],
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
+
+    public func download(
+        _ request: URLRequest,
+        to destination: URL,
+        allowedHosts requestAllowedHosts: Set<String>,
+        allowedDomainSuffixes requestAllowedDomainSuffixes: [String],
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> OpResult {
         if Task.isCancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
         guard let url = request.url else {
             return .failure(FileOpError(message: "无效的下载 URL"))
         }
+        let (effectiveHosts, effectiveSuffixes) = effectiveAllowlist(
+            requestHosts: requestAllowedHosts,
+            requestDomainSuffixes: requestAllowedDomainSuffixes
+        )
         do {
-            try CloudURLValidator.validate(url, allowLoopbackForTesting: allowLoopbackForTesting, purpose: "下载地址")
+            try await CloudURLValidator.validateWithDNS(
+                url,
+                allowedHosts: effectiveHosts,
+                allowedDomainSuffixes: effectiveSuffixes,
+                allowLoopbackForTesting: allowLoopbackForTesting,
+                purpose: "下载地址",
+                dnsResolver: dnsResolver
+            )
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
             return .failure(FileOpError.from(error))
         }
+        if Task.isCancelled {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
         let taskBox = LockedTaskBox()
         let allowLoopback = allowLoopbackForTesting
+        let resolver = dnsResolver
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let delegate = CloudDownloadTransferDelegate(
                     destinationURL: destination,
+                    allowedRedirectHosts: effectiveHosts,
+                    allowedRedirectDomainSuffixes: effectiveSuffixes,
                     allowLoopbackForTesting: allowLoopback,
+                    dnsResolver: resolver,
                     onProgress: onProgress
                 ) { result in
                     continuation.resume(returning: result)
@@ -307,28 +605,66 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async -> Result<(Data, HTTPURLResponse), FileOpError> {
+        await upload(
+            request,
+            bodyData: bodyData,
+            fromFile: fileURL,
+            allowedHosts: [],
+            allowedDomainSuffixes: [],
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
+
+    public func upload(
+        _ request: URLRequest,
+        bodyData: Data?,
+        fromFile fileURL: URL?,
+        allowedHosts requestAllowedHosts: Set<String>,
+        allowedDomainSuffixes requestAllowedDomainSuffixes: [String],
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> Result<(Data, HTTPURLResponse), FileOpError> {
         if Task.isCancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
         guard let url = request.url else {
             return .failure(FileOpError(message: "无效的上传 URL"))
         }
+        let (effectiveHosts, effectiveSuffixes) = effectiveAllowlist(
+            requestHosts: requestAllowedHosts,
+            requestDomainSuffixes: requestAllowedDomainSuffixes
+        )
         do {
-            try CloudURLValidator.validate(url, allowLoopbackForTesting: allowLoopbackForTesting, purpose: "上传地址")
+            try await CloudURLValidator.validateWithDNS(
+                url,
+                allowedHosts: effectiveHosts,
+                allowedDomainSuffixes: effectiveSuffixes,
+                allowLoopbackForTesting: allowLoopbackForTesting,
+                purpose: "上传地址",
+                dnsResolver: dnsResolver
+            )
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
             return .failure(FileOpError.from(error))
+        }
+        if Task.isCancelled {
+            return .failure(FileOpError(message: "任务已取消"))
         }
         if let fileURL, !FileManager.default.fileExists(atPath: fileURL.path) {
             return .failure(FileOpError(message: "待上传文件不存在：\(fileURL.lastPathComponent)"))
         }
         let taskBox = LockedTaskBox()
         let allowLoopback = allowLoopbackForTesting
+        let resolver = dnsResolver
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let delegate = CloudUploadTransferDelegate(
+                    allowedRedirectHosts: effectiveHosts,
+                    allowedRedirectDomainSuffixes: effectiveSuffixes,
                     allowLoopbackForTesting: allowLoopback,
+                    dnsResolver: resolver,
                     onProgress: onProgress
                 ) { result in
                     continuation.resume(returning: result)
@@ -356,8 +692,25 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
 private final class CloudTransferDelegateMultiplexer: NSObject, URLSessionDownloadDelegate, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable
 {
     private let lock = NSLock()
+    private let allowedHosts: Set<String>
+    private let allowedDomainSuffixes: [String]
+    private let allowLoopbackForTesting: Bool
+    private let dnsResolver: CloudURLValidator.DNSResolver
     private var downloadHandlers: [Int: CloudDownloadTransferDelegate] = [:]
     private var uploadHandlers: [Int: CloudUploadTransferDelegate] = [:]
+
+    init(
+        allowedHosts: Set<String> = [],
+        allowedDomainSuffixes: [String] = [],
+        allowLoopbackForTesting: Bool = false,
+        dnsResolver: @escaping CloudURLValidator.DNSResolver = CloudURLValidator.systemResolveHost
+    ) {
+        self.allowedHosts = allowedHosts
+        self.allowedDomainSuffixes = allowedDomainSuffixes
+        self.allowLoopbackForTesting = allowLoopbackForTesting
+        self.dnsResolver = dnsResolver
+        super.init()
+    }
 
     var activeHandlerCount: Int {
         lock.withLock { downloadHandlers.count + uploadHandlers.count }
@@ -431,13 +784,29 @@ private final class CloudTransferDelegateMultiplexer: NSObject, URLSessionDownlo
             )
             return
         }
-        completionHandler(
-            HTTPRedirectPolicy.sanitizedRedirectRequest(
-                originalRequest: task.originalRequest,
-                responseURL: response.url,
-                newRequest: request
-            )
-        )
+        let sourceURL = task.originalRequest?.url ?? task.currentRequest?.url ?? response.url
+        let responseURL = response.url
+        let hosts = allowedHosts
+        let suffixes = allowedDomainSuffixes
+        let allowLoopback = allowLoopbackForTesting
+        let resolver = dnsResolver
+        Task {
+            switch await CloudURLValidator.validateRedirectWithDNS(
+                from: sourceURL,
+                responseURL: responseURL,
+                to: request,
+                allowedHosts: hosts,
+                allowedDomainSuffixes: suffixes,
+                allowLoopbackForTesting: allowLoopback,
+                dnsResolver: resolver
+            ) {
+            case .success(let sanitized):
+                completionHandler(sanitized)
+            case .failure:
+                task.cancel()
+                completionHandler(nil)
+            }
+        }
     }
 
     func urlSession(
@@ -533,6 +902,7 @@ internal final class CloudTransferGuard<Value>: @unchecked Sendable {
     private let allowedRedirectHosts: Set<String>
     private let allowedRedirectDomainSuffixes: [String]
     private let allowLoopbackForTesting: Bool
+    private let dnsResolver: CloudURLValidator.DNSResolver
     private let suppressHTTP308: Bool
     private let completion: @Sendable (Result<Value, FileOpError>) -> Void
     private let lock = NSLock()
@@ -540,12 +910,17 @@ internal final class CloudTransferGuard<Value>: @unchecked Sendable {
     private var redirectRejectionError: FileOpError?
 
     init(
-        allowedRedirectHosts: Set<String>, allowedRedirectDomainSuffixes: [String], allowLoopbackForTesting: Bool, suppressHTTP308: Bool = false,
+        allowedRedirectHosts: Set<String>,
+        allowedRedirectDomainSuffixes: [String],
+        allowLoopbackForTesting: Bool,
+        dnsResolver: @escaping CloudURLValidator.DNSResolver = CloudURLValidator.systemResolveHost,
+        suppressHTTP308: Bool = false,
         completion: @escaping @Sendable (Result<Value, FileOpError>) -> Void
     ) {
         self.allowedRedirectHosts = allowedRedirectHosts
         self.allowedRedirectDomainSuffixes = allowedRedirectDomainSuffixes
         self.allowLoopbackForTesting = allowLoopbackForTesting
+        self.dnsResolver = dnsResolver
         self.suppressHTTP308 = suppressHTTP308
         self.completion = completion
     }
@@ -570,20 +945,28 @@ internal final class CloudTransferGuard<Value>: @unchecked Sendable {
             return
         }
         let sourceURL = task.originalRequest?.url ?? task.currentRequest?.url ?? response.url
-        switch CloudURLValidator.validateRedirect(
-            from: sourceURL,
-            responseURL: response.url,
-            to: request,
-            allowedHosts: allowedRedirectHosts,
-            allowedDomainSuffixes: allowedRedirectDomainSuffixes,
-            allowLoopbackForTesting: allowLoopbackForTesting
-        ) {
-        case .success(let sanitized):
-            completionHandler(sanitized)
-        case .failure(let err):
-            lock.withLock { redirectRejectionError = err }
-            task.cancel()
-            completionHandler(nil)
+        let responseURL = response.url
+        let allowedHosts = allowedRedirectHosts
+        let allowedDomainSuffixes = allowedRedirectDomainSuffixes
+        let allowLoopback = allowLoopbackForTesting
+        let resolver = dnsResolver
+        Task {
+            switch await CloudURLValidator.validateRedirectWithDNS(
+                from: sourceURL,
+                responseURL: responseURL,
+                to: request,
+                allowedHosts: allowedHosts,
+                allowedDomainSuffixes: allowedDomainSuffixes,
+                allowLoopbackForTesting: allowLoopback,
+                dnsResolver: resolver
+            ) {
+            case .success(let sanitized):
+                completionHandler(sanitized)
+            case .failure(let err):
+                self.lock.withLock { self.redirectRejectionError = err }
+                task.cancel()
+                completionHandler(nil)
+            }
         }
     }
 
@@ -606,14 +989,19 @@ public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDe
         allowedRedirectHosts: Set<String> = [],
         allowedRedirectDomainSuffixes: [String] = [],
         allowLoopbackForTesting: Bool = false,
+        dnsResolver: @escaping CloudURLValidator.DNSResolver = CloudURLValidator.systemResolveHost,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         completion: @escaping @Sendable (OpResult) -> Void
     ) {
         self.destinationURL = destinationURL
         self.onProgress = onProgress
         self.guardState = CloudTransferGuard(
-            allowedRedirectHosts: allowedRedirectHosts, allowedRedirectDomainSuffixes: allowedRedirectDomainSuffixes,
-            allowLoopbackForTesting: allowLoopbackForTesting, completion: completion)
+            allowedRedirectHosts: allowedRedirectHosts,
+            allowedRedirectDomainSuffixes: allowedRedirectDomainSuffixes,
+            allowLoopbackForTesting: allowLoopbackForTesting,
+            dnsResolver: dnsResolver,
+            completion: completion
+        )
     }
 
     public func urlSession(
@@ -662,13 +1050,19 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
         allowedRedirectHosts: Set<String> = [],
         allowedRedirectDomainSuffixes: [String] = [],
         allowLoopbackForTesting: Bool = false,
+        dnsResolver: @escaping CloudURLValidator.DNSResolver = CloudURLValidator.systemResolveHost,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         completion: @escaping @Sendable (Result<(Data, HTTPURLResponse), FileOpError>) -> Void
     ) {
         self.onProgress = onProgress
         self.guardState = CloudTransferGuard(
-            allowedRedirectHosts: allowedRedirectHosts, allowedRedirectDomainSuffixes: allowedRedirectDomainSuffixes,
-            allowLoopbackForTesting: allowLoopbackForTesting, suppressHTTP308: true, completion: completion)
+            allowedRedirectHosts: allowedRedirectHosts,
+            allowedRedirectDomainSuffixes: allowedRedirectDomainSuffixes,
+            allowLoopbackForTesting: allowLoopbackForTesting,
+            dnsResolver: dnsResolver,
+            suppressHTTP308: true,
+            completion: completion
+        )
     }
 
     public func urlSession(
