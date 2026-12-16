@@ -33,7 +33,7 @@ public final class FileGalleryView: NSView {
     private let heroContainer = BackgroundView(frame: .zero)
     private let heroImageView = NSImageView()
     private let heroCodeScroll = GotooScrollView(frame: .zero)
-    private let heroCodeDocView = FlippedGalleryCodeDocView(frame: .zero)
+    private let heroCodeDocView = FlippedView(frame: .zero)
     private let heroCodeLabel = NSTextField(wrappingLabelWithString: "")
     private let heroTitleLabel = NSTextField(labelWithString: "画廊视图")
     private let heroMetaLabel = NSTextField(labelWithString: "")
@@ -955,10 +955,6 @@ public final class GalleryStripItem: NSCollectionViewItem {
             applySelectionAppearance()
         }
     }
-}
-
-private final class FlippedGalleryCodeDocView: NSView {
-    override var isFlipped: Bool { true }
 }
 
 @MainActor

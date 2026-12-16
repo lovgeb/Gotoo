@@ -92,7 +92,7 @@ public final class SpatialCanvasView: NSView {
     }
 
     private let clusterScroll = GotooScrollView(frame: .zero)
-    private let clusterDoc = FlippedSpatialDocView(frame: .zero)
+    private let clusterDoc = FlippedView(frame: .zero)
     private let clusterBottomFade = BottomFadeScrimView(frame: .zero)
     private var clusterCardViews: [ClusterCardView] = []
     private let emptyView = EmptyFolderView(frame: .zero)
@@ -1498,10 +1498,6 @@ final class RelationMapCanvasView: NSView {
 
         return children
     }
-}
-
-private final class FlippedSpatialDocView: NSView {
-    override var isFlipped: Bool { true }
 }
 
 @MainActor

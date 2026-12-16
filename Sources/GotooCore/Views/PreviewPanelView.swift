@@ -38,7 +38,7 @@ public final class PreviewPanelView: NSView {
     private let codeHeaderLabel = NSTextField(labelWithString: "")
     private let codeScroll = GotooScrollView(frame: .zero)
     private let codeBottomFade = BottomFadeScrimView(frame: .zero)
-    private let codeDocView = FlippedCodeDocView(frame: .zero)
+    private let codeDocView = FlippedView(frame: .zero)
     private let codeLabel = NSTextField(wrappingLabelWithString: "")
 
     private let metaCard = BackgroundView(frame: .zero)
@@ -1541,8 +1541,4 @@ private final class FullWidthStackView: NSStackView {
         constraint.isActive = true
         rowWidthConstraints[id] = constraint
     }
-}
-
-private final class FlippedCodeDocView: NSView {
-    override var isFlipped: Bool { true }
 }

@@ -96,6 +96,12 @@ public final class HairlineView: NSView {
     }
 }
 
+/// 顶左原点（翻转坐标系）的轻量容器视图，用于滚动文档视图与自顶向下布局宿主。
+@MainActor
+internal final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 /// 键盘提示胶囊（如 Command Palette 右侧的 ⌘D / ⇧⌘P）。
 public final class ShortcutBadgeView: NSView {
     private let label = NSTextField(labelWithString: "")
@@ -1038,10 +1044,6 @@ public enum GotooTextMetrics {
         return result
     }
 
-    private final class FlippedMeasureHostView: NSView {
-        override var isFlipped: Bool { true }
-    }
-
     private static func measureEditorOpticalCenterOffsetFromTop(for font: NSFont, sample: String) -> CGFloat {
         let wPt: CGFloat = 160
         let hPt: CGFloat = 32
@@ -1116,7 +1118,7 @@ public enum GotooTextMetrics {
             cell.textColor = .black
             cell.drawInterior(
                 withFrame: NSRect(x: 0, y: 0, width: wPt, height: hPt),
-                in: FlippedMeasureHostView(frame: NSRect(x: 0, y: 0, width: wPt, height: hPt))
+                in: FlippedView(frame: NSRect(x: 0, y: 0, width: wPt, height: hPt))
             )
         }
         NSGraphicsContext.restoreGraphicsState()

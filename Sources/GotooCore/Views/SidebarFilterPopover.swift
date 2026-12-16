@@ -361,7 +361,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
     private let headerDivider = HairlineView(frame: .zero)
 
     private let scrollView = GotooScrollView(frame: .zero)
-    private let documentView = FlippedCompactFilterListView(frame: .zero)
+    private let documentView = FlippedView(frame: .zero)
     private var rowViews: [CompactFilterResultRowView] = []
     private let emptyLabel = NSTextField.gotooOpticallyCenteredLabel(
         "无匹配项",
@@ -877,11 +877,6 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
 }
 
 // MARK: - 紧凑筛选弹出面板辅助视图
-
-@MainActor
-private final class FlippedCompactFilterListView: NSView {
-    override var isFlipped: Bool { true }
-}
 
 @MainActor
 private final class CompactFilterResultRowView: NSView {

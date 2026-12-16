@@ -17,7 +17,7 @@ public final class SearchFilterBarView: NSView {
     private var scopeButtons: [(scope: SearchScope, button: GotooPillButton)] = []
 
     private let chipsScrollView = NSScrollView(frame: .zero)
-    private let chipsDocumentView = FlippedChipsContainerView(frame: .zero)
+    private let chipsDocumentView = FlippedView(frame: .zero)
     private var chipButtons: [SearchFilterChipButton] = []
 
     public var currentChipLabelsForTesting: [String] {
@@ -431,10 +431,6 @@ public final class SearchFilterBarView: NSView {
     internal var chipLabelsForTesting: [String] { chipButtons.map(\.label) }
     internal var saveButtonForTesting: GotooPillButton { saveButton }
     internal var addChipButtonForTesting: GotooPillButton { addChipButton }
-}
-
-private final class FlippedChipsContainerView: NSView {
-    override var isFlipped: Bool { true }
 }
 
 /// 单个可移除筛选条件胶囊（遵循光学水平居中规范：`GotooTextMetrics.drawOpticallyCenteredText` + `GotooSymbolMetrics.drawCenteredSymbol`）。

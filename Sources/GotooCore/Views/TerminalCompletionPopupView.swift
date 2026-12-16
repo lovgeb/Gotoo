@@ -27,9 +27,9 @@ public final class TerminalCompletionPopupView: NSView {
 
     private let shadowHost = ShadowCardHostView(frame: .zero)
     private let cardContainer = InnerRimCardView(frame: .zero)
-    private let contentHost = FlippedPopupContainerView(frame: .zero)
+    private let contentHost = FlippedView(frame: .zero)
 
-    private let searchHeader = FlippedPopupContainerView(frame: .zero)
+    private let searchHeader = FlippedView(frame: .zero)
     let searchField = GotooCapsuleSearchField(frame: .zero)
     let scopeButton = GotooPillButton(title: "当前位置", style: .neutral, tooltip: "切换搜索作用域 (Tab / ⌃R)")
     private let headerHairline = HairlineView(frame: .zero)
@@ -468,11 +468,6 @@ private final class HistorySearchTextFieldCell: NSTextFieldCell {
 }
 
 // MARK: - 候选列表与提示底栏自绘视图（严格遵循 @2x 光学居中）
-
-@MainActor
-private final class FlippedPopupContainerView: NSView {
-    override var isFlipped: Bool { true }
-}
 
 @MainActor
 internal final class CompletionSuggestionListView: GotooFocusableView {

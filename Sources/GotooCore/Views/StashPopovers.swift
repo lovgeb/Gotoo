@@ -40,7 +40,7 @@ public final class StashHoverLoadingController: NSViewController {
 
     public override func loadView() {
         let size = NSSize(width: 248, height: 52)
-        let root = FlippedPopoverDocView(frame: NSRect(origin: .zero, size: size))
+        let root = FlippedView(frame: NSRect(origin: .zero, size: size))
         let theme = AppState.shared.resolvedTheme
 
         let icon = GotooCenteredSymbolView(
@@ -330,7 +330,7 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
     private let onClearAll: () -> Void
     private let onClose: () -> Void
 
-    private let listDoc = FlippedPopoverDocView(frame: .zero)
+    private let listDoc = FlippedView(frame: .zero)
     private let scrollView = GotooScrollView(frame: .zero)
     private let headerIcon = GotooCenteredSymbolView(symbol: "tray.full", pointSize: 12.5, weight: .medium)
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSection(12))
@@ -377,7 +377,7 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
         let totalH = Self.headerHeight + listH + Self.footerHeight
         currentTotalHeight = totalH
 
-        let root = FlippedPopoverDocView(frame: NSRect(x: 0, y: 0, width: width, height: totalH))
+        let root = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: totalH))
         let theme = AppState.shared.resolvedTheme
 
         headerIcon.tintColor = theme.inkSecondary
@@ -578,7 +578,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
     private let onModalPickerStateChanged: ((Bool) -> Void)?
     public var managesKeyEventsExternally: Bool = false
 
-    private let listDoc = FlippedPopoverDocView(frame: .zero)
+    private let listDoc = FlippedView(frame: .zero)
     private let scrollView = GotooScrollView(frame: .zero)
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSection(12.5))
     private let subtitleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5))
@@ -624,7 +624,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         let listH = min(270, max(Self.rowHeight, CGFloat(suggestions.count) * Self.rowHeight))
         let totalH = Self.headerHeight + listH + Self.footerHeight
 
-        let root = FlippedPopoverDocView(frame: NSRect(x: 0, y: 0, width: width, height: totalH))
+        let root = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: totalH))
         let theme = AppState.shared.resolvedTheme
 
         titleLabel.stringValue = "智能分类移动建议（\(suggestions.count) 项）"
@@ -801,7 +801,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
 
         for (idx, item) in suggestions.enumerated() {
             let y = CGFloat(idx) * rowH
-            let row = FlippedPopoverDocView(frame: NSRect(x: 0, y: y, width: width, height: rowH))
+            let row = FlippedView(frame: NSRect(x: 0, y: y, width: width, height: rowH))
 
             let checkBtn = GotooPillButton(
                 title: "",
@@ -1058,8 +1058,4 @@ public final class StashHoverCoordinator {
     public func dismiss() {
         core.dismiss()
     }
-}
-
-private final class FlippedPopoverDocView: NSView {
-    override var isFlipped: Bool { true }
 }
