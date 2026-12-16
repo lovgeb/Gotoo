@@ -48,7 +48,7 @@ public final class FileColumnsView: NSView {
     }
 
     private let scrollView = ColumnsHorizontalScrollView(frame: .zero)
-    private let columnsContainer = ColumnsContainerView(frame: .zero)
+    private let columnsContainer = FlippedView(frame: .zero)
     private let emptyView = EmptyFolderView(frame: .zero)
     private var isDropHighlighted = false
 
@@ -1007,10 +1007,6 @@ private final class VerticalPassthroughScrollView: GotooScrollView {
         }
         super.scrollWheel(with: event)
     }
-}
-
-private final class ColumnsContainerView: NSView {
-    override var isFlipped: Bool { true }
 }
 
 private final class MillerTableView: NSTableView {

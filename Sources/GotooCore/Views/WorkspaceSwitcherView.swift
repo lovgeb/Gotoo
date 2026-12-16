@@ -425,7 +425,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private let listSectionLabel = NSTextField(labelWithString: "已保存")
     private let listCountLabel = NSTextField(labelWithString: "0")
     private let listScrollView = NSScrollView(frame: .zero)
-    private let listDocumentView = FlippedWorkspaceListDocView(frame: .zero)
+    private let listDocumentView = FlippedView(frame: .zero)
     private var rowViews: [WorkspaceRowView] = []
     private let emptyLabel = NSTextField(labelWithString: "")
 
@@ -1580,11 +1580,6 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 }
 
 // MARK: - 辅助视图
-
-@MainActor
-private final class FlippedWorkspaceListDocView: NSView {
-    override var isFlipped: Bool { true }
-}
 
 @MainActor
 private final class WorkspaceIconChoiceButton: NSView {

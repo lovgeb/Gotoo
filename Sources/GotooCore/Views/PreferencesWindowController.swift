@@ -121,7 +121,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let headerHairline = HairlineView(frame: .zero)
     private let bodyScroll = GotooScrollView(frame: .zero)
     private let bodyBottomFade = BottomFadeScrimView(frame: .zero)
-    private let bodyDoc = FlippedSettingsDocView(frame: .zero)
+    private let bodyDoc = FlippedView(frame: .zero)
 
     private enum SidebarRowItem {
         case page(PreferencesPageID)
@@ -3770,7 +3770,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         height: CGFloat,
         populate: (NSView) -> Void
     ) -> CGFloat {
-        let rowView = FlippedSettingsDocView(frame: NSRect(x: 0, y: y, width: width, height: height))
+        let rowView = FlippedView(frame: NSRect(x: 0, y: y, width: width, height: height))
         populate(rowView)
         container.addSubview(rowView)
         return height
@@ -5046,10 +5046,6 @@ private final class PreferencesPanelWindow: NSWindow {
         }
         super.sendEvent(event)
     }
-}
-
-private final class FlippedSettingsDocView: NSView {
-    override var isFlipped: Bool { true }
 }
 
 private final class FlippedSettingsGroupBoxView: NSView {

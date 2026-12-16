@@ -34,7 +34,7 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
     private let previewTitleLabel = NSTextField(labelWithString: "选择文件预览内容")
     private let previewHeaderDivider = HairlineView(frame: .zero)
     private let previewTextScroll = GotooScrollView(frame: .zero)
-    private let previewDocView = FlippedArchiveDocView(frame: .zero)
+    private let previewDocView = FlippedView(frame: .zero)
     private let previewTextLabel = NSTextField(wrappingLabelWithString: "")
     private let previewImageView = NSImageView(frame: .zero)
 
@@ -676,8 +676,4 @@ private final class ArchiveRowView: NSTableRowView {
         theme.rowSelected.setFill()
         NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow).fill()
     }
-}
-
-private final class FlippedArchiveDocView: NSView {
-    override var isFlipped: Bool { true }
 }

@@ -595,7 +595,7 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
     private let onItemTriggered: ((HoverMenuActionItem) -> Void)?
 
     private let scrollView = NSScrollView(frame: .zero)
-    private let documentView = FlippedHoverMenuDocView(frame: .zero)
+    private let documentView = FlippedView(frame: .zero)
     private var rowViews: [HoverActionRowView] = []
     private var sectionHeaders: [HoverActionSectionHeaderView] = []
     private var separatorViews: [HairlineView] = []
@@ -639,7 +639,7 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
 
     public override func loadView() {
         let totalH = computeTotalHeight(for: sections)
-        let root = FlippedHoverMenuDocView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: totalH))
+        let root = FlippedView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: totalH))
         self.view = root
         self.preferredContentSize = NSSize(width: panelWidth, height: totalH)
 
@@ -1508,8 +1508,4 @@ private final class HoverMenuRimOverlayView: NSView {
             innerPath.stroke()
         }
     }
-}
-
-private final class FlippedHoverMenuDocView: NSView {
-    override var isFlipped: Bool { true }
 }
