@@ -48,7 +48,13 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     private let thresholdSlider = NSSlider(value: 86, minValue: 75, maxValue: 99, target: nil, action: nil)
     private let rescanIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重新扫描当前目录")
     private let recursiveToggleBtn = GotooPillButton(
-        title: "", symbol: "folder.badge.gearshape", style: .ghost, compactIconOnly: true, tooltip: "包含子目录递归扫描：已关闭")
+        title: "",
+        symbol: "folder.badge.gearshape",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "包含子目录递归扫描：已关闭",
+        isToggleable: true
+    )
 
     private lazy var scrollView = DualHostWindowChrome.makeBorderlessScrollView(documentView: table)
     private let table = NSTableView(frame: .zero)

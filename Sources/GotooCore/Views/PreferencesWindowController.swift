@@ -5343,7 +5343,7 @@ private final class ShortcutSectionHeaderCell: NSTableCellView {
 @MainActor
 private final class ShortcutRowCell: NSTableCellView {
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontBody(12.5))
-    private let pillBtn = GotooPillButton(title: "", style: .neutral)
+    private let pillBtn = GotooPillButton(title: "", style: .neutral, isToggleable: true)
     private let dividerLine = HairlineView(frame: .zero)
 
     override init(frame frameRect: NSRect) {

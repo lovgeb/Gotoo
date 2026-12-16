@@ -53,7 +53,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         symbol: "line.3.horizontal.decrease",
         style: .ghost,
         compactIconOnly: true,
-        tooltip: "筛选侧栏"
+        tooltip: "筛选侧栏",
+        isToggleable: true
     )
     private let addIntegrationBtn = GotooPillButton(
         title: "",

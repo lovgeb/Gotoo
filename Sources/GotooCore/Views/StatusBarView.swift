@@ -40,11 +40,39 @@ public final class StatusBarView: NSView {
     private let aiBriefLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .right)
     private let aiOrganizeBtn = GotooPillButton(title: "AI 整理", symbol: "sparkles", style: .ghost, compactIconOnly: false, tooltip: "AI 整理当前目录 (⌥⌘O)")
     private let taskProgress = NSProgressIndicator(frame: .zero)
-    private let taskButton = GotooPillButton(title: "", symbol: "checklist", style: .ghost, compactIconOnly: true, tooltip: "任务队列 (⇧⌘L)")
+    private let taskButton = GotooPillButton(
+        title: "",
+        symbol: "checklist",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "任务队列 (⇧⌘L)",
+        isToggleable: true
+    )
     private let freeSpaceLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .right)
-    private let aiInboxBtn = GotooPillButton(title: "", symbol: "tray.2.fill", style: .ghost, compactIconOnly: true, tooltip: "AI 智能收件箱 (⌥⌘I)")
-    private let aiDedupeBtn = GotooPillButton(title: "", symbol: "square.on.square.dashed", style: .ghost, compactIconOnly: true, tooltip: "视觉与字节去重 (⌥⌘U)")
-    private let aiTimelineBtn = GotooPillButton(title: "", symbol: "clock.arrow.2.circlepath", style: .ghost, compactIconOnly: true, tooltip: "操作时间轴 (⌥⌘T)")
+    private let aiInboxBtn = GotooPillButton(
+        title: "",
+        symbol: "tray.2.fill",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "AI 智能收件箱 (⌥⌘I)",
+        isToggleable: true
+    )
+    private let aiDedupeBtn = GotooPillButton(
+        title: "",
+        symbol: "square.on.square.dashed",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "视觉与字节去重 (⌥⌘U)",
+        isToggleable: true
+    )
+    private let aiTimelineBtn = GotooPillButton(
+        title: "",
+        symbol: "clock.arrow.2.circlepath",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "操作时间轴 (⌥⌘T)",
+        isToggleable: true
+    )
     private let aiClusterSep = HairlineView(frame: .zero)
     private var currentBrief: FolderBrief?
     private var canShowAIOrganize: Bool = false

@@ -358,7 +358,7 @@ public final class FileInfoWindowController: NSWindowController, GotooThemeable 
 
             var rowChecks: [GotooPillButton] = []
             for (bIdx, bit) in bits.enumerated() {
-                let chip = GotooPillButton(title: bit.0, style: .neutral)
+                let chip = GotooPillButton(title: bit.0, style: .neutral, isToggleable: true)
                 chip.controlSize = .small
                 chip.font = DesignTokens.fontSmall(11)
                 let triad = (currentMode >> role.1) & 0b111

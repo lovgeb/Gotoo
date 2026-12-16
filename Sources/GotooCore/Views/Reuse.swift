@@ -1627,7 +1627,16 @@ public final class GotooPillButton: NSButton {
             needsDisplay = true
         }
     }
-    public var isToggledOn: Bool = false { didSet { needsDisplay = true } }
+    public var isToggleable: Bool = false
+    public var isToggledOn: Bool = false {
+        didSet {
+            guard isToggledOn != oldValue else { return }
+            needsDisplay = true
+            NSAccessibility.post(element: self, notification: .valueChanged)
+            onAccessibilityNotificationPostedForTesting?(.valueChanged)
+        }
+    }
+    internal var onAccessibilityNotificationPostedForTesting: ((NSAccessibility.Notification) -> Void)?
     public var cornerRadius: CGFloat = DesignTokens.radiusControl { didSet { needsDisplay = true } }
     public var horizontalPadding: CGFloat = 10 {
         didSet {
@@ -1700,7 +1709,8 @@ public final class GotooPillButton: NSButton {
         symbol: String? = nil,
         style: Style = .neutral,
         compactIconOnly: Bool = false,
-        tooltip: String? = nil
+        tooltip: String? = nil,
+        isToggleable: Bool = false
     ) {
         self.init(frame: .zero)
         self.title = title
@@ -1708,6 +1718,7 @@ public final class GotooPillButton: NSButton {
         self.style = style
         self.compactIconOnly = compactIconOnly
         self.toolTip = tooltip
+        self.isToggleable = isToggleable
     }
 
     public override init(frame frameRect: NSRect) {
@@ -1841,6 +1852,18 @@ public final class GotooPillButton: NSButton {
         needsDisplay = true
         GotooTooltipController.shared.hideForFocus(for: self)
         return super.resignFirstResponder()
+    }
+
+    public override func accessibilityRole() -> NSAccessibility.Role? {
+        .button
+    }
+
+    public override func accessibilitySubrole() -> NSAccessibility.Subrole? {
+        (isToggleable || isToggledOn) ? .toggle : nil
+    }
+
+    public override func accessibilityValue() -> Any? {
+        (isToggleable || isToggledOn) ? (isToggledOn ? 1 : 0) : nil
     }
 
     public override func accessibilityLabel() -> String? {

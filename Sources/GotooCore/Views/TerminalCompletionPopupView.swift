@@ -31,7 +31,7 @@ public final class TerminalCompletionPopupView: NSView {
 
     private let searchHeader = FlippedPopupContainerView(frame: .zero)
     let searchField = GotooCapsuleSearchField(frame: .zero)
-    let scopeButton = GotooPillButton(title: "当前位置", style: .neutral, tooltip: "切换搜索作用域 (Tab / ⌃R)")
+    let scopeButton = GotooPillButton(title: "当前位置", style: .neutral, tooltip: "切换搜索作用域 (Tab / ⌃R)", isToggleable: true)
     private let headerHairline = HairlineView(frame: .zero)
 
     private let listView = CompletionSuggestionListView(frame: .zero)
