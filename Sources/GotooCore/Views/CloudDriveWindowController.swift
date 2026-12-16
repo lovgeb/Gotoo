@@ -387,7 +387,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         colorStack.spacing = 6
         colorStack.alignment = .centerY
 
-        let defaultBtn = GotooPillButton(title: "默认", style: .neutral)
+        let defaultBtn = GotooPillButton(title: "默认", style: .neutral, isToggleable: true)
         defaultBtn.controlSize = .mini
         defaultBtn.font = DesignTokens.fontMicro(10)
         defaultBtn.horizontalPadding = 8
