@@ -3210,7 +3210,13 @@ public final class SidebarCellView: NSTableCellView {
             } else {
                 iconView.isHidden = false
                 let resolvedIconName = (node.kind == .tag) ? FileService.finderTagSymbolName(for: node.title) : node.iconName
-                let a11yLabel = (node.kind == .tag) ? FileService.finderTagAccessibilityLabel(for: node.title) : node.title
+                let baseLabel = (node.kind == .tag) ? FileService.finderTagAccessibilityLabel(for: node.title) : node.title
+                let a11yLabel = GotooAccessibilityHelpers.sidebarItemLabel(
+                    baseTitle: baseLabel,
+                    isHiddenItem: node.isHiddenItem,
+                    isUnavailable: node.isUnavailable,
+                    isTailscaleRow: isTailscaleRow
+                )
                 if let img = NSImage(systemSymbolName: resolvedIconName, accessibilityDescription: a11yLabel) {
                     let cfg = NSImage.SymbolConfiguration(pointSize: node.kind == .tag ? 11 : 14, weight: .medium)
                     let configured = img.withSymbolConfiguration(cfg) ?? img
@@ -3310,7 +3316,13 @@ public final class SidebarCellView: NSTableCellView {
             actionBtn.isHidden = true
             disclosureView.isHidden = true
             let resolvedIconName = (node.kind == .tag) ? FileService.finderTagSymbolName(for: node.title) : node.iconName
-            let a11yLabel = (node.kind == .tag) ? FileService.finderTagAccessibilityLabel(for: node.title) : node.title
+            let baseLabel = (node.kind == .tag) ? FileService.finderTagAccessibilityLabel(for: node.title) : node.title
+            let a11yLabel = GotooAccessibilityHelpers.sidebarItemLabel(
+                baseTitle: baseLabel,
+                isHiddenItem: node.isHiddenItem,
+                isUnavailable: node.isUnavailable,
+                isTailscaleRow: isTailscaleRow
+            )
             if let img = NSImage(systemSymbolName: resolvedIconName, accessibilityDescription: a11yLabel) {
                 let cfg = NSImage.SymbolConfiguration(pointSize: node.kind == .tag ? 10 : 13, weight: .medium)
                 let configured = img.withSymbolConfiguration(cfg) ?? img

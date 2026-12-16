@@ -194,6 +194,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
         // Pending edge-to-edge list + empty state
         configureTable(pendingTable, identifier: "pending", rowHeight: 38)
+        GotooAccessibilityHelpers.labelTable(pendingTable, label: "待审核自动整理项列表")
         let pendingScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: pendingTable)
         pendingContainer.addSubview(pendingScroll)
         pendingContainer.addSubview(emptyPendingBox)
@@ -216,12 +217,14 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         rulesInputStrip.addSubview(rulesInputHairline)
 
         promptField.placeholderString = "输入自然语言规则，按 ↵ 添加…"
+        promptField.setAccessibilityLabel("自动收件箱规则描述")
         promptField.font = DesignTokens.fontBody(12)
         promptField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         promptField.onTextChanged = { [weak self] _ in self?.promptTextChanged() }
         promptField.onSubmit = { [weak self] _ in self?.addRuleClicked() }
 
         execModePop.setCases(RuleExecutionMode.allCases, selected: .reviewFirst, title: \.localizedTitle)
+        execModePop.setAccessibilityLabel("规则命中后的处理方式")
         execModePop.toolTip = "规则命中后的处理方式"
 
         cancelEditBtn.font = DesignTokens.fontMicro(10.5)
@@ -268,6 +271,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         astPreviewStrip.addSubview(astPreviewHairline)
 
         configureTable(rulesTable, identifier: "rule", rowHeight: 40)
+        GotooAccessibilityHelpers.labelTable(rulesTable, label: "自动整理规则列表")
         let rulesScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: rulesTable)
         configureEmptyRulesBox()
 

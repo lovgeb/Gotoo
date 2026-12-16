@@ -115,6 +115,7 @@ public final class FileHashWindowController: NSWindowController, GotooThemeable 
             tf.isTextSelectable = true
             tf.font = DesignTokens.fontMonospace(10.5)
             tf.lineBreakMode = .byTruncatingMiddle
+            GotooAccessibilityHelpers.associateLabel(lbl, with: tf, fallbackLabel: algo)
             content.addSubview(tf)
             valueFields.append((algo, tf))
 
@@ -145,6 +146,7 @@ public final class FileHashWindowController: NSWindowController, GotooThemeable 
         compareField.onTextChanged = { [weak self] _ in
             self?.evaluateComparison()
         }
+        GotooAccessibilityHelpers.associateLabel(cmpLbl, with: compareField)
         content.addSubview(compareField)
 
         matchBadge.frame = NSRect(x: 90, y: 74, width: 156, height: 18)
@@ -314,6 +316,7 @@ public final class MatchSelectWindowController: NSWindowController, GotooThemeab
         queryField.font = DesignTokens.fontBody(13)
         queryField.translatesAutoresizingMaskIntoConstraints = false
         queryField.onSubmit = { [weak self] _ in self?.apply() }
+        GotooAccessibilityHelpers.associateLabel(hint, with: queryField, fallbackLabel: "匹配条件")
         content.addSubview(queryField)
 
         let kindLbl = NSTextField.gotooOpticallyCenteredLabel(
@@ -340,6 +343,7 @@ public final class MatchSelectWindowController: NSWindowController, GotooThemeab
             selectedIndex: 0
         )
         kindPopUp.translatesAutoresizingMaskIntoConstraints = false
+        GotooAccessibilityHelpers.associateLabel(kindLbl, with: kindPopUp)
         content.addSubview(kindPopUp)
 
         let cancelBtn = GotooPillButton(
@@ -467,6 +471,7 @@ public final class SyncSelectWindowController: NSWindowController, GotooThemeabl
 
         criterionPopUp.setCases(SyncCompareCriterion.allCases, selected: .onlyInLeft, title: \.localizedTitle)
         criterionPopUp.frame = NSRect(x: 28, y: 72, width: W - 56, height: 28)
+        GotooAccessibilityHelpers.associateLabel(descLabel, with: criterionPopUp)
         content.addSubview(criterionPopUp)
 
         let cancelBtn = GotooPillButton(
@@ -587,6 +592,11 @@ public final class CompressOptionsWindowController: NSWindowController, GotooThe
         )
         passwordField.frame = NSRect(x: fieldX, y: 72, width: fieldW, height: 26)
         passwordField.onSubmit = { [weak self] _ in self?.confirm() }
+        if labelViews.count >= 3 {
+            GotooAccessibilityHelpers.associateLabel(labelViews[0], with: nameField)
+            GotooAccessibilityHelpers.associateLabel(labelViews[1], with: formatPopUp)
+            GotooAccessibilityHelpers.associateLabel(labelViews[2], with: passwordField)
+        }
 
         for v: NSView in [nameField, formatPopUp, ignoreMetaCheck, passwordField] { content.addSubview(v) }
 
@@ -841,6 +851,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
 
             control.frame = NSRect(x: 108, y: y, width: w, height: 26)
             control.autoresizingMask = [.minYMargin]
+            GotooAccessibilityHelpers.associateLabel(l, with: control, fallbackLabel: title)
             content.addSubview(control)
         }
 
@@ -853,6 +864,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
 
         portField.frame = NSRect(x: W - 94, y: 284, width: 64, height: 26)
         portField.autoresizingMask = [.minYMargin]
+        GotooAccessibilityHelpers.associateLabel(portLbl, with: portField)
         content.addSubview(portField)
 
         deleteServerBtn.frame = NSRect(x: W - 118, y: 442, width: 88, height: 26)
@@ -878,6 +890,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         content.addSubview(sshKeyLabel)
         sshKeyPopUp.frame = NSRect(x: 108, y: 140, width: W - 138, height: 26)
         sshKeyPopUp.autoresizingMask = [.minYMargin]
+        GotooAccessibilityHelpers.associateLabel(sshKeyLabel, with: sshKeyPopUp)
         content.addSubview(sshKeyPopUp)
 
         allowInsecureTLSCheck.frame = NSRect(x: 108, y: 143, width: 180, height: 20)
@@ -898,6 +911,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         content.addSubview(proxyJumpLabel)
         proxyJumpField.frame = NSRect(x: 108, y: 80, width: W - 138, height: 26)
         proxyJumpField.autoresizingMask = [.minYMargin]
+        GotooAccessibilityHelpers.associateLabel(proxyJumpLabel, with: proxyJumpField)
         content.addSubview(proxyJumpField)
 
         statusLabel.textColor = theme.inkSecondary
@@ -1419,6 +1433,7 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
             content.addSubview(l)
 
             control.frame = NSRect(x: 108, y: y, width: w, height: 26)
+            GotooAccessibilityHelpers.associateLabel(l, with: control, fallbackLabel: labelText)
             content.addSubview(control)
             formRowViews.append((label: l, control: control))
         }
@@ -1433,6 +1448,7 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
         content.addSubview(portLbl)
 
         portField.frame = NSRect(x: W - 94, y: 210, width: 64, height: 26)
+        GotooAccessibilityHelpers.associateLabel(portLbl, with: portField)
         content.addSubview(portField)
         formRowViews.append((label: portLbl, control: portField))
 

@@ -222,6 +222,10 @@ public final class TextPromptSheetController: NSWindowController {
         inputField.onSubmit = { [weak self] _ in
             self?.confirmAction()
         }
+        GotooAccessibilityHelpers.associateLabel(titleLabel, with: inputField, fallbackLabel: title)
+        if hasMessage {
+            inputField.setAccessibilityHelp(message)
+        }
         content.addSubview(inputField)
 
         confirmButton.target = self

@@ -3912,6 +3912,11 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate, TextScale
             textField.isEditable = desiredEditable && newValue
             textField.isSelectable = desiredSelectable && newValue
             textField.refusesFirstResponder = !newValue
+            if let f = textField as? CapsuleInnerTextField {
+                f.accessibilityEnabledOverride = newValue
+            } else if let f = textField as? CapsuleInnerSecureTextField {
+                f.accessibilityEnabledOverride = newValue
+            }
             if !newValue && textField.currentEditor() != nil {
                 window?.makeFirstResponder(nil)
             }
@@ -4126,6 +4131,21 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate, TextScale
         applyTheme()
         onEndEditing?(textField.stringValue)
     }
+
+    public override func isAccessibilityElement() -> Bool { false }
+    public override func isAccessibilityEnabled() -> Bool { _isEnabled }
+    public override func accessibilityLabel() -> String? { textField.accessibilityLabel() }
+    public override func setAccessibilityLabel(_ accessibilityLabel: String?) {
+        textField.setAccessibilityLabel(accessibilityLabel)
+    }
+    public override func accessibilityTitleUIElement() -> Any? { textField.accessibilityTitleUIElement() }
+    public override func setAccessibilityTitleUIElement(_ accessibilityTitleUIElement: Any?) {
+        textField.setAccessibilityTitleUIElement(accessibilityTitleUIElement)
+    }
+    public override func accessibilityHelp() -> String? { textField.accessibilityHelp() }
+    public override func setAccessibilityHelp(_ accessibilityHelp: String?) {
+        textField.setAccessibilityHelp(accessibilityHelp)
+    }
 }
 
 /// Gotoo 8pt 圆角胶囊下拉选择器（弹出原生 NSMenu）。
@@ -4276,6 +4296,25 @@ public final class GotooPopUpButton: NSView, TextScaleResponsive {
     public override func accessibilityRole() -> NSAccessibility.Role? { .popUpButton }
     public override func accessibilityValue() -> Any? { titleOfSelectedItem }
     public override func isAccessibilityEnabled() -> Bool { isEnabled }
+    public override func accessibilityLabel() -> String? {
+        if let explicit = super.accessibilityLabel()?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !explicit.isEmpty
+        {
+            return explicit
+        }
+        if let labelField = accessibilityTitleUIElement() as? NSTextField {
+            let text = labelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                return text
+            }
+        } else if let view = accessibilityTitleUIElement() as? NSView,
+            let label = view.accessibilityLabel()?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !label.isEmpty
+        {
+            return label
+        }
+        return super.accessibilityLabel()
+    }
     public override func accessibilityPerformPress() -> Bool {
         guard isEnabled, !items.isEmpty else { return false }
         openMenu()
@@ -5023,6 +5062,11 @@ public final class BottomFadeScrimView: NSView {
 
 private final class CapsuleInnerTextField: NSTextField {
     var onFirstResponderChange: ((Bool) -> Void)?
+    var accessibilityEnabledOverride: Bool = true
+
+    override func isAccessibilityEnabled() -> Bool {
+        accessibilityEnabledOverride && super.isAccessibilityEnabled()
+    }
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
@@ -5043,6 +5087,11 @@ private final class CapsuleInnerTextField: NSTextField {
 
 private final class CapsuleInnerSecureTextField: NSSecureTextField {
     var onFirstResponderChange: ((Bool) -> Void)?
+    var accessibilityEnabledOverride: Bool = true
+
+    override func isAccessibilityEnabled() -> Bool {
+        accessibilityEnabledOverride && super.isAccessibilityEnabled()
+    }
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
@@ -5278,6 +5327,47 @@ public enum GotooAccessibilityHelpers {
             return tooltip
         }
         return fallback
+    }
+
+    /// 将可见 `NSTextField` 标签与目标控件建立无障碍关联（同时写入 `accessibilityTitleUIElement` 与回退 `accessibilityLabel`）。
+    public static func associateLabel(_ label: NSTextField, with control: NSView, fallbackLabel: String? = nil) {
+        control.setAccessibilityTitleUIElement(label)
+        let resolved = (fallbackLabel ?? label.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !resolved.isEmpty {
+            control.setAccessibilityLabel(resolved)
+        }
+    }
+
+    /// 为 `NSTableView` 设置无障碍名称与可选说明。
+    public static func labelTable(_ tableView: NSTableView, label: String, help: String? = nil) {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            tableView.setAccessibilityLabel(trimmed)
+        }
+        if let help {
+            let trimmedHelp = help.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedHelp.isEmpty {
+                tableView.setAccessibilityHelp(trimmedHelp)
+            }
+        }
+    }
+
+    /// 格式化侧栏条目无障碍名称：当条目处于隐藏或不可用状态时附加可读状态后缀。
+    public static func sidebarItemLabel(
+        baseTitle: String,
+        isHiddenItem: Bool,
+        isUnavailable: Bool,
+        isTailscaleRow: Bool = false
+    ) -> String {
+        var states: [String] = []
+        if isHiddenItem {
+            states.append("已隐藏")
+        }
+        if !isTailscaleRow && isUnavailable {
+            states.append("不可用")
+        }
+        guard !states.isEmpty else { return baseTitle }
+        return "\(baseTitle)（\(states.joined(separator: "、"))）"
     }
 }
 
