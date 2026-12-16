@@ -384,7 +384,7 @@ struct BatchUploadAndWebDAVPoolTests {
     @Test("buildSFTPBatchUploadPlan validates paths and scales timeout with item count and bytes")
     func sftpBatchValidationAndTimeoutScaling() {
         let smallItems = [
-            NetworkService.SFTPUploadItem(localURL: URL(fileURLWithPath: "/tmp/a.txt"), remotePath: "/srv/a.txt", byteSize: 1024),
+            NetworkService.SFTPUploadItem(localURL: URL(fileURLWithPath: "/tmp/a.txt"), remotePath: "/srv/a.txt", byteSize: 1024)
         ]
         let largeItems = (0..<25).map { idx in
             NetworkService.SFTPUploadItem(

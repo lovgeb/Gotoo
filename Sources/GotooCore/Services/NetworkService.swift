@@ -900,6 +900,16 @@ public enum NetworkService {
         process.environment = env
         let script = (commands + ["bye", ""]).joined(separator: "\n")
         let lineBuffer = onStdoutLine != nil ? LockedLineBuffer() : nil
+        let stdoutChunkHandler: (@Sendable (Data) -> Void)?
+        if let lineBuffer, let onStdoutLine {
+            stdoutChunkHandler = { chunk in
+                for line in lineBuffer.append(chunk) {
+                    onStdoutLine(line)
+                }
+            }
+        } else {
+            stdoutChunkHandler = nil
+        }
 
         do {
             let result = try SubprocessRunner.run(
@@ -912,14 +922,7 @@ public enum NetworkService {
                         killGracePeriod: 0.5
                     ),
                     beforeRun: onProcessCreated,
-                    onStdoutChunk: (onStdoutLine != nil && lineBuffer != nil)
-                        ? { chunk in
-                            if let lineBuffer, let onStdoutLine {
-                                for line in lineBuffer.append(chunk) {
-                                    onStdoutLine(line)
-                                }
-                            }
-                        } : nil
+                    onStdoutChunk: stdoutChunkHandler
                 )
             )
             if result.timedOut {
