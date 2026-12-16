@@ -35,6 +35,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onRetryRemoteLoad: (() -> Void)?
     public var onReconnectRemote: (() -> Void)?
     public var onLoadStateAction: ((PaneLoadAction) -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
     public let listView = FileListView(frame: .zero)
     public let iconsView = FileIconsView(frame: .zero)
@@ -84,6 +85,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     private var isQuickFilterFocused = false
     private var isActivePane = true
     private var isMultiPane = false
+    private var needsEntriesPushOnReveal = false
     public private(set) var typographyTier: TypographyTier = .standard
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -346,21 +348,40 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         loadStateOverlay.frame = contentFrame
     }
 
+    private var fileViews: [NSView] {
+        [listView, iconsView, galleryView, columnsView, spatialView]
+    }
+
+    private func isResponderInsideFileViews(_ responder: NSResponder?) -> Bool {
+        guard let view = responder as? NSView else { return false }
+        return fileViews.contains { fileView in
+            view === fileView || view.isDescendant(of: fileView)
+        }
+    }
+
     public func showMode(_ mode: ViewMode, pushEntries: Bool = true) {
         let modeChanged = (currentMode != mode)
         currentMode = mode
         let hasLocalError = (lastPane?.localLoadError != nil)
-        listView.isHidden = hasLocalError || (mode != .list)
-        iconsView.isHidden = hasLocalError || (mode != .icons)
-        galleryView.isHidden = hasLocalError || (mode != .gallery)
-        columnsView.isHidden = hasLocalError || (mode != .columns)
-        spatialView.isHidden = hasLocalError || (mode != .spatial)
-        if !hasLocalError && pushEntries && modeChanged {
+        let isCovered = hasLocalError || loadStateOverlay.isFullPaneOverlay
+        listView.isHidden = isCovered || (mode != .list)
+        iconsView.isHidden = isCovered || (mode != .icons)
+        galleryView.isHidden = isCovered || (mode != .gallery)
+        columnsView.isHidden = isCovered || (mode != .columns)
+        spatialView.isHidden = isCovered || (mode != .spatial)
+        if !isCovered && pushEntries && (modeChanged || needsEntriesPushOnReveal) {
+            needsEntriesPushOnReveal = false
             pushEntriesToActiveView()
         }
     }
 
     public func update(pane: PaneState) {
+        let wasFullPaneOverlay = loadStateOverlay.isFullPaneOverlay
+        let previousDisplayedActions = loadStateOverlay.displayedActions
+        let wasErrorOverlayHidden = errorOverlayView.isHidden
+        let wasResponderInFileView = isResponderInsideFileViews(window?.firstResponder)
+        let wasResponderOnLoadStateOverlay = (window?.firstResponder as? NSView) === loadStateOverlay
+
         let newPath = pane.currentURL.isFileURL ? pane.currentURL.path : pane.currentURL.absoluteString
         if (newPath != lastDirectoryPath || pane.localLoadError != nil) && isQuickFilterOpen {
             lastDirectoryPath = newPath
@@ -389,11 +410,29 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         columnsView.currentArchiveAllEntries = pane.archiveAllEntries
         let canGoUp = pane.currentURL.isFileURL && pane.currentURL.deletingLastPathComponent().path != pane.currentURL.path
         errorOverlayView.configure(error: pane.localLoadError, canGoUp: canGoUp)
-        showMode(pane.viewMode, pushEntries: false)
-        if pane.localLoadError == nil {
-            pushEntriesToActiveView()
-        }
         loadStateOverlay.update(state: pane.loadState, hasEntries: !pane.entries.isEmpty)
+        showMode(pane.viewMode, pushEntries: false)
+        if pane.localLoadError == nil && !loadStateOverlay.isFullPaneOverlay {
+            needsEntriesPushOnReveal = false
+            pushEntriesToActiveView()
+        } else {
+            needsEntriesPushOnReveal = true
+        }
+        let overlayFocusStateChanged =
+            (wasFullPaneOverlay != loadStateOverlay.isFullPaneOverlay)
+            || (previousDisplayedActions != loadStateOverlay.displayedActions)
+            || (wasErrorOverlayHidden != errorOverlayView.isHidden)
+        if overlayFocusStateChanged {
+            onKeyViewLoopNeedsRebuild?()
+        }
+        if errorOverlayView.isHidden && loadStateOverlay.isFullPaneOverlay {
+            if wasResponderInFileView
+                || isResponderInsideFileViews(window?.firstResponder)
+                || (wasResponderOnLoadStateOverlay && !loadStateOverlay.visibleActionButtons.isEmpty)
+            {
+                loadStateOverlay.focusPrimaryAction()
+            }
+        }
         needsLayout = true
     }
 
@@ -580,6 +619,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public func focusContentView(selectFirstIfEmpty: Bool = false) {
         if !errorOverlayView.isHidden {
             errorOverlayView.focusPrimaryAction()
+            return
+        }
+        if loadStateOverlay.isFullPaneOverlay {
+            loadStateOverlay.focusPrimaryAction()
             return
         }
         switch currentMode {

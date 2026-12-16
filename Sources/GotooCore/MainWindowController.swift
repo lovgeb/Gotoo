@@ -1425,6 +1425,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onRetryRemoteLoad = { [weak self] pid in self?.retryRemoteLoad(inPane: pid) }
         paneProxy.onReconnectRemote = { [weak self] pid in self?.reconnectRemote(inPane: pid) }
         paneProxy.onLoadStateAction = { [weak self] pid, action in self?.handlePaneLoadAction(action, inPane: pid) }
+        paneProxy.onKeyViewLoopNeedsRebuild = { [weak self] in self?.rebuildKeyViewLoop() }
         workspaceGrid.paneActionProxy = paneProxy
 
         previewPanel.onCalculateHash = { [weak self] entry in self?.showHashWindow(for: entry) }

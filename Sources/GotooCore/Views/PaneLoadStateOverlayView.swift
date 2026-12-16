@@ -22,6 +22,18 @@ public final class PaneLoadStateOverlayView: NSView {
     public private(set) var presentationStyle: PresentationStyle = .hidden
     public private(set) var typographyTier: TypographyTier = .standard
 
+    public var isFullPaneOverlay: Bool {
+        presentationStyle == .fullPaneLoading || presentationStyle == .fullPaneError
+    }
+
+    public var visibleActionButtons: [GotooPillButton] {
+        actionButtons.filter { !$0.isHidden }
+    }
+
+    private var hasFocusableActionButton: Bool {
+        actionButtons.contains(where: { !$0.isHidden && $0.isEnabled })
+    }
+
     private let backdropView = BackgroundView(frame: .zero)
     private let cardView = BackgroundView(frame: .zero)
     private let spinner = NSProgressIndicator(frame: .zero)
@@ -65,6 +77,14 @@ public final class PaneLoadStateOverlayView: NSView {
     }
 
     public override var isFlipped: Bool { true }
+
+    public override var acceptsFirstResponder: Bool {
+        isFullPaneOverlay && !isHiddenOrHasHiddenAncestor && !hasFocusableActionButton
+    }
+
+    public override var canBecomeKeyView: Bool {
+        isFullPaneOverlay && !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 && !hasFocusableActionButton
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -299,6 +319,18 @@ public final class PaneLoadStateOverlayView: NSView {
         }
     }
 
+    @discardableResult
+    public func focusPrimaryAction() -> Bool {
+        guard !isHiddenOrHasHiddenAncestor else { return false }
+        if let primaryButton = actionButtons.first(where: { !$0.isHidden && $0.isEnabled }) {
+            return window?.makeFirstResponder(primaryButton) ?? false
+        }
+        if isFullPaneOverlay {
+            return window?.makeFirstResponder(self) ?? false
+        }
+        return false
+    }
+
     private func rebuildActionButtons(_ actions: [PaneLoadAction]) {
         for btn in actionButtons {
             btn.removeFromSuperview()
@@ -324,6 +356,7 @@ public final class PaneLoadStateOverlayView: NSView {
             cardView.addSubview(btn)
             actionButtons.append(btn)
         }
+        GotooKeyViewLoop.chain(actionButtons, closeLoop: false)
     }
 
     @objc private func handleActionButtonClicked(_ sender: NSButton) {
