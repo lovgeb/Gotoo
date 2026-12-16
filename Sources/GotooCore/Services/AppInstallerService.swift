@@ -228,75 +228,19 @@ public struct SystemAppInstallerBackend: AppInstallerBackend, Sendable {
         process.executableURL = URL(fileURLWithPath: executablePath)
         process.arguments = arguments
 
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-
-        let inPipe: Pipe?
-        if standardInputData != nil {
-            let pipe = Pipe()
-            process.standardInput = pipe
-            inPipe = pipe
-        } else {
-            process.standardInput = FileHandle.nullDevice
-            inPipe = nil
-        }
-
-        let outBox = LockedDataBuffer()
-        let errBox = LockedDataBuffer()
-        let outHandle = outPipe.fileHandleForReading
-        let errHandle = errPipe.fileHandleForReading
-        let drainGroup = DispatchGroup()
-
-        drainGroup.enter()
-        outHandle.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-                if outBox.finishOnce() {
-                    drainGroup.leave()
-                }
-            } else {
-                outBox.append(chunk)
-            }
-        }
-
-        drainGroup.enter()
-        errHandle.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-                if errBox.finishOnce() {
-                    drainGroup.leave()
-                }
-            } else {
-                errBox.append(chunk)
-            }
-        }
+        let standardInput: SubprocessRunner.StandardInput = standardInputData.map(SubprocessRunner.StandardInput.data) ?? .nullDevice
 
         do {
-            try process.run()
-            if let inPipe, let standardInputData {
-                try? inPipe.fileHandleForWriting.write(contentsOf: standardInputData)
-                try? inPipe.fileHandleForWriting.close()
-            }
-            process.waitUntilExit()
-            _ = drainGroup.wait(timeout: .now() + 2.0)
-            outHandle.readabilityHandler = nil
-            errHandle.readabilityHandler = nil
-            if outBox.finishOnce() { drainGroup.leave() }
-            if errBox.finishOnce() { drainGroup.leave() }
+            let result = try SubprocessRunner.run(
+                process,
+                options: SubprocessRunner.Options(standardInput: standardInput)
+            )
             return ProcessOutput(
-                status: process.terminationStatus,
-                stdout: outBox.snapshot(),
-                stderr: errBox.snapshot()
+                status: result.terminationStatus,
+                stdout: result.stdout,
+                stderr: result.stderr
             )
         } catch {
-            outHandle.readabilityHandler = nil
-            errHandle.readabilityHandler = nil
-            if outBox.finishOnce() { drainGroup.leave() }
-            if errBox.finishOnce() { drainGroup.leave() }
             return ProcessOutput(
                 status: -1,
                 stdout: Data(),

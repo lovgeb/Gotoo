@@ -451,37 +451,19 @@ public enum TailscaleService {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: cliPath)
         process.arguments = ["status", "--json"]
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
 
-        let outBox = LockedDataBuffer()
-        let errBox = LockedDataBuffer()
-
-        outPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty { handle.readabilityHandler = nil } else { outBox.append(chunk) }
-        }
-        errPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty { handle.readabilityHandler = nil } else { errBox.append(chunk) }
-        }
-
-        defer {
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            try? outPipe.fileHandleForReading.close()
-            try? errPipe.fileHandleForReading.close()
-        }
-
-        let finishSem = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in
-            finishSem.signal()
-        }
-
+        let result: SubprocessRunner.Result
         do {
-            try process.run()
+            result = try SubprocessRunner.run(
+                process,
+                options: SubprocessRunner.Options(
+                    timeout: SubprocessRunner.Timeout(
+                        duration: max(1.0, timeoutSeconds),
+                        terminateGracePeriod: 0.5,
+                        killGracePeriod: 0.3
+                    )
+                )
+            )
         } catch {
             return TailscaleStatusSnapshot(
                 state: .error(UserFacingErrorMapper.map(error, action: "启动 Tailscale").message),
@@ -494,15 +476,7 @@ public enum TailscaleService {
             )
         }
 
-        if finishSem.wait(timeout: .now() + max(1.0, timeoutSeconds)) == .timedOut {
-            process.terminate()
-            if finishSem.wait(timeout: .now() + 0.5) == .timedOut {
-                let pid = process.processIdentifier
-                if pid > 0 {
-                    _ = kill(pid, SIGKILL)
-                    _ = finishSem.wait(timeout: .now() + 0.3)
-                }
-            }
+        if result.timedOut {
             return TailscaleStatusSnapshot(
                 state: .error("获取 Tailscale 状态超时"),
                 source: .systemCLI,
@@ -514,21 +488,11 @@ public enum TailscaleService {
             )
         }
 
-        outPipe.fileHandleForReading.readabilityHandler = nil
-        errPipe.fileHandleForReading.readabilityHandler = nil
-        if let remainingOut = try? outPipe.fileHandleForReading.readToEnd(), !remainingOut.isEmpty {
-            outBox.append(remainingOut)
-        }
-        if let remainingErr = try? errPipe.fileHandleForReading.readToEnd(), !remainingErr.isEmpty {
-            errBox.append(remainingErr)
+        if !result.stdout.isEmpty {
+            return parseStatusJSON(result.stdout, cliPath: cliPath)
         }
 
-        let outData = outBox.snapshot()
-        if !outData.isEmpty {
-            return parseStatusJSON(outData, cliPath: cliPath)
-        }
-
-        let errStr = (String(data: errBox.snapshot(), encoding: .utf8) ?? "")
+        let errStr = (String(data: result.stderr, encoding: .utf8) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerErr = errStr.lowercased()
         let inferredState: TailscaleBackendState
@@ -537,7 +501,7 @@ public enum TailscaleService {
         } else if lowerErr.contains("login") || lowerErr.contains("logged out") {
             inferredState = .needsLogin
         } else {
-            inferredState = .error(errStr.isEmpty ? "Tailscale 返回异常 (code \(process.terminationStatus))" : errStr)
+            inferredState = .error(errStr.isEmpty ? "Tailscale 返回异常 (code \(result.terminationStatus))" : errStr)
         }
         return TailscaleStatusSnapshot(
             state: inferredState,
