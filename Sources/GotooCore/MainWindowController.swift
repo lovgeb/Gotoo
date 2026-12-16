@@ -8892,6 +8892,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
         syncStatusBarOnly()
         syncBottomAIPanelDirectoryContext()
+        bottomAIPanel.announcementService.announce(
+            "已收起底部面板",
+            priority: .medium,
+            channel: .bottomAIPanel,
+            element: window ?? bottomAIPanel
+        )
         if let activePV = workspaceGrid.activePaneView(for: state.activeTab) {
             window?.makeFirstResponder(activePV.browserView)
         }
@@ -8953,9 +8959,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         let maxH = maxBottomAIPanelHeight()
         let targetH = min(maxH, max(BottomAIPanelView.minHeight, CGFloat(state.settings.bottomAIPanelHeight)))
-        updateBottomAIExpandedFlag(for: targetH, maxH: maxH)
-        bottomAIPanel.setExpandedState(isBottomAIPanelExpanded)
+        updateBottomAIExpandedFlag(for: targetH, maxH: maxH, announce: false)
+        bottomAIPanel.setExpandedState(isBottomAIPanelExpanded, announce: false)
         if !wasVisible {
+            bottomAIPanel.announcementService.announce(
+                "已打开底部面板：\(mode.title)",
+                priority: .medium,
+                channel: .bottomAIPanel,
+                element: window ?? bottomAIPanel
+            )
             animateBottomAIPanel(
                 from: wasAnimatingH,
                 to: targetH,
@@ -8975,13 +8987,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         rebuildKeyViewLoop()
     }
 
-    private func updateBottomAIExpandedFlag(for height: CGFloat, maxH: CGFloat) {
+    private func updateBottomAIExpandedFlag(for height: CGFloat, maxH: CGFloat, announce: Bool = true) {
         let expandedTarget = min(maxH, max(360, round(maxH * 0.80)))
         isBottomAIPanelExpanded = (expandedTarget > BottomAIPanelView.defaultHeight + 24) && (height >= expandedTarget - 16)
         if !isBottomAIPanelExpanded {
             lastNonExpandedBottomAIHeight = height
         }
-        bottomAIPanel.setExpandedState(isBottomAIPanelExpanded)
+        bottomAIPanel.setExpandedState(isBottomAIPanelExpanded, announce: announce)
     }
 
     private func cancelBottomAIPanelAnimation() {
@@ -9119,7 +9131,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         } else {
             let ctrl = TransactionTimelineWindowController(journal: journal, embedded: true)
             ctrl.onRolledBack = { [weak self] msg in
-                self?.state.setStatus(msg, severity: .success)
+                self?.state.setStatus(msg, severity: .success, announce: false)
                 self?.refresh()
             }
             ctrl.onRequestClose = { [weak self] in

@@ -6,6 +6,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
 
     public var onAccountSaved: ((CloudDriveAccount) -> Void)?
     public var onUserDidMove: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     private var dockedMinHeight: CGFloat?
     private var isProgrammaticFrameUpdate = false
@@ -90,7 +91,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         registerForThemeUpdates()
         applyTheme()
         relayout()
-        setStatus("请选择云盘服务并完成授权连接", kind: .info)
+        setStatus("请选择云盘服务并完成授权连接", kind: .info, announce: false)
         focusPrimaryCredentialField()
     }
 
@@ -221,6 +222,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .cloudDrive)
         authTask?.cancel()
         authTask = nil
         authSpinner.stopAnimation(nil)
@@ -228,6 +230,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .cloudDrive)
         window?.close()
     }
 
@@ -676,33 +679,52 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
 
     // MARK: - 事件与状态
 
-    private enum StatusTone {
-        case info, success, warning, error
+    internal enum StatusTone {
+        case info
+        case success
+        case warning
+        case error
     }
 
-    private func setStatus(_ text: String, kind: StatusTone, spinning: Bool = false) {
+    internal func setStatusForTesting(_ text: String, kind: StatusTone, spinning: Bool = false) {
+        setStatus(text, kind: kind, spinning: spinning, announce: true)
+    }
+
+    private func setStatus(_ text: String, kind: StatusTone, spinning: Bool = false, announce: Bool = true) {
         let theme = AppState.shared.resolvedTheme
-        statusLabel.stringValue = text
         let symbolName: String
         let iconTint: NSColor
+        let priority: NSAccessibilityPriorityLevel
         switch kind {
         case .info:
             statusLabel.textColor = theme.inkSecondary
             symbolName = "checkmark.icloud"
             iconTint = theme.inkTertiary
+            priority = .low
         case .success:
             statusLabel.textColor = theme.success
             symbolName = "checkmark.circle.fill"
             iconTint = theme.success
+            priority = .medium
         case .warning:
             statusLabel.textColor = theme.warning
             symbolName = "exclamationmark.triangle.fill"
             iconTint = theme.warning
+            priority = .high
         case .error:
             statusLabel.textColor = theme.danger
             symbolName = "xmark.circle.fill"
             iconTint = theme.danger
+            priority = .high
         }
+        statusLabel.setAccessibleStatus(
+            text,
+            priority: priority,
+            channel: .cloudDrive,
+            service: announcementService,
+            element: window,
+            announce: announce
+        )
         statusIcon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
         statusIcon.contentTintColor = iconTint
         statusIcon.isHidden = spinning
@@ -806,6 +828,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     @objc private func cancelClicked() {
+        announcementService.cancelPending(for: .cloudDrive)
         authTask?.cancel()
         window?.close()
     }

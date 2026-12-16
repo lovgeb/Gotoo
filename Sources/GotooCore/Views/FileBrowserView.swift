@@ -35,6 +35,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onRetryRemoteLoad: (() -> Void)?
     public var onReconnectRemote: (() -> Void)?
     public var onLoadStateAction: ((PaneLoadAction) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     public let listView = FileListView(frame: .zero)
     public let iconsView = FileIconsView(frame: .zero)
@@ -367,7 +368,11 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             filterText = ""
             quickFilterField.stringValue = ""
             isQuickFilterOpen = false
+            announcementService.cancelPending(for: .quickFilter)
         } else {
+            if newPath != lastDirectoryPath {
+                announcementService.cancelPending(for: .quickFilter)
+            }
             lastDirectoryPath = newPath
         }
         lastPane = pane
@@ -408,7 +413,24 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             displayed = unfilteredEntries.filter { $0.name.localizedCaseInsensitiveContains(q) }
             emptyHint = "没有匹配「\(q)」的项目"
         }
-        quickFilterCount.stringValue = q.isEmpty ? "\(unfilteredEntries.count) 项" : "\(displayed.count)/\(unfilteredEntries.count)"
+        let countText = q.isEmpty ? "\(unfilteredEntries.count) 项" : "\(displayed.count)/\(unfilteredEntries.count)"
+        if isQuickFilterOpen && !q.isEmpty {
+            let announcementText =
+                displayed.isEmpty
+                ? (emptyHint ?? "没有匹配的项目")
+                : "已筛选 \(displayed.count) / \(unfilteredEntries.count) 项"
+            quickFilterCount.setAccessibleStatus(
+                countText,
+                priority: .low,
+                channel: .quickFilter,
+                service: announcementService,
+                element: window ?? self,
+                announcementMessage: announcementText
+            )
+        } else {
+            quickFilterCount.stringValue = countText
+            announcementService.cancelPending(for: .quickFilter)
+        }
 
         let settings = AppState.shared.settings
         let sortKey = lastPane?.sortKey ?? settings.defaultSortKey
@@ -463,9 +485,16 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         isQuickFilterOpen = false
         filterText = ""
         quickFilterField.stringValue = ""
+        announcementService.cancelPending(for: .quickFilter)
         pushEntriesToActiveView()
         needsLayout = true
         focusContentView()
+    }
+
+    internal func setQuickFilterQueryForTesting(_ query: String) {
+        quickFilterField.stringValue = query
+        filterText = query
+        pushEntriesToActiveView()
     }
 
     public func controlTextDidBeginEditing(_ obj: Notification) {

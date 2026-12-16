@@ -18,12 +18,15 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     public var journal: TransactionJournal?
     public var onUserDidMove: (() -> Void)?
     public var onRequestClose: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
     var confirmAutoTrashMode: ((WatchRule) -> Bool)?
     private var pendingItems: [PendingInboxItem] = []
     private var rules: [WatchRule] = []
     private var editingRule: WatchRule?
     private var activeTabIndex: Int = 0
     private var hasCompiledMessage = false
+
+    private var announcementElement: Any { window ?? rootView.window ?? rootView }
 
     public var isEdgeToEdgeEmbedded: Bool { isEmbedded }
 
@@ -82,6 +85,10 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     public func windowDidMove(_ notification: Notification) {
         onUserDidMove?()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .autoInbox)
     }
 
     private func buildUI() {
@@ -474,6 +481,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             cancelEditingRule()
             return
         }
+        announcementService.cancelPending(for: .autoInbox)
         DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }
 
@@ -565,6 +573,29 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         promptTextChanged()
     }
 
+    internal func setPromptTextForTesting(_ text: String) {
+        promptField.stringValue = text
+        promptTextChanged()
+    }
+
+    internal func applyScanSummaryForTesting(pending: Int, succeeded: Int, skipped: Int, errors: Int) {
+        let summaryText = Self.formatScanSummary(
+            pendingCount: pending,
+            succeededCount: succeeded,
+            skippedCount: skipped,
+            errorCount: errors
+        )
+        let priority: NSAccessibilityPriorityLevel = errors > 0 ? .high : .medium
+        inlineStatusLabel.setAccessibleStatus(
+            summaryText,
+            priority: priority,
+            channel: .autoInbox,
+            service: announcementService,
+            element: announcementElement
+        )
+        inlineStatusLabel.isHidden = false
+    }
+
     @objc private func promptTextChanged() {
         let theme = AppState.shared.resolvedTheme
         let p = promptField.stringValue
@@ -572,13 +603,20 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         guard !p.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             astPreviewLbl.textColor = theme.inkTertiary
             astPreviewLbl.stringValue = "输入一句自然语言即可编译为低功耗确定性过滤规则"
+            announcementService.cancelPending(for: .autoInbox)
             updateAstPreviewVisibility()
             return
         }
         let compiled = WatchRuleCompiler.compile(prompt: p)
         let prefix = editingRule != nil ? "编辑预览：" : "AST 预览："
         astPreviewLbl.textColor = theme.accent
-        astPreviewLbl.stringValue = prefix + WatchRuleCompiler.describeAST(compiled.ast)
+        astPreviewLbl.setAccessibleStatus(
+            prefix + WatchRuleCompiler.describeAST(compiled.ast),
+            priority: .low,
+            channel: .autoInbox,
+            service: announcementService,
+            element: announcementElement
+        )
         updateAstPreviewVisibility()
     }
 
@@ -631,7 +669,13 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         updateEditingButtonState()
         hasCompiledMessage = true
         astPreviewLbl.textColor = AppState.shared.resolvedTheme.accent
-        astPreviewLbl.stringValue = "\(wasEditing ? "已更新规则" : "已编译规则")：\(WatchRuleCompiler.describeAST(ruleToSave.ast))"
+        astPreviewLbl.setAccessibleStatus(
+            "\(wasEditing ? "已更新规则" : "已编译规则")：\(WatchRuleCompiler.describeAST(ruleToSave.ast))",
+            priority: .medium,
+            channel: .autoInbox,
+            service: announcementService,
+            element: announcementElement
+        )
         updateAstPreviewVisibility()
         reloadData()
         onRulesChanged?()
@@ -648,7 +692,13 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     @objc private func scanAllNow() {
         scanNowIconBtn.isEnabled = false
-        inlineStatusLabel.stringValue = "扫描中…"
+        inlineStatusLabel.setAccessibleStatus(
+            "扫描中…",
+            priority: .low,
+            channel: .autoInbox,
+            service: announcementService,
+            element: announcementElement
+        )
         inlineStatusLabel.isHidden = false
         let settings = AppState.shared.settings.ai
         let effectiveJournal = self.journal ?? AppState.shared.aiCoordinator.journal
@@ -680,7 +730,14 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
                     skippedCount: totalSkipped,
                     errorCount: totalErrors.count
                 )
-                self.inlineStatusLabel.stringValue = summaryText
+                let completionPriority: NSAccessibilityPriorityLevel = totalErrors.isEmpty ? .medium : .high
+                self.inlineStatusLabel.setAccessibleStatus(
+                    summaryText,
+                    priority: completionPriority,
+                    channel: .autoInbox,
+                    service: self.announcementService,
+                    element: self.announcementElement
+                )
                 self.inlineStatusLabel.isHidden = false
                 self.onPendingChanged?()
                 let execSummary = AIWorkspaceCoordinator.AutoExecutionSummary(

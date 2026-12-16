@@ -448,4 +448,495 @@ struct AccessibilityAnnouncementTests {
         #expect(h.poster.posted[1].priority == .low)
         #expect(h.poster.posted[1].message == "AI 后台分析已完成")
     }
+
+    // MARK: - 8. Expanded Channels & Shared Status Helper
+
+    @MainActor
+    @Test("All 9 new channels define expected debounce intervals and isolate from each other")
+    func expandedChannelsDebounceAndIsolation() {
+        #expect(AccessibilityAnnouncementChannel.dedupeStudio.defaultDebounceInterval == 0.20)
+        #expect(AccessibilityAnnouncementChannel.folderSync.defaultDebounceInterval == 0.20)
+        #expect(AccessibilityAnnouncementChannel.fileTools.defaultDebounceInterval == 0.25)
+        #expect(AccessibilityAnnouncementChannel.transactionTimeline.defaultDebounceInterval == 0.15)
+        #expect(AccessibilityAnnouncementChannel.batchRename.defaultDebounceInterval == 0.25)
+        #expect(AccessibilityAnnouncementChannel.autoInbox.defaultDebounceInterval == 0.30)
+        #expect(AccessibilityAnnouncementChannel.cloudDrive.defaultDebounceInterval == 0.15)
+        #expect(AccessibilityAnnouncementChannel.quickFilter.defaultDebounceInterval == 0.25)
+        #expect(AccessibilityAnnouncementChannel.bottomAIPanel.defaultDebounceInterval == 0.15)
+
+        let h = makeHarness()
+        h.service.announce("去重扫描完成", priority: .medium, channel: .dedupeStudio)
+        h.service.announce("同步完成", priority: .medium, channel: .folderSync)
+        h.service.announce("已切换至回滚历史", priority: .medium, channel: .bottomAIPanel)
+
+        h.scheduler.advance(by: 0.16)
+        #expect(h.poster.posted.map(\.message) == ["已切换至回滚历史"])
+
+        h.scheduler.advance(by: 0.10)
+        #expect(h.poster.posted.count == 3)
+    }
+
+    @MainActor
+    @Test("NSTextField.setAccessibleStatus updates visual text and routes announcements by priority")
+    func textFieldAccessibleStatusHelper() {
+        let h = makeHarness(lowPriorityEnabled: true)
+        let field = NSTextField(labelWithString: "")
+
+        // Low-priority announcement respects debounce and toggle
+        field.setAccessibleStatus("正在扫描…", priority: .low, channel: .dedupeStudio, service: h.service)
+        #expect(field.stringValue == "正在扫描…")
+        #expect(h.poster.posted.isEmpty)
+        h.scheduler.advance(by: 0.21)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .low)
+        #expect(h.poster.posted[0].message == "正在扫描…")
+
+        // Custom announcementMessage overrides spoken text while preserving visual stringValue
+        field.setAccessibleStatus(
+            "✓ 3 项",
+            announcementMessage: "操作完成，共 3 项",
+            priority: .medium,
+            channel: .fileTools,
+            service: h.service
+        )
+        #expect(field.stringValue == "✓ 3 项")
+        h.scheduler.advance(by: 0.26)
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .medium)
+        #expect(h.poster.posted[1].message == "操作完成，共 3 项")
+
+        // announce: false updates visual label silently
+        field.setAccessibleStatus("静态默认提示", priority: .low, channel: .cloudDrive, service: h.service, announce: false)
+        #expect(field.stringValue == "静态默认提示")
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 2)
+
+        // High-priority bypasses debounce and ignores lowPriorityEnabled = false
+        h.toggle.isEnabled = false
+        field.setAccessibleStatus("校验失败", priority: .high, channel: .fileTools, service: h.service)
+        #expect(field.stringValue == "校验失败")
+        #expect(h.poster.posted.count == 3)
+        #expect(h.poster.posted[2].priority == .high)
+        #expect(h.poster.posted[2].message == "校验失败")
+    }
+
+    // MARK: - 9. DedupeStudioWindowController
+
+    @MainActor
+    @Test("DedupeStudioWindowController announces dirty params, scan summaries, and cancels on close")
+    func dedupeStudioAnnouncements() {
+        let h = makeHarness()
+        let dir = FileManager.default.temporaryDirectory
+        let controller = DedupeStudioWindowController(directory: dir, precomputedGroups: [], embedded: true)
+        controller.announcementService = h.service
+
+        controller.triggerParamsDirtyForTesting()
+        h.scheduler.advance(by: 0.21)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .low)
+        #expect(h.poster.posted[0].message == "扫描参数已更改，请重新扫描")
+
+        let group = DuplicateGroup(
+            kind: .exactHash,
+            title: "精确重复",
+            items: [
+                DuplicateGroup.Item(
+                    url: dir.appendingPathComponent("a.txt"),
+                    sizeBytes: 1024,
+                    isRecommendedKeeper: true,
+                    selectedForTrash: false
+                ),
+                DuplicateGroup.Item(
+                    url: dir.appendingPathComponent("b.txt"),
+                    sizeBytes: 1024,
+                    isRecommendedKeeper: false,
+                    selectedForTrash: true
+                ),
+            ]
+        )
+        controller.applyScanResultsForTesting([group])
+        h.scheduler.advance(by: 0.21)
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .medium)
+        #expect(h.poster.posted[1].message.contains("1 组重复/相似"))
+
+        controller.applyScanResultsForTesting([])
+        h.scheduler.advance(by: 0.21)
+        #expect(h.poster.posted.count == 3)
+        #expect(h.poster.posted[2].priority == .medium)
+        #expect(h.poster.posted[2].message.contains("当前目录非常整洁"))
+
+        // Pending announcement is cancelled when closing
+        controller.triggerParamsDirtyForTesting()
+        controller.cancelOperation(nil)
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 3)
+    }
+
+    // MARK: - 10. FolderSyncWindowController
+
+    @MainActor
+    @Test("FolderSyncWindowController announces completion, failure at high priority, cancellation, and close cleanup")
+    func folderSyncAnnouncements() {
+        let h = makeHarness(lowPriorityEnabled: false)
+        let dir = FileManager.default.temporaryDirectory
+        let controller = FolderSyncWindowController(leftURL: dir, rightURL: dir)
+        controller.announcementService = h.service
+        defer { controller.window?.orderOut(nil) }
+
+        // Clean completion announces at .medium
+        controller.applyExecutionResultForTesting(
+            FolderSyncExecutionResult(succeeded: 3, failed: 0, cancelled: false, errors: [], transactionID: nil)
+        )
+        h.scheduler.advance(by: 0.21)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .medium)
+        #expect(h.poster.posted[0].message == "同步完成：成功 3 项，失败 0 项")
+
+        // Failures announce immediately at .high even when low-priority announcements are disabled
+        controller.applyExecutionResultForTesting(
+            FolderSyncExecutionResult(succeeded: 1, failed: 2, cancelled: false, errors: ["权限不足"], transactionID: nil)
+        )
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .high)
+        #expect(h.poster.posted[1].message == "同步完成：成功 1 项，失败 2 项")
+
+        // User-cancelled sync announces at .medium
+        controller.applyExecutionResultForTesting(
+            FolderSyncExecutionResult(succeeded: 1, failed: 0, cancelled: true, errors: [], transactionID: nil)
+        )
+        h.scheduler.advance(by: 0.21)
+        #expect(h.poster.posted.count == 3)
+        #expect(h.poster.posted[2].priority == .medium)
+        #expect(h.poster.posted[2].message == "同步已取消：已完成 1 项，失败 0 项")
+
+        // Pending announcement is cancelled on window close
+        controller.applyExecutionResultForTesting(
+            FolderSyncExecutionResult(succeeded: 4, failed: 0, cancelled: false, errors: [], transactionID: nil)
+        )
+        controller.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: controller.window))
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 3)
+    }
+
+    // MARK: - 11. TransactionTimelineWindowController
+
+    @MainActor
+    @Test("TransactionTimelineWindowController announces rollback success, failure, and cancels on close")
+    func transactionTimelineAnnouncements() throws {
+        let h = makeHarness()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-a11y-timeline-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("test.sqlite"))
+        let controller = TransactionTimelineWindowController(journal: TransactionJournal(database: db), embedded: true)
+        controller.announcementService = h.service
+
+        controller.applyRollbackSuccessForTesting("已回滚 2 项操作")
+        h.scheduler.advance(by: 0.16)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .medium)
+        #expect(h.poster.posted[0].message == "已回滚 2 项操作")
+
+        controller.applyRollbackFailureForTesting("目标文件不存在")
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .high)
+        #expect(h.poster.posted[1].message == "回滚失败：目标文件不存在")
+
+        controller.applyRollbackSuccessForTesting("已回滚 1 项操作")
+        controller.cancelOperation(nil)
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 2)
+    }
+
+    // MARK: - 12. BatchRenameWindowController
+
+    @MainActor
+    @Test("BatchRenameWindowController coalesces live preview edits and escalates duplicate collisions to high")
+    func batchRenameAnnouncements() {
+        let h = makeHarness()
+        let dir = FileManager.default.temporaryDirectory
+        let entries = [
+            FileEntry(url: dir.appendingPathComponent("report_1.txt"), isDirectory: false),
+            FileEntry(url: dir.appendingPathComponent("report_2.txt"), isDirectory: false),
+        ]
+        let controller = BatchRenameWindowController(entries: entries)
+        controller.announcementService = h.service
+        defer { controller.window?.orderOut(nil) }
+
+        // Initial preview on init does not announce
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.isEmpty)
+
+        // Rapid edits coalesce into a single 250ms .low announcement
+        controller.setFindReplaceForTesting(find: "report", replace: "doc")
+        h.scheduler.advance(by: 0.10)
+        controller.setFindReplaceForTesting(find: "report", replace: "summary")
+        h.scheduler.advance(by: 0.15)
+        #expect(h.poster.posted.isEmpty)
+        h.scheduler.advance(by: 0.12)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .low)
+
+        // Duplicate target collision announces immediately at .high
+        controller.setFindReplaceForTesting(find: "1", replace: "2")
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .high)
+
+        // Close cancels pending announcement
+        controller.setFindReplaceForTesting(find: "report", replace: "final")
+        controller.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: controller.window))
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 2)
+    }
+
+    // MARK: - 13. AutoInboxRulesWindowController
+
+    @MainActor
+    @Test("AutoInboxRulesWindowController debounces AST preview at 300ms and escalates scan errors to high")
+    func autoInboxAnnouncements() throws {
+        let h = makeHarness()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-a11y-inbox-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("test.sqlite"))
+        let controller = AutoInboxRulesWindowController(engine: AutoInboxEngine(database: db), embedded: true)
+        controller.announcementService = h.service
+
+        // Rapid prompt edits coalesce at 300ms .low
+        controller.setPromptTextForTesting("把 PDF 移动到文档")
+        h.scheduler.advance(by: 0.15)
+        controller.setPromptTextForTesting("把所有 PDF 发票移动到 ~/Documents/Invoices")
+        h.scheduler.advance(by: 0.20)
+        #expect(h.poster.posted.isEmpty)
+        h.scheduler.advance(by: 0.15)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .low)
+
+        // Clean scan summary announces at .medium
+        controller.applyScanSummaryForTesting(pending: 0, succeeded: 2, skipped: 1, errors: 0)
+        h.scheduler.advance(by: 0.31)
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .medium)
+
+        // Scan summary with errors announces immediately at .high
+        controller.applyScanSummaryForTesting(pending: 0, succeeded: 1, skipped: 0, errors: 1)
+        #expect(h.poster.posted.count == 3)
+        #expect(h.poster.posted[2].priority == .high)
+
+        // Cancel clears pending announcement
+        controller.setPromptTextForTesting("把截图移到废纸篓")
+        controller.cancelOperation(nil)
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 3)
+    }
+
+    // MARK: - 14. FileToolsSheets (FileHash, ConnectServer, SSHQuickConnect)
+
+    @MainActor
+    @Test("FileHashWindowController announces hash results, checksum match/mismatch, and ignores theme refresh")
+    func fileHashAnnouncements() {
+        let h = makeHarness()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sample.bin")
+        let controller = FileHashWindowController(url: url)
+        controller.announcementService = h.service
+        defer { controller.window?.orderOut(nil) }
+
+        let sample = FileHashResult(
+            fileName: "sample.bin",
+            byteCount: 128,
+            md5: "d41d8cd98f00b204e9800998ecf8427e",
+            sha1: "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+            sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            sha384: "38b060a751ac96384cd9327eb1b1e36a",
+            sha512: "cf83e1357eefb8bdf1542850d66d8007",
+            crc32: "00000000"
+        )
+
+        controller.applyHashResultForTesting(.success(sample))
+        h.scheduler.advance(by: 0.26)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .medium)
+        #expect(h.poster.posted[0].message == "计算完成")
+
+        // Matching checksum announces at .medium
+        controller.setCompareText(sample.sha256)
+        h.scheduler.advance(by: 0.26)
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .medium)
+        #expect(h.poster.posted[1].message == "校验匹配 SHA-256")
+
+        // Mismatching checksum announces immediately at .high
+        controller.setCompareText("deadbeef")
+        #expect(h.poster.posted.count == 3)
+        #expect(h.poster.posted[2].priority == .high)
+        #expect(h.poster.posted[2].message == "校验不匹配")
+
+        // Theme refresh must never re-announce checksum comparison
+        controller.applyTheme()
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 3)
+
+        // Hash failure announces immediately at .high
+        controller.applyHashResultForTesting(.failure(FileOpError(message: "读取失败")))
+        #expect(h.poster.posted.count == 4)
+        #expect(h.poster.posted[3].priority == .high)
+        #expect(h.poster.posted[3].message == "计算失败：读取失败")
+    }
+
+    @MainActor
+    @Test("ConnectServer and SSHQuickConnect announce validation errors at high priority and local hints at low")
+    func remoteConnectSheetsAnnouncements() {
+        let h = makeHarness()
+
+        let connectController = ConnectServerWindowController()
+        connectController.announcementService = h.service
+        defer { connectController.window?.orderOut(nil) }
+
+        connectController.selectProtocol(.ssh)
+        connectController.setHostInputForTesting("127.0.0.1")
+        h.scheduler.advance(by: 0.26)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .low)
+
+        connectController.setHostInputForTesting("")
+        connectController.triggerConnectForTesting()
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .high)
+        #expect(connectController.lastValidationError != nil)
+
+        let sshController = SSHQuickConnectWindowController()
+        sshController.announcementService = h.service
+        defer { sshController.window?.orderOut(nil) }
+
+        sshController.connectEmbedded()
+        #expect(h.poster.posted.count == 3)
+        #expect(h.poster.posted[2].priority == .high)
+        #expect(sshController.lastValidationError != nil)
+    }
+
+    // MARK: - 15. CloudDriveWindowController
+
+    @MainActor
+    @Test("CloudDriveWindowController maps StatusTone to announcement priority and cancels on close")
+    func cloudDriveAnnouncements() {
+        let h = makeHarness()
+        let controller = CloudDriveWindowController()
+        controller.announcementService = h.service
+        defer { controller.window?.orderOut(nil) }
+
+        // Default init prompt is silent
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.isEmpty)
+
+        controller.setStatusForTesting("正在刷新授权…", kind: .info)
+        h.scheduler.advance(by: 0.16)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .low)
+
+        controller.setStatusForTesting("已连接 OneDrive", kind: .success)
+        h.scheduler.advance(by: 0.16)
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .medium)
+
+        controller.setStatusForTesting("授权即将过期", kind: .warning)
+        #expect(h.poster.posted.count == 3)
+        #expect(h.poster.posted[2].priority == .high)
+
+        controller.setStatusForTesting("连接失败", kind: .error)
+        #expect(h.poster.posted.count == 4)
+        #expect(h.poster.posted[3].priority == .high)
+
+        controller.setStatusForTesting("正在断开…", kind: .info)
+        controller.cancelOperation(nil)
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 4)
+    }
+
+    // MARK: - 16. FileBrowserView Quick Filter
+
+    @MainActor
+    @Test("FileBrowserView debounces quick filter counts at 250ms and stays silent when closed")
+    func fileBrowserQuickFilterAnnouncements() {
+        let h = makeHarness()
+        let dir = FileManager.default.temporaryDirectory
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        browser.announcementService = h.service
+
+        var pane = PaneState(currentURL: dir)
+        pane.entries = [
+            FileEntry(url: dir.appendingPathComponent("alpha.txt"), isDirectory: false),
+            FileEntry(url: dir.appendingPathComponent("beta.txt"), isDirectory: false),
+        ]
+        browser.update(pane: pane)
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.isEmpty)
+
+        // Open quick filter and type rapidly -> coalesced into one 250ms .low announcement
+        browser.openQuickFilter()
+        browser.setQuickFilterQueryForTesting("a")
+        h.scheduler.advance(by: 0.10)
+        browser.setQuickFilterQueryForTesting("alpha")
+        h.scheduler.advance(by: 0.15)
+        #expect(h.poster.posted.isEmpty)
+        h.scheduler.advance(by: 0.12)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .low)
+        #expect(h.poster.posted[0].message == "筛选结果：1 项")
+
+        // Zero-match query announces empty match hint
+        browser.setQuickFilterQueryForTesting("zzz")
+        h.scheduler.advance(by: 0.26)
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .low)
+        #expect(h.poster.posted[1].message == "没有匹配「zzz」的项目")
+
+        // Closing quick filter cancels pending announcement
+        browser.setQuickFilterQueryForTesting("beta")
+        browser.closeQuickFilter()
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 2)
+    }
+
+    // MARK: - 17. BottomAIPanelView
+
+    @MainActor
+    @Test("BottomAIPanelView announces mode switches, expand/restore, collapse preview, and cancels on Esc")
+    func bottomAIPanelAnnouncements() {
+        let h = makeHarness()
+        let panel = BottomAIPanelView(frame: NSRect(x: 0, y: 0, width: 720, height: BottomAIPanelView.defaultHeight))
+        panel.announcementService = h.service
+
+        panel.setMode(.timeline)
+        h.scheduler.advance(by: 0.16)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .medium)
+        #expect(h.poster.posted[0].message == "底部 AI 面板已切换至回滚历史")
+
+        panel.setExpandedState(true)
+        h.scheduler.advance(by: 0.16)
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .medium)
+        #expect(h.poster.posted[1].message == "底部 AI 面板已展开")
+
+        // Non-announcing state sync stays silent
+        panel.setExpandedState(false, announce: false)
+        h.scheduler.advance(by: 0.30)
+        #expect(h.poster.posted.count == 2)
+
+        panel.setCollapsePreviewActive(true)
+        h.scheduler.advance(by: 0.16)
+        #expect(h.poster.posted.count == 3)
+        #expect(h.poster.posted[2].priority == .low)
+        #expect(h.poster.posted[2].message == "松手后收起底部 AI 面板")
+
+        panel.setMode(.dedupe)
+        panel.cancelOperation(nil)
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 3)
+    }
 }

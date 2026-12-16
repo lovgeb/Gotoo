@@ -183,6 +183,7 @@ public final class BottomAIPanelView: NSView {
     }
 
     public var resizeBarFrame: NSRect { resizeBar.frame }
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public var headerBarFrame: NSRect { headerBar.frame }
     public var bodyContainerFrame: NSRect { bodyContainer.frame }
     public var accessoryContainerFrame: NSRect { accessoryContainer.frame }
@@ -489,10 +490,19 @@ public final class BottomAIPanelView: NSView {
     }
 
     public func setMode(_ newMode: BottomAIPanelMode, notify: Bool = false) {
+        let changed = (mode != newMode)
         mode = newMode
         modeSeg.selectedIndex = newMode.rawValue
         syncMountedVisibility()
         refreshCollapseTooltip()
+        if changed {
+            announcementService.announce(
+                "已切换到\(newMode.title)",
+                priority: .medium,
+                channel: .bottomAIPanel,
+                element: window ?? self
+            )
+        }
         if notify {
             onModeSelected?(newMode)
         }
@@ -507,13 +517,22 @@ public final class BottomAIPanelView: NSView {
         needsLayout = true
     }
 
-    public func setExpandedState(_ expanded: Bool) {
+    public func setExpandedState(_ expanded: Bool, announce: Bool = true) {
+        let changed = (isExpanded != expanded)
         isExpanded = expanded
         expandToggleBtn.symbolName =
             expanded
             ? "arrow.down.right.and.arrow.up.left"
             : "arrow.up.left.and.arrow.down.right"
         expandToggleBtn.toolTip = expanded ? "还原默认高度" : "展开底栏高度"
+        if announce && changed {
+            announcementService.announce(
+                expanded ? "已展开底部面板" : "已还原底部面板高度",
+                priority: .medium,
+                channel: .bottomAIPanel,
+                element: window ?? self
+            )
+        }
     }
 
     public func setCollapsePreviewActive(_ active: Bool) {
@@ -524,6 +543,14 @@ public final class BottomAIPanelView: NSView {
         collapseHintLabel.isHidden = !active
         let theme = AppState.shared.resolvedTheme
         cardContainer.layer?.borderColor = (active ? theme.warning : theme.paneBorderOuter).cgColor
+        if active {
+            announcementService.announce(
+                collapseHintLabel.stringValue,
+                priority: .low,
+                channel: .bottomAIPanel,
+                element: window ?? self
+            )
+        }
     }
 
     public func updatePendingInboxCount(_ count: Int) {
@@ -581,6 +608,7 @@ public final class BottomAIPanelView: NSView {
     }
 
     public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .bottomAIPanel)
         onCollapseRequested?()
     }
 
