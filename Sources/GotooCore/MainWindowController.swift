@@ -171,6 +171,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         folderBriefTaskSpawnCountForTesting = 0
         spatialClusterTaskCancelCountForTesting = 0
         folderBriefTaskCancelCountForTesting = 0
+        previewPanel.resetPerformanceCountersForTesting()
     }
 
     public init() {
@@ -340,6 +341,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         rightPanelContainer.isHidden = !previewVisible
         rightPanelContainer.setContainerVisible(previewVisible)
         rightPanelContainer.setMode(rightPanelMode, notify: false)
+        previewPanel.setPanelActive(isPreviewPanelActive)
         toolbarView.setSidebarVisible(sidebarVisible)
 
         window.setContentSize(DesignTokens.defaultWindowSize)
@@ -1985,6 +1987,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         layoutRightColumn()
     }
 
+    private var isPreviewPanelActive: Bool {
+        previewVisible && rightPanelMode == .preview
+    }
+
+    private func syncPreviewPanel(
+        entries: [FileEntry]? = nil,
+        suppressVisualPreviewForGallery: Bool? = nil,
+        force: Bool = false
+    ) {
+        let activePane = state.activePane
+        let resolvedSuppress = suppressVisualPreviewForGallery ?? (activePane?.viewMode == .gallery)
+        let resolvedEntries = entries ?? activePane?.selectedEntries ?? []
+        previewPanel.setSuppressVisualPreviewForGallery(resolvedSuppress)
+        if isPreviewPanelActive {
+            if !previewPanel.isPanelActive {
+                previewPanel.setEntries(resolvedEntries, force: force)
+                previewPanel.setPanelActive(true)
+            } else {
+                previewPanel.setEntries(resolvedEntries, force: force)
+            }
+        } else {
+            previewPanel.setPanelActive(false)
+            previewPanel.setEntries(resolvedEntries, force: force)
+        }
+    }
+
     private func syncWorkspace() {
         syncWorkspaceCountForTesting += 1
         guard let tab = state.activeTab else { return }
@@ -2007,8 +2035,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
             }
         }
-        previewPanel.setSuppressVisualPreviewForGallery(tab.activePane?.viewMode == .gallery)
-        previewPanel.setEntries(tab.activePane?.selectedEntries ?? [])
+        syncPreviewPanel(
+            entries: tab.activePane?.selectedEntries ?? [],
+            suppressVisualPreviewForGallery: tab.activePane?.viewMode == .gallery
+        )
         updateEmbeddedTerminalDirectoryIfNeeded(pane: tab.activePane)
         refreshFolderBriefForVisiblePanes(tab: tab)
         refreshSpatialClustersIfNeeded(tab: tab)
@@ -2434,7 +2464,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if !matchedSelectionURLs.isEmpty {
                     self.workspaceGrid.paneView(for: paneID)?.browserView.selectURLs(matchedSelectionURLs)
                     if paneID == self.state.activePane?.id {
-                        self.previewPanel.setEntries(matchedEntries)
+                        self.syncPreviewPanel(entries: matchedEntries)
                     }
                 }
                 if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
@@ -3686,6 +3716,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             rightPanelAutoOpenedFromFileSelection = false
             restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
         }
+        if rightPanelMode != previousMode {
+            syncPreviewPanel()
+        }
         if hasBootstrapped || rightPanelMode != previousMode {
             syncToolbarAndStatus()
         }
@@ -3798,6 +3831,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         previewVisible = visible
         if !visible {
             rightPanelAutoOpenedFromFileSelection = false
+            previewPanel.setPanelActive(false)
         }
         state.updateSettings { $0.showPreview = visible }
         isApplyingRightPanelLayout = true
@@ -4549,8 +4583,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             $0.resolvedSelectedEntries = entries
         }
         if paneID == state.activePane?.id {
-            previewPanel.setSuppressVisualPreviewForGallery(state.activePane?.viewMode == .gallery)
-            previewPanel.setEntries(entries)
+            syncPreviewPanel(
+                entries: entries,
+                suppressVisualPreviewForGallery: state.activePane?.viewMode == .gallery
+            )
             rightPanelContainer.notifyWorkspaceSelectionChanged(activeDirectory: activeLocalDirectory(), selectedEntries: entries)
             handleFileAssociationRouting(for: entries)
             syncStatusBarOnly()
@@ -4620,6 +4656,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 rightPanelMode = .plugin
                 _ = rightPanelContainer.showPlugin(id: matchedPlugin.id, notify: false)
+                syncPreviewPanel(entries: entries)
                 syncToolbarAndStatus()
                 return
             }
@@ -4632,6 +4669,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             rightPanelAutoOpenedFromFileSelection = false
             rightPanelMode = restoreMode
             rightPanelContainer.setMode(restoreMode, notify: false)
+            syncPreviewPanel(entries: entries)
             restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
             syncToolbarAndStatus()
         }
@@ -7905,6 +7943,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         } else if mode == .preview {
             restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
         }
+        syncPreviewPanel()
         syncToolbarAndStatus()
     }
 
@@ -8051,6 +8090,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if !wasRightVisible {
                 setRightPanelVisible(false)
             } else {
+                syncPreviewPanel()
                 syncToolbarAndStatus()
             }
         }
@@ -9476,6 +9516,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         rightPanelContainer.isHidden = !previewVisible
         rightPanelContainer.setContainerVisible(previewVisible)
         rightPanelContainer.setMode(rightPanelMode, notify: false)
+        syncPreviewPanel()
         stashShelf.isHidden = !stashVisible
         toolbarView.setSidebarVisible(sidebarVisible)
 
@@ -10143,7 +10184,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             sizeOnDisk: diskSize
                         )
                         self.state.setStatus("预览下载完成：\(entry.name)", severity: .success)
-                        self.previewPanel.setEntries([updatedEntry])
+                        self.syncPreviewPanel(entries: [updatedEntry], force: true)
                         if let activePaneID {
                             self.reloadPane(activePaneID)
                         }
@@ -10164,7 +10205,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     reloadPane(pid)
                 }
                 let refreshed = FileService.makeEntry(for: entry.url)
-                previewPanel.setEntries([refreshed])
+                syncPreviewPanel(entries: [refreshed], force: true)
             } catch {
                 let mapped = UserFacingErrorMapper.map(error, action: "触发云端下载")
                 state.setStatus(mapped.inlineSummary, severity: .error)
@@ -10201,7 +10242,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 switch res {
                 case .success:
                     let localEntry = FileService.makeEntry(for: localURL)
-                    self.previewPanel.setEntries([localEntry])
+                    self.syncPreviewPanel(entries: [localEntry], force: true)
                     self.state.setStatus("远程预览已就绪：\(entry.name)", severity: .success)
                 case .failure(let err):
                     self.state.setStatus("远程预览下载失败：\(err.message)", severity: .error)

@@ -13,7 +13,16 @@ public final class PreviewPanelView: NSView {
     public var onFindSimilar: ((FileEntry) -> Void)?
     public var onDownloadForPreview: ((FileEntry) -> Void)?
 
+    private struct LoadedPreviewState: Equatable {
+        let entries: [FileEntry]
+        let materializedURL: URL?
+    }
+
+    public private(set) var isPanelActive: Bool = true
     private var currentEntries: [FileEntry] = []
+    private var lastLoadedState: LoadedPreviewState?
+    private var pendingEntries: [FileEntry]?
+    private var pendingForce: Bool = false
     private var sizeToken = UUID()
     nonisolated(unsafe) private var sizeCancellationToken: CancellationToken?
 
@@ -154,9 +163,24 @@ public final class PreviewPanelView: NSView {
     public var isActionBarCompactIconOnly: Bool { hashBtn.compactIconOnly && similarBtn.compactIconOnly }
     public var tagBarFittingMaxX: CGFloat { tagBar.frame.maxX }
     internal var tagDotFramesForTesting: [NSRect] { dotButtons.map { $0.button.frame } }
+    internal private(set) var backgroundTaskSpawnCountForTesting: Int = 0
+    internal private(set) var directoryScanCountForTesting: Int = 0
+    internal private(set) var backgroundTaskCancelCountForTesting: Int = 0
+    internal private(set) var setEntriesLoadCountForTesting: Int = 0
+    internal var isPanelActiveForTesting: Bool { isPanelActive }
+    internal var titleTextForTesting: String { titleLabel.stringValue }
+    internal var sizeTextForTesting: String { sizeRow.valueText }
+    internal var tagsTextForTesting: String { tagsRow.valueText }
     public var cardContainerWidth: CGFloat { cardContainer.bounds.width }
     public var innerRimFrame: NSRect { cardContainer.innerRimLayer.frame }
     public var cardContainerBounds: NSRect { cardContainer.bounds }
+
+    internal func resetPerformanceCountersForTesting() {
+        backgroundTaskSpawnCountForTesting = 0
+        directoryScanCountForTesting = 0
+        backgroundTaskCancelCountForTesting = 0
+        setEntriesLoadCountForTesting = 0
+    }
 
     private var prioritizedMetaRows: [MetaRowView] {
         [kindRow, sizeRow, modifiedRow, availabilityRow, dimsRow, pathRow, tagsRow, createdRow, sizeOnDiskRow, permRow]
@@ -1078,9 +1102,53 @@ public final class PreviewPanelView: NSView {
         needsDisplay = true
     }
 
-    public func setEntries(_ entries: [FileEntry]) {
-        sizeCancellationToken?.cancel()
-        sizeCancellationToken = nil
+    public func setPanelActive(_ active: Bool) {
+        guard isPanelActive != active else { return }
+        isPanelActive = active
+        if !active {
+            let hadInFlightBackgroundWork = (sizeCancellationToken != nil)
+            if let existing = sizeCancellationToken {
+                existing.cancel()
+                backgroundTaskCancelCountForTesting += 1
+                sizeCancellationToken = nil
+            }
+            sizeToken = UUID()
+            if hadInFlightBackgroundWork {
+                lastLoadedState = nil
+                pendingEntries = currentEntries
+                pendingForce = false
+            }
+        } else if let pending = pendingEntries {
+            let shouldForce = pendingForce
+            pendingEntries = nil
+            pendingForce = false
+            setEntries(pending, force: shouldForce)
+        }
+    }
+
+    public func setEntries(_ entries: [FileEntry], force: Bool = false) {
+        guard isPanelActive else {
+            pendingEntries = entries
+            pendingForce = pendingForce || force
+            return
+        }
+
+        let localMaterializedURL = (entries.count == 1) ? resolvedLocalMaterializedURL(for: entries[0]) : nil
+        let targetState = LoadedPreviewState(entries: entries, materializedURL: localMaterializedURL)
+        if !force, lastLoadedState == targetState {
+            return
+        }
+
+        lastLoadedState = targetState
+        pendingEntries = nil
+        pendingForce = false
+        setEntriesLoadCountForTesting += 1
+
+        if let existing = sizeCancellationToken {
+            existing.cancel()
+            backgroundTaskCancelCountForTesting += 1
+            sizeCancellationToken = nil
+        }
         let token = UUID()
         sizeToken = token
         currentEntries = entries
@@ -1186,7 +1254,6 @@ public final class PreviewPanelView: NSView {
         setMetaRow(permRow, dataVisible: false)
         setMetaRow(dimsRow, dataVisible: false)
 
-        let localMaterializedURL = resolvedLocalMaterializedURL(for: entry)
         let isUncachedCloudOrRemote = (localMaterializedURL == nil)
 
         hashBtn.isEnabled = !entry.isDirectory && (localMaterializedURL != nil)
@@ -1264,6 +1331,10 @@ public final class PreviewPanelView: NSView {
         let isRemote = entry.isRemote
         let isDirectory = entry.isDirectory
         let isImage = entry.isImage
+        backgroundTaskSpawnCountForTesting += 1
+        if isDirectory && !isRemote {
+            directoryScanCountForTesting += 1
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let posix = !isRemote ? FileService.readPOSIXPermissions(for: previewURL) : nil
             let imgMeta = isImage ? ImageToolsService.metadata(for: previewURL) : nil
@@ -1274,6 +1345,9 @@ public final class PreviewPanelView: NSView {
             let snippet = !isDirectory ? FileService.readTextSnippet(for: previewURL) : nil
             DispatchQueue.main.async { [weak self] in
                 guard let self, !cancelToken.isCancelled, self.sizeToken == token, self.currentEntries.first?.id == entryID else { return }
+                if self.sizeCancellationToken === cancelToken {
+                    self.sizeCancellationToken = nil
+                }
                 if let posix {
                     self.permRow.setValue(FileService.formatPOSIXPermissions(posix))
                     self.setMetaRow(self.permRow, dataVisible: true)
@@ -1449,6 +1523,7 @@ private final class MetaRowView: NSView {
     private var keyWidthConstraint: NSLayoutConstraint?
 
     var valueFontSize: CGFloat { valLabel.font?.pointSize ?? 0 }
+    var valueText: String { valLabel.stringValue }
 
     init(key: String) {
         super.init(frame: .zero)
