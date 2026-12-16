@@ -392,6 +392,33 @@ struct IterationOptimizationTests {
         #expect(listed.filter { $0.parentPath == "bulk" }.count == 130)
     }
 
+    @Test("ArchiveBrowseService rejects leading-hyphen RAR member paths before invoking external tools")
+    func archiveBrowseServiceRejectsLeadingHyphenRarMemberPaths() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rarURL = dir.appendingPathComponent("untrusted.rar")
+        let upperRarURL = dir.appendingPathComponent("UNTRUSTED.RAR")
+        let dest = dir.appendingPathComponent("ExtractRarDash", isDirectory: true)
+
+        let cases: [(URL, [String])] = [
+            (rarURL, ["-output-directory=."]),
+            (rarURL, ["./-output-directory=."]),
+            (upperRarURL, ["normal.txt", "-f"]),
+        ]
+
+        for (archiveURL, paths) in cases {
+            let result = ArchiveBrowseService.extractSelected(paths, from: archiveURL, to: dest)
+            switch result {
+            case .success:
+                Issue.record("Expected RAR extractSelected to reject leading '-' member paths: \(paths)")
+            case .failure(let error):
+                #expect(error.message == "不支持以 '-' 开头的 RAR 条目路径")
+            }
+            #expect(!FileManager.default.fileExists(atPath: dest.path))
+        }
+    }
+
     @Test("ArchiveBrowseService preserves non-ASCII UTF-8, glob-metacharacter, space, and 0-byte member paths in ZIP and TAR.GZ")
     func archiveBrowseServiceUTF8AndMetacharacterPaths() throws {
         let dir = try makeTempDir()
