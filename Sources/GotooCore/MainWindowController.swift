@@ -42,6 +42,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var syncBrowseTaskByPane: [UUID: Task<Void, Never>] = [:]
     private var similarSearchToken = UUID()
     nonisolated(unsafe) private var splitSaveDebounceWork: DispatchWorkItem?
+    nonisolated(unsafe) private var workspaceSwitcherSyncDebounceWork: DispatchWorkItem?
+    internal private(set) var workspaceSwitcherSyncCountForTesting: Int = 0
+    internal private(set) var layoutWorkspaceSwitcherCountForTesting: Int = 0
+    internal private(set) var sidebarZoomSyncCountForTesting: Int = 0
+    internal var hasPendingWorkspaceSwitcherSyncForTesting: Bool { workspaceSwitcherSyncDebounceWork != nil }
     private let paneProxy = PaneViewActionProxy()
     private var contextMenuTarget: (paneID: UUID, entries: [FileEntry])?
 
@@ -221,6 +226,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     deinit {
         splitSaveDebounceWork?.cancel()
+        workspaceSwitcherSyncDebounceWork?.cancel()
         sidebarSnapTimer?.cancel()
         sidebarSnapTimer = nil
         bottomAIAnimTimer?.cancel()
@@ -436,12 +442,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         layoutWindowSubtree()
         syncDockedDialogs()
         if !isApplyingWorkspaceLayout {
-            syncWorkspaceSwitcher()
+            scheduleWorkspaceSwitcherSync()
         }
     }
 
     public func windowDidMove(_ notification: Notification) {
         syncDockedDialogs()
+        if !isApplyingWorkspaceLayout {
+            scheduleWorkspaceSwitcherSync()
+        }
+    }
+
+    public func windowDidEndLiveResize(_ notification: Notification) {
+        flushPendingWorkspaceSwitcherSync()
+    }
+
+    private func scheduleWorkspaceSwitcherSync() {
+        workspaceSwitcherSyncDebounceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.workspaceSwitcherSyncDebounceWork = nil
+            if !self.isApplyingWorkspaceLayout {
+                self.syncWorkspaceSwitcher()
+            }
+        }
+        workspaceSwitcherSyncDebounceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    private func flushPendingWorkspaceSwitcherSync() {
+        guard let work = workspaceSwitcherSyncDebounceWork else { return }
+        work.cancel()
+        workspaceSwitcherSyncDebounceWork = nil
         if !isApplyingWorkspaceLayout {
             syncWorkspaceSwitcher()
         }
@@ -477,6 +509,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func windowWillClose(_ notification: Notification) {
+        workspaceSwitcherSyncDebounceWork?.cancel()
+        workspaceSwitcherSyncDebounceWork = nil
         cancelSidebarSnapAnimation()
         terminalPanel.terminateSession()
         stashExpiryTask?.cancel()
@@ -515,6 +549,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let root = window?.contentView else { return }
         let h = root.bounds.height
         guard h > 0 else { return }
+        layoutWorkspaceSwitcherCountForTesting += 1
         let toolH = effectiveToolbarHeight
         let midY = h - toolH + floor((toolH - 26) / 2)
 
@@ -549,6 +584,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func syncSidebarZoomButton() {
+        sidebarZoomSyncCountForTesting += 1
         let isExpanded = sidebarVisible && !sidebarView.isCompactRail
         sidebarZoomButton.isToggledOn = isExpanded
         if !isExpanded {
@@ -837,10 +873,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let shouldBeCompactRail = sidebarView.bounds.width < DesignTokens.sidebarCompactRailSwitchThreshold
             sidebarView.setCompactRail(shouldBeCompactRail)
         }
-        if resizedSplit === mainSplitView || sidebarVisible {
+        if resizedSplit === mainSplitView {
             layoutWorkspaceSwitcher()
             toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
-            syncSidebarZoomButton()
         }
         if resizedSplit === mainSplitView || resizedSplit === contentSplitView {
             syncBarColumnSplitMetrics()
@@ -870,7 +905,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             layoutWorkspaceSwitcher()
             toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
             layoutRightColumn()
-            syncSidebarZoomButton()
         }
         if splitView === mainSplitView || splitView === contentSplitView {
             syncBarColumnSplitMetrics()
@@ -9787,6 +9821,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func syncWorkspaceSwitcher() {
+        workspaceSwitcherSyncDebounceWork?.cancel()
+        workspaceSwitcherSyncDebounceWork = nil
+        workspaceSwitcherSyncCountForTesting += 1
         let summary = currentWorkspaceChangeSummary()
         if let activeWS = state.activeWorkspace {
             workspaceSwitcher.configure(
@@ -9807,7 +9844,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         layoutWorkspaceSwitcher()
         toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
-        workspacePopover?.reloadData()
+        if workspacePopover?.isShown == true {
+            workspacePopover?.reloadData()
+        }
     }
 
     private func syncHoverBarMenusEnabled() {
@@ -9818,6 +9857,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if !enabled {
             workspacePopover?.closePopover()
         }
+    }
+
+    internal func ensureWorkspacePopoverForTesting() -> WorkspacePopoverController {
+        ensureWorkspacePopover()
     }
 
     private func ensureWorkspacePopover() -> WorkspacePopoverController {
