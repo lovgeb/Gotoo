@@ -137,7 +137,7 @@ public final class GotooFontPickerButton: NSView {
 
     public func togglePopover() {
         if let pop = activePopover, pop.isShown {
-            pop.closePopover()
+            pop.closePopover(reason: .userKeyboard)
             activePopover = nil
             isPressed = false
             needsDisplay = true
@@ -253,6 +253,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     private var highlightedIndex: Int = 0
 
     public var isShown: Bool { panelHost.isShown }
+    public var panelForTesting: NSPanel? { panelHost.panel }
     public var filteredOptionsForTesting: [SystemFontOption] { filteredOptions }
     public var highlightedIndexForTesting: Int { highlightedIndex }
 
@@ -403,18 +404,25 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
             size: NSSize(width: panelWidth, height: panelHeight),
             alignment: .trailing
         )
-        p.makeKeyAndOrderFront(nil)
-        p.makeFirstResponder(searchField.textField)
+        panelHost.present(
+            from: positioningView.window,
+            stealFocus: true,
+            initialFirstResponder: searchField.textField
+        )
         scrollHighlightedIntoView()
     }
 
     public func closePopover() {
-        guard panelHost.dismiss() else { return }
+        closePopover(reason: .hostWindowEvent)
+    }
+
+    internal func closePopover(reason: FloatingPopoverPanelHost.DismissReason) {
+        guard panelHost.dismiss(reason: reason) else { return }
         onClosed?()
     }
 
     public func windowDidResignKey(_ notification: Notification) {
-        closePopover()
+        closePopover(reason: .outsideClick)
     }
 
     private func ensurePanel() -> FloatingPopoverPanel {
@@ -424,7 +432,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
             delegate: self
         ) { [weak self] p in
             p.onCancelOperation = { [weak self] in
-                self?.closePopover()
+                self?.closePopover(reason: .userKeyboard)
             }
             p.onSendKeyDownEvent = { [weak self] event in
                 self?.handlePanelKeyDown(event) ?? false
@@ -546,10 +554,10 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         case 51 where flags == .command:  // ⌘⌫
             selectedFamily = ""
             onSelectFont?("")
-            closePopover()
+            closePopover(reason: .selectionCommitted)
             return true
         case 53:  // Escape
-            closePopover()
+            closePopover(reason: .userKeyboard)
             return true
         default:
             return false
@@ -574,7 +582,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         guard let option = filteredOptions[safe: index] else { return }
         selectedFamily = option.familyName
         onSelectFont?(option.familyName)
-        closePopover()
+        closePopover(reason: .selectionCommitted)
     }
 
     // MARK: - NSTableViewDataSource & NSTableViewDelegate

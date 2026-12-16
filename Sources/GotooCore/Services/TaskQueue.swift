@@ -1249,7 +1249,7 @@ public final class TaskQueue {
 
 /// 任务列表窗口（带进度条、ETA、暂停/继续/重试/取消操作与可折叠错误详情抽屉）。
 @MainActor
-public final class TaskListWindowController: NSWindowController, GotooThemeable {
+public final class TaskListWindowController: GotooAccessibleWindowController, GotooThemeable {
 
     private let queue = TaskQueue.shared
     private let listCard = GotooCardView(frame: .zero)
@@ -1285,6 +1285,7 @@ public final class TaskListWindowController: NSWindowController, GotooThemeable 
         super.init(window: window)
         buildUI()
         registerForThemeUpdates()
+        rebuildKeyViewLoop()
         listenerID = queue.addChangeListener { [weak self] in
             self?.refresh()
         }
@@ -1456,6 +1457,7 @@ public final class TaskListWindowController: NSWindowController, GotooThemeable 
                 isErrorDrawerVisible = false
                 errorTextView.string = ""
                 layoutPanels()
+                rebuildKeyViewLoop()
             }
             return
         }
@@ -1466,6 +1468,7 @@ public final class TaskListWindowController: NSWindowController, GotooThemeable 
         if !isErrorDrawerVisible {
             isErrorDrawerVisible = true
             layoutPanels()
+            rebuildKeyViewLoop()
         }
     }
 
@@ -1520,6 +1523,7 @@ public final class TaskListWindowController: NSWindowController, GotooThemeable 
     @objc private func closeErrorDrawer() {
         isErrorDrawerVisible = false
         layoutPanels()
+        rebuildKeyViewLoop()
     }
 
     @objc private func togglePauseAll() {

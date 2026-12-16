@@ -1118,4 +1118,167 @@ struct KeyboardFocusAndKeyViewLoopTests {
         #expect(win.makeFirstResponder(pill))
         #expect(!pill.showsKeyboardFocusRing)
     }
+
+    // MARK: - 8. Accessible Window Controllers & Dynamic Loop Rebuilding
+
+    @MainActor
+    @Test("All 18 migrated auxiliary windows and sheets inherit GotooAccessibleWindowController with closed key-view loops")
+    func allMigratedAccessibleWindowControllers() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-acc-wc-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("sample.txt")
+        let fileB = dir.appendingPathComponent("other.txt")
+        let imgFile = dir.appendingPathComponent("photo.png")
+        let archiveFile = dir.appendingPathComponent("bundle.zip")
+        try Data("hello".utf8).write(to: fileA)
+        try Data("world".utf8).write(to: fileB)
+        try Data().write(to: imgFile)
+        try Data().write(to: archiveFile)
+
+        let entryA = FileEntry(url: fileA, isDirectory: false, fileSize: 5)
+        let entryB = FileEntry(url: fileB, isDirectory: false, fileSize: 5)
+        let imgEntry = FileEntry(url: imgFile, isDirectory: false, fileSize: 0)
+
+        let op = AIFileOperation(
+            kind: .move,
+            sourceURL: fileA,
+            destinationURL: dir.appendingPathComponent("Moved/sample.txt"),
+            rationale: "整理文件",
+            confidence: 0.95
+        )
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "整理计划",
+            summary: "移动 1 个文件",
+            providerName: "Test",
+            operations: [op]
+        )
+        let report = AIPlanExecutor.ExecutionReport(
+            transactionID: nil,
+            succeededCount: 0,
+            skippedCount: 0,
+            errors: ["Permission denied"],
+            failedOperations: [
+                AIPlanExecutor.FailedOperation(operation: op, fileName: "sample.txt", reason: "Permission denied")
+            ]
+        )
+
+        let controllers: [(name: String, controller: GotooAccessibleWindowController)] = [
+            ("TextPromptSheetController", TextPromptSheetController(title: "重命名", message: "输入名称", initialValue: "demo")),
+            ("PermissionOnboardingSheetController", PermissionOnboardingSheetController()),
+            ("AIExecutionErrorSheetController", AIExecutionErrorSheetController(report: report, originalPlan: plan)),
+            ("FileHashWindowController", FileHashWindowController(url: fileA)),
+            ("MatchSelectWindowController", MatchSelectWindowController()),
+            ("SyncSelectWindowController", SyncSelectWindowController()),
+            ("CompressOptionsWindowController", CompressOptionsWindowController(defaultName: "Archive")),
+            ("ConnectServerWindowController", ConnectServerWindowController()),
+            ("SSHQuickConnectWindowController", SSHQuickConnectWindowController()),
+            ("FileInfoWindowController", FileInfoWindowController(entries: [entryA])),
+            ("FileInfoWindowController(multi)", FileInfoWindowController(entries: [entryA, entryB])),
+            ("ConflictResolutionWindowController", ConflictResolutionWindowController(source: fileA, existing: fileB, remainingCount: 2)),
+            ("ConvertImageWindowController", ConvertImageWindowController(entries: [imgEntry])),
+            ("TaskListWindowController", TaskListWindowController()),
+            ("ArchiveInspectorWindowController", ArchiveInspectorWindowController(archiveURL: archiveFile)),
+            ("BatchRenameWindowController", BatchRenameWindowController(entries: [entryA])),
+            ("CloudDriveWindowController", CloudDriveWindowController()),
+            ("FolderSyncWindowController", FolderSyncWindowController(leftURL: dir, rightURL: dir)),
+            ("GhostDiffWindowController", GhostDiffWindowController(plan: plan)),
+        ]
+
+        for item in controllers {
+            let win = try #require(item.controller.window, "\(item.name) should have a window")
+            defer {
+                item.controller.close()
+                win.orderOut(nil)
+            }
+
+            // 1. Valid closed key-view loop immediately after initialization
+            #expect(win.autorecalculatesKeyViewLoop == false, "\(item.name) must disable autorecalculatesKeyViewLoop")
+            let initLoop = walkKeyViewLoop(in: win)
+            #expect(initLoop.closed, "\(item.name) key-view loop must be closed after init")
+            #expect(!initLoop.visited.isEmpty, "\(item.name) key-view loop must contain focusable controls")
+            #expect(
+                initLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor },
+                "\(item.name) key-view loop must not include hidden views"
+            )
+
+            // 2. Rebuilt deterministically on showWindow(_:)
+            item.controller.showWindow(nil)
+            #expect(win.autorecalculatesKeyViewLoop == false, "\(item.name) must keep autorecalculatesKeyViewLoop disabled on showWindow")
+            let shownLoop = walkKeyViewLoop(in: win)
+            #expect(shownLoop.closed, "\(item.name) key-view loop must be closed after showWindow")
+            #expect(!shownLoop.visited.isEmpty, "\(item.name) key-view loop must remain populated after showWindow")
+        }
+    }
+
+    @MainActor
+    @Test("Dynamic mode, protocol, and provider switches rebuild key-view loop excluding hidden controls")
+    func dynamicModeSwitchesRebuildKeyViewLoop() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-dyn-kvl-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("sample.txt")
+        try Data("hello".utf8).write(to: fileA)
+        let entryA = FileEntry(url: fileA, isDirectory: false, fileSize: 5)
+
+        // 1. ConnectServerWindowController protocol switch (WebDAV -> SSH)
+        let serverWC = ConnectServerWindowController()
+        let serverWin = try #require(serverWC.window)
+        defer { serverWC.close() }
+        let webdavLoop = walkKeyViewLoop(in: serverWin)
+        #expect(webdavLoop.closed)
+        #expect(webdavLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+
+        serverWC.selectProtocol(.ssh)
+        let sshLoop = walkKeyViewLoop(in: serverWin)
+        #expect(sshLoop.closed)
+        #expect(sshLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+        let webdavIDs = Set(webdavLoop.visited.map(ObjectIdentifier.init))
+        let sshIDs = Set(sshLoop.visited.map(ObjectIdentifier.init))
+        #expect(webdavIDs != sshIDs)
+
+        // 2. BatchRenameWindowController mode switch (.addReplace -> .sequence -> .caseChange)
+        let renameWC = BatchRenameWindowController(entries: [entryA])
+        let renameWin = try #require(renameWC.window)
+        defer { renameWC.close() }
+        let addLoop = walkKeyViewLoop(in: renameWin)
+        #expect(addLoop.closed)
+        #expect(addLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+
+        renameWC.selectModeForTesting(.sequence)
+        let seqLoop = walkKeyViewLoop(in: renameWin)
+        #expect(seqLoop.closed)
+        #expect(seqLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+        #expect(Set(addLoop.visited.map(ObjectIdentifier.init)) != Set(seqLoop.visited.map(ObjectIdentifier.init)))
+
+        renameWC.selectModeForTesting(.caseChange)
+        let caseLoop = walkKeyViewLoop(in: renameWin)
+        #expect(caseLoop.closed)
+        #expect(caseLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+
+        // 3. CloudDriveWindowController provider switch (.googleDrive -> .cloud123)
+        let cloudWC = CloudDriveWindowController()
+        let cloudWin = try #require(cloudWC.window)
+        defer { cloudWC.close() }
+        let googleLoop = walkKeyViewLoop(in: cloudWin)
+        #expect(googleLoop.closed)
+        #expect(googleLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+
+        cloudWC.selectProviderForTesting(.cloud123)
+        let panLoop = walkKeyViewLoop(in: cloudWin)
+        #expect(panLoop.closed)
+        #expect(panLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+        #expect(Set(googleLoop.visited.map(ObjectIdentifier.init)) != Set(panLoop.visited.map(ObjectIdentifier.init)))
+    }
 }

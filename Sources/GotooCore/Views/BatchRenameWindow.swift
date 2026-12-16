@@ -3,7 +3,7 @@ import GotooAI
 
 /// 批量重命名窗口（上下文动态表单：仅显示当前规则所需参数 + 实时双向预览 + 正则/$n 模板/AI 语义 + 预置 + 撤销 + 日志）。
 @MainActor
-public final class BatchRenameWindowController: NSWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
+public final class BatchRenameWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     private let entries: [FileEntry]
     private var rule = BatchRenameRule()
@@ -15,6 +15,11 @@ public final class BatchRenameWindowController: NSWindowController, NSWindowDele
     public var onComplete: (([(from: URL, to: URL)]) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
     public var currentRuleForTesting: BatchRenameRule { rule }
+
+    internal func selectModeForTesting(_ mode: BatchRenameRule.Mode) {
+        modePopUp.selectCase(mode, in: BatchRenameRule.Mode.allCases)
+        ruleChanged()
+    }
 
     private let presetPopUp = GotooPopUpButton(frame: .zero)
     private let delPresetBtn = GotooPillButton(
@@ -530,6 +535,7 @@ public final class BatchRenameWindowController: NSWindowController, NSWindowDele
 
         layoutCards()
         attachSharedControlsForMode()
+        rebuildKeyViewLoop()
     }
 
     private func scaleRowSubviews(in row: NSView, rowHeight: CGFloat) {

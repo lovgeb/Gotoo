@@ -4,7 +4,7 @@ import GotooAI
 // MARK: - 1. 哈希计算与对比窗口 (⌥⌘H)
 
 @MainActor
-public final class FileHashWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
+public final class FileHashWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
 
     public var announcementService: AccessibilityAnnouncementService = .shared
     private let fileURL: URL
@@ -41,6 +41,7 @@ public final class FileHashWindowController: NSWindowController, NSWindowDelegat
         buildUI()
         registerForThemeUpdates()
         applyTheme()
+        rebuildKeyViewLoop()
         computeAsync()
     }
 
@@ -297,7 +298,7 @@ public final class FileHashWindowController: NSWindowController, NSWindowDelegat
 // MARK: - 2. 按条件选择窗口 (⌥⌘F)
 
 @MainActor
-public final class MatchSelectWindowController: NSWindowController, GotooThemeable {
+public final class MatchSelectWindowController: GotooAccessibleWindowController, GotooThemeable {
 
     public var onApplySelection: ((SearchQuery) -> Void)?
     private let formCard = GotooCardView(frame: .zero)
@@ -318,9 +319,14 @@ public final class MatchSelectWindowController: NSWindowController, GotooThemeab
         buildUI()
         registerForThemeUpdates()
         applyTheme()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func preferredInitialFirstResponder() -> NSView? {
+        queryField.textField
+    }
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
@@ -480,7 +486,7 @@ public final class MatchSelectWindowController: NSWindowController, GotooThemeab
 // MARK: - 3. 双窗格同步选择窗口
 
 @MainActor
-public final class SyncSelectWindowController: NSWindowController, GotooThemeable {
+public final class SyncSelectWindowController: GotooAccessibleWindowController, GotooThemeable {
     public var onSelectCriterion: ((SyncCompareCriterion) -> Void)?
     private let formCard = GotooCardView(frame: .zero)
     private let descLabel = NSTextField.gotooOpticallyCenteredLabel(
@@ -548,6 +554,7 @@ public final class SyncSelectWindowController: NSWindowController, GotooThemeabl
 
         registerForThemeUpdates()
         applyTheme()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -576,7 +583,7 @@ public final class SyncSelectWindowController: NSWindowController, GotooThemeabl
 // MARK: - 4. 压缩选项窗口
 
 @MainActor
-public final class CompressOptionsWindowController: NSWindowController, GotooThemeable {
+public final class CompressOptionsWindowController: GotooAccessibleWindowController, GotooThemeable {
     public var onConfirm: ((_ name: String, _ format: ArchiveFormat, _ excludes: [String], _ password: String?) -> Void)?
 
     private let formCard = GotooCardView(frame: .zero)
@@ -674,9 +681,14 @@ public final class CompressOptionsWindowController: NSWindowController, GotooThe
 
         registerForThemeUpdates()
         applyTheme()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func preferredInitialFirstResponder() -> NSView? {
+        nameField.textField
+    }
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
@@ -709,7 +721,7 @@ public final class CompressOptionsWindowController: NSWindowController, GotooThe
 // MARK: - 5. 连接远程服务器窗口 (⇧⌘K)
 
 @MainActor
-public final class ConnectServerWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
+public final class ConnectServerWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
 
     public var onConnect: ((ServerConnectionConfig, String?) -> Void)?
     public var onOpenTailscaleSettings: (() -> Void)?
@@ -1166,6 +1178,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
             updateSSHPermissionBadge(announce: announce)
         }
         refreshLocalityStatusHint(announce: announce)
+        rebuildKeyViewLoop()
     }
 
     private func refreshLocalityStatusHint(announce: Bool = true) {
@@ -1414,7 +1427,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
 // MARK: - SSH 快速连接弹窗（支持 user@host[:port]、Tailscale 节点与 ~/.ssh/config）
 
 @MainActor
-public final class SSHQuickConnectWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
+public final class SSHQuickConnectWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
 
     public var onConnectEmbedded: ((SSHLaunchTarget, String?) -> Void)?
     public var onConnectExternal: ((SSHProcessSpec) -> Void)?
@@ -1457,9 +1470,14 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
         registerForThemeUpdates()
         applyTheme()
         reloadPresetsAndKeys()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func preferredInitialFirstResponder() -> NSView? {
+        targetField.textField
+    }
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme

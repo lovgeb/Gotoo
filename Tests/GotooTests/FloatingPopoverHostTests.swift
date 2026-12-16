@@ -255,7 +255,7 @@ struct FloatingPopoverHostTests {
             contentView: contentView,
             delegate: delegate
         )
-        defer { host.dismiss(recordDismissal: false, restoreFocus: false) }
+        defer { host.dismiss(reason: .hostWindowEvent, recordDismissal: false) }
 
         // Reuse same panel instance
         let second = host.ensurePanel(
@@ -306,13 +306,14 @@ struct FloatingPopoverHostTests {
         panel.cancelOperation(nil)
         #expect(cancelHandled == true)
 
-        // Present, move host focus away, then dismiss with recordDismissal + restoreFocus
-        panel.captureHostFocus(from: hostWindow)
+        // Present with stealFocus: true, move host focus away, then dismiss via .userKeyboard
+        host.present(from: hostWindow, stealFocus: true)
+        #expect(panel.savedHostWindowForTesting === hostWindow)
+        #expect(panel.savedFirstResponderForTesting === priorField)
         hostWindow.makeFirstResponder(otherField)
-        panel.orderFront(nil)
         #expect(host.isShown == true)
 
-        let wasVisible = host.dismiss(recordDismissal: true, restoreFocus: true, uptime: 500.0)
+        let wasVisible = host.dismiss(reason: .userKeyboard, recordDismissal: true, uptime: 500.0)
         #expect(wasVisible == true)
         #expect(host.isShown == false)
         #expect(host.lastDismissUptime == 500.0)
@@ -325,9 +326,26 @@ struct FloatingPopoverHostTests {
         #expect(restoredPrior == true)
 
         // Calling dismiss when already hidden returns false and does not overwrite lastDismissUptime
-        let secondDismiss = host.dismiss(recordDismissal: true, restoreFocus: false, uptime: 600.0)
+        let secondDismiss = host.dismiss(reason: .outsideClick, recordDismissal: true, uptime: 600.0)
         #expect(secondDismiss == false)
         #expect(host.lastDismissUptime == 500.0)
+
+        // Passive dismissal (.outsideClick) clears saved focus without restoring prior responder
+        hostWindow.makeFirstResponder(priorField)
+        host.present(from: hostWindow, stealFocus: true)
+        hostWindow.makeFirstResponder(otherField)
+        let passiveDismissed = host.dismiss(reason: .outsideClick, recordDismissal: false)
+        #expect(passiveDismissed == true)
+        #expect(panel.savedHostWindowForTesting == nil)
+        let keptOther =
+            (hostWindow.firstResponder === otherField)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === otherField)
+        #expect(keptOther == true)
+
+        // Hover presentation (stealFocus: false) does not capture host focus
+        host.present(from: hostWindow, stealFocus: false)
+        #expect(panel.savedHostWindowForTesting == nil)
+        #expect(host.dismiss(reason: .hostWindowEvent) == true)
     }
 
     @MainActor

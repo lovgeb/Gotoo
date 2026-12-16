@@ -2,7 +2,7 @@ import AppKit
 
 /// 连接云盘窗口（Google Drive 主推 + 123云盘 次选，凭据与令牌仅存 macOS Keychain）。
 @MainActor
-public final class CloudDriveWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
+public final class CloudDriveWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
 
     public var onAccountSaved: ((CloudDriveAccount) -> Void)?
     public var onUserDidMove: (() -> Void)?
@@ -95,6 +95,10 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         focusPrimaryCredentialField()
     }
 
+    public override func preferredInitialFirstResponder() -> NSView? {
+        (selectedProvider == .googleDrive) ? googleNameField.textField : panClientIDField.textField
+    }
+
     public override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
         focusPrimaryCredentialField()
@@ -106,6 +110,12 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     public var isGoogleCustomOAuthExpanded: Bool { showGoogleCustomOAuthSection }
+
+    internal func selectProviderForTesting(_ provider: CloudProviderKind) {
+        selectedProvider = provider
+        providerSegmented.selectedIndex = (provider == .googleDrive) ? 0 : 1
+        relayout()
+    }
 
     public func effectiveGoogleClientID() -> String {
         GoogleDriveClient.resolvedClientID(override: googleClientIDField.stringValue)
@@ -651,6 +661,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         testQuotaBtn.frame = NSRect(x: 16, y: 11, width: 170, height: 28)
         cancelBtn.frame = NSRect(x: W - 196, y: 11, width: 76, height: 28)
         saveBtn.frame = NSRect(x: W - 112, y: 11, width: 96, height: 28)
+        rebuildKeyViewLoop()
     }
 
     private func layoutFormRows(

@@ -314,6 +314,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
     var onPopoverClosed: (() -> Void)?
 
     var isShown: Bool { panelHost.isShown }
+    var panelForTesting: NSPanel? { panelHost.panel }
     var recentlyDismissed: Bool {
         panelHost.recentlyDismissed(within: 0.22)
     }
@@ -460,7 +461,6 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         rebuildFilteredItems()
 
         let p = ensurePanel()
-        p.captureHostFocus(from: hostWin)
         p.appearance = AppState.shared.resolvedTheme.appearance
         applyTheme()
         panelHost.positionBesideAnchor(
@@ -470,11 +470,10 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
             preferredHeight: preferredPanelHeight()
         )
         panelHost.attachParentWindowObservers(to: hostWin) { [weak self] in
-            self?.closePopover()
+            self?.closePopover(reason: .hostWindowEvent)
         }
 
-        p.makeKeyAndOrderFront(nil)
-        p.makeFirstResponder(filterField)
+        panelHost.present(from: hostWin, stealFocus: true, initialFirstResponder: filterField)
         if !query.isEmpty, let editor = filterField.currentEditor() as? NSTextView {
             editor.selectedRange = NSRange(location: editor.string.utf16.count, length: 0)
         }
@@ -498,11 +497,14 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         layoutContent()
     }
 
-    func closePopover(recordOutsideDismiss: Bool = false, restoreFocus: Bool = false) {
+    func closePopover(
+        reason: FloatingPopoverPanelHost.DismissReason = .hostWindowEvent,
+        recordOutsideDismiss: Bool = false
+    ) {
         let hadPanel = panelHost.panel != nil
         let wasVisible = panelHost.dismiss(
-            recordDismissal: recordOutsideDismiss,
-            restoreFocus: restoreFocus
+            reason: reason,
+            recordDismissal: recordOutsideDismiss
         )
         guard hadPanel else { return }
         isFieldFocused = false
@@ -513,7 +515,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        closePopover(recordOutsideDismiss: true, restoreFocus: false)
+        closePopover(reason: .outsideClick, recordOutsideDismiss: true)
     }
 
     func setTypographyTier(_ tier: TypographyTier) {
@@ -771,7 +773,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
             panelHost.panel?.makeFirstResponder(filterField)
             filterField.recenterEditorIfNeeded()
         } else {
-            closePopover(restoreFocus: true)
+            closePopover(reason: .userKeyboard)
         }
     }
 
@@ -779,13 +781,13 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         currentQuery = ""
         filterField.stringValue = ""
         onClearFilter?()
-        closePopover(restoreFocus: true)
+        closePopover(reason: .userKeyboard)
     }
 
     private func activateItem(at index: Int) {
         guard let item = filteredItems[safe: index] else { return }
         onSelectNode?(item.node)
-        closePopover()
+        closePopover(reason: .selectionMovedFocus)
     }
 
     private func moveHighlight(delta: Int) {

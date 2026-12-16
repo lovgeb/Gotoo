@@ -99,6 +99,9 @@ public final class WindowSheetCoordinator {
             return .cancel
         }
         sheetWindow.appearance = AppState.shared.resolvedTheme.appearance
+        if let accessible = sheetWindow.windowController as? GotooAccessibleWindowController {
+            accessible.rebuildKeyViewLoop()
+        }
         return await withCheckedContinuation { continuation in
             target.beginSheet(sheetWindow) { response in
                 sheetWindow.orderOut(nil)
@@ -126,7 +129,7 @@ public final class WindowSheetCoordinator {
 
 /// 主题化单行文本输入 Sheet（供 `WindowSheetCoordinator.promptText` 与单元测试验证）。
 @MainActor
-public final class TextPromptSheetController: NSWindowController {
+public final class TextPromptSheetController: GotooAccessibleWindowController {
 
     public let titleLabel = NSTextField(labelWithString: "")
     public let messageLabel = NSTextField(wrappingLabelWithString: "")
@@ -242,8 +245,8 @@ public final class TextPromptSheetController: NSWindowController {
         cancelButton.frame = NSRect(x: confirmButton.frame.minX - 10 - cancelW, y: 18, width: cancelW, height: 28)
         content.addSubview(cancelButton)
 
-        win.initialFirstResponder = inputField.textField
         updateConfirmEnabled()
+        rebuildKeyViewLoop()
 
         DispatchQueue.main.async { [weak self] in
             guard let self, let win = self.window else { return }
@@ -252,9 +255,17 @@ public final class TextPromptSheetController: NSWindowController {
         }
     }
 
+    public override func preferredInitialFirstResponder() -> NSView? {
+        inputField.textField
+    }
+
     private func updateConfirmEnabled() {
         let trimmed = inputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        confirmButton.isEnabled = allowEmpty || !trimmed.isEmpty
+        let shouldEnable = allowEmpty || !trimmed.isEmpty
+        if confirmButton.isEnabled != shouldEnable {
+            confirmButton.isEnabled = shouldEnable
+            rebuildKeyViewLoop()
+        }
     }
 
     public override func cancelOperation(_ sender: Any?) {

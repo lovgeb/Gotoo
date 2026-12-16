@@ -3,7 +3,7 @@ import GotooAI
 
 /// 文件夹同步工作室窗口（单向镜像更新 / 双向合并同步，预览差异并支持逐行勾选与操作覆写）。
 @MainActor
-public final class FolderSyncWindowController: NSWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
+public final class FolderSyncWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     private final class CancelToken: @unchecked Sendable {
         private let lock = NSLock()
@@ -93,6 +93,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         registerForThemeUpdates()
         applyTheme()
         rescan()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -574,6 +575,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         }
         errorDrawerCard.isHidden = !isErrorDrawerOpen
         errorDrawerHeightConstraint?.constant = isErrorDrawerOpen ? 124 : 0
+        rebuildKeyViewLoop()
     }
 
     @objc private func toggleErrorDrawer() {
@@ -581,6 +583,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         isErrorDrawerOpen.toggle()
         errorDrawerCard.isHidden = !isErrorDrawerOpen
         errorDrawerHeightConstraint?.constant = isErrorDrawerOpen ? 124 : 0
+        rebuildKeyViewLoop()
     }
 
     @objc private func copyErrorLogClicked() {
