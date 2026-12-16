@@ -1022,4 +1022,114 @@ struct RemoteAndTailscaleTests {
         }
         #expect(concurrentOK)
     }
+
+    @Test("TailscaleService validates authURL schemes across validator, CLI status, embedded status, and SettingsStore import warnings")
+    func tailscaleAuthURLSchemeValidationAndControlURLImportWarning() {
+        // 1. Direct validator checks
+        #expect(TailscaleService.validatedAuthURL("https://login.tailscale.com/a/abc123")?.absoluteString == "https://login.tailscale.com/a/abc123")
+        #expect(TailscaleService.validatedAuthURL("  HTTPS://login.tailscale.com/a/abc123  ")?.absoluteString == "HTTPS://login.tailscale.com/a/abc123")
+
+        // Plaintext http:// is only allowed when allowedControlURL explicitly uses http:// with a host
+        #expect(TailscaleService.validatedAuthURL("http://headscale.local:8080/register/abc") == nil)
+        #expect(TailscaleService.validatedAuthURL("http://headscale.local:8080/register/abc", allowedControlURL: "https://headscale.example.com") == nil)
+        #expect(TailscaleService.validatedAuthURL("http://headscale.local:8080/register/abc", allowedControlURL: "http://") == nil)
+        #expect(
+            TailscaleService.validatedAuthURL(
+                "http://headscale.local:8080/register/abc",
+                allowedControlURL: "http://headscale.local:8080"
+            )?.absoluteString == "http://headscale.local:8080/register/abc"
+        )
+        #expect(
+            TailscaleService.validatedAuthURL(
+                "HTTP://headscale.local:8080/register/abc",
+                allowedControlURL: "HTTP://headscale.local:8080"
+            )?.absoluteString == "HTTP://headscale.local:8080/register/abc"
+        )
+
+        // Dangerous schemes and missing hosts are always rejected
+        let rejectedURLs = [
+            "file:///Applications/Calculator.app",
+            "smb://evil.example/share",
+            "javascript:alert(1)",
+            "gotoo://open?path=/etc/passwd",
+            "https:///path/without/host",
+            "https://",
+            "http:///path/without/host",
+            "   ",
+        ]
+        for raw in rejectedURLs {
+            #expect(TailscaleService.validatedAuthURL(raw) == nil)
+            #expect(TailscaleService.validatedAuthURL(raw, allowedControlURL: "http://headscale.local:8080") == nil)
+        }
+
+        // 2. parseStatusJSON strips unsafe AuthURL values and preserves valid https:// URLs
+        let cliValidJSON = #"{"BackendState":"NeedsLogin","AuthURL":"https://login.tailscale.com/a/cli123","Peer":null}"#
+        #expect(TailscaleService.parseStatusJSON(Data(cliValidJSON.utf8)).authURL == "https://login.tailscale.com/a/cli123")
+
+        for unsafeRaw in ["file:///etc/passwd", "smb://evil.example/share", "javascript:alert(1)", "http://headscale.local:8080/login"] {
+            let cliUnsafeJSON = #"{"BackendState":"NeedsLogin","AuthURL":"\#(unsafeRaw)","Peer":null}"#
+            #expect(TailscaleService.parseStatusJSON(Data(cliUnsafeJSON.utf8)).authURL == nil)
+        }
+
+        // 3. parseEmbeddedStatusJSON respects controlURL when validating authURL
+        let embeddedUnsafeJSON = """
+            {
+              "enabled": true,
+              "backendState": "NeedsLogin",
+              "authURL": "file:///Applications/Calculator.app",
+              "controlURL": "http://headscale.local:8080",
+              "peers": []
+            }
+            """
+        #expect(
+            TailscaleService.parseEmbeddedStatusJSON(
+                Data(embeddedUnsafeJSON.utf8),
+                helperPath: "/tmp/h",
+                socketPath: "/tmp/s"
+            ).authURL == nil
+        )
+
+        let embeddedHTTPDisallowedJSON = """
+            {
+              "enabled": true,
+              "backendState": "NeedsLogin",
+              "authURL": "http://headscale.local:8080/register/1",
+              "controlURL": "https://headscale.example.com",
+              "peers": []
+            }
+            """
+        #expect(
+            TailscaleService.parseEmbeddedStatusJSON(
+                Data(embeddedHTTPDisallowedJSON.utf8),
+                helperPath: "/tmp/h",
+                socketPath: "/tmp/s"
+            ).authURL == nil
+        )
+
+        let embeddedHTTPAllowedJSON = """
+            {
+              "enabled": true,
+              "backendState": "NeedsLogin",
+              "authURL": "http://headscale.local:8080/register/1",
+              "controlURL": "http://headscale.local:8080",
+              "peers": []
+            }
+            """
+        #expect(
+            TailscaleService.parseEmbeddedStatusJSON(
+                Data(embeddedHTTPAllowedJSON.utf8),
+                helperPath: "/tmp/h",
+                socketPath: "/tmp/s"
+            ).authURL == "http://headscale.local:8080/register/1"
+        )
+
+        // 4. SettingsStore trims and surfaces imported tailscaleEmbeddedControlURL
+        var imported = UserSettings()
+        imported.tailscaleEmbeddedControlURL = "  http://headscale.local:8080  "
+        let sanitized = SettingsStore.sanitizeImportedSettings(imported)
+        #expect(sanitized.tailscaleEmbeddedControlURL == "http://headscale.local:8080")
+
+        let warnings = SettingsStore.sensitiveImportDescriptions(for: sanitized)
+        #expect(warnings.contains(where: { $0.contains("http://headscale.local:8080") }))
+    }
 }

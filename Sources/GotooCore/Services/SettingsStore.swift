@@ -842,6 +842,7 @@ public enum SettingsStore {
         sanitized.textScale = UserSettings.clampTextScale(sanitized.textScale)
         sanitized.uiFontFamily = sanitized.uiFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
         sanitized.terminalFontFamily = sanitized.terminalFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        sanitized.tailscaleEmbeddedControlURL = sanitized.tailscaleEmbeddedControlURL.trimmingCharacters(in: .whitespacesAndNewlines)
         sanitized.ai.ollamaBaseURL = sanitized.ai.ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         sanitized.ai.cloudBaseURL = sanitized.ai.cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if sanitized.ai.privacyMode == .strictLocal && !PrivacyGuard.isLoopbackEndpoint(sanitized.ai.ollamaBaseURL) {
@@ -892,6 +893,10 @@ public enum SettingsStore {
         let cloud = settings.ai.cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cloud.isEmpty && cloud != AISettings.defaultCloudBaseURL {
             warnings.append("AI 云端端点：\(cloud)")
+        }
+        let tailscaleControlURL = settings.tailscaleEmbeddedControlURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tailscaleControlURL.isEmpty {
+            warnings.append("Tailscale 自定义控制服务器：\(tailscaleControlURL)")
         }
         let termCmd = settings.customTerminalCommand.trimmingCharacters(in: .whitespacesAndNewlines)
         if !termCmd.isEmpty {

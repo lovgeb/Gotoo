@@ -536,6 +536,38 @@ public enum TailscaleService {
         )
     }
 
+    public static func validatedAuthURL(_ raw: String?, allowedControlURL: String? = nil) -> URL? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmed.isEmpty,
+            let url = URL(string: trimmed),
+            let scheme = url.scheme?.lowercased(),
+            let host = url.host,
+            !host.isEmpty
+        else {
+            return nil
+        }
+        if scheme == "https" {
+            return url
+        }
+        if scheme == "http", allowsPlaintextHTTPControlURL(allowedControlURL) {
+            return url
+        }
+        return nil
+    }
+
+    private static func allowsPlaintextHTTPControlURL(_ raw: String?) -> Bool {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmed.isEmpty,
+            let url = URL(string: trimmed),
+            let scheme = url.scheme?.lowercased(),
+            let host = url.host,
+            !host.isEmpty
+        else {
+            return false
+        }
+        return scheme == "http"
+    }
+
     public static func parseStatusJSON(_ data: Data, cliPath: String? = nil, now: Date = Date()) -> TailscaleStatusSnapshot {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return TailscaleStatusSnapshot(
@@ -557,7 +589,7 @@ public enum TailscaleService {
         let tailnetName = (tailnetDict?["Name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawSuffix = (root["MagicDNSSuffix"] as? String) ?? (tailnetDict?["MagicDNSSuffix"] as? String)
         let magicDNSSuffix = rawSuffix?.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n\r"))
-        let authURL = (root["AuthURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let authURL = validatedAuthURL(root["AuthURL"] as? String)?.absoluteString
 
         let selfNode = (root["Self"] as? [String: Any]).flatMap { parseNodeDict($0, fallbackID: "self") }
         var peers: [TailscaleNode] = []
@@ -584,7 +616,7 @@ public enum TailscaleService {
             magicDNSSuffix: magicDNSSuffix,
             selfNode: selfNode,
             peers: peers,
-            authURL: (authURL?.isEmpty == false) ? authURL : nil,
+            authURL: authURL,
             fetchedAt: now
         )
     }
@@ -636,8 +668,8 @@ public enum TailscaleService {
             ? mapBackendState(backendRaw, errorText: lastError)
             : .stopped
 
-        let authURL = (root["authURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let controlURL = (root["controlURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let authURL = validatedAuthURL(root["authURL"] as? String, allowedControlURL: controlURL)?.absoluteString
         let tailnetName = (root["tailnetName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let magicSuffix = (root["magicDNSSuffix"] as? String)?.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n\r"))
         let outboundEnabled = (root["outboundEnabled"] as? Bool) ?? false
@@ -667,7 +699,7 @@ public enum TailscaleService {
             magicDNSSuffix: (magicSuffix?.isEmpty == false) ? magicSuffix : nil,
             selfNode: selfNode,
             peers: peers,
-            authURL: (authURL?.isEmpty == false) ? authURL : nil,
+            authURL: authURL,
             controlURL: (controlURL?.isEmpty == false) ? controlURL : nil,
             outboundEnabled: outboundEnabled,
             socksProxyAddress: (socksAddr?.isEmpty == false) ? socksAddr : nil,
