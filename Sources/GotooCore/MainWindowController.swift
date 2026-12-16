@@ -7453,82 +7453,88 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let targets = planned.map { ($0.item, self.joinedRemotePath(parent: parentPath, child: $0.resolvedName)) }
                 self.state.setStatus("已加入任务队列上传 \(targets.count) 个项目…", severity: .info)
 
-                _ = TaskQueue.shared.enqueueRemoteTransfer(
-                    kind: .upload,
-                    title: "上传 \(targets.count) 项 → \(cfg.name)",
-                    destination: FileManager.default.temporaryDirectory
-                ) { [weak self] taskItem, onProgress in
-                    let totalBytesAll = max(
-                        1,
-                        targets.reduce(Int64(0)) { acc, pair in
-                            let sz = (try? FileManager.default.attributesOfItem(atPath: pair.0.path)[.size] as? Int64) ?? 0
-                            return acc + sz
-                        })
-                    var completedBefore: Int64 = 0
-                    var failures: [String] = []
-                    var errorEntries: [TaskQueue.TaskErrorEntry] = []
-                    for (localURL, remoteTarget) in targets {
+                if cfg.kind == .webdav {
+                    let uploadItems = targets.map {
+                        NetworkService.WebDAVUploadItem(localURL: $0.0, remotePath: $0.1)
+                    }
+                    _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                        kind: .upload,
+                        title: "上传 \(targets.count) 项 → \(cfg.name)",
+                        destination: FileManager.default.temporaryDirectory
+                    ) { [weak self] taskItem, onProgress in
+                        let res = await NetworkService.uploadWebDAVBatch(
+                            items: uploadItems,
+                            config: cfg,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute,
+                            maxConcurrency: 4,
+                            taskItem: taskItem,
+                            onProgress: onProgress
+                        )
+                        switch res {
+                        case .success:
+                            await MainActor.run { [weak self] in
+                                if !taskItem.isCancelled {
+                                    self?.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
+                                    self?.reloadPane(pid)
+                                }
+                            }
+                        case .failure(let err):
+                            await MainActor.run { [weak self] in
+                                if !taskItem.isCancelled {
+                                    self?.state.setStatus(err.message, severity: .error)
+                                }
+                            }
+                        }
+                        return res
+                    }
+                } else {
+                    let uploadItems = targets.map {
+                        NetworkService.SFTPUploadItem(localURL: $0.0, remotePath: $0.1)
+                    }
+                    _ = TaskQueue.shared.enqueueRemoteTransfer(
+                        kind: .upload,
+                        title: "上传 \(targets.count) 项 → \(cfg.name)",
+                        destination: FileManager.default.temporaryDirectory
+                    ) { [weak self] taskItem, onProgress in
                         if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled {
                             return .failure(FileOpError(message: "任务已取消"))
                         }
-                        let itemSize = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
-                        let baseBytes = completedBefore
-                        let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
-                            let overallDone = baseBytes + min(itemSize, itemDone)
-                            let ratio = min(0.99, Double(overallDone) / Double(totalBytesAll))
-                            onProgress(ratio, overallDone, totalBytesAll)
-                        }
-                        let res: OpResult
-                        if cfg.kind == .webdav {
-                            res = NetworkService.uploadWebDAVStreaming(
-                                localURL: localURL,
-                                config: cfg,
-                                remotePath: remoteTarget,
-                                password: pwd,
-                                tailscaleRoute: tailscaleRoute,
-                                onProgress: itemProgress,
-                                onTaskCreated: { urlTask in
-                                    taskItem.bindURLSessionTask(urlTask)
+                        let res = NetworkService.uploadSFTPBatch(
+                            items: uploadItems,
+                            config: cfg,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute,
+                            onProgress: onProgress,
+                            onProcessCreated: { proc in
+                                taskItem.bindSubprocess(proc)
+                            }
+                        )
+                        switch res {
+                        case .success:
+                            DispatchQueue.main.async {
+                                if !taskItem.isCancelled {
+                                    self?.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
+                                    self?.reloadPane(pid)
                                 }
-                            )
-                        } else {
-                            res = NetworkService.uploadSFTP(
-                                localURL: localURL,
-                                config: cfg,
-                                remotePath: remoteTarget,
-                                password: pwd,
-                                tailscaleRoute: tailscaleRoute,
-                                onProgress: itemProgress,
-                                onProcessCreated: { proc in
-                                    taskItem.bindSubprocess(proc)
+                            }
+                        case .failure(let err):
+                            if !taskItem.isCancelled {
+                                let label = targets.count == 1 ? targets[0].0.lastPathComponent : "SFTP 批量上传（\(targets.count) 项）"
+                                taskItem.stagedErrorEntries = [
+                                    TaskQueue.TaskErrorEntry(
+                                        itemName: label,
+                                        sourcePath: targets.first?.0.path,
+                                        message: err.message
+                                    )
+                                ]
+                                DispatchQueue.main.async {
+                                    self?.state.setStatus(err.message, severity: .error)
                                 }
-                            )
+                            }
                         }
-                        if case .failure(let err) = res {
-                            failures.append("\(localURL.lastPathComponent)：\(err.message)")
-                            errorEntries.append(
-                                TaskQueue.TaskErrorEntry(
-                                    itemName: localURL.lastPathComponent,
-                                    sourcePath: localURL.path,
-                                    message: err.message
-                                )
-                            )
-                            continue
-                        }
-                        completedBefore += itemSize
+                        return res
                     }
-                    if !failures.isEmpty {
-                        taskItem.stagedErrorEntries = errorEntries
-                        return .failure(FileOpError(message: failures.joined(separator: "\n")))
-                    }
-                    onProgress(1.0, totalBytesAll, totalBytesAll)
-                    DispatchQueue.main.async {
-                        if !taskItem.isCancelled {
-                            self?.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
-                            self?.reloadPane(pid)
-                        }
-                    }
-                    return .success(())
                 }
             }.value
         }

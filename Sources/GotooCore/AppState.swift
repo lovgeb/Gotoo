@@ -831,7 +831,11 @@ public final class AppState {
     }
 
     private func applyTailscaleSnapshot(_ snapshot: TailscaleStatusSnapshot, sshHosts: [SSHConfigHostEntry]? = nil) {
+        let previousRoute = self.tailscaleStatus.activeDialRoute
         self.tailscaleStatus = snapshot
+        if previousRoute != snapshot.activeDialRoute {
+            NetworkService.invalidateWebDAVProxySessions()
+        }
         if let sshHosts {
             self.sshConfigHosts = sshHosts
         }
@@ -2310,9 +2314,16 @@ public final class AppState {
     // MARK: - 服务器配置
 
     public func saveServer(_ config: ServerConnectionConfig, password: String?) {
+        let previous = settings.savedServers.first(where: { $0.id == config.id })
         updateSettings { s in
             s.savedServers.removeAll { $0.id == config.id }
             s.savedServers.append(config)
+        }
+        if let previous, previous.kind == .webdav {
+            NetworkService.invalidateWebDAVSessions(for: previous)
+        }
+        if config.kind == .webdav {
+            NetworkService.invalidateWebDAVSessions(for: config)
         }
         if let password, !password.isEmpty {
             KeychainHelper.savePassword(password, account: config.id.uuidString)
@@ -2321,10 +2332,14 @@ public final class AppState {
     }
 
     public func deleteServer(id: UUID) {
+        let removed = settings.savedServers.first(where: { $0.id == id })
         let colorKey = "server:\(id.uuidString)"
         updateSettings {
             $0.savedServers.removeAll { $0.id == id }
             $0.locationColors.removeValue(forKey: colorKey)
+        }
+        if let removed, removed.kind == .webdav {
+            NetworkService.invalidateWebDAVSessions(for: removed)
         }
         sessionLocationColors.removeValue(forKey: colorKey)
         KeychainHelper.deletePassword(account: id.uuidString)

@@ -26,19 +26,22 @@ internal enum SubprocessRunner {
         let timeout: Timeout?
         let beforeRun: (@Sendable (Process) -> Void)?
         let afterRun: (@Sendable (Process) -> Void)?
+        let onStdoutChunk: (@Sendable (Data) -> Void)?
 
         init(
             standardInput: StandardInput = .inherit,
             captureStandardOutput: Bool = true,
             timeout: Timeout? = nil,
             beforeRun: (@Sendable (Process) -> Void)? = nil,
-            afterRun: (@Sendable (Process) -> Void)? = nil
+            afterRun: (@Sendable (Process) -> Void)? = nil,
+            onStdoutChunk: (@Sendable (Data) -> Void)? = nil
         ) {
             self.standardInput = standardInput
             self.captureStandardOutput = captureStandardOutput
             self.timeout = timeout
             self.beforeRun = beforeRun
             self.afterRun = afterRun
+            self.onStdoutChunk = onStdoutChunk
         }
     }
 
@@ -82,7 +85,7 @@ internal enum SubprocessRunner {
         let drainGroup = DispatchGroup()
 
         if let outHandle, let outBox {
-            attachDrainHandler(handle: outHandle, buffer: outBox, group: drainGroup)
+            attachDrainHandler(handle: outHandle, buffer: outBox, group: drainGroup, onChunk: options.onStdoutChunk)
         }
         attachDrainHandler(handle: errHandle, buffer: errBox, group: drainGroup)
 
@@ -155,6 +158,7 @@ internal enum SubprocessRunner {
 
         if let outHandle, let outBox, let remainingOut = try? outHandle.readToEnd(), !remainingOut.isEmpty {
             outBox.append(remainingOut)
+            options.onStdoutChunk?(remainingOut)
         }
         if let remainingErr = try? errHandle.readToEnd(), !remainingErr.isEmpty {
             errBox.append(remainingErr)
@@ -169,7 +173,12 @@ internal enum SubprocessRunner {
         )
     }
 
-    private static func attachDrainHandler(handle: FileHandle, buffer: LockedDataBuffer, group: DispatchGroup) {
+    private static func attachDrainHandler(
+        handle: FileHandle,
+        buffer: LockedDataBuffer,
+        group: DispatchGroup,
+        onChunk: (@Sendable (Data) -> Void)? = nil
+    ) {
         group.enter()
         handle.readabilityHandler = { readableHandle in
             let chunk = readableHandle.availableData
@@ -180,6 +189,7 @@ internal enum SubprocessRunner {
                 }
             } else {
                 buffer.append(chunk)
+                onChunk?(chunk)
             }
         }
     }
