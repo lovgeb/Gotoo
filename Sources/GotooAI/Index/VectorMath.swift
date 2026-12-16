@@ -41,6 +41,28 @@ public enum VectorMath {
         return max(-1, min(1, dot))
     }
 
+    public static func dotProductNormalized(_ a: [Float], rawFloat32Bytes: UnsafeRawBufferPointer) -> Float {
+        let stride = MemoryLayout<Float>.stride
+        let expectedBytes = a.count * stride
+        guard !a.isEmpty, rawFloat32Bytes.count == expectedBytes, let baseAddress = rawFloat32Bytes.baseAddress else {
+            return 0
+        }
+        var dot: Float = 0
+        if Int(bitPattern: baseAddress) % MemoryLayout<Float>.alignment == 0 {
+            let bPtr = baseAddress.assumingMemoryBound(to: Float.self)
+            vDSP_dotpr(a, 1, bPtr, 1, &dot, vDSP_Length(a.count))
+        } else {
+            withUnsafeTemporaryAllocation(of: Float.self, capacity: a.count) { aligned in
+                if let dst = aligned.baseAddress {
+                    UnsafeMutableRawBufferPointer(aligned).copyMemory(from: rawFloat32Bytes)
+                    vDSP_dotpr(a, 1, dst, 1, &dot, vDSP_Length(a.count))
+                }
+            }
+        }
+        guard dot.isFinite else { return 0 }
+        return max(-1, min(1, dot))
+    }
+
     public static func encodeFloat32(_ vector: [Float]) -> Data {
         vector.withUnsafeBufferPointer { buf in
             Data(buffer: buf)

@@ -38,6 +38,31 @@ public actor SemanticIndexStore {
         public let cacheMisses: Int
     }
 
+    internal struct VectorScanMetrics: Sendable, Equatable {
+        let scanPasses: Int
+        let cachedVectorsScored: Int
+        let streamedBlobRowsRead: Int
+        let streamedBlobBytesRead: Int
+    }
+
+    private struct PathScopeRange {
+        let exactPath: String
+        let prefix: String
+        let upperBound: String
+
+        init(directory: URL) {
+            let stdPath = directory.standardizedFileURL.path
+            let prefix = stdPath.hasSuffix("/") ? stdPath : stdPath + "/"
+            self.exactPath = stdPath
+            self.prefix = prefix
+            self.upperBound = String(prefix.dropLast()) + "0"
+        }
+
+        func contains(_ path: String) -> Bool {
+            path == exactPath || path.hasPrefix(prefix)
+        }
+    }
+
     private final class VisualPrintCacheNode {
         let fileID: Int64
         var observation: VNFeaturePrintObservation
@@ -53,6 +78,7 @@ public actor SemanticIndexStore {
     public static let defaultMaxCachedEmbeddings = 16_384
     public static let defaultMaxCachedVisualPrints = 2_048
     private static let visualPrintBlobBatchSize = 128
+    private static let vectorStreamBatchSize = 512
 
     private let maxCachedEmbeddings: Int
     private var hasHydratedEmbeddings = false
@@ -78,6 +104,10 @@ public actor SemanticIndexStore {
     private var visualUnarchiveCalls: Int = 0
     private var visualCacheHits: Int = 0
     private var visualCacheMisses: Int = 0
+    private var vectorScanPasses: Int = 0
+    private var vectorCachedScored: Int = 0
+    private var vectorStreamedBlobRowsRead: Int = 0
+    private var vectorStreamedBlobBytesRead: Int = 0
 
     public init(
         database: SQLiteDatabase,
@@ -354,21 +384,19 @@ public actor SemanticIndexStore {
         let fm = FileManager.default
         let rows: [(id: Int64, path: String)]
         if let directory {
-            let stdDir = directory.standardizedFileURL.path
+            let scope = PathScopeRange(directory: directory)
             if recursive {
-                let prefix = stdDir.hasSuffix("/") ? stdDir : stdDir + "/"
-                let escaped = escapeLike(prefix) + "%"
                 rows =
                     (try? db.query(
-                        "SELECT file_id, path FROM indexed_files WHERE path = ? OR path LIKE ? ESCAPE '\\';",
-                        bindings: [.text(stdDir), .text(escaped)],
+                        "SELECT file_id, path FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?);",
+                        bindings: [.text(scope.exactPath), .text(scope.prefix), .text(scope.upperBound)],
                         mapRow: { ($0.int(0), $0.text(1) ?? "") }
                     )) ?? []
             } else {
                 rows =
                     (try? db.query(
                         "SELECT file_id, path FROM indexed_files WHERE parent_path = ?;",
-                        bindings: [.text(stdDir)],
+                        bindings: [.text(scope.exactPath)],
                         mapRow: { ($0.int(0), $0.text(1) ?? "") }
                     )) ?? []
             }
@@ -441,15 +469,13 @@ public actor SemanticIndexStore {
     }
 
     private func preloadDirectoryMeta(directory: URL, recursive: Bool) -> [String: ExistingFileMeta] {
-        let stdDir = directory.standardizedFileURL.path
+        let scope = PathScopeRange(directory: directory)
         let rows: [(String, ExistingFileMeta)]
         if recursive {
-            let prefix = stdDir.hasSuffix("/") ? stdDir : stdDir + "/"
-            let escaped = escapeLike(prefix) + "%"
             rows =
                 (try? db.query(
-                    "SELECT path, inode, size_bytes, modified_at, ctime FROM indexed_files WHERE path = ? OR path LIKE ? ESCAPE '\\';",
-                    bindings: [.text(stdDir), .text(escaped)],
+                    "SELECT path, inode, size_bytes, modified_at, ctime FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?);",
+                    bindings: [.text(scope.exactPath), .text(scope.prefix), .text(scope.upperBound)],
                     mapRow: {
                         (
                             $0.text(0) ?? "",
@@ -461,7 +487,7 @@ public actor SemanticIndexStore {
             rows =
                 (try? db.query(
                     "SELECT path, inode, size_bytes, modified_at, ctime FROM indexed_files WHERE parent_path = ?;",
-                    bindings: [.text(stdDir)],
+                    bindings: [.text(scope.exactPath)],
                     mapRow: {
                         (
                             $0.text(0) ?? "",
@@ -730,8 +756,8 @@ public actor SemanticIndexStore {
         } else {
             sql = """
                 SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
-                FROM file_embeddings e
-                JOIN indexed_files f ON f.file_id = e.file_id
+                FROM indexed_files f
+                CROSS JOIN file_embeddings e ON e.file_id = f.file_id
                 WHERE e.model_id = ?
                 ORDER BY f.modified_at DESC
                 LIMIT ?;
@@ -768,46 +794,117 @@ public actor SemanticIndexStore {
         hasHydratedEmbeddings = true
     }
 
-    private func candidateEmbeddings(scopeStdPath: String?, scopePrefix: String?) -> [CachedEmbeddingEntry] {
-        ensureEmbeddingsHydrated()
-        if embeddingCacheIsComplete {
-            guard let scopeStdPath, let scopePrefix else {
-                return Array(embeddingCache.values)
+    private func streamUncachedVectorRows(
+        scope: PathScopeRange?,
+        onRow: (Int64, SQLiteDatabase.StatementRow) -> Void
+    ) {
+        if let scope {
+            let scopedIDs =
+                (try? db.query(
+                    "SELECT file_id FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?);",
+                    bindings: [.text(scope.exactPath), .text(scope.prefix), .text(scope.upperBound)],
+                    mapRow: { $0.int(0) }
+                )) ?? []
+            let uncachedIDs = scopedIDs.filter { embeddingCache[$0] == nil }
+            for start in stride(from: 0, to: uncachedIDs.count, by: Self.vectorStreamBatchSize) {
+                let chunk = Array(uncachedIDs[start..<min(uncachedIDs.count, start + Self.vectorStreamBatchSize)])
+                streamUncachedVectorBatch(fileIDs: chunk, onRow: onRow)
             }
-            return embeddingCache.values.filter { $0.path == scopeStdPath || $0.path.hasPrefix(scopePrefix) }
+            return
         }
-        let sql: String
-        let bindings: [SQLiteDatabase.BindValue]
-        if let scopeStdPath, let scopePrefix {
-            sql = """
-                SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
-                FROM file_embeddings e
-                JOIN indexed_files f ON f.file_id = e.file_id
-                WHERE e.model_id = ? AND (f.path = ? OR f.path LIKE ? ESCAPE '\\');
-                """
-            bindings = [.text(SemanticEmbedder.modelID), .text(scopeStdPath), .text(escapeLike(scopePrefix) + "%")]
-        } else {
-            sql = """
-                SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
-                FROM file_embeddings e
-                JOIN indexed_files f ON f.file_id = e.file_id
-                WHERE e.model_id = ?;
-                """
-            bindings = [.text(SemanticEmbedder.modelID)]
+
+        var lastFileID: Int64 = 0
+        while true {
+            let batchIDs =
+                (try? db.query(
+                    """
+                    SELECT file_id
+                    FROM file_embeddings
+                    WHERE model_id = ? AND file_id > ?
+                    ORDER BY file_id ASC
+                    LIMIT ?;
+                    """,
+                    bindings: [
+                        .text(SemanticEmbedder.modelID),
+                        .int(lastFileID),
+                        .int(Int64(Self.vectorStreamBatchSize)),
+                    ],
+                    mapRow: { $0.int(0) }
+                )) ?? []
+            guard let batchLastID = batchIDs.last else { break }
+            lastFileID = batchLastID
+            let uncachedIDs = batchIDs.filter { embeddingCache[$0] == nil }
+            if !uncachedIDs.isEmpty {
+                streamUncachedVectorBatch(fileIDs: uncachedIDs, onRow: onRow)
+            }
+            if batchIDs.count < Self.vectorStreamBatchSize {
+                break
+            }
         }
-        return
-            (try? db.query(sql, bindings: bindings) { row in
-                CachedEmbeddingEntry(
-                    fileID: row.int(0),
-                    path: row.text(1) ?? "",
-                    fileName: row.text(2) ?? "",
-                    ext: row.text(3) ?? "",
-                    kind: row.text(4) ?? "other",
-                    ocrText: row.text(5),
-                    summaryBrief: row.text(6),
-                    vector: VectorMath.decodeFloat32(row.blob(7) ?? Data())
+    }
+
+    private func streamUncachedVectorBatch(
+        fileIDs: [Int64],
+        onRow: (Int64, SQLiteDatabase.StatementRow) -> Void
+    ) {
+        guard !fileIDs.isEmpty else { return }
+        let placeholders = Array(repeating: "?", count: fileIDs.count).joined(separator: ", ")
+        var bindings: [SQLiteDatabase.BindValue] = [.text(SemanticEmbedder.modelID)]
+        bindings.reserveCapacity(fileIDs.count + 1)
+        for id in fileIDs {
+            bindings.append(.int(id))
+        }
+        try? db.queryEach(
+            """
+            SELECT e.file_id, f.path, f.file_name, f.ext, e.vector_blob
+            FROM file_embeddings e
+            JOIN indexed_files f ON f.file_id = e.file_id
+            WHERE e.model_id = ? AND e.file_id IN (\(placeholders));
+            """,
+            bindings: bindings
+        ) { row in
+            onRow(row.int(0), row)
+        }
+    }
+
+    private func fetchIndexedMetadata(
+        for fileIDs: [Int64]
+    ) -> [Int64: (kind: String, ocrText: String?, summaryBrief: String?)] {
+        guard !fileIDs.isEmpty else { return [:] }
+        var metadata: [Int64: (kind: String, ocrText: String?, summaryBrief: String?)] = [:]
+        metadata.reserveCapacity(fileIDs.count)
+        for start in stride(from: 0, to: fileIDs.count, by: 500) {
+            let chunk = Array(fileIDs[start..<min(fileIDs.count, start + 500)])
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
+            let bindings = chunk.map { SQLiteDatabase.BindValue.int($0) }
+            try? db.queryEach(
+                "SELECT file_id, kind, ocr_text, summary_brief FROM indexed_files WHERE file_id IN (\(placeholders));",
+                bindings: bindings
+            ) { row in
+                metadata[row.int(0)] = (
+                    kind: row.text(1) ?? "other",
+                    ocrText: row.text(2),
+                    summaryBrief: row.text(3)
                 )
-            }) ?? []
+            }
+        }
+        return metadata
+    }
+
+    internal var debugVectorScanMetrics: VectorScanMetrics {
+        VectorScanMetrics(
+            scanPasses: vectorScanPasses,
+            cachedVectorsScored: vectorCachedScored,
+            streamedBlobRowsRead: vectorStreamedBlobRowsRead,
+            streamedBlobBytesRead: vectorStreamedBlobBytesRead
+        )
+    }
+
+    internal func resetDebugVectorScanMetrics() {
+        vectorScanPasses = 0
+        vectorCachedScored = 0
+        vectorStreamedBlobRowsRead = 0
+        vectorStreamedBlobBytesRead = 0
     }
 
     public var cachedEmbeddingCount: Int {
@@ -922,12 +1019,6 @@ public actor SemanticIndexStore {
         visualPrintCache.removeAll()
     }
 
-    private func escapeLike(_ raw: String) -> String {
-        raw.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "%", with: "\\%")
-            .replacingOccurrences(of: "_", with: "\\_")
-    }
-
     // MARK: - 混合语义检索（FTS5 BM25 + Accelerate 向量 RRF 融合）
 
     public func search(query: String, scopeDirectory: URL? = nil, limit: Int = 30) -> [SearchHit] {
@@ -935,8 +1026,7 @@ public actor SemanticIndexStore {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
-        let scopeStdPath = scopeDirectory?.standardizedFileURL.path
-        let scopePrefix: String? = scopeStdPath.map { p in p.hasSuffix("/") ? p : p + "/" }
+        let scope = scopeDirectory.map(PathScopeRange.init(directory:))
 
         struct Candidate {
             let fileID: Int64
@@ -953,24 +1043,24 @@ public actor SemanticIndexStore {
         var map: [Int64: Candidate] = [:]
 
         func inScope(_ path: String) -> Bool {
-            guard let scopePrefix, let scopeStdPath else { return true }
-            return path == scopeStdPath || path.hasPrefix(scopePrefix)
+            guard let scope else { return true }
+            return scope.contains(path)
         }
 
-        // 1. SQLite FTS5 BM25 召回（若限定目录，在 SQL 层先过滤范围再 LIMIT）
+        // 1. SQLite FTS5 BM25 召回（若限定目录，在 SQL 层先用可走索引的路径范围过滤再 LIMIT）
         if let ftsQuery = buildSafeFTSQuery(from: trimmed) {
             let sql: String
             let bindings: [SQLiteDatabase.BindValue]
-            if let scopeStdPath, let scopePrefix {
+            if let scope {
                 sql = """
                     SELECT f.file_id, f.path, f.file_name, f.kind, f.ocr_text, f.summary_brief, bm25(files_fts) AS rank_score
                     FROM files_fts
                     JOIN indexed_files f ON f.file_id = files_fts.rowid
-                    WHERE files_fts MATCH ? AND (f.path = ? OR f.path LIKE ? ESCAPE '\\')
+                    WHERE files_fts MATCH ? AND (f.path = ? OR (f.path >= ? AND f.path < ?))
                     ORDER BY rank_score ASC
                     LIMIT 200;
                     """
-                bindings = [.text(ftsQuery), .text(scopeStdPath), .text(escapeLike(scopePrefix) + "%")]
+                bindings = [.text(ftsQuery), .text(scope.exactPath), .text(scope.prefix), .text(scope.upperBound)]
             } else {
                 sql = """
                     SELECT f.file_id, f.path, f.file_name, f.kind, f.ocr_text, f.summary_brief, bm25(files_fts) AS rank_score
@@ -1002,21 +1092,63 @@ public actor SemanticIndexStore {
             }
         }
 
-        // 2. 向量余弦相似度召回（有界内存向量缓存 + 超限 SQLite 无损回退 + vDSP 归一化点积加速）
+        // 2. 向量余弦相似度召回（内存缓存优先 + 超限按批次流式零拷贝 vDSP 扫描未缓存行）
         let qVec = SemanticEmbedder.embed(text: trimmed)
+        ensureEmbeddingsHydrated()
+        vectorScanPasses += 1
+
+        struct ScoredVectorCandidate {
+            let fileID: Int64
+            let sim: Float
+            let path: String
+            let fileName: String
+            let cachedEntry: CachedEmbeddingEntry?
+        }
 
         let fm = FileManager.default
-        var vecScored: [(id: Int64, sim: Float, row: CachedEmbeddingEntry)] = []
-        for entry in candidateEmbeddings(scopeStdPath: scopeStdPath, scopePrefix: scopePrefix) {
+        var vecScored: [ScoredVectorCandidate] = []
+        for entry in embeddingCache.values where inScope(entry.path) {
+            vectorCachedScored += 1
             let sim = VectorMath.dotProductNormalized(qVec, entry.vector)
             let nameHit = entry.fileName.localizedCaseInsensitiveContains(trimmed)
             if sim > 0.14 || nameHit {
-                vecScored.append((entry.fileID, sim, entry))
+                vecScored.append(
+                    ScoredVectorCandidate(
+                        fileID: entry.fileID,
+                        sim: sim,
+                        path: entry.path,
+                        fileName: entry.fileName,
+                        cachedEntry: entry
+                    ))
             }
         }
+
+        if !embeddingCacheIsComplete {
+            streamUncachedVectorRows(scope: scope) { fileID, row in
+                let sim = row.withBlobBytes(4) { rawBytes in
+                    vectorStreamedBlobRowsRead += 1
+                    vectorStreamedBlobBytesRead += rawBytes.count
+                    return VectorMath.dotProductNormalized(qVec, rawFloat32Bytes: rawBytes)
+                }
+                let fileName = row.text(2) ?? ""
+                let nameHit = fileName.localizedCaseInsensitiveContains(trimmed)
+                if sim > 0.14 || nameHit {
+                    let path = row.text(1) ?? ""
+                    vecScored.append(
+                        ScoredVectorCandidate(
+                            fileID: fileID,
+                            sim: sim,
+                            path: path,
+                            fileName: fileName,
+                            cachedEntry: nil
+                        ))
+                }
+            }
+        }
+
         vecScored.sort {
             if $0.sim != $1.sim { return $0.sim > $1.sim }
-            return $0.id < $1.id
+            return $0.fileID < $1.fileID
         }
 
         var existenceCache: [String: Bool] = [:]
@@ -1030,21 +1162,42 @@ public actor SemanticIndexStore {
 
         var vecRankMap: [Int64: Int] = [:]
         var liveVecCount = 0
+        var pendingUncached: [ScoredVectorCandidate] = []
+        let maxVecHits = max(80, clampedLimit * 2)
         for item in vecScored {
-            guard fileExistsCached(item.row.path) else { continue }
-            vecRankMap[item.id] = liveVecCount
-            if var existing = map[item.id] {
+            guard fileExistsCached(item.path) else { continue }
+            vecRankMap[item.fileID] = liveVecCount
+            if var existing = map[item.fileID] {
                 existing.vecSim = item.sim
-                map[item.id] = existing
-            } else {
-                map[item.id] = Candidate(
-                    fileID: item.id, path: item.row.path, fileName: item.row.fileName,
-                    kind: item.row.kind, ocrText: item.row.ocrText, summaryBrief: item.row.summaryBrief,
+                map[item.fileID] = existing
+            } else if let cached = item.cachedEntry {
+                map[item.fileID] = Candidate(
+                    fileID: item.fileID, path: cached.path, fileName: cached.fileName,
+                    kind: cached.kind, ocrText: cached.ocrText, summaryBrief: cached.summaryBrief,
                     ftsRank: nil, vecSim: item.sim
                 )
+            } else {
+                pendingUncached.append(item)
             }
             liveVecCount += 1
-            if liveVecCount >= max(80, clampedLimit * 2) { break }
+            if liveVecCount >= maxVecHits { break }
+        }
+
+        if !pendingUncached.isEmpty {
+            let metadataByID = fetchIndexedMetadata(for: pendingUncached.map(\.fileID))
+            for item in pendingUncached {
+                let meta = metadataByID[item.fileID]
+                map[item.fileID] = Candidate(
+                    fileID: item.fileID,
+                    path: item.path,
+                    fileName: item.fileName,
+                    kind: meta?.kind ?? "other",
+                    ocrText: meta?.ocrText,
+                    summaryBrief: meta?.summaryBrief,
+                    ftsRank: nil,
+                    vecSim: item.sim
+                )
+            }
         }
 
         // 3. RRF (Reciprocal Rank Fusion) + 文件名直击加权 + 磁盘存在校验
@@ -1157,9 +1310,7 @@ public actor SemanticIndexStore {
         let candidateSQL: String
         let candidateBindings: [SQLiteDatabase.BindValue]
         if let scopeDirectory {
-            let scopeStdPath = scopeDirectory.standardizedFileURL.path
-            let scopePrefix = scopeStdPath.hasSuffix("/") ? scopeStdPath : scopeStdPath + "/"
-            let scopeUpperBound = String(scopePrefix.dropLast()) + "0"
+            let scope = PathScopeRange(directory: scopeDirectory)
             candidateSQL = """
                 SELECT f.file_id, f.path, f.file_name, vp.pixel_width, vp.pixel_height
                 FROM visual_prints vp
@@ -1168,9 +1319,9 @@ public actor SemanticIndexStore {
                 """
             candidateBindings = [
                 .text(std.path),
-                .text(scopeStdPath),
-                .text(scopePrefix),
-                .text(scopeUpperBound),
+                .text(scope.exactPath),
+                .text(scope.prefix),
+                .text(scope.upperBound),
             ]
         } else {
             candidateSQL = """
@@ -1284,15 +1435,11 @@ public actor SemanticIndexStore {
         }
         if Task.isCancelled { return [] }
 
-        // 2. 语义近邻
-        let scopeStdPath = directory?.standardizedFileURL.path
-        let scopePrefix = scopeStdPath.map { p in p.hasSuffix("/") ? p : p + "/" }
-        var candidates = candidateEmbeddings(scopeStdPath: scopeStdPath, scopePrefix: scopePrefix)
+        // 2. 语义近邻（先解析/计算目标向量，再执行单次候选扫描）
+        ensureEmbeddingsHydrated()
 
         let targetVec: [Float]
-        if let cachedTarget = embeddingCache.values.first(where: { $0.path == std.path })
-            ?? candidates.first(where: { $0.path == std.path })
-        {
+        if let cachedTarget = embeddingCache.values.first(where: { $0.path == std.path }) {
             targetVec = cachedTarget.vector
         } else if let dbBlob =
             (try? db.query(
@@ -1314,28 +1461,53 @@ public actor SemanticIndexStore {
             guard !Task.isCancelled, let computedVec else { return [] }
             targetVec = computedVec
             ensureEmbeddingsHydrated()
-            candidates = candidateEmbeddings(scopeStdPath: scopeStdPath, scopePrefix: scopePrefix)
         }
 
+        let scope = directory.map(PathScopeRange.init(directory:))
         let fm = FileManager.default
         let targetExt = std.pathExtension.lowercased()
-        for entry in candidates where entry.path != std.path {
-            guard fm.fileExists(atPath: entry.path) else { continue }
-            let sim = Double(VectorMath.dotProductNormalized(targetVec, entry.vector))
-            let sameExtBoost = (!targetExt.isEmpty && entry.ext == targetExt) ? 0.08 : 0.0
+        let maxSameExtBoost = targetExt.isEmpty ? 0.0 : 0.08
+
+        func recordEdge(path: String, fileName: String, ext: String, sim: Double) {
+            guard path != std.path else { return }
+            let sameExtBoost = (!targetExt.isEmpty && ext == targetExt) ? 0.08 : 0.0
             let affinity = min(0.99, sim + sameExtBoost)
-            if affinity > 0.22 {
-                let edge = RelationEdge(
-                    targetURL: URL(fileURLWithPath: entry.path),
-                    targetName: entry.fileName,
-                    affinity: affinity,
-                    relationLabel: sim > 0.45 ? "高语义关联" : "同主题 / 同类型"
-                )
-                if let existing = edgesByPath[entry.path] {
-                    if edge.affinity > existing.affinity { edgesByPath[entry.path] = edge }
-                } else {
-                    edgesByPath[entry.path] = edge
-                }
+            guard affinity > 0.22 else { return }
+            guard fm.fileExists(atPath: path) else { return }
+            let edge = RelationEdge(
+                targetURL: URL(fileURLWithPath: path),
+                targetName: fileName,
+                affinity: affinity,
+                relationLabel: sim > 0.45 ? "高语义关联" : "同主题 / 同类型"
+            )
+            if let existing = edgesByPath[path] {
+                if edge.affinity > existing.affinity { edgesByPath[path] = edge }
+            } else {
+                edgesByPath[path] = edge
+            }
+        }
+
+        vectorScanPasses += 1
+        for entry in embeddingCache.values where scope?.contains(entry.path) ?? true {
+            vectorCachedScored += 1
+            guard entry.path != std.path else { continue }
+            let sim = Double(VectorMath.dotProductNormalized(targetVec, entry.vector))
+            recordEdge(path: entry.path, fileName: entry.fileName, ext: entry.ext, sim: sim)
+        }
+
+        if !embeddingCacheIsComplete {
+            streamUncachedVectorRows(scope: scope) { _, row in
+                let sim = Double(
+                    row.withBlobBytes(4) { rawBytes in
+                        vectorStreamedBlobRowsRead += 1
+                        vectorStreamedBlobBytesRead += rawBytes.count
+                        return VectorMath.dotProductNormalized(targetVec, rawFloat32Bytes: rawBytes)
+                    })
+                guard sim + maxSameExtBoost > 0.22 else { return }
+                let path = row.text(1) ?? ""
+                let fileName = row.text(2) ?? ""
+                let ext = row.text(3) ?? ""
+                recordEdge(path: path, fileName: fileName, ext: ext, sim: sim)
             }
         }
 
