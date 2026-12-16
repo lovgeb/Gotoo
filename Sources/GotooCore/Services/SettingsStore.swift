@@ -158,6 +158,8 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
     public var enableWebViewInspector: Bool = false
     public var verbosePluginLogging: Bool = false
     public var localDevPluginPaths: [String] = []
+    public var disabledPluginIDs: [String] = []
+    public var activeRightPanelPluginID: String? = nil
 
     public init(
         enabled: Bool = true,
@@ -166,7 +168,9 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
         developerModeEnabled: Bool = false,
         enableWebViewInspector: Bool = false,
         verbosePluginLogging: Bool = false,
-        localDevPluginPaths: [String] = []
+        localDevPluginPaths: [String] = [],
+        disabledPluginIDs: [String] = [],
+        activeRightPanelPluginID: String? = nil
     ) {
         self.enabled = enabled
         self.allowCommunityPlugins = allowCommunityPlugins
@@ -176,6 +180,9 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
         self.enableWebViewInspector = enableWebViewInspector
         self.verbosePluginLogging = verbosePluginLogging
         self.localDevPluginPaths = Self.normalizedPaths(localDevPluginPaths)
+        self.disabledPluginIDs = Self.normalizedPluginIDs(disabledPluginIDs)
+        let cleanActive = activeRightPanelPluginID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.activeRightPanelPluginID = (cleanActive?.isEmpty == false) ? cleanActive : nil
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -186,6 +193,8 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
         case enableWebViewInspector
         case verbosePluginLogging
         case localDevPluginPaths
+        case disabledPluginIDs
+        case activeRightPanelPluginID
     }
 
     public init(from decoder: Decoder) throws {
@@ -200,6 +209,27 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
         verbosePluginLogging = try c.decodeIfPresent(Bool.self, forKey: .verbosePluginLogging) ?? false
         let rawPaths = try c.decodeIfPresent([String].self, forKey: .localDevPluginPaths) ?? []
         localDevPluginPaths = Self.normalizedPaths(rawPaths)
+        let rawDisabled = try c.decodeIfPresent([String].self, forKey: .disabledPluginIDs) ?? []
+        disabledPluginIDs = Self.normalizedPluginIDs(rawDisabled)
+        let rawActive = (try c.decodeIfPresent(String.self, forKey: .activeRightPanelPluginID))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        activeRightPanelPluginID = (rawActive?.isEmpty == false) ? rawActive : nil
+    }
+
+    public func isPluginEnabled(_ pluginID: String) -> Bool {
+        let clean = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard enabled, !clean.isEmpty else { return false }
+        return !disabledPluginIDs.contains(clean)
+    }
+
+    public mutating func setPluginEnabled(_ pluginID: String, isEnabled: Bool) {
+        let clean = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if isEnabled {
+            disabledPluginIDs.removeAll { $0 == clean }
+        } else if !disabledPluginIDs.contains(clean) {
+            disabledPluginIDs.append(clean)
+        }
     }
 
     public mutating func addLocalDevPluginPaths(_ newPaths: [String]) {
@@ -225,6 +255,18 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
             let std = normalizePath(raw)
             if !std.isEmpty, seen.insert(std).inserted {
                 result.append(std)
+            }
+        }
+        return result
+    }
+
+    private static func normalizedPluginIDs(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in ids {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty, seen.insert(clean).inserted {
+                result.append(clean)
             }
         }
         return result
@@ -682,6 +724,10 @@ public enum SettingsStore {
 
     public static var defaultPluginsDirectory: URL {
         defaultDirectory.appendingPathComponent("Plugins", isDirectory: true)
+    }
+
+    public static var defaultPluginDataDirectory: URL {
+        defaultDirectory.appendingPathComponent("PluginData", isDirectory: true)
     }
 
     public static func loadWithStatus(from url: URL = defaultFileURL, now: Date = Date()) -> SettingsLoadResult {

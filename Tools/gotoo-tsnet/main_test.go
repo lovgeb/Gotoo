@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"tailscale.com/ipn"
 )
 
 func TestValidateDNSLabel(t *testing.T) {
@@ -198,5 +200,14 @@ func TestDaemonStatusSanitizesAuthURL(t *testing.T) {
 	resp = d.Status(context.Background())
 	if resp.AuthURL != "http://headscale.local:8080/register/node" {
 		t.Fatalf("expected http authURL with http controlURL to be preserved, got %q", resp.AuthURL)
+	}
+}
+
+func TestDaemonWatchOptValid(t *testing.T) {
+	if err := ipn.ValidateNotifyWatchOpt(daemonWatchOpt); err != nil {
+		t.Fatalf("expected daemonWatchOpt to be valid, got %v", err)
+	}
+	if daemonWatchOpt&ipn.NotifyInitialState == 0 {
+		t.Fatalf("expected daemonWatchOpt to include NotifyInitialState")
 	}
 }

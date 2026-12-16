@@ -125,6 +125,13 @@ for res_bundle in Gotoo_GotooCore.bundle Gotoo_GotooAI.bundle; do
   fi
 done
 
+BUILTIN_CALC_MANIFEST_DIRECT="$APP/Contents/Resources/Gotoo_GotooCore.bundle/BuiltInPlugins/soulver-calculator/manifest.json"
+BUILTIN_CALC_MANIFEST_NESTED="$APP/Contents/Resources/Gotoo_GotooCore.bundle/Contents/Resources/BuiltInPlugins/soulver-calculator/manifest.json"
+if [ ! -f "$BUILTIN_CALC_MANIFEST_DIRECT" ] && [ ! -f "$BUILTIN_CALC_MANIFEST_NESTED" ]; then
+  echo "错误: 缺少内置插件清单 BuiltInPlugins/soulver-calculator/manifest.json（位于 Gotoo_GotooCore.bundle）" >&2
+  exit 1
+fi
+
 if [ -d "$ROOT/Resources/Localization" ]; then
   for lproj in "$ROOT/Resources/Localization"/*.lproj; do
     [ -d "$lproj" ] || continue

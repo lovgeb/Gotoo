@@ -2,6 +2,30 @@ import AppKit
 import Foundation
 import UserNotifications
 
+/// 插件提醒策略快照，供插件运行时查询当前用户提醒授权与免打扰状态。
+public struct PluginReminderPolicySnapshot: Sendable, Equatable {
+    public let allowPluginReminders: Bool
+    public let style: ReminderDeliveryStyle
+    public let inQuietHours: Bool
+
+    public init(allowPluginReminders: Bool, style: ReminderDeliveryStyle, inQuietHours: Bool) {
+        self.allowPluginReminders = allowPluginReminders
+        self.style = style
+        self.inQuietHours = inQuietHours
+    }
+}
+
+/// 插件提醒投递结果。
+public struct PluginReminderDeliveryResult: Sendable, Equatable {
+    public let delivered: Bool
+    public let reason: String?
+
+    public init(delivered: Bool, reason: String? = nil) {
+        self.delivered = delivered
+        self.reason = reason
+    }
+}
+
 /// 本地通知投递载荷（严格 Sendable，避免跨并发域传递非 Sendable 的 UNNotificationRequest）。
 public struct NotificationPayload: Sendable, Equatable {
     public let identifier: String
@@ -86,6 +110,7 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
     public static let shared = NotificationService()
 
     public var onActivateRevealURL: ((URL) -> Void)?
+    public var onPluginInAppReminder: ((String, String, String, String, URL?) -> Void)?
 
     private let delivery: any NotificationDelivering
     private let settingsProvider: @MainActor () -> NotificationSettings
@@ -247,6 +272,76 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
         )
         dispatchDelivery(payload)
         return true
+    }
+
+    /// 返回当前插件提醒策略快照（总开关、投递样式与免打扰时段状态）。
+    public func pluginReminderPolicy(
+        settings overrideSettings: NotificationSettings? = nil,
+        at overrideDate: Date? = nil
+    ) -> PluginReminderPolicySnapshot {
+        let settings = overrideSettings ?? settingsProvider()
+        let now = overrideDate ?? nowProvider()
+        return PluginReminderPolicySnapshot(
+            allowPluginReminders: settings.allowPluginReminders,
+            style: settings.reminderDeliveryStyle,
+            inQuietHours: Self.isInQuietHours(settings: settings, at: now, calendar: calendar)
+        )
+    }
+
+    /// 路由插件主动发起的提醒：遵循插件提醒开关、免打扰时段与投递样式。
+    @discardableResult
+    public func notifyPluginReminder(
+        pluginID: String,
+        pluginName: String,
+        title: String,
+        body: String,
+        revealURL: URL? = nil,
+        urgent: Bool = false,
+        settings overrideSettings: NotificationSettings? = nil,
+        at overrideDate: Date? = nil
+    ) -> PluginReminderDeliveryResult {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty || !cleanBody.isEmpty else {
+            return PluginReminderDeliveryResult(delivered: false, reason: "empty_content")
+        }
+
+        let settings = overrideSettings ?? settingsProvider()
+        guard settings.allowPluginReminders else {
+            return PluginReminderDeliveryResult(delivered: false, reason: "disabled_by_user")
+        }
+
+        let now = overrideDate ?? nowProvider()
+        if !urgent && Self.isInQuietHours(settings: settings, at: now, calendar: calendar) {
+            return PluginReminderDeliveryResult(delivered: false, reason: "quiet_hours")
+        }
+
+        let safeRevealURL = (revealURL?.isFileURL == true) ? revealURL?.standardizedFileURL : nil
+        let resolvedName = pluginName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = cleanTitle.isEmpty ? (resolvedName.isEmpty ? pluginID : resolvedName) : cleanTitle
+
+        switch settings.reminderDeliveryStyle {
+        case .bubbleAndSystem:
+            onPluginInAppReminder?(pluginID, resolvedName, resolvedTitle, cleanBody, safeRevealURL)
+            let payload = NotificationPayload(
+                title: resolvedTitle,
+                body: cleanBody,
+                revealURL: safeRevealURL
+            )
+            dispatchDelivery(payload)
+            return PluginReminderDeliveryResult(delivered: true, reason: nil)
+        case .systemOnly:
+            let payload = NotificationPayload(
+                title: resolvedTitle,
+                body: cleanBody,
+                revealURL: safeRevealURL
+            )
+            dispatchDelivery(payload)
+            return PluginReminderDeliveryResult(delivered: true, reason: nil)
+        case .bubbleOnly, .badgeOnly:
+            onPluginInAppReminder?(pluginID, resolvedName, resolvedTitle, cleanBody, safeRevealURL)
+            return PluginReminderDeliveryResult(delivered: true, reason: nil)
+        }
     }
 
     /// 处理通知横幅点击后的激活与目录/应用定位。

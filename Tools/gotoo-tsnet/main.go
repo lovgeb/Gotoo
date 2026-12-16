@@ -36,6 +36,8 @@ import (
 
 const helperVersion = "1.0.0"
 
+const daemonWatchOpt = ipn.NotifyInitialState
+
 var dnsLabelRegex = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
 type NodeSnapshot struct {
@@ -456,7 +458,7 @@ func (d *Daemon) startAndWatch(ts *tsnet.Server, tags []string, enableOutbound b
 		}
 	}
 
-	watcher, err := lc.WatchIPNBus(watchCtx, ipn.NotifyInitialState|ipn.NotifyInitialNetMap)
+	watcher, err := lc.WatchIPNBus(watchCtx, daemonWatchOpt)
 	if err != nil {
 		d.mu.Lock()
 		if d.server == ts {

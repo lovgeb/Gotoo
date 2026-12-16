@@ -2242,6 +2242,22 @@
         }
       }
     },
+    "enum.rightPanelMode.plugin": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件"
+          }
+        }
+      }
+    },
     "enum.rightPanelMode.preview": {
       "localizations": {
         "en": {
@@ -5347,6 +5363,23 @@
         }
       }
     },
+    "menu.view.toggleRightPlugin": {
+      "comment": "Toggle right panel plugin menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show/Hide Right Plugin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示/隐藏右栏插件"
+          }
+        }
+      }
+    },
     "menu.view.toggleRightTerminal": {
       "comment": "Toggle right terminal menu item",
       "localizations": {
@@ -5360,6 +5393,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "显示/隐藏右栏终端"
+          }
+        }
+      }
+    },
+    "plugin.reminder.revealAction": {
+      "comment": "Reveal file button title for in-app plugin reminder",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reveal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定位"
           }
         }
       }
