@@ -1270,12 +1270,18 @@ public final class AppState {
         emit(.layout)
     }
 
-    public func setStatus(_ message: String, severity: StatusSeverity = .info, action: StatusAction? = nil) {
+    public func setStatus(
+        _ message: String,
+        severity: StatusSeverity = .info,
+        action: StatusAction? = nil,
+        announce: Bool = true
+    ) {
         statusMessage = message
         statusSeverity = severity
         statusAction = action
         emit(.status)
 
+        guard announce else { return }
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let activeSummary = activePane.map {

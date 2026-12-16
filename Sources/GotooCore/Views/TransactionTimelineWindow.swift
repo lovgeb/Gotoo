@@ -22,8 +22,10 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     public let embeddedHeaderAccessoryView = NSView(frame: .zero)
     public var onRolledBack: ((String) -> Void)?
     public var onRequestClose: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
     private var records: [TransactionRecord] = []
     private var hasInitializedSplitPosition = false
+    private var announcementElement: Any { window ?? rootView.window ?? rootView }
     private var selectedRecord: TransactionRecord? {
         let row = txTable.selectedRow
         return records[safe: row]
@@ -313,7 +315,12 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         ensureInitialSplitPosition()
     }
 
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .transactionTimeline)
+    }
+
     public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .transactionTimeline)
         DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }
 
@@ -356,7 +363,13 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         let journalRef = self.journal
         rollbackBtn.isEnabled = false
         refreshIconBtn.isEnabled = false
-        inlineStatusLabel.stringValue = "正在回滚…"
+        inlineStatusLabel.setAccessibleStatus(
+            "正在回滚…",
+            priority: .low,
+            channel: .transactionTimeline,
+            service: announcementService,
+            element: announcementElement
+        )
         inlineStatusLabel.isHidden = false
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = journalRef.rollback(transactionID: targetID)
@@ -366,15 +379,43 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
                 self.reloadSelecting(id: targetID)
                 switch result {
                 case .success(let msg):
-                    self.inlineStatusLabel.stringValue = msg
-                    self.inlineStatusLabel.isHidden = false
-                    self.onRolledBack?(msg)
+                    self.applyRollbackSuccess(msg)
                 case .failure(let err):
-                    self.inlineStatusLabel.stringValue = "回滚异常：\(err.message)"
-                    self.inlineStatusLabel.isHidden = false
+                    self.applyRollbackFailure(err.message)
                 }
             }
         }
+    }
+
+    private func applyRollbackSuccess(_ message: String) {
+        inlineStatusLabel.setAccessibleStatus(
+            message,
+            priority: .medium,
+            channel: .transactionTimeline,
+            service: announcementService,
+            element: announcementElement
+        )
+        inlineStatusLabel.isHidden = false
+        onRolledBack?(message)
+    }
+
+    private func applyRollbackFailure(_ errorMessage: String) {
+        inlineStatusLabel.setAccessibleStatus(
+            "回滚异常：\(errorMessage)",
+            priority: .high,
+            channel: .transactionTimeline,
+            service: announcementService,
+            element: announcementElement
+        )
+        inlineStatusLabel.isHidden = false
+    }
+
+    internal func applyRollbackSuccessForTesting(_ message: String) {
+        applyRollbackSuccess(message)
+    }
+
+    internal func applyRollbackFailureForTesting(_ errorMessage: String) {
+        applyRollbackFailure(errorMessage)
     }
 }
 

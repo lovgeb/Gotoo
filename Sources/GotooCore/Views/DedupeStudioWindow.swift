@@ -28,12 +28,15 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     public var onRevealURL: ((URL) -> Void)?
     public var onSwitchToActiveDirectory: ((URL) -> Void)?
     public var onRequestClose: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
     private var groups: [DuplicateGroup] = []
     private var rows: [DisplayRow] = []
     private var isScanning = false
     private var hasCompletedScan = false
     private var isParamsDirty = false
     private var pendingDirectoryHint: URL?
+
+    private var announcementElement: Any { window ?? rootView.window ?? rootView }
 
     public var isEdgeToEdgeEmbedded: Bool { isEmbedded }
     public var hasPendingDirectoryHint: Bool { pendingDirectoryHint != nil }
@@ -344,8 +347,22 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         guard hasCompletedScan && !isScanning else { return }
         isParamsDirty = true
         rescanIconBtn.isToggledOn = true
-        statusLabel.stringValue = "参数已变"
+        statusLabel.setAccessibleStatus(
+            "参数已变",
+            priority: .low,
+            channel: .dedupeStudio,
+            service: announcementService,
+            element: announcementElement
+        )
         statusLabel.isHidden = false
+    }
+
+    internal func triggerParamsDirtyForTesting() {
+        markParamsDirty()
+    }
+
+    internal func applyScanResultsForTesting(_ found: [DuplicateGroup]) {
+        applyScanResults(found)
     }
 
     @objc private func dirPillClicked() {
@@ -397,7 +414,13 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         rescanIconBtn.isToggledOn = false
         rescanIconBtn.isEnabled = false
         sendToDiffBtn.isEnabled = false
-        statusLabel.stringValue = "扫描中…"
+        statusLabel.setAccessibleStatus(
+            "扫描中…",
+            priority: .low,
+            channel: .dedupeStudio,
+            service: announcementService,
+            element: announcementElement
+        )
         statusLabel.isHidden = false
         scanSpinner.startAnimation(nil)
 
@@ -409,17 +432,21 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
             )
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.isScanning = false
-                self.hasCompletedScan = true
-                self.scanSpinner.stopAnimation(nil)
-                self.rescanIconBtn.isEnabled = true
-                self.groups = found
-                self.rebuildDisplayRows()
+                self.applyScanResults(found)
             }
         }
     }
 
-    private func rebuildDisplayRows(reloadAll: Bool = true) {
+    private func applyScanResults(_ found: [DuplicateGroup]) {
+        isScanning = false
+        hasCompletedScan = true
+        scanSpinner.stopAnimation(nil)
+        rescanIconBtn.isEnabled = true
+        groups = found
+        rebuildDisplayRows(announce: true)
+    }
+
+    private func rebuildDisplayRows(reloadAll: Bool = true, announce: Bool = false) {
         if reloadAll {
             rows.removeAll()
             for (gi, g) in groups.enumerated() {
@@ -442,13 +469,34 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         if groups.isEmpty {
             statusLabel.stringValue = ""
             statusLabel.isHidden = true
+            if announce {
+                announcementService.announce(
+                    "未发现重复文件",
+                    priority: .medium,
+                    channel: .dedupeStudio,
+                    element: announcementElement
+                )
+            }
         } else {
-            statusLabel.stringValue = trashCount > 0 ? "\(groups.count) 组 · \(sizeStr)" : "\(groups.count) 组"
+            let summaryText = trashCount > 0 ? "\(groups.count) 组 · \(sizeStr)" : "\(groups.count) 组"
+            statusLabel.setAccessibleStatus(
+                summaryText,
+                priority: .medium,
+                channel: .dedupeStudio,
+                service: announcementService,
+                element: announcementElement,
+                announce: announce
+            )
             statusLabel.isHidden = false
         }
     }
 
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .dedupeStudio)
+    }
+
     public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .dedupeStudio)
         DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }
 
@@ -464,6 +512,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     }
 
     @objc private func closeWindow() {
+        announcementService.cancelPending(for: .dedupeStudio)
         DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }
 

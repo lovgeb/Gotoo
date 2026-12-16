@@ -3,7 +3,7 @@ import GotooAI
 
 /// 批量重命名窗口（上下文动态表单：仅显示当前规则所需参数 + 实时双向预览 + 正则/$n 模板/AI 语义 + 预置 + 撤销 + 日志）。
 @MainActor
-public final class BatchRenameWindowController: NSWindowController, GotooThemeable, TextScaleResponsive {
+public final class BatchRenameWindowController: NSWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     private let entries: [FileEntry]
     private var rule = BatchRenameRule()
@@ -13,6 +13,7 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
     private var presets: [RenamePresetStore.Preset] = []
 
     public var onComplete: (([(from: URL, to: URL)]) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public var currentRuleForTesting: BatchRenameRule { rule }
 
     private let presetPopUp = GotooPopUpButton(frame: .zero)
@@ -110,12 +111,13 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 660, height: 500)
         super.init(window: window)
+        window.delegate = self
         buildUI()
         registerForThemeUpdates()
         applyTheme()
         reloadPresets()
         applyModeVisibility()
-        refreshPreview()
+        refreshPreview(announce: false)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -639,7 +641,12 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         summaryLabel.autoresizingMask = [.width, .maxYMargin]
     }
 
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .batchRename)
+    }
+
     public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .batchRename)
         close()
     }
 
@@ -702,9 +709,16 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
             if RenamePresetStore.save(name: name, rule: self.rule) {
                 self.reloadPresets()
                 self.presetPopUp.selectItem(withTitle: name)
-                self.summaryLabel.stringValue = String(
+                let savedStatus = String(
                     format: GotooL10n.text("batchRename.status.presetSaved", defaultValue: "Saved preset \"%@\""),
                     name
+                )
+                self.summaryLabel.setAccessibleStatus(
+                    savedStatus,
+                    priority: .medium,
+                    channel: .batchRename,
+                    service: self.announcementService,
+                    element: self.window
                 )
                 self.summaryLabel.textColor = AppState.shared.resolvedTheme.success
             }
@@ -777,7 +791,14 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         aiAnalyzeButton.isEnabled = false
         aiLastRenameResult = nil
         summaryLabel.textColor = state.resolvedTheme.inkSecondary
-        summaryLabel.stringValue = GotooL10n.text("batchRename.status.aiAnalyzing", defaultValue: "Analyzing file contents with OCR and model…")
+        let analyzingStatus = GotooL10n.text("batchRename.status.aiAnalyzing", defaultValue: "Analyzing file contents with OCR and model…")
+        summaryLabel.setAccessibleStatus(
+            analyzingStatus,
+            priority: .low,
+            channel: .batchRename,
+            service: announcementService,
+            element: window
+        )
         Task { [weak self] in
             let result = await state.aiCoordinator.suggestSemanticRenames(
                 urls: urls,
@@ -796,7 +817,13 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         }
     }
 
-    private func refreshPreview() {
+    internal func setFindReplaceForTesting(find: String, replace: String) {
+        findField.stringValue = find
+        replaceField.stringValue = replace
+        ruleChanged()
+    }
+
+    private func refreshPreview(announce: Bool = true) {
         let theme = AppState.shared.resolvedTheme
         previews = entries.enumerated().map { idx, e in
             if rule.mode == .aiSemantic, let overrideName = aiSuggestedByPath[e.url.standardizedFileURL.path] {
@@ -818,9 +845,17 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
 
         if !dups.isEmpty {
             let sep = GotooL10n.text("common.listSeparator", defaultValue: ", ")
-            summaryLabel.stringValue = String(
+            let duplicateMessage = String(
                 format: GotooL10n.text("batchRename.status.duplicates", defaultValue: "Duplicate target names: %@"),
                 dups.prefix(3).joined(separator: sep)
+            )
+            summaryLabel.setAccessibleStatus(
+                duplicateMessage,
+                priority: .high,
+                channel: .batchRename,
+                service: announcementService,
+                element: window,
+                announce: announce
             )
             summaryLabel.textColor = theme.danger
             applyButton.isEnabled = false
@@ -830,12 +865,20 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
                 ? GotooL10n.text("batchRename.engine.cloud", defaultValue: "Cloud Engine")
                 : GotooL10n.text("batchRename.engine.local", defaultValue: "Local Engine")
             if let fallback = result.fallbackReason, !fallback.isEmpty {
-                summaryLabel.stringValue = String(
+                let fallbackMessage = String(
                     format: GotooL10n.text("batchRename.status.aiSummaryWithFallback", defaultValue: "Will rename %lld items · %@ %@ (%@)"),
                     changed,
                     engineKind,
                     result.providerName,
                     fallback
+                )
+                summaryLabel.setAccessibleStatus(
+                    fallbackMessage,
+                    priority: .low,
+                    channel: .batchRename,
+                    service: announcementService,
+                    element: window,
+                    announce: announce
                 )
                 summaryLabel.textColor = theme.warning.blendedToEnsureContrast(
                     over: theme.windowBackground,
@@ -843,28 +886,47 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
                     target: theme.inkPrimary
                 )
             } else {
-                summaryLabel.stringValue = String(
+                let aiSummaryMessage = String(
                     format: GotooL10n.text("batchRename.status.aiSummary", defaultValue: "Will rename %lld of %lld items · %@ %@"),
                     changed,
                     entries.count,
                     engineKind,
                     result.providerName
                 )
+                summaryLabel.setAccessibleStatus(
+                    aiSummaryMessage,
+                    priority: .low,
+                    channel: .batchRename,
+                    service: announcementService,
+                    element: window,
+                    announce: announce
+                )
                 summaryLabel.textColor = theme.inkSecondary
             }
             applyButton.isEnabled = changed > 0
         } else {
-            summaryLabel.stringValue = String(
+            let summaryMessage = String(
                 format: GotooL10n.text("batchRename.status.summary", defaultValue: "Will rename %lld of %lld items"),
                 changed,
                 entries.count
+            )
+            summaryLabel.setAccessibleStatus(
+                summaryMessage,
+                priority: .low,
+                channel: .batchRename,
+                service: announcementService,
+                element: window,
+                announce: announce
             )
             summaryLabel.textColor = theme.inkSecondary
             applyButton.isEnabled = changed > 0
         }
     }
 
-    @objc private func cancel() { window?.close() }
+    @objc private func cancel() {
+        announcementService.cancelPending(for: .batchRename)
+        window?.close()
+    }
 
     @objc private func performRename() {
         let mappings = entries.enumerated().map { idx, e in
@@ -877,7 +939,14 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
             return (source: e.url, newName: newName)
         }
         applyButton.isEnabled = false
-        summaryLabel.stringValue = GotooL10n.text("batchRename.status.renaming", defaultValue: "Renaming files…")
+        let renamingStatus = GotooL10n.text("batchRename.status.renaming", defaultValue: "Renaming files…")
+        summaryLabel.setAccessibleStatus(
+            renamingStatus,
+            priority: .low,
+            channel: .batchRename,
+            service: announcementService,
+            element: window
+        )
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let res = FileService.batchRename(mappings: mappings)
             DispatchQueue.main.async {
@@ -890,11 +959,18 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
                     self.onComplete?(done)
                     self.window?.close()
                 case .failure(let err):
-                    self.refreshPreview()
+                    self.refreshPreview(announce: false)
                     let failTitle = GotooL10n.text("batchRename.alert.failed", defaultValue: "Batch Rename Failed")
-                    self.summaryLabel.stringValue = String(
+                    let failStatus = String(
                         format: GotooL10n.text("batchRename.status.failedInline", defaultValue: "Batch rename failed: %@"),
                         err.inlineSummary
+                    )
+                    self.summaryLabel.setAccessibleStatus(
+                        failStatus,
+                        priority: .high,
+                        channel: .batchRename,
+                        service: self.announcementService,
+                        element: self.window
                     )
                     self.summaryLabel.textColor = AppState.shared.resolvedTheme.danger
                     UserFacingErrorMapper.presentAlert(title: failTitle, error: err, for: self.window)

@@ -18,6 +18,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
     private var activeExecuteTask: Task<Void, Never>?
 
     public var onSyncCompleted: ((FolderSyncExecutionResult) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     private var leftEndpoint: any SyncEndpoint
     private var rightEndpoint: any SyncEndpoint
@@ -126,7 +127,13 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         if let preservingSummary {
             summaryLabel.stringValue = preservingSummary
         } else {
-            summaryLabel.stringValue = "正在扫描目录差异…"
+            summaryLabel.setAccessibleStatus(
+                "正在扫描目录差异…",
+                priority: .low,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
         }
         executeBtn.isEnabled = false
 
@@ -141,19 +148,27 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
                 guard let self, !token.isCancelled, !Task.isCancelled else { return }
                 self.items = scanned
                 self.tableView.reloadData()
-                self.updateSummary(preservingSummary: preservingSummary)
+                self.updateSummary(preservingSummary: preservingSummary, announce: preservingSummary == nil)
             } catch {
                 guard let self, !token.isCancelled, !Task.isCancelled else { return }
                 let msg = "扫描失败：\(error.localizedDescription)"
                 self.items = []
                 self.tableView.reloadData()
-                self.summaryLabel.stringValue = preservingSummary ?? msg
+                self.summaryLabel.setAccessibleStatus(
+                    preservingSummary ?? msg,
+                    priority: .high,
+                    channel: .folderSync,
+                    service: self.announcementService,
+                    element: self.window,
+                    announcementMessage: msg
+                )
                 self.applyErrorDrawer(errors: [msg], failedItems: [], autoExpand: true)
             }
         }
     }
 
     public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .folderSync)
         activeScanToken?.cancel()
         activeExecuteToken?.cancel()
         activeScanTask?.cancel()
@@ -505,7 +520,15 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         ])
     }
 
-    @objc private func closeWin() { window?.close() }
+    public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .folderSync)
+        window?.close()
+    }
+
+    @objc private func closeWin() {
+        announcementService.cancelPending(for: .folderSync)
+        window?.close()
+    }
 
     private func updatePathLabels() {
         leftPathLabel.stringValue = leftEndpoint.displayName
@@ -514,16 +537,24 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         rightPathLabel.toolTip = rightEndpoint.displayPath
     }
 
-    private func updateSummary(preservingSummary: String? = nil) {
+    private func updateSummary(preservingSummary: String? = nil, announce: Bool = true) {
         let activeCount = items.filter { $0.isIncluded && $0.action != .skip }.count
         let skipCount = items.count - activeCount
         if let preservingSummary {
             summaryLabel.stringValue = preservingSummary
         } else {
-            summaryLabel.stringValue =
+            let summaryText =
                 items.isEmpty
                 ? "两侧文件夹内容一致，无需同步"
                 : "共发现 \(items.count) 项差异 · 将执行 \(activeCount) 项 · 跳过 \(skipCount) 项"
+            summaryLabel.setAccessibleStatus(
+                summaryText,
+                priority: .medium,
+                channel: .folderSync,
+                service: announcementService,
+                element: window,
+                announce: announce
+            )
         }
         executeBtn.isEnabled = activeCount > 0
     }
@@ -557,7 +588,13 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(lastErrors.joined(separator: "\n"), forType: .string)
-        summaryLabel.stringValue = "已复制 \(lastErrors.count) 条错误日志到剪贴板"
+        summaryLabel.setAccessibleStatus(
+            "已复制 \(lastErrors.count) 条错误日志到剪贴板",
+            priority: .medium,
+            channel: .folderSync,
+            service: announcementService,
+            element: window
+        )
     }
 
     @objc private func retryFailedClicked() {
@@ -636,7 +673,13 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         let journal = AppState.shared.aiCoordinator.journal
         executeBtn.isEnabled = false
         retryFailedBtn.isEnabled = false
-        summaryLabel.stringValue = "正在同步文件…"
+        summaryLabel.setAccessibleStatus(
+            "正在同步文件…",
+            priority: .low,
+            channel: .folderSync,
+            service: announcementService,
+            element: window
+        )
 
         activeExecuteTask = Task { @MainActor [weak self] in
             let result = await FolderSyncService.execute(
@@ -657,7 +700,13 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         triggerRescan: Bool
     ) {
         if result.cancelled {
-            summaryLabel.stringValue = "同步已取消（已完成 \(result.succeeded) 项）"
+            summaryLabel.setAccessibleStatus(
+                "同步已取消（已完成 \(result.succeeded) 项）",
+                priority: .medium,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
             executeBtn.isEnabled = true
             return
         }
@@ -675,7 +724,14 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
             return result.errors.contains { $0.hasPrefix(item.relativePath) }
         }
         applyErrorDrawer(errors: result.errors, failedItems: retryItems, autoExpand: !result.errors.isEmpty)
-        summaryLabel.stringValue = summaryText
+        let completionPriority: NSAccessibilityPriorityLevel = result.failed > 0 ? .high : .medium
+        summaryLabel.setAccessibleStatus(
+            summaryText,
+            priority: completionPriority,
+            channel: .folderSync,
+            service: announcementService,
+            element: window
+        )
         onSyncCompleted?(result)
         if triggerRescan {
             rescan(preservingSummary: summaryText)

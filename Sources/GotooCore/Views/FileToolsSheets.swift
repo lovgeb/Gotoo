@@ -4,8 +4,9 @@ import GotooAI
 // MARK: - 1. 哈希计算与对比窗口 (⌥⌘H)
 
 @MainActor
-public final class FileHashWindowController: NSWindowController, GotooThemeable {
+public final class FileHashWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
 
+    public var announcementService: AccessibilityAnnouncementService = .shared
     private let fileURL: URL
     private var result: FileHashResult?
 
@@ -36,6 +37,7 @@ public final class FileHashWindowController: NSWindowController, GotooThemeable 
         win.title = "文件哈希值 · \(url.lastPathComponent)"
         win.isReleasedWhenClosed = false
         super.init(window: win)
+        win.delegate = self
         buildUI()
         registerForThemeUpdates()
         applyTheme()
@@ -62,7 +64,7 @@ public final class FileHashWindowController: NSWindowController, GotooThemeable 
         cmpDivider.lineColor = dividerColor
         footerDivider.lineColor = dividerColor
         resultCard.needsDisplay = true
-        evaluateComparison()
+        evaluateComparison(announce: false)
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
     }
 
@@ -169,12 +171,27 @@ public final class FileHashWindowController: NSWindowController, GotooThemeable 
         content.addSubview(copyAllBtn)
     }
 
-    public override func cancelOperation(_ sender: Any?) { window?.close() }
-    @objc private func closeWin() { window?.close() }
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .fileTools)
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .fileTools)
+        window?.close()
+    }
+
+    @objc private func closeWin() {
+        announcementService.cancelPending(for: .fileTools)
+        window?.close()
+    }
 
     public func setCompareText(_ text: String) {
         compareField.stringValue = text
         evaluateComparison()
+    }
+
+    internal func applyHashResultForTesting(_ res: Result<FileHashResult, FileOpError>) {
+        handleHashResult(res)
     }
 
     private func computeAsync() {
@@ -183,37 +200,72 @@ public final class FileHashWindowController: NSWindowController, GotooThemeable 
             let res = FileService.computeHashes(for: url)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                switch res {
-                case .success(let h):
-                    self.result = h
-                    let sz = FileSizeFormatter.formatCompact(h.byteCount)
-                    self.statusLabel.stringValue = "大小：\(sz) · 6 项算法已完成"
-                    let map = [h.md5, h.sha1, h.sha256, h.sha384, h.sha512, h.crc32]
-                    for (i, pair) in self.valueFields.enumerated() {
-                        pair.1.stringValue = map[safe: i] ?? ""
-                    }
-                    self.evaluateComparison()
-                case .failure(let err):
-                    self.statusLabel.stringValue = "计算失败：\(err.message)"
-                    self.statusLabel.textColor = AppState.shared.resolvedTheme.danger
-                }
+                self.handleHashResult(res)
             }
         }
     }
 
-    private func evaluateComparison() {
+    private func handleHashResult(_ res: Result<FileHashResult, FileOpError>) {
+        switch res {
+        case .success(let h):
+            result = h
+            let sz = FileSizeFormatter.formatCompact(h.byteCount)
+            statusLabel.setAccessibleStatus(
+                "大小：\(sz) · 6 项算法已完成",
+                priority: .medium,
+                channel: .fileTools,
+                service: announcementService,
+                element: window
+            )
+            let map = [h.md5, h.sha1, h.sha256, h.sha384, h.sha512, h.crc32]
+            for (i, pair) in valueFields.enumerated() {
+                pair.1.stringValue = map[safe: i] ?? ""
+            }
+            evaluateComparison(announce: !compareField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        case .failure(let err):
+            statusLabel.setAccessibleStatus(
+                "计算失败：\(err.message)",
+                priority: .high,
+                channel: .fileTools,
+                service: announcementService,
+                element: window
+            )
+            statusLabel.textColor = AppState.shared.resolvedTheme.danger
+        }
+    }
+
+    private func evaluateComparison(announce: Bool = true) {
         let theme = AppState.shared.resolvedTheme
         let needle = compareField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty, let r = result else {
             matchBadge.configure(text: "", tint: theme.inkSecondary)
+            if announce {
+                announcementService.cancelPending(for: .fileTools)
+            }
             return
         }
         if let matched = r.matchingAlgorithm(for: needle) {
             matchBadge.configure(text: "✓ 匹配 \(matched)", tint: theme.success)
             matchBadge.frame.size.width = max(72, ceil(matchBadge.intrinsicContentSize.width) + 4)
+            if announce {
+                announcementService.announce(
+                    "校验匹配 \(matched)",
+                    priority: .medium,
+                    channel: .fileTools,
+                    element: window
+                )
+            }
         } else {
             matchBadge.configure(text: "✕ 不匹配", tint: theme.danger)
             matchBadge.frame.size.width = max(72, ceil(matchBadge.intrinsicContentSize.width) + 4)
+            if announce {
+                announcementService.announce(
+                    "校验不匹配",
+                    priority: .high,
+                    channel: .fileTools,
+                    element: window
+                )
+            }
         }
     }
 
@@ -687,6 +739,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
     private let sshFixPermBtn = GotooPillButton(title: "修复权限", style: .accent)
     let statusLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
     let testConnectionBtn = GotooPillButton(title: "测试连接", style: .neutral, tooltip: "探测服务器连通性与认证状态")
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public private(set) var lastValidationError: String?
 
     private var savedServers: [ServerConnectionConfig] = []
@@ -717,8 +770,8 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         applyTheme()
         reloadSaved()
         reloadTailscaleNodes()
-        reloadSSHKeys(selecting: nil)
-        updateProtocolControls()
+        reloadSSHKeys(selecting: nil, announce: false)
+        updateProtocolControls(announce: false)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -742,17 +795,21 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
             field.applyTheme()
         }
         formCard.needsDisplay = true
-        updateSSHPermissionBadge()
+        updateSSHPermissionBadge(announce: false)
         if lastValidationError != nil {
             statusLabel.textColor = theme.danger
         } else {
-            refreshLocalityStatusHint()
+            refreshLocalityStatusHint(announce: false)
         }
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
     }
 
     public func windowDidMove(_ notification: Notification) {
         onUserDidMove?()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .fileTools)
     }
 
     private func buildUI() {
@@ -1025,7 +1082,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         deleteServerBtn.isEnabled = false
     }
 
-    private func reloadSSHKeys(selecting path: String?) {
+    private func reloadSSHKeys(selecting path: String?, announce: Bool = true) {
         sshCandidates = NetworkService.discoverSSHIdentityFiles()
         selectedSSHKeyPath = path
         var titles = ["不使用私钥（改用密码或系统代理）"]
@@ -1053,10 +1110,10 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
             selIdx = 0
         }
         sshKeyPopUp.setItems(titles, selectedIndex: selIdx)
-        updateSSHPermissionBadge()
+        updateSSHPermissionBadge(announce: announce)
     }
 
-    private func updateSSHPermissionBadge() {
+    private func updateSSHPermissionBadge(announce: Bool = true) {
         let theme = AppState.shared.resolvedTheme
         guard let keyPath = selectedSSHKeyPath, !keyPath.isEmpty else {
             sshPermLabel.stringValue = "可选从 ~/.ssh/ 选择 id_ed25519 / id_rsa 等私钥"
@@ -1067,17 +1124,31 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         let perm = FileService.readPOSIXPermissions(for: URL(fileURLWithPath: keyPath))
         let secure = perm.map { ($0 & 0o077) == 0 } ?? false
         if secure {
-            sshPermLabel.stringValue = "✓ 私钥文件权限安全（仅当前用户可读）"
+            sshPermLabel.setAccessibleStatus(
+                "✓ 私钥文件权限安全（仅当前用户可读）",
+                priority: .medium,
+                channel: .fileTools,
+                service: announcementService,
+                element: window,
+                announce: announce
+            )
             sshPermLabel.textColor = theme.success
             sshFixPermBtn.isHidden = true
         } else {
-            sshPermLabel.stringValue = "⚠ 私钥文件权限过宽，远程服务器将拒绝连接"
+            sshPermLabel.setAccessibleStatus(
+                "⚠ 私钥文件权限过宽，远程服务器将拒绝连接",
+                priority: .high,
+                channel: .fileTools,
+                service: announcementService,
+                element: window,
+                announce: announce
+            )
             sshPermLabel.textColor = theme.warning
             sshFixPermBtn.isHidden = false
         }
     }
 
-    private func updateProtocolControls() {
+    private func updateProtocolControls(announce: Bool = true) {
         let k = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
         tlsCheck.isHidden = (k != .webdav)
         allowInsecureTLSCheck.isHidden = !(k == .webdav && tlsCheck.isChecked)
@@ -1092,12 +1163,12 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
             !usesSSH || (selectedSSHKeyPath == nil) || (sshCandidates.first(where: { $0.path == selectedSSHKeyPath })?.isPermissionsSecure ?? true)
         pathField.placeholderString = (k == .ssh) ? "可选初始工作目录（如 ~/projects）" : "例如：/ 或 /srv/data"
         if usesSSH {
-            updateSSHPermissionBadge()
+            updateSSHPermissionBadge(announce: announce)
         }
-        refreshLocalityStatusHint()
+        refreshLocalityStatusHint(announce: announce)
     }
 
-    private func refreshLocalityStatusHint() {
+    private func refreshLocalityStatusHint(announce: Bool = true) {
         let theme = AppState.shared.resolvedTheme
         let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else {
@@ -1117,7 +1188,14 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
             proxyJump: jump.isEmpty ? nil : jump
         ), (k == .ssh || k == .sftp || k == .smb) {
             lastValidationError = nil
-            statusLabel.stringValue = "检测到本机地址（\(reason.displayDescription)）· 将直接打开本地目录/终端"
+            statusLabel.setAccessibleStatus(
+                "检测到本机地址（\(reason.displayDescription)）· 将直接打开本地目录/终端",
+                priority: .low,
+                channel: .fileTools,
+                service: announcementService,
+                element: window,
+                announce: announce
+            )
             statusLabel.textColor = theme.accent
             statusLabel.isHidden = false
         } else if lastValidationError == nil && !isTestingConnection {
@@ -1125,9 +1203,21 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         }
     }
 
-    private func showStatus(_ message: String, color: NSColor, isError: Bool = false) {
+    private func showStatus(
+        _ message: String,
+        color: NSColor,
+        isError: Bool = false,
+        priority: NSAccessibilityPriorityLevel? = nil
+    ) {
         lastValidationError = isError ? message : nil
-        statusLabel.stringValue = message
+        let effectivePriority = priority ?? (isError ? .high : .medium)
+        statusLabel.setAccessibleStatus(
+            message,
+            priority: effectivePriority,
+            channel: .fileTools,
+            service: announcementService,
+            element: window
+        )
         statusLabel.toolTip = message
         statusLabel.textColor = color
         statusLabel.isHidden = false
@@ -1185,7 +1275,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         case .success(let (cfg, pwd)):
             isTestingConnection = true
             testConnectionBtn.isEnabled = false
-            showStatus("正在测试 \(cfg.kind.rawValue) 连接…", color: theme.inkSecondary)
+            showStatus("正在测试 \(cfg.kind.rawValue) 连接…", color: theme.inkSecondary, priority: .low)
             let tsStatus = AppState.shared.tailscaleStatus
             let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: tsStatus)
             let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
@@ -1202,7 +1292,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
                 let t = AppState.shared.resolvedTheme
                 switch res {
                 case .success(let summary):
-                    self.showStatus("✓ \(summary)", color: t.success)
+                    self.showStatus("✓ \(summary)", color: t.success, priority: .medium)
                 case .failure(let err):
                     self.showStatus("✗ \(err.message)", color: t.danger, isError: true)
                 }
@@ -1285,13 +1375,26 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         case .success:
             reloadSSHKeys(selecting: path)
         case .failure(let err):
-            sshPermLabel.stringValue = err.message
+            sshPermLabel.setAccessibleStatus(
+                err.message,
+                priority: .high,
+                channel: .fileTools,
+                service: announcementService,
+                element: window
+            )
             sshPermLabel.textColor = AppState.shared.resolvedTheme.danger
         }
     }
 
-    public override func cancelOperation(_ sender: Any?) { window?.close() }
-    @objc private func cancel() { window?.close() }
+    public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .fileTools)
+        window?.close()
+    }
+
+    @objc private func cancel() {
+        announcementService.cancelPending(for: .fileTools)
+        window?.close()
+    }
 
     @objc private func connect() {
         let theme = AppState.shared.resolvedTheme
@@ -1315,6 +1418,7 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
 
     public var onConnectEmbedded: ((SSHLaunchTarget, String?) -> Void)?
     public var onConnectExternal: ((SSHProcessSpec) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     private let card = GotooCardView(frame: .zero)
     let presetPopUp = GotooPopUpButton(frame: .zero)
@@ -1663,9 +1767,16 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
         return (target, cleanPath)
     }
 
-    private func showValidationError(_ message: String) {
+    private func showValidationError(_ message: String, announce: Bool = true) {
         lastValidationError = message
-        errorLabel.stringValue = message
+        errorLabel.setAccessibleStatus(
+            message,
+            priority: .high,
+            channel: .fileTools,
+            service: announcementService,
+            element: window,
+            announce: announce
+        )
         errorLabel.toolTip = message
         errorLabel.isHidden = false
     }
@@ -1677,8 +1788,19 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
         errorLabel.isHidden = true
     }
 
-    public override func cancelOperation(_ sender: Any?) { window?.close() }
-    @objc private func cancel() { window?.close() }
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .fileTools)
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .fileTools)
+        window?.close()
+    }
+
+    @objc private func cancel() {
+        announcementService.cancelPending(for: .fileTools)
+        window?.close()
+    }
 
     @objc func connectEmbedded() {
         guard let (target, remotePath) = resolveTarget() else {
@@ -1702,7 +1824,7 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
             onConnectEmbedded?(target, remotePath)
         case .failure(let err):
             showValidationError(err.message)
-            AppState.shared.setStatus(err.message, severity: .error)
+            AppState.shared.setStatus(err.message, severity: .error, announce: false)
         }
     }
 
@@ -1728,7 +1850,7 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
             onConnectExternal?(spec)
         case .failure(let err):
             showValidationError(err.message)
-            AppState.shared.setStatus(err.message, severity: .error)
+            AppState.shared.setStatus(err.message, severity: .error, announce: false)
         }
     }
 }
