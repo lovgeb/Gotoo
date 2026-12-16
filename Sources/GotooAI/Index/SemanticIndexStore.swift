@@ -63,7 +63,7 @@ public actor SemanticIndexStore {
         }
     }
 
-    private final class CachedEmbeddingNode {
+    private final class CachedEmbeddingNode: @unchecked Sendable {
         let fileID: Int64
         var entry: CachedEmbeddingEntry
         weak var prev: CachedEmbeddingNode?

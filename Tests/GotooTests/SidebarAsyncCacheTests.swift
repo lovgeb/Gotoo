@@ -95,13 +95,13 @@ private final class LockedHostIdentityValue: @unchecked Sendable {
 struct SidebarAsyncCacheTests {
 
     @MainActor
-    private func waitUntil(timeout: TimeInterval = 2.0, condition: () -> Bool) -> Bool {
+    private func waitUntil(timeout: TimeInterval = 2.0, condition: () -> Bool) async -> Bool {
         let deadline = Date(timeIntervalSinceNow: timeout)
         while Date() < deadline {
             if condition() {
                 return true
             }
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+            try? await Task.sleep(for: .milliseconds(10))
         }
         return condition()
     }
@@ -163,7 +163,7 @@ struct SidebarAsyncCacheTests {
 
     @MainActor
     @Test("Background path probes detect missing and restored bookmarks/recents and prune removed entries")
-    func backgroundPathProbesUpdateAvailabilityAndPrune() throws {
+    func backgroundPathProbesUpdateAvailabilityAndPrune() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-async-path-probe-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -192,7 +192,7 @@ struct SidebarAsyncCacheTests {
         let bookmarkID = try #require(appState.settings.bookmarks.first(where: { $0.path == bookmarkURL.path })?.id)
 
         // Wait for background probes to mark both missing paths as unavailable.
-        let becameUnavailable = waitUntil {
+        let becameUnavailable = await waitUntil {
             let allNodes = appState.sidebarNodes.flatMap(\.children)
             let bmNode = allNodes.first(where: { $0.bookmarkID == bookmarkID })
             let recentNode = allNodes.first(where: { $0.kind == .recent && $0.path == recentURL.path })
@@ -207,7 +207,7 @@ struct SidebarAsyncCacheTests {
         probeMap.set(recentURL.path, available: true)
         appState.refreshPathAvailabilityAsync(force: true)
 
-        let becameAvailable = waitUntil {
+        let becameAvailable = await waitUntil {
             let allNodes = appState.sidebarNodes.flatMap(\.children)
             let bmNode = allNodes.first(where: { $0.bookmarkID == bookmarkID })
             let recentNode = allNodes.first(where: { $0.kind == .recent && $0.path == recentURL.path })
@@ -223,7 +223,7 @@ struct SidebarAsyncCacheTests {
 
     @MainActor
     @Test("LocalHostIdentity stale-while-revalidate returns immediately and updates AppState when host identity changes")
-    func localHostIdentityStaleWhileRevalidateAndNotification() throws {
+    func localHostIdentityStaleWhileRevalidateAndNotification() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-host-swr-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -254,7 +254,7 @@ struct SidebarAsyncCacheTests {
         #expect(!coldSnapshot.interfaceIPs.contains("198.51.100.77"))
 
         // Wait for background refresh to populate full identity.
-        let populated = waitUntil {
+        let populated = await waitUntil {
             LocalHostIdentity.current().interfaceIPs.contains("198.51.100.77")
         }
         #expect(populated == true)
@@ -291,7 +291,7 @@ struct SidebarAsyncCacheTests {
         #expect(staleSnapshot.interfaceIPs.contains("198.51.100.77"))
 
         // Background refresh notifies AppState to rebuild sidebar and reclassify the server as local.
-        let updatedClassification = waitUntil {
+        let updatedClassification = await waitUntil {
             let node = appState.sidebarNodes.flatMap(\.children).first(where: { $0.serverID == targetServer.id })
             return node?.isLocalMachine == true
         }
@@ -301,7 +301,7 @@ struct SidebarAsyncCacheTests {
 
     @MainActor
     @Test("SidebarView debounces rapid typing when debounce interval is enabled while keeping direct sidebarFilter synchronous")
-    func sidebarViewFilterDebouncing() {
+    func sidebarViewFilterDebouncing() async {
         let state = AppState.shared
         let origFilter = state.sidebarFilter
         defer { state.sidebarFilter = origFilter }
@@ -317,9 +317,13 @@ struct SidebarAsyncCacheTests {
         let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 360))
         sidebar.filterDebounceInterval = 0.05
 
-        var sidebarEmitCount = 0
+        var appliedFilterValues: [String] = []
+        var lastObservedFilter = state.sidebarFilter
         let obsID = state.observe(.sidebar) {
-            sidebarEmitCount += 1
+            if state.sidebarFilter != lastObservedFilter {
+                lastObservedFilter = state.sidebarFilter
+                appliedFilterValues.append(lastObservedFilter)
+            }
         }
         defer { state.removeObserver(obsID) }
 
@@ -331,12 +335,12 @@ struct SidebarAsyncCacheTests {
 
         // Debounced: AppState.sidebarFilter has not fired synchronously for every intermediate keystroke.
         #expect(state.sidebarFilter == "")
-        #expect(sidebarEmitCount == 0)
+        #expect(appliedFilterValues.isEmpty)
 
-        let debouncedApplied = waitUntil(timeout: 0.5) {
+        let debouncedApplied = await waitUntil(timeout: 0.5) {
             state.sidebarFilter == "下载"
         }
         #expect(debouncedApplied == true)
-        #expect(sidebarEmitCount == 1)
+        #expect(appliedFilterValues == ["下载"])
     }
 }
