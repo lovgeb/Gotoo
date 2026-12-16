@@ -87,6 +87,58 @@ public final class CloudDriveService {
         }
     }
 
+    public func listDirectoryPages(
+        account: CloudDriveAccount,
+        folderID: String? = nil
+    ) -> AsyncThrowingStream<[FileEntry], Error> {
+        let targetID = (folderID?.isEmpty == false) ? folderID! : account.rootFolderID
+        switch account.provider {
+        case .googleDrive:
+            return googleClient.listDirectoryPages(
+                account: account,
+                folderID: targetID,
+                cacheManager: cacheManager
+            )
+        case .cloud123:
+            return Self.makePan123DirectoryStream(
+                client: pan123Client,
+                account: account,
+                parentID: targetID,
+                cacheManager: cacheManager
+            )
+        }
+    }
+
+    private nonisolated static func makePan123DirectoryStream(
+        client: Pan123Client,
+        account: CloudDriveAccount,
+        parentID: String,
+        cacheManager: CloudCacheManager
+    ) -> AsyncThrowingStream<[FileEntry], Error> {
+        AsyncThrowingStream { continuation in
+            let producerTask = Task {
+                do {
+                    try Task.checkCancellation()
+                    let items = try await client.listDirectory(
+                        account: account,
+                        parentID: parentID,
+                        cacheManager: cacheManager
+                    )
+                    try Task.checkCancellation()
+                    continuation.yield(items)
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in
+                producerTask.cancel()
+            }
+        }
+    }
+
     public func search(account: CloudDriveAccount, query: String) async -> Result<[FileEntry], FileOpError> {
         do {
             switch account.provider {
@@ -352,7 +404,8 @@ public final class CloudDriveService {
         account: CloudDriveAccount,
         fileIDs: [String],
         toParentID: String,
-        currentParentIDs: [String]? = nil
+        currentParentIDs: [String]? = nil,
+        parentIDsByFileID: [String: [String]]? = nil
     ) async -> CloudBatchOpResult {
         guard !fileIDs.isEmpty else {
             return CloudBatchOpResult(succeededIDs: [], lastError: nil)
@@ -360,15 +413,17 @@ public final class CloudDriveService {
         switch account.provider {
         case .googleDrive:
             let gClient = googleClient
+            let perFileParents = parentIDsByFileID
             return await Self.runBoundedBatch(
                 fileIDs: fileIDs,
                 maxConcurrency: Self.googleBatchConcurrencyLimit
             ) { fileID in
+                let resolvedParents = perFileParents?[fileID] ?? currentParentIDs
                 _ = try await gClient.move(
                     account: account,
                     fileID: fileID,
                     toParentID: toParentID,
-                    currentParentIDs: currentParentIDs
+                    currentParentIDs: resolvedParents
                 )
             }
         case .cloud123:
