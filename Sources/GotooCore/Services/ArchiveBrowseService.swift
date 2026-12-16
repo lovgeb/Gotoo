@@ -702,6 +702,10 @@ public enum ArchiveBrowseService {
             return .failure(containmentErr)
         }
 
+        if case .failure(let quarantineErr) = FileQuarantine.propagate(from: archiveURL, to: stagingDir) {
+            return .failure(quarantineErr)
+        }
+
         do {
             try moveVerifiedContents(from: stagingDir, to: destination)
         } catch {
@@ -1520,6 +1524,14 @@ public final class ArchivePreviewCache: @unchecked Sendable {
             return .failure(FileOpError(message: "拒绝提取：无效的归档条目路径"))
         }
         if let existing = cachedFileURL(entryPath: safe, in: archiveURL) {
+            if FileQuarantine.hasQuarantineAttribute(at: archiveURL) {
+                if case .failure(let quarantineErr) = FileQuarantine.propagate(from: archiveURL, to: existing) {
+                    return .failure(quarantineErr)
+                }
+                guard FileQuarantine.hasQuarantineAttribute(at: existing) else {
+                    return .failure(FileOpError(message: "未能验证缓存归档文件的安全隔离属性"))
+                }
+            }
             return .success(existing)
         }
         let fp = Self.archiveFingerprint(for: archiveURL)

@@ -151,6 +151,13 @@ public struct SystemAppInstallerBackend: AppInstallerBackend, Sendable {
             throw AppInstallerError.unsafeArchive(err.message)
         }
 
+        let quarantineResult = await Task.detached(priority: .userInitiated) {
+            FileQuarantine.propagate(from: zipURL, to: stagingDir)
+        }.value
+        if case .failure(let err) = quarantineResult {
+            throw AppInstallerError.fileSystemError(err.message)
+        }
+
         do {
             try ArchiveBrowseService.moveVerifiedContents(from: stagingDir, to: destinationDirectory)
         } catch {
