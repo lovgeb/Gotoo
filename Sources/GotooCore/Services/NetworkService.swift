@@ -1345,7 +1345,7 @@ internal struct WebDAVSessionPolicy: Sendable {
             return
         }
         if let (disposition, credential) = proxyAuthenticationResponse(
-            isProxy: space.isProxy,
+            isProxy: space.isProxy(),
             host: space.host,
             port: space.port,
             authenticationMethod: space.authenticationMethod,

@@ -894,10 +894,6 @@ public enum SettingsStore {
         if !cloud.isEmpty && cloud != AISettings.defaultCloudBaseURL {
             warnings.append("AI 云端端点：\(cloud)")
         }
-        let tailscaleControlURL = settings.tailscaleEmbeddedControlURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !tailscaleControlURL.isEmpty {
-            warnings.append("Tailscale 自定义控制服务器：\(tailscaleControlURL)")
-        }
         let termCmd = settings.customTerminalCommand.trimmingCharacters(in: .whitespacesAndNewlines)
         if !termCmd.isEmpty {
             warnings.append("自定义终端命令：\(termCmd)")

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import GotooAI
 
@@ -196,16 +197,11 @@ public enum CloudURLValidator: Sendable {
             guard !normalizedIP.isEmpty else {
                 throw FileOpError(message: "\(purpose)域名解析返回无效地址（\(host)）")
             }
-            if let ipv4 = parseIPv4HostOrder(normalizedIP) {
-                if isNonPublicIPv4(ipv4, includeLoopback: !allowLoopbackForTesting) {
-                    throw FileOpError(message: "\(purpose)域名解析到禁止访问的地址（\(host) -> \(normalizedIP)）")
-                }
-            } else if let ipv6Bytes = parseIPv6Bytes(normalizedIP) {
-                if isNonPublicIPv6(ipv6Bytes, includeLoopback: !allowLoopbackForTesting) {
-                    throw FileOpError(message: "\(purpose)域名解析到禁止访问的地址（\(host) -> \(normalizedIP)）")
-                }
-            } else {
+            guard OutboundHostPolicy.isIPLiteral(normalizedIP) else {
                 throw FileOpError(message: "\(purpose)域名解析返回无效 IP 地址（\(host) -> \(rawIP)）")
+            }
+            if OutboundHostPolicy.isForbiddenHost(normalizedIP, allowLoopbackForTesting: allowLoopbackForTesting) {
+                throw FileOpError(message: "\(purpose)域名解析到禁止访问的地址（\(host) -> \(normalizedIP)）")
             }
         }
     }

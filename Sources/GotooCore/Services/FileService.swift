@@ -3013,10 +3013,12 @@ public enum FileService {
     }
 
     internal static func sanitizeZipPTYErrorOutput(_ raw: String) -> String {
-        let normalized = raw
+        let normalized =
+            raw
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-        let cleanedLines = normalized
+        let cleanedLines =
+            normalized
             .components(separatedBy: "\n")
             .map { line -> String in
                 var sanitized = line
@@ -3236,7 +3238,13 @@ public enum FileService {
             posix_spawn_file_actions_addchdir_np(&actions, cwd)
         }
 
-        var argvStorage: [UnsafeMutablePointer<CChar>?] = [strdup(executablePath)]
+        let scriptPath = "/usr/bin/script"
+        var argvStorage: [UnsafeMutablePointer<CChar>?] = [
+            strdup(scriptPath),
+            strdup("-q"),
+            strdup("/dev/null"),
+            strdup(executablePath),
+        ]
         for arg in arguments {
             argvStorage.append(strdup(arg))
         }
@@ -3254,7 +3262,7 @@ public enum FileService {
         }
 
         var pid: pid_t = 0
-        let spawnResult = posix_spawn(&pid, executablePath, &actions, &attr, &argvStorage, &envStorage)
+        let spawnResult = posix_spawn(&pid, scriptPath, &actions, &attr, &argvStorage, &envStorage)
         close(slave)
         slaveOpen = false
 

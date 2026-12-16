@@ -563,9 +563,11 @@ public enum SSHConnectionService {
             guard isValidIPv6ZoneID(String(parts[1])) else { return false }
         }
         guard addressPart.contains(":") else { return false }
-        guard addressPart.unicodeScalars.allSatisfy({ scalar in
-            isASCIIHexDigit(scalar) || scalar == ":" || scalar == "."
-        }) else {
+        guard
+            addressPart.unicodeScalars.allSatisfy({ scalar in
+                isASCIIHexDigit(scalar) || scalar == ":" || scalar == "."
+            })
+        else {
             return false
         }
         var addr = in6_addr()

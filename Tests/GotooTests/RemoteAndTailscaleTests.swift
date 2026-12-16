@@ -1027,7 +1027,6 @@ struct RemoteAndTailscaleTests {
         #expect(concurrentOK)
     }
 
-<<<<<<< HEAD
     @Test("TailscaleService validates authURL schemes across validator, CLI status, embedded status, and SettingsStore import warnings")
     func tailscaleAuthURLSchemeValidationAndControlURLImportWarning() {
         // 1. Direct validator checks
@@ -1180,7 +1179,7 @@ struct RemoteAndTailscaleTests {
         #expect(proxyMatch?.0 == .useCredential)
         #expect(proxyMatch?.1?.user == "session-user-01")
         #expect(proxyMatch?.1?.password == "session-token-secret")
-        #expect(proxyMatch?.1?.persistence == .none)
+        #expect(proxyMatch?.1?.persistence == URLCredential.Persistence.none)
 
         // Never send proxy credentials to a target WebDAV origin server.
         let originChallenge = policy.proxyAuthenticationResponse(
