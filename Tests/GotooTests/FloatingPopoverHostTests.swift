@@ -394,7 +394,7 @@ struct FloatingPopoverHostTests {
         let size = NSSize(width: 304, height: 240)
         let contentView = FloatingPopoverSurfaceView(frame: NSRect(origin: .zero, size: size))
         _ = host.ensurePanel(initialSize: size, contentView: contentView, delegate: delegate)
-        defer { host.dismiss(recordDismissal: false, restoreFocus: false) }
+        defer { host.dismiss(reason: .hostWindowEvent, recordDismissal: false) }
 
         let anchorOnScreen = hostWindow.convertToScreen(anchor.convert(anchor.bounds, to: nil))
         let visibleFrame = (hostWindow.screen ?? NSScreen.main)?.visibleFrame
@@ -431,7 +431,7 @@ struct FloatingPopoverHostTests {
         let targetSize = NSSize(width: 320, height: 260)
         let contentView = FloatingPopoverSurfaceView(frame: NSRect(origin: .zero, size: initialSize))
         let panel = host.ensurePanel(initialSize: initialSize, contentView: contentView, delegate: delegate)
-        defer { host.dismiss(recordDismissal: false, restoreFocus: false) }
+        defer { host.dismiss(reason: .hostWindowEvent, recordDismissal: false) }
 
         panel.setFrame(NSRect(x: 12, y: 12, width: initialSize.width, height: initialSize.height), display: false)
         host.positionBelowAnchor(detachedAnchor, size: targetSize, alignment: .leading)
@@ -463,7 +463,7 @@ struct FloatingPopoverHostTests {
         let initialSize = NSSize(width: 304, height: 200)
         let contentView = FloatingPopoverSurfaceView(frame: NSRect(origin: .zero, size: initialSize))
         let panel = host.ensurePanel(initialSize: initialSize, contentView: contentView, delegate: delegate)
-        defer { host.dismiss(recordDismissal: false, restoreFocus: false) }
+        defer { host.dismiss(reason: .hostWindowEvent, recordDismissal: false) }
 
         host.positionBelowAnchor(anchor, size: initialSize, alignment: .leading)
         let beforeResizeFrame = host.panelFrame
@@ -516,7 +516,7 @@ struct FloatingPopoverHostTests {
             contentView: contentView,
             delegate: delegate
         )
-        defer { host.dismiss(recordDismissal: false, restoreFocus: false) }
+        defer { host.dismiss(reason: .hostWindowEvent, recordDismissal: false) }
 
         let visibleFrame =
             (hostWindow.screen ?? NSScreen.main)?.visibleFrame

@@ -451,9 +451,10 @@ struct SinglePointerControlsTests {
         }
         #expect(viewMenu != nil)
 
-        let resizeSubmenus = viewMenu?.items.compactMap(\.submenu).filter { sub in
-            sub.items.contains { $0.representedObject as? NSNumber == NSNumber(value: -40.0) }
-        } ?? []
+        let resizeSubmenus =
+            viewMenu?.items.compactMap(\.submenu).filter { sub in
+                sub.items.contains { $0.representedObject as? NSNumber == NSNumber(value: -40.0) }
+            } ?? []
         #expect(resizeSubmenus.count == 2)
 
         let beforeMenuNarrow = controller.mainSplitView.dividerPosition(at: 0) ?? 0
