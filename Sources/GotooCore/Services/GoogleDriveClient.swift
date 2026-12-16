@@ -1462,8 +1462,8 @@ public final class GoogleDriveClient: Sendable {
             name: file.name,
             isDirectory: isDir,
             fileSize: isDir ? nil : file.size?.int64Value,
-            modificationDate: Self.parseISODate(file.modifiedTime),
-            creationDate: Self.parseISODate(file.createdTime),
+            modificationDate: LockedISO8601DateParser.parse(file.modifiedTime),
+            creationDate: LockedISO8601DateParser.parse(file.createdTime),
             localizedKind: localizedKind,
             isRemote: true,
             remoteID: file.id,
@@ -1520,33 +1520,6 @@ public final class GoogleDriveClient: Sendable {
         let ext = url.pathExtension
         guard !ext.isEmpty, let utType = UTType(filenameExtension: ext) else { return nil }
         return utType.preferredMIMEType
-    }
-
-    private static let isoDateParser = LockedISODateParser()
-
-    private static func parseISODate(_ raw: String?) -> Date? {
-        guard let raw, !raw.isEmpty else { return nil }
-        return isoDateParser.parse(raw)
-    }
-
-    private final class LockedISODateParser: @unchecked Sendable {
-        private let lock = NSLock()
-        private let isoWithFractional: ISO8601DateFormatter = {
-            let f = ISO8601DateFormatter()
-            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            return f
-        }()
-        private let isoStandard: ISO8601DateFormatter = {
-            let f = ISO8601DateFormatter()
-            f.formatOptions = [.withInternetDateTime]
-            return f
-        }()
-
-        func parse(_ raw: String) -> Date? {
-            lock.withLock {
-                isoWithFractional.date(from: raw) ?? isoStandard.date(from: raw)
-            }
-        }
     }
 
     private static func parseAPIError(data: Data, statusCode: Int, fallbackPrefix: String) -> FileOpError {

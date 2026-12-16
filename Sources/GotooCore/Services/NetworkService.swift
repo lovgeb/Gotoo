@@ -1413,7 +1413,7 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
         f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
         return f
     }()
-    private let isoFormatter = ISO8601DateFormatter()
+
     init(baseURL: URL) {
         self.baseURL = baseURL
     }
@@ -1474,7 +1474,7 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
         case "getcontentlength":
             contentLength = Int64(text)
         case "getlastmodified":
-            lastModified = Self.rfc1123Formatter.date(from: text) ?? isoFormatter.date(from: text)
+            lastModified = Self.rfc1123Formatter.date(from: text) ?? LockedISO8601DateParser.parse(text)
         case "response":
             inResponse = false
             appendCurrentEntry()
