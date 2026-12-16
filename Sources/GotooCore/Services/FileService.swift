@@ -3670,10 +3670,6 @@ public enum FileService {
         return result
     }
 
-    public static func cloudStorageFolders() -> [(name: String, url: URL)] {
-        cloudStorageProviderRoots().map { ($0.name, $0.url) }
-    }
-
     public static func materializeCloudItem(at url: URL) throws {
         try FileManager.default.startDownloadingUbiquitousItem(at: url)
     }

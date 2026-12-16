@@ -1,6 +1,5 @@
 import Accelerate
 import Foundation
-import NaturalLanguage
 
 /// 向量数学工具（Accelerate vDSP SIMD 加速）与多语言零外部依赖本地文本嵌入器。
 public enum VectorMath {
@@ -232,11 +231,5 @@ public enum SemanticEmbedder {
             hash &*= 1099511628211
         }
         return hash
-    }
-
-    /// 检查当前 macOS 环境是否已就绪原生 `NLContextualEmbedding` 英文资产。
-    public static func isAppleContextualEmbeddingAvailable() -> Bool {
-        guard let emb = NLContextualEmbedding(language: .english) else { return false }
-        return emb.hasAvailableAssets
     }
 }

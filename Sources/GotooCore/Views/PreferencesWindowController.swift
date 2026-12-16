@@ -470,15 +470,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         showPage(selectedPage)
     }
 
-    public func selectCategory(_ index: Int) {
-        showCategory(index)
-    }
-
-    public func showCategory(_ index: Int, preserveScroll: Bool? = nil) {
-        let clamped = max(0, min(PreferencesPageID.allCases.count - 1, index))
-        showPage(PreferencesPageID.allCases[clamped], preserveScroll: preserveScroll)
-    }
-
     public func selectPage(_ page: PreferencesPageID) {
         showPage(page)
     }

@@ -2293,14 +2293,6 @@ public final class EmbeddedTerminalPanelView: NSView {
         canvasView.syncCursorBlinkState()
     }
 
-    public func applyFontSize(_ size: CGFloat) {
-        canvasView.fontSize = size
-    }
-
-    public func applyFontFamily(_ familyName: String) {
-        canvasView.fontFamilyName = familyName
-    }
-
     public func applyFont(familyName: String, size: CGFloat) {
         canvasView.fontFamilyName = familyName
         canvasView.fontSize = size

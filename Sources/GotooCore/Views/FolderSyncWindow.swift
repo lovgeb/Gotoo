@@ -96,13 +96,6 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    public func loadFolders(left: URL, right: URL) {
-        loadEndpoints(
-            left: LocalSyncEndpoint(rootURL: left.standardizedFileURL),
-            right: LocalSyncEndpoint(rootURL: right.standardizedFileURL)
-        )
-    }
-
     public func loadEndpoints(left: any SyncEndpoint, right: any SyncEndpoint) {
         self.leftEndpoint = left
         self.rightEndpoint = right

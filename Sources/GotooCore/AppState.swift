@@ -963,10 +963,6 @@ public final class AppState {
         }
     }
 
-    public func notifyAutomationSettingsChanged() {
-        emit(.automationSettings)
-    }
-
     private func syncThemeAndAppAppearance() {
         if settings.appearanceMode == .system {
             NSApp?.appearance = nil
@@ -1032,8 +1028,6 @@ public final class AppState {
         SettingsStore.save(settings, to: settingsURL)
         emit(.theme)
     }
-
-    public static let textScaleStep: Double = 0.1
 
     public func applyTextScale(_ scale: Double) {
         let clamped = UserSettings.clampTextScale(scale)

@@ -26,10 +26,6 @@ public enum CloudURLValidator: Sendable {
         OutboundHostPolicy.isPrivateOrLinkLocalIPHost(host)
     }
 
-    public static func isForbiddenHost(_ host: String, allowLoopbackForTesting: Bool = false) -> Bool {
-        OutboundHostPolicy.isForbiddenHost(host, allowLoopbackForTesting: allowLoopbackForTesting)
-    }
-
     public static func hostMatches(
         _ host: String,
         allowedHosts: Set<String> = [],
