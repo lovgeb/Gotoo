@@ -976,6 +976,7 @@ struct KeyboardFocusAndKeyViewLoopTests {
         let theme = AppState.shared.resolvedTheme
         let expectedAccentBorder = theme.accent.withAlphaComponent(0.85)
         let expectedHairlineWidth: CGFloat = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+        let expectedRegularWidth: CGFloat = DesignTokens.strokeRegular
         let expectedToolbarUnfocusedWidth: CGFloat = theme.isIncreasedContrast ? 1.0 : 0.5
         let expectedQuickFilterAccentBorder = theme.accent.withAlphaComponent(0.75)
 
@@ -986,7 +987,7 @@ struct KeyboardFocusAndKeyViewLoopTests {
         #expect(capsule.bgView.borderWidth == 1.5)
         #expect(capsule.bgView.borderColor == expectedAccentBorder)
         #expect(capsuleWin.makeFirstResponder(nil))
-        #expect(capsule.bgView.borderWidth == expectedHairlineWidth)
+        #expect(capsule.bgView.borderWidth == expectedRegularWidth)
 
         // 2. ToolbarView.searchField
         let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 800, height: 38))
@@ -998,7 +999,7 @@ struct KeyboardFocusAndKeyViewLoopTests {
         #expect(toolbar.searchContainerForTesting.borderColor == expectedAccentBorder)
         #expect(toolbarFocusStates == [true])
         #expect(toolbarWin.makeFirstResponder(nil))
-        #expect(toolbar.searchContainerForTesting.borderWidth == expectedToolbarUnfocusedWidth)
+        #expect(toolbar.searchContainerForTesting.borderWidth == expectedRegularWidth)
         #expect(toolbarFocusStates == [true, false])
 
         // 3. CommandPaletteView.searchField
@@ -1027,6 +1028,7 @@ struct KeyboardFocusAndKeyViewLoopTests {
         let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 520, height: 320))
         let browserWin = makeTestWindow(contentView: browser)
         browser.openQuickFilter()
+        #expect(browserWin.firstResponder === browser.quickFilterFieldForTesting.currentEditor())
         #expect(browser.quickFilterBarForTesting.borderWidth == 1.0)
         #expect(browser.quickFilterBarForTesting.borderColor == expectedQuickFilterAccentBorder)
         #expect(browserWin.makeFirstResponder(nil))

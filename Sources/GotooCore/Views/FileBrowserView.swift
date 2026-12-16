@@ -541,7 +541,11 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         needsLayout = true
         layoutSubtreeIfNeeded()
         window?.makeFirstResponder(quickFilterField)
-        quickFilterField.selectText(nil)
+        if let editor = quickFilterField.currentEditor() {
+            editor.selectAll(nil)
+        } else {
+            quickFilterField.selectText(nil)
+        }
         pushEntriesToActiveView()
     }
 
