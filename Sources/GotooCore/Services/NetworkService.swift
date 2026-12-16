@@ -73,7 +73,7 @@ public enum NetworkService {
         return request
     }
 
-    private static func makeWebDAVConfiguration(
+    internal static func makeWebDAVConfiguration(
         tailscaleRoute: TailscaleDialRoute?,
         timeoutInterval: TimeInterval
     ) -> URLSessionConfiguration {
@@ -84,7 +84,7 @@ public enum NetworkService {
             let proxyHost = route.httpProxyHost,
             let proxyPort = route.httpProxyPort
         {
-            cfg.connectionProxyDictionary = [
+            var proxyDict: [AnyHashable: Any] = [
                 kCFNetworkProxiesHTTPEnable as String: 1,
                 kCFNetworkProxiesHTTPProxy as String: proxyHost,
                 kCFNetworkProxiesHTTPPort as String: proxyPort,
@@ -92,6 +92,13 @@ public enum NetworkService {
                 kCFNetworkProxiesHTTPSProxy as String: proxyHost,
                 kCFNetworkProxiesHTTPSPort as String: proxyPort,
             ]
+            if let proxyUsername = route.proxyUsername, !proxyUsername.isEmpty,
+                let proxyPassword = route.proxyPassword, !proxyPassword.isEmpty
+            {
+                proxyDict[kCFProxyUsernameKey as String] = proxyUsername
+                proxyDict[kCFProxyPasswordKey as String] = proxyPassword
+            }
+            cfg.connectionProxyDictionary = proxyDict
         }
         return cfg
     }
@@ -102,7 +109,11 @@ public enum NetworkService {
         tailscaleRoute: TailscaleDialRoute?
     ) async throws -> (Data, URLResponse) {
         let sessionCfg = makeWebDAVConfiguration(tailscaleRoute: tailscaleRoute, timeoutInterval: request.timeoutInterval)
-        let delegate = WebDAVSessionDelegate(host: config.host, allowInsecureTLS: config.allowInsecureTLS)
+        let delegate = WebDAVSessionDelegate(
+            host: config.host,
+            allowInsecureTLS: config.allowInsecureTLS,
+            tailscaleRoute: tailscaleRoute
+        )
         let session = URLSession(configuration: sessionCfg, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         return try await session.data(for: request)
@@ -202,6 +213,7 @@ public enum NetworkService {
             destinationURL: localURL,
             host: config.host,
             allowInsecureTLS: config.allowInsecureTLS,
+            tailscaleRoute: tailscaleRoute,
             onProgress: onProgress
         )
         let queue = OperationQueue()
@@ -265,6 +277,7 @@ public enum NetworkService {
             destinationURL: nil,
             host: config.host,
             allowInsecureTLS: config.allowInsecureTLS,
+            tailscaleRoute: tailscaleRoute,
             onProgress: onProgress
         )
         let queue = OperationQueue()
@@ -1275,16 +1288,70 @@ public enum NetworkService {
 internal struct WebDAVSessionPolicy: Sendable {
     let host: String
     let allowInsecureTLS: Bool
+    let proxyHost: String?
+    let proxyPort: Int?
+    let proxyUsername: String?
+    let proxyPassword: String?
+
+    init(
+        host: String,
+        allowInsecureTLS: Bool,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) {
+        self.host = host
+        self.allowInsecureTLS = allowInsecureTLS
+        self.proxyHost = tailscaleRoute?.httpProxyHost
+        self.proxyPort = tailscaleRoute?.httpProxyPort
+        self.proxyUsername = tailscaleRoute?.proxyUsername
+        self.proxyPassword = tailscaleRoute?.proxyPassword
+    }
+
+    internal func proxyAuthenticationResponse(
+        isProxy: Bool,
+        host challengeHost: String,
+        port challengePort: Int,
+        authenticationMethod: String,
+        previousFailureCount: Int
+    ) -> (URLSession.AuthChallengeDisposition, URLCredential?)? {
+        guard isProxy,
+            let proxyUsername, !proxyUsername.isEmpty,
+            let proxyPassword, !proxyPassword.isEmpty,
+            let proxyHost, !proxyHost.isEmpty,
+            let proxyPort,
+            challengeHost.caseInsensitiveCompare(proxyHost) == .orderedSame,
+            challengePort == proxyPort
+        else {
+            return nil
+        }
+        guard authenticationMethod == NSURLAuthenticationMethodHTTPBasic || authenticationMethod == NSURLAuthenticationMethodDefault else {
+            return nil
+        }
+        if previousFailureCount > 0 {
+            return (.cancelAuthenticationChallenge, nil)
+        }
+        return (.useCredential, URLCredential(user: proxyUsername, password: proxyPassword, persistence: .none))
+    }
 
     func handleAuthenticationChallenge(
         _ challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+        let space = challenge.protectionSpace
+        if space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
             allowInsecureTLS,
-            challenge.protectionSpace.host.caseInsensitiveCompare(host) == .orderedSame,
-            let trust = challenge.protectionSpace.serverTrust
+            space.host.caseInsensitiveCompare(host) == .orderedSame,
+            let trust = space.serverTrust
         {
             completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        if let (disposition, credential) = proxyAuthenticationResponse(
+            isProxy: space.isProxy,
+            host: space.host,
+            port: space.port,
+            authenticationMethod: space.authenticationMethod,
+            previousFailureCount: challenge.previousFailureCount
+        ) {
+            completionHandler(disposition, credential)
             return
         }
         completionHandler(.performDefaultHandling, nil)
@@ -1302,12 +1369,19 @@ internal struct WebDAVSessionPolicy: Sendable {
 internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     private let policy: WebDAVSessionPolicy
 
-    init(host: String, allowInsecureTLS: Bool) {
-        self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS)
+    init(host: String, allowInsecureTLS: Bool, tailscaleRoute: TailscaleDialRoute? = nil) {
+        self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS, tailscaleRoute: tailscaleRoute)
     }
 
     func urlSession(
         _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        policy.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
         policy.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)
@@ -1450,15 +1524,23 @@ internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDele
         destinationURL: URL?,
         host: String,
         allowInsecureTLS: Bool,
+        tailscaleRoute: TailscaleDialRoute? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
     ) {
         self.destinationURL = destinationURL
-        self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS)
+        self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS, tailscaleRoute: tailscaleRoute)
         self.onProgress = onProgress
     }
 
     func urlSession(
         _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        policy.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
         policy.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)

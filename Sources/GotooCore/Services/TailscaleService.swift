@@ -23,6 +23,8 @@ public struct TailscaleDialRoute: Equatable, Hashable, Sendable {
     public let httpProxyPort: Int?
     public let socksProxyHost: String?
     public let socksProxyPort: Int?
+    public let proxyUsername: String?
+    public let proxyPassword: String?
 
     public init(
         helperPath: String,
@@ -30,7 +32,9 @@ public struct TailscaleDialRoute: Equatable, Hashable, Sendable {
         httpProxyHost: String? = nil,
         httpProxyPort: Int? = nil,
         socksProxyHost: String? = nil,
-        socksProxyPort: Int? = nil
+        socksProxyPort: Int? = nil,
+        proxyUsername: String? = nil,
+        proxyPassword: String? = nil
     ) {
         self.helperPath = helperPath
         self.socketPath = socketPath
@@ -38,6 +42,8 @@ public struct TailscaleDialRoute: Equatable, Hashable, Sendable {
         self.httpProxyPort = httpProxyPort
         self.socksProxyHost = socksProxyHost
         self.socksProxyPort = socksProxyPort
+        self.proxyUsername = proxyUsername
+        self.proxyPassword = proxyPassword
     }
 
     public var openSSHProxyCommand: String {
@@ -155,6 +161,8 @@ public struct TailscaleStatusSnapshot: Equatable, Sendable {
     public let outboundEnabled: Bool
     public let socksProxyAddress: String?
     public let httpProxyAddress: String?
+    public let proxyUsername: String?
+    public let proxyPassword: String?
     public let helperBinaryPath: String?
     public let socketPath: String?
     public let fetchedAt: Date
@@ -183,6 +191,8 @@ public struct TailscaleStatusSnapshot: Equatable, Sendable {
         outboundEnabled: Bool = false,
         socksProxyAddress: String? = nil,
         httpProxyAddress: String? = nil,
+        proxyUsername: String? = nil,
+        proxyPassword: String? = nil,
         helperBinaryPath: String? = nil,
         socketPath: String? = nil,
         fetchedAt: Date = Date()
@@ -199,6 +209,8 @@ public struct TailscaleStatusSnapshot: Equatable, Sendable {
         self.outboundEnabled = outboundEnabled
         self.socksProxyAddress = socksProxyAddress
         self.httpProxyAddress = httpProxyAddress
+        self.proxyUsername = proxyUsername
+        self.proxyPassword = proxyPassword
         self.helperBinaryPath = helperBinaryPath
         self.socketPath = socketPath
         self.fetchedAt = fetchedAt
@@ -225,7 +237,9 @@ public struct TailscaleStatusSnapshot: Equatable, Sendable {
             httpProxyHost: httpParsed?.0,
             httpProxyPort: httpParsed?.1,
             socksProxyHost: socksParsed?.0,
-            socksProxyPort: socksParsed?.1
+            socksProxyPort: socksParsed?.1,
+            proxyUsername: proxyUsername,
+            proxyPassword: proxyPassword
         )
     }
 
@@ -675,6 +689,8 @@ public enum TailscaleService {
         let outboundEnabled = (root["outboundEnabled"] as? Bool) ?? false
         let socksAddr = (root["socksAddr"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let httpAddr = (root["httpProxyAddr"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let proxyUsername = (root["proxyUsername"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let proxyPassword = (root["proxyPassword"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let selfNode = (root["self"] as? [String: Any]).flatMap { parseNodeDict($0, fallbackID: "self") }
         var peers: [TailscaleNode] = []
@@ -704,6 +720,8 @@ public enum TailscaleService {
             outboundEnabled: outboundEnabled,
             socksProxyAddress: (socksAddr?.isEmpty == false) ? socksAddr : nil,
             httpProxyAddress: (httpAddr?.isEmpty == false) ? httpAddr : nil,
+            proxyUsername: (proxyUsername?.isEmpty == false) ? proxyUsername : nil,
+            proxyPassword: (proxyPassword?.isEmpty == false) ? proxyPassword : nil,
             helperBinaryPath: helperPath,
             socketPath: socketPath,
             fetchedAt: now

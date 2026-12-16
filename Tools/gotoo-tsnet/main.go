@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -65,6 +68,8 @@ type StatusResponse struct {
 	OutboundEnabled bool           `json:"outboundEnabled"`
 	SocksAddr       string         `json:"socksAddr,omitempty"`
 	HTTPProxyAddr   string         `json:"httpProxyAddr,omitempty"`
+	ProxyUsername   string         `json:"proxyUsername,omitempty"`
+	ProxyPassword   string         `json:"proxyPassword,omitempty"`
 	TailnetName     string         `json:"tailnetName,omitempty"`
 	MagicDNSSuffix  string         `json:"magicDNSSuffix,omitempty"`
 	Self            *NodeSnapshot  `json:"self,omitempty"`
@@ -96,6 +101,41 @@ type PingResponse struct {
 	Error      string  `json:"error,omitempty"`
 }
 
+type proxyCredentials struct {
+	username string
+	password string
+}
+
+func generateProxyCredentials() (proxyCredentials, error) {
+	var userBytes [12]byte
+	if _, err := rand.Read(userBytes[:]); err != nil {
+		return proxyCredentials{}, fmt.Errorf("generate proxy username: %w", err)
+	}
+	var passBytes [32]byte
+	if _, err := rand.Read(passBytes[:]); err != nil {
+		return proxyCredentials{}, fmt.Errorf("generate proxy token: %w", err)
+	}
+	return proxyCredentials{
+		username: hex.EncodeToString(userBytes[:]),
+		password: hex.EncodeToString(passBytes[:]),
+	}, nil
+}
+
+func (c proxyCredentials) valid() bool {
+	return c.username != "" && c.password != ""
+}
+
+func (c proxyCredentials) matches(username, password string) bool {
+	if !c.valid() {
+		return false
+	}
+	userOK := subtle.ConstantTimeCompare([]byte(username), []byte(c.username))
+	passOK := subtle.ConstantTimeCompare([]byte(password), []byte(c.password))
+	return (userOK & passOK) == 1
+}
+
+type proxyDialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
 type Daemon struct {
 	stateRoot string
 	sockPath  string
@@ -116,6 +156,7 @@ type Daemon struct {
 	httpListener    net.Listener
 	socksAddr       string
 	httpProxyAddr   string
+	proxyCreds      proxyCredentials
 	notifyCh        chan struct{}
 }
 
@@ -289,6 +330,7 @@ func (d *Daemon) closeProxiesLocked() {
 	}
 	d.socksAddr = ""
 	d.httpProxyAddr = ""
+	d.proxyCreds = proxyCredentials{}
 }
 
 func (d *Daemon) stopServerLocked() {
@@ -309,23 +351,43 @@ func (d *Daemon) stopServerLocked() {
 }
 
 func (d *Daemon) ensureProxiesLocked(ts *tsnet.Server) error {
+	return d.ensureProxiesWithDialerLocked(ts.Dial)
+}
+
+func (d *Daemon) ensureProxiesWithDialerLocked(dial proxyDialFunc) error {
+	if !d.proxyCreds.valid() {
+		creds, err := generateProxyCredentials()
+		if err != nil {
+			return err
+		}
+		d.proxyCreds = creds
+	}
+	creds := d.proxyCreds
+	socksStarted := false
 	if d.socksListener == nil {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
+			if d.httpListener == nil {
+				d.proxyCreds = proxyCredentials{}
+			}
 			return fmt.Errorf("listen socks5: %w", err)
 		}
 		d.socksListener = ln
 		d.socksAddr = ln.Addr().String()
-		go serveSOCKS5(ln, ts)
+		socksStarted = true
+		go serveSOCKS5(ln, dial, creds)
 	}
 	if d.httpListener == nil {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
+			if socksStarted {
+				d.closeProxiesLocked()
+			}
 			return fmt.Errorf("listen http proxy: %w", err)
 		}
 		d.httpListener = ln
 		d.httpProxyAddr = ln.Addr().String()
-		go serveHTTPProxy(ln, ts)
+		go serveHTTPProxy(ln, dial, creds)
 	}
 	return nil
 }
@@ -634,6 +696,8 @@ func (d *Daemon) Status(ctx context.Context) StatusResponse {
 		OutboundEnabled: d.outboundEnabled,
 		SocksAddr:       d.socksAddr,
 		HTTPProxyAddr:   d.httpProxyAddr,
+		ProxyUsername:   d.proxyCreds.username,
+		ProxyPassword:   d.proxyCreds.password,
 		Peers:           []NodeSnapshot{},
 		LastError:       d.lastError,
 	}
@@ -894,17 +958,17 @@ func closeWrite(c net.Conn) {
 	}
 }
 
-func serveSOCKS5(ln net.Listener, ts *tsnet.Server) {
+func serveSOCKS5(ln net.Listener, dial proxyDialFunc, creds proxyCredentials) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		go handleSOCKS5Conn(c, ts)
+		go handleSOCKS5Conn(c, dial, creds)
 	}
 }
 
-func handleSOCKS5Conn(c net.Conn, ts *tsnet.Server) {
+func handleSOCKS5Conn(c net.Conn, dial proxyDialFunc, creds proxyCredentials) {
 	defer func() {
 		if err := c.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			fmt.Fprintf(os.Stderr, "close socks5 conn: %v\n", err)
@@ -920,18 +984,47 @@ func handleSOCKS5Conn(c net.Conn, ts *tsnet.Server) {
 	if _, err := io.ReadFull(c, methods); err != nil {
 		return
 	}
-	hasNoAuth := false
+	hasUserPass := false
 	for _, m := range methods {
-		if m == 0x00 {
-			hasNoAuth = true
+		if m == 0x02 {
+			hasUserPass = true
 			break
 		}
 	}
-	if !hasNoAuth {
+	if !hasUserPass || !creds.valid() {
 		_, _ = c.Write([]byte{0x05, 0xFF})
 		return
 	}
-	if _, err := c.Write([]byte{0x05, 0x00}); err != nil {
+	if _, err := c.Write([]byte{0x05, 0x02}); err != nil {
+		return
+	}
+
+	// RFC 1929 username/password subnegotiation.
+	var authHdr [2]byte
+	if _, err := io.ReadFull(c, authHdr[:]); err != nil {
+		return
+	}
+	if authHdr[0] != 0x01 {
+		_, _ = c.Write([]byte{0x01, 0x01})
+		return
+	}
+	uname := make([]byte, int(authHdr[1]))
+	if _, err := io.ReadFull(c, uname); err != nil {
+		return
+	}
+	var plen [1]byte
+	if _, err := io.ReadFull(c, plen[:]); err != nil {
+		return
+	}
+	passwd := make([]byte, int(plen[0]))
+	if _, err := io.ReadFull(c, passwd); err != nil {
+		return
+	}
+	if !creds.matches(string(uname), string(passwd)) {
+		_, _ = c.Write([]byte{0x01, 0x01})
+		return
+	}
+	if _, err := c.Write([]byte{0x01, 0x00}); err != nil {
 		return
 	}
 
@@ -982,7 +1075,7 @@ func handleSOCKS5Conn(c net.Conn, ts *tsnet.Server) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	remoteConn, err := ts.Dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+	remoteConn, err := dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
 	if err != nil {
 		_, _ = c.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
@@ -994,15 +1087,51 @@ func handleSOCKS5Conn(c net.Conn, ts *tsnet.Server) {
 	bridgeConns(c, remoteConn)
 }
 
-func serveHTTPProxy(ln net.Listener, ts *tsnet.Server) {
+func authorizeProxyRequest(r *http.Request, creds proxyCredentials) bool {
+	if !creds.valid() {
+		return false
+	}
+	auth := r.Header.Get("Proxy-Authorization")
+	const prefix = "basic "
+	if len(auth) <= len(prefix) || !strings.EqualFold(auth[:len(prefix)], prefix) {
+		return false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(auth[len(prefix):]))
+	if err != nil {
+		return false
+	}
+	user, pass, ok := strings.Cut(string(decoded), ":")
+	if !ok {
+		return false
+	}
+	return creds.matches(user, pass)
+}
+
+func serveHTTPProxy(ln net.Listener, dial proxyDialFunc, creds proxyCredentials) {
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+			defer cancel()
+			return dial(dialCtx, network, addr)
+		},
+		IdleConnTimeout:       30 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
+	defer transport.CloseIdleConnections()
+
 	srv := &http.Server{
 		ReadHeaderTimeout: 10 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodConnect {
-				handleHTTPConnect(w, r, ts)
+			if !authorizeProxyRequest(r, creds) {
+				w.Header().Set("Proxy-Authenticate", `Basic realm="gotoo-tsnet"`)
+				http.Error(w, "proxy authentication required", http.StatusProxyAuthRequired)
 				return
 			}
-			handleHTTPForward(w, r, ts)
+			if r.Method == http.MethodConnect {
+				handleHTTPConnect(w, r, dial)
+				return
+			}
+			handleHTTPForward(w, r, transport)
 		}),
 	}
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
@@ -1010,10 +1139,10 @@ func serveHTTPProxy(ln net.Listener, ts *tsnet.Server) {
 	}
 }
 
-func handleHTTPConnect(w http.ResponseWriter, r *http.Request, ts *tsnet.Server) {
+func handleHTTPConnect(w http.ResponseWriter, r *http.Request, dial proxyDialFunc) {
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	remoteConn, err := ts.Dial(ctx, "tcp", r.Host)
+	remoteConn, err := dial(ctx, "tcp", r.Host)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -1040,12 +1169,7 @@ func handleHTTPConnect(w http.ResponseWriter, r *http.Request, ts *tsnet.Server)
 	bridgeConns(clientConn, remoteConn)
 }
 
-func handleHTTPForward(w http.ResponseWriter, r *http.Request, ts *tsnet.Server) {
-	tr := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return ts.Dial(ctx, network, addr)
-		},
-	}
+func handleHTTPForward(w http.ResponseWriter, r *http.Request, tr *http.Transport) {
 	outReq := r.Clone(r.Context())
 	outReq.RequestURI = ""
 	outReq.Header.Del("Proxy-Connection")
@@ -1228,18 +1352,18 @@ func runDial(args []string) int {
 		return 1
 	}
 
-	done := make(chan struct{}, 2)
+	doneCh := make(chan struct{}, 2)
 	go func() {
 		_, _ = io.Copy(conn, os.Stdin)
 		closeWrite(conn)
-		done <- struct{}{}
+		doneCh <- struct{}{}
 	}()
 	go func() {
 		_, _ = io.Copy(os.Stdout, reader)
-		done <- struct{}{}
+		doneCh <- struct{}{}
 	}()
 
-	<-done
+	<-doneCh
 	return 0
 }
 
