@@ -1065,8 +1065,9 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
 
     private func updateProtocolControls() {
         let k = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
-        tlsCheck.isHidden = (k != .webdav)
-        allowInsecureTLSCheck.isHidden = !(k == .webdav && tlsCheck.isChecked)
+        let supportsTLS = (k == .webdav || k == .ftp)
+        tlsCheck.isHidden = !supportsTLS
+        allowInsecureTLSCheck.isHidden = !(supportsTLS && tlsCheck.isChecked)
         tsSSHCheck.isHidden = (k != .ssh)
         let usesSSH = (k == .sftp || k == .ssh)
         sshKeyLabel.isHidden = !usesSSH
@@ -1149,7 +1150,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
             username: userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
             basePath: basePath,
             useTLS: tlsCheck.isChecked,
-            allowInsecureTLS: (kind == .webdav && tlsCheck.isChecked) && allowInsecureTLSCheck.isChecked,
+            allowInsecureTLS: ((kind == .webdav || kind == .ftp) && tlsCheck.isChecked) && allowInsecureTLSCheck.isChecked,
             sshIdentityFile: usesSSH ? selectedSSHKeyPath : nil,
             proxyJump: (usesSSH && !cleanJump.isEmpty) ? cleanJump : nil,
             useTailscaleSSH: (kind == .ssh) && tsSSHCheck.isChecked
@@ -1237,6 +1238,11 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
     @objc private func kindChanged() {
         let k = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
         portField.stringValue = "\(k.defaultPort)"
+        if k == .webdav {
+            tlsCheck.isChecked = true
+        } else if k == .ftp {
+            tlsCheck.isChecked = false
+        }
         if k == .ssh && pathField.stringValue == "/" {
             pathField.stringValue = ""
         } else if k != .ssh && pathField.stringValue.isEmpty {

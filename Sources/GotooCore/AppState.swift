@@ -2214,6 +2214,7 @@ public final class AppState {
         }
         sessionLocationColors.removeValue(forKey: colorKey)
         KeychainHelper.deletePassword(account: id.uuidString)
+        NetworkService.disconnectSFTP(serverID: id)
         rebuildSidebarNodes()
         emit(.tabs)
     }

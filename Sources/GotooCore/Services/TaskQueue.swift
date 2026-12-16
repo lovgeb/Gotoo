@@ -277,10 +277,16 @@ public final class TaskQueue {
         public var errorEntries: [TaskErrorEntry] = []
         public let pauseGate = TransferPauseGate()
 
+        public enum SubprocessPauseMode: Sendable {
+            case signal
+            case cancelAndResume
+        }
+
         private let lock = NSLock()
         private var _isCancelled: Bool = false
         private var _isPaused: Bool = false
         private var _activeProcess: Process?
+        private var _subprocessPauseMode: SubprocessPauseMode = .signal
         private var _cancelHook: (() -> Void)?
         private var _pauseHook: (() -> Void)?
         private var _resumeHook: (() -> Void)?
@@ -306,6 +312,11 @@ public final class TaskQueue {
         public var activeProcess: Process? {
             get { lock.withLock { _activeProcess } }
             set { lock.withLock { _activeProcess = newValue } }
+        }
+
+        public var subprocessPauseMode: SubprocessPauseMode {
+            get { lock.withLock { _subprocessPauseMode } }
+            set { lock.withLock { _subprocessPauseMode = newValue } }
         }
 
         public var cancelHook: (() -> Void)? {
@@ -389,13 +400,19 @@ public final class TaskQueue {
             }
         }
 
-        /// 将外部子进程（如 sftp / zip）绑定到当前任务项，自动同步已取消或已暂停状态。
-        public func bindSubprocess(_ process: Process) {
+        /// 将外部子进程（如 sftp / curl / zip）绑定到当前任务项，自动同步已取消或已暂停状态。
+        public func bindSubprocess(_ process: Process, pauseMode: SubprocessPauseMode = .signal) {
             activeProcess = process
+            subprocessPauseMode = pauseMode
             if isCancelled {
                 process.terminate()
             } else if isPaused && process.isRunning && process.processIdentifier > 0 {
-                _ = kill(process.processIdentifier, SIGSTOP)
+                switch pauseMode {
+                case .signal:
+                    _ = kill(process.processIdentifier, SIGSTOP)
+                case .cancelAndResume:
+                    process.terminate()
+                }
             }
         }
 
@@ -1019,6 +1036,7 @@ public final class TaskQueue {
         task.workClosure = nil
         task.asyncWorkClosure = nil
         task.activeProcess = nil
+        task.subprocessPauseMode = .signal
         task.cancelHook = nil
         task.pauseHook = nil
         task.resumeHook = nil
@@ -1112,7 +1130,12 @@ public final class TaskQueue {
             task.detailText = "已暂停"
             task.pauseHook?()
             if let proc = task.activeProcess, proc.isRunning, proc.processIdentifier > 0 {
-                _ = kill(proc.processIdentifier, SIGSTOP)
+                switch task.subprocessPauseMode {
+                case .signal:
+                    _ = kill(proc.processIdentifier, SIGSTOP)
+                case .cancelAndResume:
+                    proc.terminate()
+                }
             }
             emitChange()
         case .waiting:
@@ -1134,7 +1157,7 @@ public final class TaskQueue {
             task.accumulator?.endPause()
             task.state = .running
             task.detailText = "执行中…"
-            if let proc = task.activeProcess, proc.isRunning, proc.processIdentifier > 0 {
+            if let proc = task.activeProcess, proc.isRunning, proc.processIdentifier > 0, task.subprocessPauseMode == .signal {
                 _ = kill(proc.processIdentifier, SIGCONT)
             }
             task.resumeHook?()
@@ -1206,7 +1229,9 @@ public final class TaskQueue {
         case .paused:
             if task.hasRunningSlot {
                 if let proc = task.activeProcess, proc.isRunning, proc.processIdentifier > 0 {
-                    _ = kill(proc.processIdentifier, SIGCONT)
+                    if task.subprocessPauseMode == .signal {
+                        _ = kill(proc.processIdentifier, SIGCONT)
+                    }
                     proc.terminate()
                 }
                 task.cancelHook?()
@@ -1221,7 +1246,9 @@ public final class TaskQueue {
             }
         case .running:
             if let proc = task.activeProcess, proc.isRunning, proc.processIdentifier > 0 {
-                _ = kill(proc.processIdentifier, SIGCONT)
+                if task.subprocessPauseMode == .signal {
+                    _ = kill(proc.processIdentifier, SIGCONT)
+                }
                 proc.terminate()
             }
             task.cancelHook?()

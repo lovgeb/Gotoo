@@ -21,7 +21,7 @@ public enum KeychainHelper {
     }
 }
 
-/// 远程存储与网络盘服务：纯 Swift WebDAV PROPFIND + SFTP 批处理 + SMB/FTP 系统挂载。
+/// 远程存储与网络盘服务：纯 Swift WebDAV PROPFIND + OpenSSH ControlMaster SFTP + curl FTP/FTPS + SMB 系统挂载。
 public enum NetworkService {
 
     // MARK: - WebDAV HTTP 请求与解析
@@ -282,7 +282,8 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         password: String?,
-        tailscaleRoute: TailscaleDialRoute? = nil
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        allowExisting: Bool = false
     ) async -> OpResult {
         guard
             let request = makeWebDAVRequest(
@@ -298,6 +299,9 @@ public enum NetworkService {
         do {
             let (_, response) = try await performWebDAVDataRequest(request, config: config, tailscaleRoute: tailscaleRoute)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                if allowExisting && http.statusCode == 405 {
+                    return .success(())
+                }
                 return .failure(FileOpError(message: "新建远程目录失败：HTTP \(http.statusCode)"))
             }
             return .success(())
@@ -492,7 +496,8 @@ public enum NetworkService {
     public static func buildSFTPArguments(
         for config: ServerConnectionConfig,
         usePasswordAuth: Bool = false,
-        tailscaleRoute: TailscaleDialRoute? = nil
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        controlSocketPath: String? = nil
     ) -> Result<[String], FileOpError> {
         let targetSpec: String
         switch validateSSHHostAndUser(config: config) {
@@ -536,8 +541,27 @@ public enum NetworkService {
         } else if let tailscaleRoute {
             args.append(contentsOf: ["-o", "ProxyCommand=\(tailscaleRoute.openSSHProxyCommand)"])
         }
+        if let controlSocketPath, !controlSocketPath.isEmpty {
+            args.append(contentsOf: SSHControlMasterPool.controlMasterArguments(socketPath: controlSocketPath))
+        }
         args.append(contentsOf: ["--", targetSpec])
         return .success(args)
+    }
+
+    public static func disconnectSFTP(serverID: UUID) {
+        SSHControlMasterPool.shared.closeConnection(forServerID: serverID)
+    }
+
+    public static func disconnectSFTP(config: ServerConnectionConfig, tailscaleRoute: TailscaleDialRoute? = nil) {
+        if case .success(let spec) = validateSSHHostAndUser(config: config) {
+            SSHControlMasterPool.shared.closeConnection(for: config, targetSpec: spec, tailscaleRoute: tailscaleRoute)
+        } else {
+            SSHControlMasterPool.shared.closeConnection(forServerID: config.id)
+        }
+    }
+
+    public static func disconnectAllSFTP() {
+        SSHControlMasterPool.shared.closeAll()
     }
 
     public static func friendlySSHErrorMessage(from rawError: String, fallback: String) -> String {
@@ -568,24 +592,10 @@ public enum NetworkService {
         return trimmed
     }
 
-    private static func runSFTPBatch(
-        config: ServerConnectionConfig,
-        commands: [String],
-        password: String? = nil,
-        tailscaleRoute: TailscaleDialRoute? = nil,
-        timeoutSeconds: TimeInterval = 25,
-        onProcessCreated: (@Sendable (Process) -> Void)? = nil
-    ) -> Result<String, FileOpError> {
-        let hasPassword = (password?.isEmpty == false)
-        let args: [String]
-        switch buildSFTPArguments(for: config, usePasswordAuth: hasPassword, tailscaleRoute: tailscaleRoute) {
-        case .success(let built): args = built
-        case .failure(let err): return .failure(err)
-        }
-
+    private static func makeAskpassEnvironment(password: String?) -> (env: [String: String], askpassDir: URL?) {
         var askpassDir: URL?
         var env = ProcessInfo.processInfo.environment
-        if hasPassword, let pwd = password {
+        if let pwd = password, !pwd.isEmpty {
             let dir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("gotoo-askpass-\(UUID().uuidString)", isDirectory: true)
             do {
@@ -603,6 +613,42 @@ public enum NetworkService {
                 try? FileManager.default.removeItem(at: dir)
             }
         }
+        return (env, askpassDir)
+    }
+
+    private static func runSFTPBatch(
+        config: ServerConnectionConfig,
+        commands: [String],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 25,
+        ignoreExitStatus: Bool = false,
+        retryOnStaleSocket: Bool = true,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> Result<String, FileOpError> {
+        let targetSpec: String
+        switch validateSSHHostAndUser(config: config) {
+        case .success(let spec): targetSpec = spec
+        case .failure(let err): return .failure(err)
+        }
+        let controlSocketPath = SSHControlMasterPool.shared.controlSocketPath(
+            for: config,
+            targetSpec: targetSpec,
+            tailscaleRoute: tailscaleRoute
+        )
+        let hasPassword = (password?.isEmpty == false)
+        let args: [String]
+        switch buildSFTPArguments(
+            for: config,
+            usePasswordAuth: hasPassword,
+            tailscaleRoute: tailscaleRoute,
+            controlSocketPath: controlSocketPath
+        ) {
+        case .success(let built): args = built
+        case .failure(let err): return .failure(err)
+        }
+
+        let (env, askpassDir) = makeAskpassEnvironment(password: password)
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
@@ -674,6 +720,22 @@ public enum NetworkService {
             let output = String(data: fullOut, encoding: .utf8) ?? ""
             let errOut = String(data: fullErr, encoding: .utf8) ?? ""
             if process.terminationStatus != 0 {
+                if retryOnStaleSocket && SSHControlMasterPool.isStaleControlSocketError(errOut) {
+                    SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
+                    return runSFTPBatch(
+                        config: config,
+                        commands: commands,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        timeoutSeconds: timeoutSeconds,
+                        ignoreExitStatus: ignoreExitStatus,
+                        retryOnStaleSocket: false,
+                        onProcessCreated: onProcessCreated
+                    )
+                }
+                if ignoreExitStatus {
+                    return .success(output)
+                }
                 return .failure(
                     FileOpError(
                         message: friendlySSHErrorMessage(
@@ -687,6 +749,217 @@ public enum NetworkService {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
             return .failure(FileOpError.from(error, action: "执行远程命令"))
+        }
+    }
+
+    private static func runSFTPTransferWithPTY(
+        config: ServerConnectionConfig,
+        command: String,
+        localURL: URL,
+        isUpload: Bool,
+        knownTotalBytes: Int64,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        inactivityTimeout: TimeInterval,
+        isCancelled: @Sendable () -> Bool,
+        isPaused: @Sendable () -> Bool,
+        waitIfPaused: @Sendable () -> Bool,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
+        onProcessCreated: (@Sendable (Process) -> Void)?
+    ) -> OpResult {
+        let targetSpec: String
+        switch validateSSHHostAndUser(config: config) {
+        case .success(let spec): targetSpec = spec
+        case .failure(let err): return .failure(err)
+        }
+
+        var staleRetryRemaining = true
+
+        while true {
+            if isCancelled() {
+                return .failure(FileOpError(message: "任务已取消"))
+            }
+            if !waitIfPaused() || isCancelled() {
+                return .failure(FileOpError(message: "任务已取消"))
+            }
+
+            let controlSocketPath = SSHControlMasterPool.shared.controlSocketPath(
+                for: config,
+                targetSpec: targetSpec,
+                tailscaleRoute: tailscaleRoute
+            )
+            let hasPassword = (password?.isEmpty == false)
+            let args: [String]
+            switch buildSFTPArguments(
+                for: config,
+                usePasswordAuth: hasPassword,
+                tailscaleRoute: tailscaleRoute,
+                controlSocketPath: controlSocketPath
+            ) {
+            case .success(let built): args = built
+            case .failure(let err): return .failure(err)
+            }
+
+            let (env, askpassDir) = makeAskpassEnvironment(password: password)
+            defer {
+                if let askpassDir {
+                    try? FileManager.default.removeItem(at: askpassDir)
+                }
+            }
+
+            var masterFD: Int32 = -1
+            var slaveFD: Int32 = -1
+            var ws = winsize(ws_row: 24, ws_col: 120, ws_xpixel: 0, ws_ypixel: 0)
+            let usePTY = (openpty(&masterFD, &slaveFD, nil, nil, &ws) == 0)
+            let fallbackOutPipe = usePTY ? nil : Pipe()
+
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
+            process.arguments = args
+            process.environment = env
+
+            let inPipe = Pipe()
+            let errPipe = Pipe()
+            process.standardInput = inPipe
+            process.standardError = errPipe
+
+            let outReadHandle: FileHandle
+            let slaveHandle: FileHandle?
+            if usePTY {
+                outReadHandle = FileHandle(fileDescriptor: masterFD, closeOnDealloc: true)
+                slaveHandle = FileHandle(fileDescriptor: slaveFD, closeOnDealloc: true)
+                process.standardOutput = slaveHandle
+            } else {
+                let pipe = fallbackOutPipe ?? Pipe()
+                outReadHandle = pipe.fileHandleForReading
+                slaveHandle = nil
+                process.standardOutput = pipe
+            }
+
+            let watchdog = TransferInactivityWatchdog(inactivityTimeout: inactivityTimeout)
+            let errBox = LockedDataBuffer()
+            errPipe.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty { handle.readabilityHandler = nil } else { errBox.append(chunk) }
+            }
+
+            let readFD = outReadHandle.fileDescriptor
+            let readDoneSem = DispatchSemaphore(value: 0)
+            DispatchQueue.global(qos: .utility).async {
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while true {
+                    let n = Darwin.read(readFD, &buffer, buffer.count)
+                    if n <= 0 {
+                        if n < 0 && errno == EINTR { continue }
+                        break
+                    }
+                    let chunk = Data(bytes: buffer, count: n)
+                    if let text = String(data: chunk, encoding: .utf8),
+                        let sample = SFTPProgressParser.parseLatestSample(from: text, knownTotalBytes: knownTotalBytes)
+                    {
+                        watchdog.recordBytes(sample.transferredBytes)
+                        onProgress?(sample.fraction, sample.transferredBytes, sample.estimatedTotalBytes)
+                    } else {
+                        watchdog.touch()
+                    }
+                }
+                readDoneSem.signal()
+            }
+
+            let finishSem = DispatchSemaphore(value: 0)
+            process.terminationHandler = { _ in finishSem.signal() }
+
+            do {
+                onProcessCreated?(process)
+                try process.run()
+                if let slaveHandle {
+                    try? slaveHandle.close()
+                }
+                let script = "\(command)\nbye\n"
+                try? inPipe.fileHandleForWriting.write(contentsOf: Data(script.utf8))
+                try? inPipe.fileHandleForWriting.close()
+            } catch {
+                errPipe.fileHandleForReading.readabilityHandler = nil
+                try? errPipe.fileHandleForReading.close()
+                try? inPipe.fileHandleForWriting.close()
+                try? outReadHandle.close()
+                if let slaveHandle {
+                    try? slaveHandle.close()
+                }
+                return .failure(FileOpError.from(error, action: "执行 SFTP 传输"))
+            }
+
+            var timedOut = false
+            var wasPaused = false
+            while finishSem.wait(timeout: .now() + 0.5) == .timedOut {
+                if isCancelled() {
+                    process.terminate()
+                    _ = finishSem.wait(timeout: .now() + 1.0)
+                    break
+                }
+                let pausedNow = isPaused()
+                if pausedNow && !wasPaused {
+                    wasPaused = true
+                    watchdog.pause()
+                    process.terminate()
+                    _ = finishSem.wait(timeout: .now() + 1.0)
+                    break
+                } else if !pausedNow && wasPaused {
+                    wasPaused = false
+                    watchdog.resume()
+                }
+                if !isUpload,
+                    let localSize = try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64,
+                    localSize > 0
+                {
+                    watchdog.recordBytes(localSize)
+                }
+                if watchdog.hasTimedOut() {
+                    timedOut = true
+                    process.terminate()
+                    if finishSem.wait(timeout: .now() + 0.8) == .timedOut {
+                        let pid = process.processIdentifier
+                        if pid > 0 {
+                            _ = kill(pid, SIGKILL)
+                            _ = finishSem.wait(timeout: .now() + 0.5)
+                        }
+                    }
+                    break
+                }
+            }
+
+            _ = readDoneSem.wait(timeout: .now() + 1.0)
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
+            try? errPipe.fileHandleForReading.close()
+            try? outReadHandle.close()
+
+            if isCancelled() {
+                return .failure(FileOpError(message: "任务已取消"))
+            }
+            if isPaused() {
+                continue
+            }
+            if timedOut {
+                return .failure(FileOpError(message: "SFTP 传输无响应超时（长时间无数据传输）"))
+            }
+            if process.terminationStatus == 0 {
+                return .success(())
+            }
+            let errOut = String(data: errBox.snapshot(), encoding: .utf8) ?? ""
+            if staleRetryRemaining && SSHControlMasterPool.isStaleControlSocketError(errOut) {
+                staleRetryRemaining = false
+                SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
+                continue
+            }
+            return .failure(
+                FileOpError(
+                    message: friendlySSHErrorMessage(
+                        from: errOut,
+                        fallback: "SFTP 传输失败（请确认密码、SSH 私钥或网络连接）"
+                    )
+                )
+            )
         }
     }
 
@@ -711,24 +984,22 @@ public enum NetworkService {
         tailscaleRoute: TailscaleDialRoute? = nil
     ) -> Result<(entries: [FileEntry], resolvedPath: String), FileOpError> {
         let trimmed = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let batchResult: Result<(output: String, resolvedPath: String), FileOpError>
         if trimmed.isEmpty || trimmed == "~" || trimmed == "~/" {
-            return runSFTPBatch(
+            batchResult = runSFTPBatch(
                 config: config,
                 commands: ["pwd", "ls -la"],
                 password: password,
                 tailscaleRoute: tailscaleRoute
             ).map { output in
-                let resolved = parseSFTPWorkingDirectory(output) ?? "/"
-                let entries = parseSFTPLongListing(output, config: config, parentPath: resolved)
-                return (entries, resolved)
+                (output, parseSFTPWorkingDirectory(output) ?? "/")
             }
-        }
-        if trimmed.hasPrefix("~/") {
+        } else if trimmed.hasPrefix("~/") {
             let rel = String(trimmed.dropFirst(2))
             switch validatedSFTPPath(rel) {
             case .failure(let err): return .failure(err)
             case .success(let escapedRel):
-                return runSFTPBatch(
+                batchResult = runSFTPBatch(
                     config: config,
                     commands: ["pwd", "ls -la \(escapedRel)"],
                     password: password,
@@ -736,26 +1007,72 @@ public enum NetworkService {
                 ).map { output in
                     let home = parseSFTPWorkingDirectory(output) ?? "/"
                     let base = home == "/" ? "" : (home.hasSuffix("/") ? String(home.dropLast()) : home)
-                    let resolved = "\(base)/\(rel)"
-                    let entries = parseSFTPLongListing(output, config: config, parentPath: resolved)
-                    return (entries, resolved)
+                    return (output, "\(base)/\(rel)")
+                }
+            }
+        } else {
+            let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+            switch validatedSFTPPath(normalized) {
+            case .failure(let err): return .failure(err)
+            case .success(let escaped):
+                batchResult = runSFTPBatch(
+                    config: config,
+                    commands: ["ls -la \(escaped)"],
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                ).map { output in
+                    (output, normalized)
                 }
             }
         }
-        let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
-        switch validatedSFTPPath(normalized) {
-        case .failure(let err): return .failure(err)
-        case .success(let escaped):
-            return runSFTPBatch(
+
+        return batchResult.map { payload in
+            let initialEntries = parseSFTPLongListing(payload.output, config: config, parentPath: payload.resolvedPath)
+            let symlinkNames = initialEntries.filter(\.isSymlink).map(\.name)
+            guard !symlinkNames.isEmpty else {
+                return (initialEntries, payload.resolvedPath)
+            }
+            let dirSymlinks = probeSFTPSymlinkDirectories(
                 config: config,
-                commands: ["ls -la \(escaped)"],
+                parentPath: payload.resolvedPath,
+                symlinkNames: symlinkNames,
                 password: password,
                 tailscaleRoute: tailscaleRoute
-            ).map { output in
-                let entries = parseSFTPLongListing(output, config: config, parentPath: normalized)
-                return (entries, normalized)
+            )
+            guard !dirSymlinks.isEmpty else {
+                return (initialEntries, payload.resolvedPath)
             }
+            let resolvedEntries = parseSFTPLongListing(
+                payload.output,
+                config: config,
+                parentPath: payload.resolvedPath,
+                directorySymlinkNames: dirSymlinks
+            )
+            return (resolvedEntries, payload.resolvedPath)
         }
+    }
+
+    private static func probeSFTPSymlinkDirectories(
+        config: ServerConnectionConfig,
+        parentPath: String,
+        symlinkNames: [String],
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?
+    ) -> Set<String> {
+        let plan = SFTPSymlinkProbe.buildProbeCommands(parentPath: parentPath, symlinkNames: symlinkNames)
+        guard !plan.commands.isEmpty else { return [] }
+        let probeRes = runSFTPBatch(
+            config: config,
+            commands: plan.commands,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: 15,
+            ignoreExitStatus: true
+        )
+        guard case .success(let output) = probeRes else {
+            return []
+        }
+        return SFTPSymlinkProbe.parseDirectorySymlinkNames(from: output, probePathByName: plan.probePathByName)
     }
 
     private static func parseSFTPWorkingDirectory(_ output: String) -> String? {
@@ -775,8 +1092,13 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         to localURL: URL,
+        isDirectory: Bool = false,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        inactivityTimeout: TimeInterval = 60,
+        isCancelled: @Sendable () -> Bool = { false },
+        isPaused: @Sendable () -> Bool = { false },
+        waitIfPaused: @Sendable () -> Bool = { true },
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
@@ -790,15 +1112,22 @@ public enum NetworkService {
         } catch {
             return .failure(FileOpError.from(error, action: "创建下载目标目录"))
         }
-        onProgress?(0.05, 0, 0)
-        let res = runSFTPBatch(
+        let command = isDirectory ? "reget -r \(escRemote) \(escLocal)" : "reget \(escRemote) \(escLocal)"
+        let res = runSFTPTransferWithPTY(
             config: config,
-            commands: ["get -r \(escRemote) \(escLocal)"],
+            command: command,
+            localURL: localURL,
+            isUpload: false,
+            knownTotalBytes: 0,
             password: password,
             tailscaleRoute: tailscaleRoute,
-            timeoutSeconds: 300,
+            inactivityTimeout: inactivityTimeout,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            waitIfPaused: waitIfPaused,
+            onProgress: onProgress,
             onProcessCreated: onProcessCreated
-        ).map { _ in () }
+        )
         if case .success = res {
             let sourceURL = buildSFTPURL(config: config, remotePath: remotePath)
             if case .failure(let quarantineError) = FileQuarantine.apply(to: localURL, sourceURL: sourceURL) {
@@ -816,6 +1145,10 @@ public enum NetworkService {
         remotePath: String,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        inactivityTimeout: TimeInterval = 60,
+        isCancelled: @Sendable () -> Bool = { false },
+        isPaused: @Sendable () -> Bool = { false },
+        waitIfPaused: @Sendable () -> Bool = { true },
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
@@ -824,16 +1157,32 @@ public enum NetworkService {
         else {
             return .failure(FileOpError(message: "SFTP 路径不安全或包含非法字符"))
         }
-        let total = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
-        onProgress?(0.05, 0, total)
-        let res = runSFTPBatch(
+        var isLocalDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: localURL.path, isDirectory: &isLocalDir) else {
+            return .failure(FileOpError(message: "本地项目不存在：\(localURL.lastPathComponent)"))
+        }
+        let total: Int64
+        if isLocalDir.boolValue {
+            total = FileService.totalByteSize(of: [localURL])
+        } else {
+            total = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
+        }
+        let command = isLocalDir.boolValue ? "reput -r \(escLocal) \(escRemote)" : "reput \(escLocal) \(escRemote)"
+        let res = runSFTPTransferWithPTY(
             config: config,
-            commands: ["put -r \(escLocal) \(escRemote)"],
+            command: command,
+            localURL: localURL,
+            isUpload: true,
+            knownTotalBytes: total,
             password: password,
             tailscaleRoute: tailscaleRoute,
-            timeoutSeconds: 300,
+            inactivityTimeout: inactivityTimeout,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            waitIfPaused: waitIfPaused,
+            onProgress: onProgress,
             onProcessCreated: onProcessCreated
-        ).map { _ in () }
+        )
         if case .success = res {
             onProgress?(1.0, total, total)
         }
@@ -942,6 +1291,7 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         isDirectory: Bool,
+        isSymlink: Bool = false,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
         isCancelled: @Sendable () -> Bool = { false }
@@ -949,7 +1299,7 @@ public enum NetworkService {
         guard case .success(let escRemote) = validatedSFTPPath(remotePath) else {
             return .failure(FileOpError(message: "SFTP 路径包含非法控制字符或换行符"))
         }
-        if !isDirectory {
+        if !isDirectory || isSymlink {
             return runSFTPBatch(
                 config: config,
                 commands: ["rm \(escRemote)"],
@@ -1012,7 +1362,8 @@ public enum NetworkService {
     public static func parseSFTPLongListing(
         _ output: String,
         config: ServerConnectionConfig,
-        parentPath: String
+        parentPath: String,
+        directorySymlinkNames: Set<String> = []
     ) -> [FileEntry] {
         var entries: [FileEntry] = []
         var base = parentPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1045,7 +1396,7 @@ public enum NetworkService {
                 name = rawName
             }
             if name == "." || name == ".." || name.isEmpty { continue }
-            let isDir = trimmed.hasPrefix("d")
+            let isDir = trimmed.hasPrefix("d") || (isSymlink && directorySymlinkNames.contains(name))
             let sizeVal = Int64(parts[4])
             let modDate = parseSFTPDate(month: String(parts[5]), day: String(parts[6]), timeOrYear: String(parts[7]))
             let fullRemote = "\(base)/\(name)"
@@ -1090,7 +1441,134 @@ public enum NetworkService {
         return sftpDateWithYearFormatter.date(from: "\(timeOrYear) \(month) \(day)")
     }
 
-    // MARK: - SMB / FTP 挂载与连接测试
+    // MARK: - 应用内 FTP / FTPS（基于 /usr/bin/curl）
+
+    public static func buildFTPURL(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        ensureTrailingSlash: Bool = false
+    ) -> URL? {
+        FTPService.buildFTPURL(config: config, remotePath: remotePath, ensureTrailingSlash: ensureTrailingSlash)
+    }
+
+    public static func listFTP(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) -> Result<[FileEntry], FileOpError> {
+        FTPService.listFTP(config: config, remotePath: remotePath, password: password, tailscaleRoute: tailscaleRoute)
+    }
+
+    public static func downloadFTP(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        to localURL: URL,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        inactivityTimeout: TimeInterval = 60,
+        isCancelled: @Sendable () -> Bool = { false },
+        isPaused: @Sendable () -> Bool = { false },
+        waitIfPaused: @Sendable () -> Bool = { true },
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        FTPService.downloadFTP(
+            config: config,
+            remotePath: remotePath,
+            to: localURL,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            inactivityTimeout: inactivityTimeout,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            waitIfPaused: waitIfPaused,
+            onProgress: onProgress,
+            onProcessCreated: onProcessCreated
+        )
+    }
+
+    public static func uploadFTP(
+        localURL: URL,
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        inactivityTimeout: TimeInterval = 60,
+        isCancelled: @Sendable () -> Bool = { false },
+        isPaused: @Sendable () -> Bool = { false },
+        waitIfPaused: @Sendable () -> Bool = { true },
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        FTPService.uploadFTP(
+            localURL: localURL,
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            inactivityTimeout: inactivityTimeout,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            waitIfPaused: waitIfPaused,
+            onProgress: onProgress,
+            onProcessCreated: onProcessCreated
+        )
+    }
+
+    public static func createFTPDirectory(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        allowExisting: Bool = false
+    ) -> OpResult {
+        FTPService.createFTPDirectory(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            allowExisting: allowExisting
+        )
+    }
+
+    public static func renameFTP(
+        config: ServerConnectionConfig,
+        fromPath: String,
+        toPath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) -> OpResult {
+        FTPService.renameFTP(
+            config: config,
+            fromPath: fromPath,
+            toPath: toPath,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        )
+    }
+
+    public static func deleteFTP(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        isDirectory: Bool,
+        isSymlink: Bool = false,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) -> OpResult {
+        FTPService.deleteFTP(
+            config: config,
+            remotePath: remotePath,
+            isDirectory: isDirectory,
+            isSymlink: isSymlink,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            isCancelled: isCancelled
+        )
+    }
+
+    // MARK: - SMB 挂载与连接测试
 
     public static func openNativeMount(config: ServerConnectionConfig) -> OpResult {
         var comps = URLComponents()
@@ -1149,7 +1627,18 @@ public enum NetworkService {
                 testSSHConnectionSync(config: config, tailscaleRoute: tailscaleRoute)
             }.value
 
-        case .smb, .ftp:
+        case .ftp:
+            return await Task.detached(priority: .userInitiated) {
+                let res = listFTP(
+                    config: config,
+                    remotePath: config.basePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+                return res.map { "FTP 连接成功 · 找到 \($0.count) 项" }
+            }.value
+
+        case .smb:
             return await Task.detached(priority: .userInitiated) {
                 testTCPReachability(host: config.host, port: config.port, timeoutSeconds: 5.0)
                     .map { "\(config.kind.rawValue) 端口 \(config.port) 可达，可以挂载连接" }
