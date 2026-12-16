@@ -42,6 +42,7 @@ public struct PluginBridgeError: Error, LocalizedError, Equatable, Sendable {
 public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithReply {
     public static let channelName = "gotooBridge"
     public static let maxStorageBytes = 4 * 1024 * 1024
+    public static let maxOpenFileBytes = 2 * 1024 * 1024
     public static let maxSaveFileBytes = 10 * 1024 * 1024
     public static let maxClipboardBytes = 2 * 1024 * 1024
     public static let maxStatusMessageChars = 300
@@ -53,6 +54,12 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         "json",
         "soulver",
     ]
+    public static let preferredCompoundSaveSuffixes: [String] = [".calc.md"]
+
+    internal struct OpenedFileEntry {
+        let canonicalURL: URL
+        let payload: [String: Any]
+    }
 
     private static let blockedSystemDirectoryPrefixes: [String] = [
         "/system",
@@ -78,6 +85,8 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     private var currentSettings: UserSettings
     private let reduceMotionProvider: @MainActor () -> Bool
     private var authorizedDirectories: Set<String> = []
+    private var authorizedEditableFilePaths: Set<String> = []
+    private var openedFilePayload: [String: Any]?
 
     public init(
         plugin: LoadedPlugin,
@@ -111,6 +120,21 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     public func updatePluginSystemSettings(_ pluginSettings: PluginSystemSettings) {
         currentSettings.pluginSystem = pluginSettings
+    }
+
+    /// 登记宿主推送打开的单个安全文件并授予本次会话原地覆写资格（仅限该 canonical 路径）。
+    public func registerHostOpenedFile(canonicalURL: URL, payload: [String: Any]) {
+        let canonical = PrivacyGuard.canonicalFileURL(canonicalURL) ?? canonicalURL.standardizedFileURL
+        guard !Self.isBlockedSystemDirectory(canonical), !PrivacyGuard.isSensitive(url: canonical) else {
+            return
+        }
+        authorizedEditableFilePaths.insert(canonical.path)
+        openedFilePayload = payload
+    }
+
+    /// 返回当前由宿主推送或本插件最近保存/更新的文件载荷。
+    public func currentOpenedFilePayload() -> [String: Any]? {
+        openedFilePayload
     }
 
     // MARK: - 主题快照与 CSS 变量
@@ -258,6 +282,8 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
               const CAN_READ_WORKSPACE = \(hasWorkspaceMetaPermission);
               const themeListeners = new Set();
               const selectionListeners = new Set();
+              const openFileListeners = new Set();
+              let lastOpenedFile = null;
 
               function applyThemeCSS(theme) {
                 if (!theme || typeof theme !== "object") { return; }
@@ -336,6 +362,13 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                     try { cb(payload); } catch (_) {}
                   });
                 },
+                openFile: function(payload) {
+                  lastOpenedFile = (payload && typeof payload === "object") ? payload : null;
+                  if (lastOpenedFile === null) { return; }
+                  openFileListeners.forEach(function(cb) {
+                    try { cb(lastOpenedFile); } catch (_) {}
+                  });
+                },
                 visibility: function(visible) {
                   try {
                     window.dispatchEvent(new CustomEvent("gotoo-visibility", { detail: { visible: Boolean(visible) } }));
@@ -402,6 +435,29 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                     }
                     selectionListeners.add(cb);
                     return function() { selectionListeners.delete(cb); };
+                  },
+                  getOpenedFile: function() {
+                    return invoke("workspace.getOpenedFile", {}).then(function(res) {
+                      if (res && Object.prototype.hasOwnProperty.call(res, "file")) {
+                        return res.file;
+                      }
+                      return (res && typeof res.path === "string") ? res : null;
+                    });
+                  },
+                  onOpenFile: function(cb) {
+                    if (typeof cb !== "function") {
+                      return function() {};
+                    }
+                    openFileListeners.add(cb);
+                    if (lastOpenedFile !== null) {
+                      const snapshot = lastOpenedFile;
+                      Promise.resolve().then(function() {
+                        if (openFileListeners.has(cb) && lastOpenedFile === snapshot) {
+                          try { cb(snapshot); } catch (_) {}
+                        }
+                      });
+                    }
+                    return function() { openFileListeners.delete(cb); };
                   },
                   chooseFolder: function(options) {
                     const normalized = typeof options === "string" ? { defaultPath: options } : (options || {});
@@ -522,6 +578,69 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         ]
     }
 
+    // MARK: - 受控文件读取载荷（仅限宿主推送关联文件）
+
+    internal static func makeOpenedFileEntry(
+        for fileURL: URL,
+        fileManager: FileManager = .default
+    ) -> OpenedFileEntry? {
+        guard fileURL.isFileURL else { return nil }
+        guard let canonicalURL = PrivacyGuard.canonicalFileURL(fileURL) else { return nil }
+        guard !PrivacyGuard.isSensitive(url: fileURL), !PrivacyGuard.isSensitive(url: canonicalURL) else { return nil }
+        guard !isBlockedSystemDirectory(fileURL), !isBlockedSystemDirectory(canonicalURL) else { return nil }
+
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: canonicalURL.path, isDirectory: &isDir), !isDir.boolValue else {
+            return nil
+        }
+        guard let attrs = try? fileManager.attributesOfItem(atPath: canonicalURL.path) else {
+            return nil
+        }
+        if let fileType = attrs[.type] as? FileAttributeType, fileType != .typeRegular {
+            return nil
+        }
+        if let fileSize = attrs[.size] as? NSNumber, fileSize.int64Value > Int64(maxOpenFileBytes) {
+            return nil
+        }
+        guard let data = try? Data(contentsOf: canonicalURL), data.count <= maxOpenFileBytes else {
+            return nil
+        }
+        guard let content = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+
+        let parentURL = canonicalURL.deletingLastPathComponent()
+        let canonicalParent = PrivacyGuard.canonicalFileURL(parentURL) ?? parentURL
+        guard !isBlockedSystemDirectory(canonicalParent) else { return nil }
+
+        let readOnly = !fileManager.isWritableFile(atPath: canonicalURL.path)
+        let modifiedAt: Any
+        if let modDate = attrs[.modificationDate] as? Date {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            modifiedAt = formatter.string(from: modDate)
+        } else {
+            modifiedAt = NSNull()
+        }
+
+        let payload: [String: Any] = [
+            "path": canonicalURL.path,
+            "fileName": canonicalURL.lastPathComponent,
+            "directory": canonicalParent.path,
+            "content": content,
+            "readOnly": readOnly,
+            "modifiedAt": modifiedAt,
+        ]
+        return OpenedFileEntry(canonicalURL: canonicalURL, payload: payload)
+    }
+
+    public static func makeOpenedFilePayload(
+        for fileURL: URL,
+        fileManager: FileManager = .default
+    ) -> [String: Any]? {
+        makeOpenedFileEntry(for: fileURL, fileManager: fileManager)?.payload
+    }
+
     // MARK: - 文件名与目录安全护栏
 
     /// 规范化 macOS APFS Data 卷前缀 `/System/Volumes/Data/...`，避免前缀绕过或误伤用户目录。
@@ -631,6 +750,9 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
         case "workspace.getActiveSelection":
             return requirePermission(.workspaceReadMetadata).map { handleGetActiveSelection() }
+
+        case "workspace.getOpenedFile":
+            return .success(handleGetOpenedFile())
 
         case "workspace.chooseFolder":
             return requirePermission(.workspaceChooseFolder).flatMap { handleChooseFolder(params: params) }
@@ -811,6 +933,10 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         return Self.makeSelectionPayload(activeDirectory: activeDir, selectedEntries: selected, fileManager: fileManager)
     }
 
+    private func handleGetOpenedFile() -> [String: Any] {
+        ["file": openedFilePayload ?? NSNull()]
+    }
+
     private func handleChooseFolder(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
         guard let hostContext else {
             return .failure(PluginBridgeError(code: "host_unavailable", message: "宿主窗口不可用"))
@@ -875,7 +1001,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         let conflictPolicy = ((params["conflictPolicy"] as? String) ?? "rename")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        guard conflictPolicy == "rename" || conflictPolicy == "fail" else {
+        guard conflictPolicy == "rename" || conflictPolicy == "overwrite" || conflictPolicy == "fail" else {
             return .failure(PluginBridgeError(code: "invalid_params", message: "不支持的 conflictPolicy：\(conflictPolicy)"))
         }
 
@@ -909,25 +1035,53 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         var finalFileName = validatedName.fileName
         var finalURL = canonicalDir.appendingPathComponent(finalFileName, isDirectory: false)
         var renamedFromConflict = false
+        var overwritten = false
 
         if nodeExists(at: finalURL) {
             if conflictPolicy == "fail" {
                 return .failure(PluginBridgeError(code: "file_exists", message: "目标文件已存在：\(finalFileName)"))
             }
-            var foundFreeSlot = false
-            for suffix in 2...9999 {
-                let nextName = "\(validatedName.stem) (\(suffix)).\(validatedName.ext)"
-                let nextURL = canonicalDir.appendingPathComponent(nextName, isDirectory: false)
-                if !nodeExists(at: nextURL) {
-                    finalFileName = nextName
-                    finalURL = nextURL
-                    renamedFromConflict = true
-                    foundFreeSlot = true
-                    break
+            if conflictPolicy == "overwrite" {
+                var targetIsDir: ObjCBool = false
+                if fileManager.fileExists(atPath: finalURL.path, isDirectory: &targetIsDir), targetIsDir.boolValue {
+                    return .failure(PluginBridgeError(code: "unsafe_path", message: "无法覆盖同名目录：\(finalFileName)"))
                 }
-            }
-            guard foundFreeSlot else {
-                return .failure(PluginBridgeError(code: "file_exists", message: "同名冲突过多，无法自动重命名保存"))
+                guard let canonicalExistingURL = PrivacyGuard.canonicalFileURL(finalURL),
+                    PluginManifest.isPath(canonicalExistingURL, containedWithin: canonicalDir),
+                    !PrivacyGuard.isSensitive(url: canonicalExistingURL),
+                    !Self.isBlockedSystemDirectory(canonicalExistingURL)
+                else {
+                    return .failure(PluginBridgeError(code: "unsafe_path", message: "目标文件路径越界或命中隐私保护规则"))
+                }
+                guard authorizedEditableFilePaths.contains(canonicalExistingURL.path) else {
+                    return .failure(
+                        PluginBridgeError(
+                            code: "overwrite_not_authorized",
+                            message: "未获原地覆写授权，仅允许更新本次打开或创建的文件：\(finalFileName)"
+                        )
+                    )
+                }
+                guard fileManager.isWritableFile(atPath: canonicalExistingURL.path) else {
+                    return .failure(PluginBridgeError(code: "io_error", message: "目标文件为只读，无法原地保存：\(finalFileName)"))
+                }
+                overwritten = true
+            } else {
+                let renameParts = splitForConflictRename(validated: validatedName)
+                var foundFreeSlot = false
+                for suffix in 2...9999 {
+                    let nextName = "\(renameParts.stem) (\(suffix))\(renameParts.suffixWithDot)"
+                    let nextURL = canonicalDir.appendingPathComponent(nextName, isDirectory: false)
+                    if !nodeExists(at: nextURL) {
+                        finalFileName = nextName
+                        finalURL = nextURL
+                        renamedFromConflict = true
+                        foundFreeSlot = true
+                        break
+                    }
+                }
+                guard foundFreeSlot else {
+                    return .failure(PluginBridgeError(code: "file_exists", message: "同名冲突过多，无法自动重命名保存"))
+                }
             }
         }
 
@@ -944,6 +1098,22 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             return .failure(PluginBridgeError(code: "io_error", message: "写入文件失败：\(error.localizedDescription)"))
         }
 
+        authorizedEditableFilePaths.insert(canonicalFinalURL.path)
+        if let refreshedPayload = Self.makeOpenedFilePayload(for: canonicalFinalURL, fileManager: fileManager) {
+            openedFilePayload = refreshedPayload
+        } else {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            openedFilePayload = [
+                "path": canonicalFinalURL.path,
+                "fileName": finalFileName,
+                "directory": canonicalDir.path,
+                "content": content,
+                "readOnly": false,
+                "modifiedAt": formatter.string(from: Date()),
+            ]
+        }
+
         let shouldReveal = (params["revealInMiddlePane"] as? Bool) ?? true
         var revealed = false
         if shouldReveal, let hostContext {
@@ -957,8 +1127,38 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             "fileName": finalFileName,
             "directory": canonicalDir.path,
             "renamedFromConflict": renamedFromConflict,
+            "overwritten": overwritten,
             "revealed": revealed,
         ])
+    }
+
+    private func splitForConflictRename(
+        validated: (fileName: String, stem: String, ext: String)
+    ) -> (stem: String, suffixWithDot: String) {
+        var compoundCandidates = Set(Self.preferredCompoundSaveSuffixes)
+        for association in plugin.manifest.fileAssociations {
+            for suffix in association.suffixes where suffix.filter({ $0 == "." }).count >= 2 {
+                compoundCandidates.insert(suffix)
+            }
+        }
+        let sortedCandidates = compoundCandidates.sorted {
+            if $0.count != $1.count {
+                return $0.count > $1.count
+            }
+            return $0 < $1
+        }
+        let lowerName = validated.fileName.lowercased()
+        for candidate in sortedCandidates {
+            if lowerName.hasSuffix(candidate), validated.fileName.count > candidate.count {
+                let splitIndex = validated.fileName.index(validated.fileName.endIndex, offsetBy: -candidate.count)
+                let compoundStem = String(validated.fileName[..<splitIndex])
+                let compoundSuffix = String(validated.fileName[splitIndex...])
+                if !compoundStem.isEmpty {
+                    return (stem: compoundStem, suffixWithDot: compoundSuffix)
+                }
+            }
+        }
+        return (stem: validated.stem, suffixWithDot: ".\(validated.ext)")
     }
 
     private func handleRevealInGotoo(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {

@@ -48,6 +48,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var sidebarVisible: Bool = true
     private var previewVisible: Bool = false
     private var rightPanelMode: RightPanelMode = .preview
+    private var rightPanelAutoOpenedFromFileSelection = false
+    private var rightPanelModeBeforeFileAutoOpen: RightPanelMode = .preview
+    private var suppressFileAutoOpenForRevealCanonicalPath: String?
     private var stashVisible: Bool = false
     public private(set) var bottomAIPanelVisible: Bool = false
     private var liveBottomAIPanelHeight: CGFloat?
@@ -1435,11 +1438,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         previewPanel.onDownloadForPreview = { [weak self] entry in self?.downloadForPreview(entry: entry) }
 
         rightPanelContainer.pluginHostContext = self
+        rightPanelContainer.onUserTabInteraction = { [weak self] in
+            self?.rightPanelAutoOpenedFromFileSelection = false
+        }
         rightPanelContainer.onModeChanged = { [weak self] mode in
             self?.handleRightPanelModeChanged(mode)
         }
         rightPanelContainer.onActivePluginChanged = { [weak self] pluginID in
             guard let self else { return }
+            self.rightPanelAutoOpenedFromFileSelection = false
             if self.state.settings.pluginSystem.activeRightPanelPluginID != pluginID {
                 self.state.updateSettings { $0.pluginSystem.activeRightPanelPluginID = pluginID }
             }
@@ -2439,6 +2446,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         activeDirectory: self.activeLocalDirectory(),
                         selectedEntries: self.activeSelection
                     )
+                    if matchedSelectionURLs.isEmpty && self.rightPanelAutoOpenedFromFileSelection {
+                        self.handleFileAssociationRouting(for: self.activeSelection)
+                    }
+                    self.suppressFileAutoOpenForRevealCanonicalPath = nil
                 }
                 if (updateStatusOnComplete || wasInErrorState), paneID == self.state.activePane?.id {
                     self.state.setStatus("\(finalEntries.count) 个项目 · \(url.lastPathComponent)", severity: .info)
@@ -3583,6 +3594,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func togglePreview() {
+        rightPanelAutoOpenedFromFileSelection = false
         if previewVisible && (rightPanelMode == .terminal || rightPanelMode == .plugin) {
             let wasTerminal = (rightPanelMode == .terminal)
             rightPanelMode = .preview
@@ -3601,6 +3613,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func toggleRightPlugin() {
+        rightPanelAutoOpenedFromFileSelection = false
         if PluginManager.shared.reloadGeneration == 0 {
             PluginManager.shared.reloadAll()
         }
@@ -3621,6 +3634,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func openRightPanelPlugin(id pluginID: String) {
+        rightPanelAutoOpenedFromFileSelection = false
         if PluginManager.shared.reloadGeneration == 0 {
             PluginManager.shared.reloadAll()
         }
@@ -3669,6 +3683,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.updateSettings { $0.pluginSystem.activeRightPanelPluginID = activeID }
         }
         if previousMode == .plugin && rightPanelMode == .preview {
+            rightPanelAutoOpenedFromFileSelection = false
             restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
         }
         if hasBootstrapped || rightPanelMode != previousMode {
@@ -3709,6 +3724,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard fileURL.isFileURL else { return }
         let stdFile = fileURL.standardizedFileURL
         let parentDir = stdFile.deletingLastPathComponent().standardizedFileURL
+
+        if rightPanelMode == .plugin {
+            suppressFileAutoOpenForRevealCanonicalPath = PrivacyGuard.canonicalFileURL(stdFile)?.path ?? stdFile.path
+        }
 
         if state.tabs.isEmpty {
             _ = state.addTab(url: parentDir)
@@ -3777,6 +3796,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func setRightPanelVisible(_ visible: Bool, preferredMinWidth: CGFloat? = nil) {
         previewVisible = visible
+        if !visible {
+            rightPanelAutoOpenedFromFileSelection = false
+        }
         state.updateSettings { $0.showPreview = visible }
         isApplyingRightPanelLayout = true
         CATransaction.begin()
@@ -4530,6 +4552,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             previewPanel.setSuppressVisualPreviewForGallery(state.activePane?.viewMode == .gallery)
             previewPanel.setEntries(entries)
             rightPanelContainer.notifyWorkspaceSelectionChanged(activeDirectory: activeLocalDirectory(), selectedEntries: entries)
+            handleFileAssociationRouting(for: entries)
             syncStatusBarOnly()
             quickLookOverrideURLs = nil
             if QLPreviewPanel.sharedPreviewPanelExists(),
@@ -4544,6 +4567,73 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     panel.reloadData()
                 }
             }
+        }
+    }
+
+    internal var rightPanelAutoOpenedFromFileSelectionForTesting: Bool {
+        rightPanelAutoOpenedFromFileSelection
+    }
+
+    internal func handleSelectionChangedForTesting(paneID: UUID, entries: [FileEntry]) {
+        handleSelectionChanged(paneID: paneID, entries: entries)
+    }
+
+    private func handleFileAssociationRouting(for entries: [FileEntry]) {
+        guard previewVisible, !rightPanelContainer.isHidden else { return }
+        guard rightPanelMode == .preview || rightPanelMode == .plugin else { return }
+
+        if PluginManager.shared.reloadGeneration == 0 {
+            PluginManager.shared.reloadAll()
+        }
+
+        if entries.count == 1,
+            let entry = entries.first,
+            !entry.isDirectory,
+            entry.url.isFileURL,
+            let matchedPlugin = PluginManager.shared.pluginForFile(at: entry.url, requireAutoOpen: true)
+        {
+            if let suppressedPath = suppressFileAutoOpenForRevealCanonicalPath {
+                let selectedCanonical = PrivacyGuard.canonicalFileURL(entry.url)?.path ?? entry.url.standardizedFileURL.path
+                suppressFileAutoOpenForRevealCanonicalPath = nil
+                if suppressedPath == selectedCanonical,
+                    rightPanelMode == .plugin,
+                    rightPanelContainer.activePluginID == matchedPlugin.id
+                {
+                    return
+                }
+            }
+
+            if !rightPanelContainer.pluginTabs.contains(where: { $0.id == matchedPlugin.id }) {
+                rightPanelContainer.syncPlugins(
+                    PluginManager.shared.enabledRightPanelPlugins,
+                    pluginSystemSettings: state.settings.pluginSystem,
+                    preferredPluginID: matchedPlugin.id,
+                    notifyOnFallback: false
+                )
+            }
+
+            if rightPanelContainer.openFileInPlugin(at: entry.url, pluginID: matchedPlugin.id) {
+                let modeBefore = rightPanelContainer.mode
+                if modeBefore != .plugin {
+                    rightPanelModeBeforeFileAutoOpen = modeBefore
+                    rightPanelAutoOpenedFromFileSelection = true
+                }
+                rightPanelMode = .plugin
+                _ = rightPanelContainer.showPlugin(id: matchedPlugin.id, notify: false)
+                syncToolbarAndStatus()
+                return
+            }
+        } else {
+            suppressFileAutoOpenForRevealCanonicalPath = nil
+        }
+
+        if rightPanelAutoOpenedFromFileSelection {
+            let restoreMode = rightPanelModeBeforeFileAutoOpen
+            rightPanelAutoOpenedFromFileSelection = false
+            rightPanelMode = restoreMode
+            rightPanelContainer.setMode(restoreMode, notify: false)
+            restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
+            syncToolbarAndStatus()
         }
     }
 
@@ -7787,6 +7877,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func handleRightPanelModeChanged(_ mode: RightPanelMode) {
+        rightPanelAutoOpenedFromFileSelection = false
         rightPanelMode = mode
         if mode == .terminal {
             let dir = activeLocalDirectoryForTerminal(override: nil) ?? FileManager.default.homeDirectoryForCurrentUser
@@ -7876,6 +7967,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         }
 
+        rightPanelAutoOpenedFromFileSelection = false
         rightPanelMode = .terminal
         rightPanelContainer.setMode(.terminal, notify: false)
         setRightPanelVisible(true, preferredMinWidth: 340)
@@ -7906,6 +7998,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func openNewEmbeddedTerminalTab() {
         let dir = activeLocalDirectoryForTerminal(override: nil) ?? FileManager.default.homeDirectoryForCurrentUser
+        rightPanelAutoOpenedFromFileSelection = false
         rightPanelMode = .terminal
         rightPanelContainer.setMode(.terminal, notify: false)
         setRightPanelVisible(true, preferredMinWidth: 340)
@@ -7943,6 +8036,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let previousRightMode = rightPanelMode
         let hadSessionsBefore = terminalPanel.activeSessionCount > 0
 
+        rightPanelAutoOpenedFromFileSelection = false
         rightPanelMode = .terminal
         rightPanelContainer.setMode(.terminal, notify: false)
         setRightPanelVisible(true, preferredMinWidth: 360)
@@ -9350,6 +9444,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         sidebarVisible = layout.showSidebar
         previewVisible = layout.showPreview
+        rightPanelAutoOpenedFromFileSelection = false
         if PluginManager.shared.reloadGeneration == 0 {
             PluginManager.shared.reloadAll()
         }
