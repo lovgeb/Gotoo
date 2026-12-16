@@ -6895,6 +6895,85 @@ internal final class FloatingPopoverPanelHost {
         (surfaceView as? FloatingPopoverSurfaceView)?.needsDisplay = true
     }
 
+    private func screenAnchorGeometry(
+        for anchor: NSView,
+        referenceFrameInWindow: NSRect = .zero
+    ) -> (anchorOnScreen: NSRect, visibleFrame: NSRect?)? {
+        guard let hostWin = anchor.window else { return nil }
+        let rectInWindow =
+            referenceFrameInWindow.isEmpty
+            ? anchor.convert(anchor.bounds, to: nil)
+            : referenceFrameInWindow
+        let anchorOnScreen = hostWin.convertToScreen(rectInWindow)
+        let visibleFrame = (hostWin.screen ?? NSScreen.main)?.visibleFrame
+        return (anchorOnScreen, visibleFrame)
+    }
+
+    func positionBelowAnchor(
+        _ anchor: NSView,
+        size: NSSize,
+        alignment: FloatingPopoverPlacement.HorizontalAlignment,
+        gap: CGFloat = 4,
+        screenMargin: CGFloat = 8
+    ) {
+        guard let panel else { return }
+        guard let geometry = screenAnchorGeometry(for: anchor) else {
+            panel.setContentSize(size)
+            panel.center()
+            return
+        }
+        let frame = FloatingPopoverPlacement.frameBelowAnchor(
+            anchorOnScreen: geometry.anchorOnScreen,
+            size: size,
+            visibleFrame: geometry.visibleFrame,
+            alignment: alignment,
+            gap: gap,
+            screenMargin: screenMargin
+        )
+        panel.setFrame(frame, display: true)
+    }
+
+    func resizeBelowAnchor(
+        _ anchor: NSView?,
+        newSize: NSSize,
+        gap: CGFloat = 4,
+        screenMargin: CGFloat = 8
+    ) {
+        guard let panel else { return }
+        guard let anchor, let geometry = screenAnchorGeometry(for: anchor) else {
+            panel.setContentSize(newSize)
+            return
+        }
+        let frame = FloatingPopoverPlacement.resizedFrameBelowAnchor(
+            currentFrame: panel.frame,
+            anchorOnScreen: geometry.anchorOnScreen,
+            newSize: newSize,
+            visibleFrame: geometry.visibleFrame,
+            gap: gap,
+            screenMargin: screenMargin
+        )
+        panel.setFrame(frame, display: true)
+    }
+
+    func positionBesideAnchor(
+        _ anchor: NSView,
+        referenceFrameInWindow: NSRect = .zero,
+        width: CGFloat,
+        preferredHeight: CGFloat,
+        fallbackVisibleFrame: NSRect = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    ) {
+        guard let panel, let geometry = screenAnchorGeometry(for: anchor, referenceFrameInWindow: referenceFrameInWindow) else {
+            return
+        }
+        let frame = FloatingPopoverPlacement.frameBesideAnchor(
+            anchorOnScreen: geometry.anchorOnScreen,
+            width: width,
+            preferredHeight: preferredHeight,
+            visibleFrame: geometry.visibleFrame ?? fallbackVisibleFrame
+        )
+        panel.setFrame(frame, display: true)
+    }
+
     @discardableResult
     func dismiss(
         recordDismissal: Bool = false,

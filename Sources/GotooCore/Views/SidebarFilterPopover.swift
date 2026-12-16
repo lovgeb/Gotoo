@@ -463,7 +463,12 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         p.captureHostFocus(from: hostWin)
         p.appearance = AppState.shared.resolvedTheme.appearance
         applyTheme()
-        positionPanel(p, hostWindow: hostWin, anchorView: anchorView, sidebarFrameInWindow: sidebarFrameInWindow)
+        panelHost.positionBesideAnchor(
+            anchorView,
+            referenceFrameInWindow: sidebarFrameInWindow,
+            width: panelWidth,
+            preferredHeight: preferredPanelHeight()
+        )
         panelHost.attachParentWindowObservers(to: hostWin) { [weak self] in
             self?.closePopover()
         }
@@ -674,30 +679,6 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
             listH = min(maxListHeight, rawH)
         }
         return min(274, headerHeight + 0.5 + listH + 0.5 + footerHeight)
-    }
-
-    private func positionPanel(
-        _ panel: NSPanel,
-        hostWindow: NSWindow,
-        anchorView: NSView,
-        sidebarFrameInWindow: NSRect
-    ) {
-        let refInWin =
-            sidebarFrameInWindow.isEmpty
-            ? anchorView.convert(anchorView.bounds, to: nil)
-            : sidebarFrameInWindow
-        let sidebarOnScreen = hostWindow.convertToScreen(refInWin)
-        let visible =
-            (hostWindow.screen ?? NSScreen.main)?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-
-        let frame = FloatingPopoverPlacement.frameBesideAnchor(
-            anchorOnScreen: sidebarOnScreen,
-            width: panelWidth,
-            preferredHeight: preferredPanelHeight(),
-            visibleFrame: visible
-        )
-        panel.setFrame(frame, display: true)
     }
 
     private func resizePanelPreservingTopEdge() {
