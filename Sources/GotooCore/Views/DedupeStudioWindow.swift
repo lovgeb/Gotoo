@@ -17,7 +17,7 @@ private final class DedupeAccessoryBarView: NSView {
 
 /// 双层智能去重工作室：支持字节完全一致（SHA-256）+ Apple Vision 视觉近似度聚类与推荐保留，一键送入 Ghost-Diff 安全清理。
 @MainActor
-public final class DedupeStudioWindowController: NSWindowController, GotooThemeable {
+public final class DedupeStudioWindowController: NSWindowController, GotooThemeable, TextScaleResponsive {
 
     public private(set) var targetDirectory: URL
     public let isEmbedded: Bool
@@ -313,6 +313,13 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         recursiveToggleBtn.needsDisplay = true
         rescanIconBtn.needsDisplay = true
         sendToDiffBtn.needsDisplay = true
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        if table.numberOfRows > 0 {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+        }
         table.reloadData()
     }
 
@@ -465,8 +472,8 @@ extension DedupeStudioWindowController: NSTableViewDataSource, NSTableViewDelega
 
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         switch rows[safe: row] {
-        case .header: return 24
-        case .item, .none: return 44
+        case .header: return DesignTokens.scaledRowHeight(24)
+        case .item, .none: return DesignTokens.scaledRowHeight(44)
         }
     }
 
@@ -501,7 +508,8 @@ private final class DedupeHeaderCell: NSTableCellView {
 
     override func layout() {
         super.layout()
-        titleLbl.frame = NSRect(x: 12, y: 3, width: max(80, bounds.width - 24), height: 17)
+        let lblH = DesignTokens.scaledDimension(17)
+        titleLbl.frame = NSRect(x: 12, y: floor((bounds.height - lblH) / 2), width: max(80, bounds.width - 24), height: lblH)
     }
 
     func configure(group: DuplicateGroup, theme: ResolvedTheme) {
@@ -546,12 +554,16 @@ private final class DedupeItemCell: NSTableCellView {
         let checkSize = DesignTokens.minPointerTarget
         check.frame = NSRect(x: 9, y: floor((h - checkSize) / 2), width: checkSize, height: checkSize)
         thumbView.frame = NSRect(x: 38, y: floor((h - thumbSz) / 2), width: thumbSz, height: thumbSz)
-        let badgeW = max(84, badge.intrinsicContentSize.width)
-        badge.frame = NSRect(x: w - 12 - badgeW, y: floor((h - 18) / 2), width: badgeW, height: 18)
+        let badgeSize = badge.intrinsicContentSize
+        let badgeW = max(84, badgeSize.width)
+        let badgeH = badgeSize.height
+        badge.frame = NSRect(x: w - 12 - badgeW, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
         let textX: CGFloat = 38 + thumbSz + 10
         let textW = max(100, badge.frame.minX - textX - 10)
-        nameLbl.frame = NSRect(x: textX, y: floor(h * 0.5), width: textW, height: 16)
-        metaLbl.frame = NSRect(x: textX, y: 4, width: textW, height: 14)
+        let nameH = DesignTokens.scaledDimension(16)
+        let metaH = DesignTokens.scaledDimension(14)
+        nameLbl.frame = NSRect(x: textX, y: floor(h * 0.5), width: textW, height: nameH)
+        metaLbl.frame = NSRect(x: textX, y: 4, width: textW, height: metaH)
         divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 12), height: 0.5)
     }
 

@@ -220,7 +220,9 @@ public final class GotooFontPickerButton: NSView {
 // MARK: - 可搜索系统字体弹出面板
 
 @MainActor
-public final class FontPickerPopoverController: NSViewController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
+public final class FontPickerPopoverController: NSViewController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate,
+    GotooThemeable, TextScaleResponsive
+{
 
     public var onSelectFont: ((String) -> Void)?
     public var onClosed: (() -> Void)?
@@ -284,6 +286,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     public override func viewDidLoad() {
         super.viewDidLoad()
         setupViews()
+        registerForThemeUpdates()
         reloadOptions(forceRefresh: true)
         applyTheme()
     }
@@ -315,7 +318,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         tableView.headerView = nil
         tableView.style = .plain
         tableView.backgroundColor = .clear
-        tableView.rowHeight = 34
+        tableView.rowHeight = DesignTokens.scaledRowHeight(34)
         tableView.intercellSpacing = NSSize(width: 0, height: 1)
         tableView.selectionHighlightStyle = .none
         tableView.dataSource = self
@@ -350,27 +353,32 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         let pad: CGFloat = 12
         var curTop = H - pad
 
-        searchField.frame = NSRect(x: pad, y: curTop - 26, width: W - pad * 2, height: 26)
-        curTop -= 26 + 8
+        let searchH = searchField.intrinsicContentSize.height
+        searchField.frame = NSRect(x: pad, y: curTop - searchH, width: W - pad * 2, height: searchH)
+        curTop -= searchH + 8
 
+        let countH = DesignTokens.scaledDimension(15)
         if mode == .terminal {
             let pillW: CGFloat = 152
+            let pillH = DesignTokens.scaledDimension(24)
             filterPill.isHidden = false
-            filterPill.frame = NSRect(x: pad, y: curTop - 24, width: pillW, height: 24)
-            countLabel.frame = NSRect(x: pad + pillW + 8, y: curTop - 20, width: W - pad * 2 - pillW - 8, height: 15)
-            curTop -= 24 + 8
+            filterPill.frame = NSRect(x: pad, y: curTop - pillH, width: pillW, height: pillH)
+            let countY = curTop - pillH + floor((pillH - countH) / 2)
+            countLabel.frame = NSRect(x: pad + pillW + 8, y: countY, width: W - pad * 2 - pillW - 8, height: countH)
+            curTop -= pillH + 8
         } else {
             filterPill.isHidden = true
-            countLabel.frame = NSRect(x: pad, y: curTop - 15, width: W - pad * 2, height: 15)
-            curTop -= 15 + 6
+            countLabel.frame = NSRect(x: pad, y: curTop - countH, width: W - pad * 2, height: countH)
+            curTop -= countH + 6
         }
 
         topHairline.frame = NSRect(x: pad, y: curTop - 1, width: W - pad * 2, height: 1)
         curTop -= 5
 
-        let footerH: CGFloat = 24
+        let footerH = DesignTokens.scaledDimension(24)
+        let footerHintH = DesignTokens.scaledDimension(14)
         bottomHairline.frame = NSRect(x: pad, y: footerH, width: W - pad * 2, height: 1)
-        footerHintsLabel.frame = NSRect(x: pad, y: 5, width: W - pad * 2, height: 14)
+        footerHintsLabel.frame = NSRect(x: pad, y: floor((footerH - footerHintH) / 2), width: W - pad * 2, height: footerHintH)
 
         let listBottom = footerH + 4
         let listHeight = max(80, curTop - listBottom)
@@ -378,7 +386,8 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         if let col = tableView.tableColumns.first {
             col.width = max(120, W - 24)
         }
-        emptyLabel.frame = NSRect(x: pad, y: listBottom + floor(listHeight / 2) - 9, width: W - pad * 2, height: 18)
+        let emptyH = DesignTokens.scaledDimension(18)
+        emptyLabel.frame = NSRect(x: pad, y: listBottom + floor((listHeight - emptyH) / 2), width: W - pad * 2, height: emptyH)
     }
 
     public func present(from positioningView: NSView) {
@@ -422,6 +431,20 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         }
     }
 
+    public func applyTextScale() {
+        guard isViewLoaded else { return }
+        searchField.applyTextScale()
+        filterPill.applyTextScale()
+        countLabel.font = DesignTokens.fontMonoDigits(10.5)
+        emptyLabel.font = DesignTokens.fontSmall(12)
+        footerHintsLabel.font = DesignTokens.fontMicro(10)
+        tableView.rowHeight = DesignTokens.scaledRowHeight(34)
+        if tableView.numberOfRows > 0 {
+            tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<tableView.numberOfRows))
+        }
+        layoutContent()
+        tableView.reloadData()
+    }
     public func applyTheme() {
         guard isViewLoaded else { return }
         let theme = AppState.shared.resolvedTheme
@@ -434,7 +457,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         emptyLabel.textColor = theme.inkTertiary
         footerHintsLabel.textColor = theme.inkTertiary
         scrollView.applyThemeToScrollers()
-        tableView.reloadData()
+        applyTextScale()
     }
 
     public func applySearchQueryForTesting(_ query: String) {
@@ -717,8 +740,8 @@ private final class FontOptionRowCell: NSView {
 
         var rightEdge = W - 10
         if showsMonoBadge {
-            let badgeW: CGFloat = 30
-            let badgeH: CGFloat = 16
+            let badgeW = max(30, ceil(monoBadgeLabel.intrinsicContentSize.width) + 10)
+            let badgeH = DesignTokens.scaledDimension(16)
             rightEdge -= badgeW
             monoBadgeBg.frame = NSRect(x: rightEdge, y: floor((H - badgeH) / 2), width: badgeW, height: badgeH)
             monoBadgeLabel.frame = NSRect(x: 0, y: 0, width: badgeW, height: badgeH)

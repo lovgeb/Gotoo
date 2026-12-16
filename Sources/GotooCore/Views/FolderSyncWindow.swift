@@ -3,7 +3,7 @@ import GotooAI
 
 /// 文件夹同步工作室窗口（单向镜像更新 / 双向合并同步，预览差异并支持逐行勾选与操作覆写）。
 @MainActor
-public final class FolderSyncWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
+public final class FolderSyncWindowController: NSWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     private final class CancelToken: @unchecked Sendable {
         private let lock = NSLock()
@@ -160,6 +160,25 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         activeExecuteTask?.cancel()
     }
 
+    private var chooseLeftHeightConstraint: NSLayoutConstraint?
+    private var swapHeightConstraint: NSLayoutConstraint?
+    private var chooseRightHeightConstraint: NSLayoutConstraint?
+    private var excludeFieldHeightConstraint: NSLayoutConstraint?
+
+    public func applyTextScale() {
+        let controlH = DesignTokens.scaledDimension(26)
+        chooseLeftHeightConstraint?.constant = controlH
+        swapHeightConstraint?.constant = controlH
+        chooseRightHeightConstraint?.constant = controlH
+        excludeFieldHeightConstraint?.constant = controlH
+        tableView.rowHeight = DesignTokens.scaledRowHeight(46)
+        if tableView.numberOfRows > 0 {
+            tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<tableView.numberOfRows))
+        }
+        window?.contentView?.needsLayout = true
+        tableView.reloadData()
+    }
+
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         window?.appearance = theme.appearance
@@ -181,7 +200,8 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         ] {
             view.needsDisplay = true
         }
-        tableView.reloadData()
+        modeSeg.applyTheme()
+        applyTextScale()
     }
 
     private func buildUI() {
@@ -278,10 +298,20 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
             hc.addSubview(v)
         }
 
+        let controlH = DesignTokens.scaledDimension(26)
+        let leftH = chooseLeftBtn.heightAnchor.constraint(equalToConstant: controlH)
+        let swapH = swapBtn.heightAnchor.constraint(equalToConstant: controlH)
+        let rightH = chooseRightBtn.heightAnchor.constraint(equalToConstant: controlH)
+        let exclH = excludeField.heightAnchor.constraint(equalToConstant: controlH)
+        chooseLeftHeightConstraint = leftH
+        swapHeightConstraint = swapH
+        chooseRightHeightConstraint = rightH
+        excludeFieldHeightConstraint = exclH
+
         NSLayoutConstraint.activate([
             chooseLeftBtn.topAnchor.constraint(equalTo: hc.topAnchor, constant: 12),
             chooseLeftBtn.leadingAnchor.constraint(equalTo: hc.leadingAnchor, constant: 14),
-            chooseLeftBtn.heightAnchor.constraint(equalToConstant: 26),
+            leftH,
 
             leftPathLabel.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
             leftPathLabel.leadingAnchor.constraint(equalTo: chooseLeftBtn.trailingAnchor, constant: 8),
@@ -289,11 +319,11 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
 
             swapBtn.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
             swapBtn.centerXAnchor.constraint(equalTo: hc.centerXAnchor),
-            swapBtn.heightAnchor.constraint(equalToConstant: 26),
+            swapH,
 
             chooseRightBtn.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
             chooseRightBtn.leadingAnchor.constraint(equalTo: swapBtn.trailingAnchor, constant: 10),
-            chooseRightBtn.heightAnchor.constraint(equalToConstant: 26),
+            rightH,
 
             rightPathLabel.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
             rightPathLabel.leadingAnchor.constraint(equalTo: chooseRightBtn.trailingAnchor, constant: 8),
@@ -320,7 +350,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
             excludeField.leadingAnchor.constraint(equalTo: excludeLabel.trailingAnchor, constant: 5),
             excludeField.trailingAnchor.constraint(equalTo: rescanBtn.leadingAnchor, constant: -8),
             excludeField.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
-            excludeField.heightAnchor.constraint(equalToConstant: 26),
+            exclH,
 
             rescanBtn.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
             rescanBtn.trailingAnchor.constraint(equalTo: hc.trailingAnchor, constant: -14),
@@ -333,7 +363,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         tableView.headerView = nil
         tableView.backgroundColor = .clear
-        tableView.rowHeight = 46
+        tableView.rowHeight = DesignTokens.scaledRowHeight(46)
         tableView.selectionHighlightStyle = .none
         tableView.dataSource = self
         tableView.delegate = self

@@ -3,7 +3,7 @@ import GotooAI
 
 /// 批量重命名窗口（上下文动态表单：仅显示当前规则所需参数 + 实时双向预览 + 正则/$n 模板/AI 语义 + 预置 + 撤销 + 日志）。
 @MainActor
-public final class BatchRenameWindowController: NSWindowController, GotooThemeable {
+public final class BatchRenameWindowController: NSWindowController, GotooThemeable, TextScaleResponsive {
 
     private let entries: [FileEntry]
     private var rule = BatchRenameRule()
@@ -58,6 +58,8 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
     )
 
     private let rulesCard = GotooCardView(frame: .zero)
+    private let rulesScroll = GotooScrollView(frame: .zero)
+    private let rulesDocView = NSView(frame: .zero)
     private let previewCard = GotooCardView(frame: .zero)
     private let previewTable = NSTableView(frame: .zero)
     private let previewScroll = GotooScrollView(frame: .zero)
@@ -72,6 +74,8 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         style: .accent
     )
     private var formLabels: [NSTextField] = []
+    private var topBarRow1Views: [NSView] = []
+    private var topBarRow2Views: [NSView] = []
 
     // 上下文参数容器，按当前 rule.mode 显示对应分组并动态收缩卡片高度
     private let topBar = NSView(frame: .zero)
@@ -116,6 +120,16 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    public func applyTextScale() {
+        previewTable.rowHeight = DesignTokens.scaledRowHeight(25)
+        if previewTable.numberOfRows > 0 {
+            previewTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<previewTable.numberOfRows))
+        }
+        layoutCards()
+        attachSharedControlsForMode()
+        previewTable.reloadData()
+    }
+
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         window?.appearance = theme.appearance
@@ -142,10 +156,15 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
             rangeActionPopUp, rangeFromEndCheck, casePopUp, dateSourcePopUp,
             aiAnalyzeButton, cancelBtn, applyButton,
         ] {
-            view.needsDisplay = true
+            if let responsive = view as? any TextScaleResponsive {
+                responsive.applyTextScale()
+            } else {
+                view.needsDisplay = true
+            }
         }
         topBar.subviews.forEach { $0.needsDisplay = true }
-        previewTable.reloadData()
+        rulesScroll.applyThemeToScrollers()
+        applyTextScale()
     }
 
     private func buildUI() {
@@ -221,7 +240,13 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         let cardW = content.bounds.width - 32
         rulesCard.frame = NSRect(x: 16, y: content.bounds.height - 170, width: cardW, height: 158)
         rulesCard.layoutSubtreeIfNeeded()
-        let rc = rulesCard.contentContainer
+        rulesScroll.documentView = rulesDocView
+        rulesScroll.hasVerticalScroller = true
+        rulesScroll.drawsBackground = false
+        rulesScroll.borderType = .noBorder
+        rulesScroll.autoresizingMask = [.width, .height]
+        rulesCard.contentContainer.addSubview(rulesScroll)
+        let rc = rulesDocView
 
         func makeLbl(_ t: String, x: CGFloat, y: CGFloat, w: CGFloat? = nil, align: NSTextAlignment = .right) -> NSTextField {
             let l = NSTextField(labelWithString: t)
@@ -256,7 +281,9 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         modePopUp.frame = NSRect(x: fieldX, y: 6, width: 176, height: 26)
         let extCheckW = max(96, ceil(extCheck.intrinsicContentSize.width) + 8)
         extCheck.frame = NSRect(x: modePopUp.frame.maxX + 12, y: 9, width: extCheckW, height: 20)
-        for v: NSView in [pLbl, presetPopUp, savePresetBtn, delPresetBtn, openLogsBtn, mLbl, modePopUp, extCheck] {
+        topBarRow1Views = [pLbl, presetPopUp, savePresetBtn, delPresetBtn, openLogsBtn]
+        topBarRow2Views = [mLbl, modePopUp, extCheck]
+        for v: NSView in topBarRow1Views + topBarRow2Views {
             topBar.addSubview(v)
         }
         rc.addSubview(topBar)
@@ -364,7 +391,7 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         // 实时双向预览表
         previewTable.headerView = GotooTableHeaderView()
         previewTable.backgroundColor = .clear
-        previewTable.rowHeight = 25
+        previewTable.rowHeight = DesignTokens.scaledRowHeight(25)
         previewTable.intercellSpacing = NSSize(width: 0, height: 1)
         previewTable.dataSource = self
         previewTable.delegate = self
@@ -436,11 +463,15 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         case .template:
             dateSourcePopUp.frame = tplDateHost.bounds
             tplDateHost.addSubview(dateSourcePopUp)
-            templateField.frame = NSRect(x: fieldX, y: 3, width: max(180, ctxTemplateRow.bounds.width - fieldX - 150), height: 28)
+            let fieldH = DesignTokens.scaledDimension(28)
+            let fieldY = floor((ctxTemplateRow.bounds.height - fieldH) / 2)
+            templateField.frame = NSRect(x: fieldX, y: fieldY, width: max(180, ctxTemplateRow.bounds.width - fieldX - 150), height: fieldH)
             ctxTemplateRow.addSubview(templateField)
         case .aiSemantic:
             let aiBtnW = aiAnalyzeButton.frame.width
-            templateField.frame = NSRect(x: fieldX, y: 3, width: max(180, ctxAIRow.bounds.width - fieldX - aiBtnW - 24), height: 28)
+            let fieldH = DesignTokens.scaledDimension(28)
+            let fieldY = floor((ctxAIRow.bounds.height - fieldH) / 2)
+            templateField.frame = NSRect(x: fieldX, y: fieldY, width: max(180, ctxAIRow.bounds.width - fieldX - aiBtnW - 24), height: fieldH)
             ctxAIRow.addSubview(templateField)
         default:
             break
@@ -474,30 +505,91 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         attachSharedControlsForMode()
     }
 
+    private func scaleRowSubviews(in row: NSView, rowHeight: CGFloat) {
+        let fieldH = DesignTokens.scaledDimension(28)
+        let popH = DesignTokens.scaledDimension(26)
+        let lblH = DesignTokens.scaledDimension(16)
+        for sub in row.subviews {
+            let targetH: CGFloat
+            if sub is GotooCapsuleTextField {
+                targetH = fieldH
+            } else if let check = sub as? GotooCheckBox {
+                targetH = DesignTokens.activeTextScale <= 1.0 ? 20 : max(DesignTokens.minPointerTarget, check.intrinsicContentSize.height)
+            } else if sub is GotooPopUpButton || sub is GotooPillButton {
+                targetH = popH
+            } else if sub is NSTextField {
+                targetH = lblH
+            } else {
+                targetH = popH
+            }
+            var f = sub.frame
+            f.size.height = targetH
+            f.origin.y = floor((rowHeight - targetH) / 2)
+            sub.frame = f
+        }
+    }
+
     private func layoutCards() {
         guard let content = window?.contentView else { return }
         let W = content.bounds.width
         let H = content.bounds.height
         let cardW = W - 32
         let extraRows: CGFloat = (rule.mode == .addReplace) ? 2 : 1
-        let rulesH: CGFloat = 86 + extraRows * 36
+        let topBarH = DesignTokens.scaledDimension(74)
+        let ctxRowH = DesignTokens.scaledDimension(34)
+        let ctxRowStep = DesignTokens.scaledDimension(36)
+        let rulesContentH = DesignTokens.scaledDimension(86) + extraRows * ctxRowStep
+        let maxRulesH = max(158, H - 220)
+        let rulesH = DesignTokens.activeTextScale <= 1.0 ? rulesContentH : min(rulesContentH, maxRulesH)
 
         rulesCard.frame = NSRect(x: 16, y: H - rulesH - 12, width: cardW, height: rulesH)
         rulesCard.autoresizingMask = [.width, .minYMargin]
+        rulesCard.layoutSubtreeIfNeeded()
+        rulesScroll.frame = rulesCard.contentContainer.bounds
+        let docW = max(cardW, rulesScroll.contentSize.width)
+        let docH = max(rulesContentH, rulesScroll.contentSize.height)
+        rulesDocView.frame = NSRect(x: 0, y: 0, width: docW, height: docH)
 
-        topBar.frame = NSRect(x: 0, y: rulesH - 76, width: cardW, height: 74)
-        let row1Y = rulesH - 114
-        let row2Y = rulesH - 150
-        ctxFindReplaceRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
-        ctxAddPosRow.frame = NSRect(x: 0, y: row2Y, width: cardW, height: 34)
-        ctxRangeRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
-        ctxSeqRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
-        ctxTemplateRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
-        ctxCaseRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
-        ctxDateRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
-        ctxAIRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
+        topBar.frame = NSRect(x: 0, y: docH - topBarH - 2, width: docW, height: topBarH)
+        let popH = DesignTokens.scaledDimension(26)
+        let lblH = DesignTokens.scaledDimension(16)
+        let checkH: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? 20
+            : max(DesignTokens.minPointerTarget, extCheck.intrinsicContentSize.height)
+        let topRow1Y: CGFloat = DesignTokens.activeTextScale <= 1.0 ? 40 : (topBarH - popH - 6)
+        let topRow2Y: CGFloat = 6
+        for (views, baseY) in [(topBarRow1Views, topRow1Y), (topBarRow2Views, topRow2Y)] {
+            for sub in views {
+                var f = sub.frame
+                if sub is GotooCheckBox {
+                    f.size.height = checkH
+                    f.origin.y = baseY + floor((popH - checkH) / 2)
+                } else if sub is NSTextField {
+                    f.size.height = lblH
+                    f.origin.y = baseY + floor((popH - lblH) / 2)
+                } else {
+                    f.size.height = popH
+                    f.origin.y = baseY
+                }
+                sub.frame = f
+            }
+        }
 
-        let previewBottom: CGFloat = 60
+        let row1Y = docH - topBarH - ctxRowStep - 4
+        let row2Y = row1Y - ctxRowStep
+        let ctxRows = [ctxFindReplaceRow, ctxAddPosRow, ctxRangeRow, ctxSeqRow, ctxTemplateRow, ctxCaseRow, ctxDateRow, ctxAIRow]
+        for row in ctxRows {
+            let y = (row === ctxAddPosRow) ? row2Y : row1Y
+            row.frame = NSRect(x: 0, y: y, width: docW, height: ctxRowH)
+            scaleRowSubviews(in: row, rowHeight: ctxRowH)
+        }
+
+        let btnH = DesignTokens.scaledDimension(28)
+        let footerH = DesignTokens.activeTextScale <= 1.0 ? 50 : btnH + 22
+        footerDivider.frame = NSRect(x: 0, y: footerH, width: W, height: 0.5)
+
+        let previewBottom = footerH + 10
         let previewTop = rulesCard.frame.minY - 10
         previewCard.frame = NSRect(x: 16, y: previewBottom, width: cardW, height: max(120, previewTop - previewBottom))
         previewCard.autoresizingMask = [.width, .height]
@@ -511,11 +603,14 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
 
         let applyW = max(92, ceil(applyButton.intrinsicContentSize.width) + 8)
         let cancelW = max(76, ceil(cancelBtn.intrinsicContentSize.width) + 8)
-        applyButton.frame = NSRect(x: W - applyW - 16, y: 14, width: applyW, height: 28)
+        let btnY: CGFloat = DesignTokens.activeTextScale <= 1.0 ? 14 : floor((footerH - btnH) / 2)
+        applyButton.frame = NSRect(x: W - applyW - 16, y: btnY, width: applyW, height: btnH)
         applyButton.autoresizingMask = [.minXMargin, .maxYMargin]
-        cancelBtn.frame = NSRect(x: applyButton.frame.minX - cancelW - 8, y: 14, width: cancelW, height: 28)
+        cancelBtn.frame = NSRect(x: applyButton.frame.minX - cancelW - 8, y: btnY, width: cancelW, height: btnH)
         cancelBtn.autoresizingMask = [.minXMargin, .maxYMargin]
-        summaryLabel.frame = NSRect(x: 16, y: 20, width: max(120, cancelBtn.frame.minX - 28), height: 16)
+        let sumH = DesignTokens.scaledDimension(16)
+        let sumY: CGFloat = DesignTokens.activeTextScale <= 1.0 ? 20 : floor((footerH - sumH) / 2)
+        summaryLabel.frame = NSRect(x: 16, y: sumY, width: max(120, cancelBtn.frame.minX - 28), height: sumH)
         summaryLabel.autoresizingMask = [.width, .maxYMargin]
     }
 

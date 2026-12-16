@@ -3,7 +3,7 @@ import GotooAI
 
 /// 自然语言「智能收件箱（Auto-Inbox）」窗口：待审变更收件箱 + 自然语言声明式规则管理器。
 @MainActor
-public final class AutoInboxRulesWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
+public final class AutoInboxRulesWindowController: NSWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     private let engine: AutoInboxEngine
     public let isEmbedded: Bool
@@ -341,7 +341,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         tableView.headerView = nil
         tableView.backgroundColor = .clear
-        tableView.rowHeight = rowHeight
+        tableView.rowHeight = DesignTokens.scaledRowHeight(rowHeight)
         tableView.selectionHighlightStyle = .none
         tableView.dataSource = self
         tableView.delegate = self
@@ -424,11 +424,23 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         emptyRulesTitle.textColor = theme.inkSecondary
         presetInvoiceBtn.needsDisplay = true
         presetInstallerBtn.needsDisplay = true
-        tabSeg.needsDisplay = true
+        tabSeg.applyTheme()
         approveAllBtn.needsDisplay = true
         cancelEditBtn.needsDisplay = true
         addRuleBtn.needsDisplay = true
-        execModePop.needsDisplay = true
+        execModePop.applyTheme()
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        pendingTable.rowHeight = DesignTokens.scaledRowHeight(38)
+        rulesTable.rowHeight = DesignTokens.scaledRowHeight(40)
+        if pendingTable.numberOfRows > 0 {
+            pendingTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<pendingTable.numberOfRows))
+        }
+        if rulesTable.numberOfRows > 0 {
+            rulesTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rulesTable.numberOfRows))
+        }
         pendingTable.reloadData()
         rulesTable.reloadData()
     }

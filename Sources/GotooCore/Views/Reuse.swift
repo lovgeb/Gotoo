@@ -103,7 +103,8 @@ internal final class FlippedView: NSView {
 }
 
 /// 键盘提示胶囊（如 Command Palette 右侧的 ⌘D / ⇧⌘P）。
-public final class ShortcutBadgeView: NSView {
+@MainActor
+public final class ShortcutBadgeView: NSView, TextScaleResponsive {
     private let label = NSTextField(labelWithString: "")
 
     public var isHighlighted: Bool = false {
@@ -147,7 +148,24 @@ public final class ShortcutBadgeView: NSView {
 
     public override var intrinsicContentSize: NSSize {
         let s = label.intrinsicContentSize
-        return NSSize(width: max(22, s.width + 12), height: 18)
+        let font = label.font ?? DesignTokens.fontMonoDigits(10, weight: .medium)
+        let lineH = ceil(font.ascender - font.descender)
+        let h: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? 18
+            : max(DesignTokens.scaledDimension(18), max(ceil(s.height), lineH) + 4)
+        return NSSize(width: max(22, ceil(s.width) + 12), height: h)
+    }
+
+    public func applyTheme() {
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        label.font = DesignTokens.fontMonoDigits(10, weight: .medium)
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -2314,7 +2332,7 @@ public enum GotooKeyViewLoop {
 
 /// Gotoo 分段胶囊切换器（支持图标模式与文字标签模式）。
 @MainActor
-public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
+public final class GotooSegmentedPill: NSView, NSViewToolTipOwner, TextScaleResponsive {
 
     public struct Item: Sendable {
         public let title: String?
@@ -2407,6 +2425,14 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
     }
 
     public func applyTheme() {
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func applyTextScale() {
+        invalidateIntrinsicContentSize()
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -2416,17 +2442,20 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
 
     public override var intrinsicContentSize: NSSize {
         let count = max(1, items.count)
+        let scaledBaseH = DesignTokens.scaledDimension(26)
         if !hasTextItems {
-            return NSSize(width: CGFloat(count) * iconItemWidth + 4, height: 26)
+            return NSSize(width: CGFloat(count) * iconItemWidth + 4, height: scaledBaseH)
         }
         let font = DesignTokens.fontMedium(11.5)
+        let lineH = ceil(font.ascender - font.descender)
+        let h: CGFloat = DesignTokens.activeTextScale <= 1.0 ? 26 : max(scaledBaseH, lineH + 10)
         var maxSegW: CGFloat = 68
         for item in items {
             let textW = ((item.title ?? "") as NSString).size(withAttributes: [.font: font]).width
             let iconW: CGFloat = item.symbol != nil ? 17 : 0
             maxSegW = max(maxSegW, ceil(textW + iconW + 24))
         }
-        return NSSize(width: maxSegW * CGFloat(count) + 4, height: 26)
+        return NSSize(width: maxSegW * CGFloat(count) + 4, height: h)
     }
 
     public override func updateTrackingAreas() {
@@ -2890,7 +2919,7 @@ public final class InnerRimCardView: NSView {
 
 /// Gotoo 胶囊搜索输入框（8pt 圆角胶囊底 + 放大镜图标 + NSTextField + 一键清除）。
 @MainActor
-public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
+public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate, TextScaleResponsive {
 
     public var onTextChanged: ((String) -> Void)?
     public var onCommandSelector: ((Selector) -> Bool)?
@@ -2957,7 +2986,13 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
     }
 
     public override var intrinsicContentSize: NSSize {
-        NSSize(width: 240, height: 26)
+        let font = textField.font ?? DesignTokens.fontSmall(12)
+        let lineH = ceil(font.ascender - font.descender)
+        let h: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? 26
+            : max(DesignTokens.scaledDimension(26), lineH + 10)
+        return NSSize(width: 240, height: h)
     }
 
     public override func layout() {
@@ -2971,6 +3006,17 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
         textField.frame = NSRect(x: 27, y: 0, width: max(40, w - 27 - rightPad), height: h)
     }
 
+    public func applyTextScale() {
+        if let cur = textField.font {
+            textField.font = DesignTokens.remappedFont(from: cur)
+        } else {
+            textField.font = DesignTokens.fontSmall(12)
+        }
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
+    }
+
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         bgView.backgroundColor = isFocusedField ? theme.surfaceRaised : theme.controlBg
@@ -2981,7 +3027,14 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
         bgView.borderWidth = isFocusedField ? 1.5 : DesignTokens.strokeRegular
         iconView.tintColor = theme.inkTertiary
         textField.textColor = theme.inkPrimary
+        if let cur = textField.font {
+            textField.font = DesignTokens.remappedFont(from: cur)
+        } else {
+            textField.font = DesignTokens.fontSmall(12)
+        }
         clearBtn.applyTheme()
+        invalidateIntrinsicContentSize()
+        needsLayout = true
     }
 
     public func controlTextDidBeginEditing(_ obj: Notification) {
@@ -3775,7 +3828,7 @@ public final class GotooToggleSwitch: NSControl {
 
 /// Gotoo 8pt 圆角胶囊文本输入框（支持明文/密码、焦点高亮边与即时回调）。
 @MainActor
-public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
+public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate, TextScaleResponsive {
 
     public var onTextChanged: ((String) -> Void)?
     public var onEndEditing: ((String) -> Void)?
@@ -3930,7 +3983,13 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
     }
 
     public override var intrinsicContentSize: NSSize {
-        NSSize(width: 240, height: 28)
+        let font = textField.font ?? DesignTokens.fontSmall(12)
+        let lineH = ceil(font.ascender - font.descender)
+        let h: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? 28
+            : max(DesignTokens.scaledDimension(28), lineH + 10)
+        return NSSize(width: 240, height: h)
     }
 
     public override func setFrameSize(_ newSize: NSSize) {
@@ -3962,7 +4021,25 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
         VerticallyCenteredTextFieldCell.recenterActiveFieldEditor(in: textField)
     }
 
+    public func applyTextScale() {
+        if let cur = textField.font {
+            textField.font = DesignTokens.remappedFont(from: cur)
+        } else {
+            textField.font = DesignTokens.fontSmall(12)
+        }
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
+    }
+
     public func applyTheme() {
+        if let cur = textField.font {
+            textField.font = DesignTokens.remappedFont(from: cur)
+        } else {
+            textField.font = DesignTokens.fontSmall(12)
+        }
+        invalidateIntrinsicContentSize()
+        needsLayout = true
         let theme = AppState.shared.resolvedTheme
         let enabled = _isEnabled
         if borderlessReadOnly && !desiredEditable {
@@ -4030,7 +4107,7 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
 
 /// Gotoo 8pt 圆角胶囊下拉选择器（弹出原生 NSMenu）。
 @MainActor
-public final class GotooPopUpButton: NSView {
+public final class GotooPopUpButton: NSView, TextScaleResponsive {
 
     public var onSelect: ((Int, String) -> Void)?
     public var isEnabled: Bool = true {
@@ -4060,7 +4137,13 @@ public final class GotooPopUpButton: NSView {
     }
 
     public override var intrinsicContentSize: NSSize {
-        NSSize(width: 220, height: 26)
+        let font = DesignTokens.fontSmall(12)
+        let lineH = ceil(font.ascender - font.descender)
+        let h: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? 26
+            : max(DesignTokens.scaledDimension(26), lineH + 10)
+        return NSSize(width: 220, height: h)
     }
 
     public func setItems(_ titles: [String], selectedIndex: Int = 0, disabledIndices: Set<Int> = []) {
@@ -4105,6 +4188,14 @@ public final class GotooPopUpButton: NSView {
     }
 
     public func applyTheme() {
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func applyTextScale() {
+        invalidateIntrinsicContentSize()
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -4249,7 +4340,7 @@ public final class GotooPopUpButton: NSView {
 
 /// Gotoo 16×16pt 圆角复选框（可选带右侧文案）。
 @MainActor
-public final class GotooCheckBox: NSControl {
+public final class GotooCheckBox: NSControl, TextScaleResponsive {
 
     public var isChecked: Bool = false {
         didSet {
@@ -4327,10 +4418,18 @@ public final class GotooCheckBox: NSControl {
             return NSSize(width: minTarget, height: minTarget)
         }
         let w = (title as NSString).size(withAttributes: [.font: titleFont]).width
-        return NSSize(width: max(minTarget, ceil(w) + 26), height: minTarget)
+        let h = max(minTarget, ceil(titleFont.ascender - titleFont.descender) + 8)
+        return NSSize(width: max(minTarget, ceil(w) + 26), height: h)
     }
 
     public func applyTheme() {
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        titleFont = DesignTokens.remappedFont(from: titleFont)
+        invalidateIntrinsicContentSize()
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -4441,7 +4540,12 @@ public final class GotooCheckBox: NSControl {
             GotooTextMetrics.drawOpticallyCenteredText(
                 title,
                 attributes: attrs,
-                in: NSRect(x: boxRect.maxX + 6, y: boxRect.minY, width: max(12, bounds.width - boxRect.maxX - 7), height: boxRect.height),
+                in: NSRect(
+                    x: boxRect.maxX + 6,
+                    y: boxRect.midY - bounds.height / 2,
+                    width: max(12, bounds.width - boxRect.maxX - 7),
+                    height: bounds.height
+                ),
                 isFlipped: false,
                 backingScale: max(1.0, window?.backingScaleFactor ?? 2.0)
             )
@@ -4462,7 +4566,7 @@ public final class GotooCheckBox: NSControl {
 
 /// Gotoo 轻量级语义状态胶囊（低透明度色底 + 细描边 + 微字号）。
 @MainActor
-public final class GotooStatusBadge: NSView {
+public final class GotooStatusBadge: NSView, TextScaleResponsive {
 
     public private(set) var text: String = ""
     private var tint: NSColor = .systemBlue
@@ -4485,9 +4589,25 @@ public final class GotooStatusBadge: NSView {
     }
 
     public override var intrinsicContentSize: NSSize {
-        let attrs: [NSAttributedString.Key: Any] = [.font: DesignTokens.fontMicro(10)]
+        let font = DesignTokens.fontMicro(10)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
         let w = (text as NSString).size(withAttributes: attrs).width
-        return NSSize(width: max(36, ceil(w) + 14), height: 18)
+        let lineH = ceil(font.ascender - font.descender)
+        let h: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? 18
+            : max(DesignTokens.scaledDimension(18), lineH + 4)
+        return NSSize(width: max(36, ceil(w) + 14), height: h)
+    }
+
+    public func applyTheme() {
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
     }
 
     public override func draw(_ dirtyRect: NSRect) {

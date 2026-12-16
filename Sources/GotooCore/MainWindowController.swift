@@ -2009,12 +2009,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let contentView = window?.contentView {
             DesignTokens.refreshFonts(in: contentView)
         }
+        if let paletteContent = palette.contentView {
+            DesignTokens.refreshFonts(in: paletteContent)
+        }
+        palette.applyTextScale()
         if includeRegisteredWindows {
             GotooThemeRegistry.shared.applyThemeToAll(refreshFonts: true)
         }
+        var refreshedRoots = Set<ObjectIdentifier>()
+        if let mainRoot = window?.contentView {
+            refreshedRoots.insert(ObjectIdentifier(mainRoot))
+        }
+        if let paletteRoot = palette.contentView {
+            refreshedRoots.insert(ObjectIdentifier(paletteRoot))
+        }
         for win in [permissionOnboardingSheet?.window, executionErrorSheet?.window].compactMap({ $0 }) {
-            if let root = win.contentView {
+            if let root = win.contentView, refreshedRoots.insert(ObjectIdentifier(root)).inserted {
                 DesignTokens.refreshFonts(in: root)
+            }
+        }
+        if let appWindows = NSApp?.windows {
+            for win in appWindows {
+                if let root = win.contentView, refreshedRoots.insert(ObjectIdentifier(root)).inserted {
+                    DesignTokens.refreshFonts(in: root)
+                }
+                if let responsiveWindow = win as? any TextScaleResponsive, win !== palette {
+                    responsiveWindow.applyTextScale()
+                }
+                if let responsiveVC = win.contentViewController as? any TextScaleResponsive {
+                    responsiveVC.applyTextScale()
+                }
             }
         }
         if let wsView = workspacePopover?.view {

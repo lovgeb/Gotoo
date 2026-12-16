@@ -26,6 +26,11 @@ public final class RightPanelTabBarView: NSView {
 
     public static let barHeight: CGFloat = 28
 
+    @MainActor
+    public static var scaledBarHeight: CGFloat {
+        DesignTokens.scaledDimension(barHeight)
+    }
+
     public var onSelectTarget: ((Target) -> Void)?
     public var onReloadPlugins: (() -> Void)?
 
