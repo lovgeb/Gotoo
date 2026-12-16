@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -136,6 +137,27 @@ func startTestEchoServer(t *testing.T) (string, int) {
 	return addr.IP.String(), addr.Port
 }
 
+func buildSOCKS5AuthFrame(t *testing.T, username, password string) []byte {
+	t.Helper()
+	uLen := len(username)
+	if uLen < 0 || uLen > math.MaxUint8 {
+		t.Fatalf("username exceeds RFC 1929 max length: %d", uLen)
+		return nil
+	}
+	pLen := len(password)
+	if pLen < 0 || pLen > math.MaxUint8 {
+		t.Fatalf("password exceeds RFC 1929 max length: %d", pLen)
+		return nil
+	}
+	var authFrame bytes.Buffer
+	authFrame.WriteByte(0x01)
+	authFrame.WriteByte(uint8(uLen))
+	authFrame.WriteString(username)
+	authFrame.WriteByte(uint8(pLen))
+	authFrame.WriteString(password)
+	return authFrame.Bytes()
+}
+
 func TestSOCKS5ProxyAuthentication(t *testing.T) {
 	echoHost, echoPort := startTestEchoServer(t)
 	creds, err := generateProxyCredentials()
@@ -198,13 +220,7 @@ func TestSOCKS5ProxyAuthentication(t *testing.T) {
 			t.Fatalf("expected 0502, got %x", methodReply)
 		}
 
-		var authFrame bytes.Buffer
-		authFrame.WriteByte(0x01)
-		authFrame.WriteByte(byte(len(creds.username)))
-		authFrame.WriteString(creds.username)
-		authFrame.WriteByte(byte(len("wrong-token")))
-		authFrame.WriteString("wrong-token")
-		if _, err := conn.Write(authFrame.Bytes()); err != nil {
+		if _, err := conn.Write(buildSOCKS5AuthFrame(t, creds.username, "wrong-token")); err != nil {
 			t.Fatalf("write auth frame: %v", err)
 		}
 
@@ -272,13 +288,7 @@ func TestSOCKS5ProxyAuthentication(t *testing.T) {
 			t.Fatalf("expected 0502, got %x", methodReply)
 		}
 
-		var authFrame bytes.Buffer
-		authFrame.WriteByte(0x01)
-		authFrame.WriteByte(byte(len(creds.username)))
-		authFrame.WriteString(creds.username)
-		authFrame.WriteByte(byte(len(creds.password)))
-		authFrame.WriteString(creds.password)
-		if _, err := conn.Write(authFrame.Bytes()); err != nil {
+		if _, err := conn.Write(buildSOCKS5AuthFrame(t, creds.username, creds.password)); err != nil {
 			t.Fatalf("write auth frame: %v", err)
 		}
 		var authReply [2]byte
@@ -293,8 +303,9 @@ func TestSOCKS5ProxyAuthentication(t *testing.T) {
 		var connectReq bytes.Buffer
 		connectReq.Write([]byte{0x05, 0x01, 0x00, 0x01})
 		connectReq.Write(ip4)
-		if echoPort < 0 || echoPort > 65535 {
+		if echoPort < 0 || echoPort > math.MaxUint16 {
 			t.Fatalf("unexpected echo port: %d", echoPort)
+			return
 		}
 		var portBuf [2]byte
 		binary.BigEndian.PutUint16(portBuf[:], uint16(echoPort))
