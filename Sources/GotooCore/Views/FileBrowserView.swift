@@ -41,7 +41,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public let galleryView = FileGalleryView(frame: .zero)
     public let columnsView = FileColumnsView(frame: .zero)
     public let spatialView = SpatialCanvasView(frame: .zero)
-    public let errorOverlayView = DirectoryErrorOverlayView(frame: .zero)
     public var cutPaths: Set<String> = [] {
         didSet {
             listView.cutPaths = cutPaths
@@ -68,6 +67,8 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var remoteReconnectButtonTitle: String {
         guard case .failed(let source, _, _, _) = loadStateOverlay.loadState else { return "" }
         switch source {
+        case .localDirectory:
+            return ""
         case .cloudDirectory, .cloudSearch:
             return "重新授权"
         case .webdav, .sftp:
@@ -97,7 +98,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         columnsView.setTypographyTier(tier)
         iconsView.setTypographyTier(tier)
         galleryView.setTypographyTier(tier)
-        errorOverlayView.setTypographyTier(tier)
         searchFilterBar.setTypographyTier(tier)
         loadStateOverlay.setTypographyTier(tier)
         needsLayout = true
@@ -116,24 +116,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             v.isHidden = true
             addSubview(v)
         }
-        errorOverlayView.isHidden = true
-        errorOverlayView.onOpenSystemSettings = { [weak self] in
-            self?.onFocused?()
-            if let handler = self?.onOpenSystemSettings {
-                handler()
-            } else {
-                FileService.openFullDiskAccessSettings()
-            }
-        }
-        errorOverlayView.onRetry = { [weak self] in
-            self?.onFocused?()
-            self?.onRetryLoad?()
-        }
-        errorOverlayView.onGoUp = { [weak self] in
-            self?.onFocused?()
-            self?.onGoUp?()
-        }
-        addSubview(errorOverlayView)
 
         // 行内快速筛选条
         quickFilterBar.cornerRadius = DesignTokens.radiusNone
@@ -194,12 +176,29 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
         loadStateOverlay.onAction = { [weak self] action in
             guard let self else { return }
-            self.onLoadStateAction?(action)
+            if let onLoadStateAction = self.onLoadStateAction {
+                onLoadStateAction(action)
+                return
+            }
             switch action {
             case .retry:
-                self.onRetryRemoteLoad?()
+                if case .failed(let source, _, _, _) = self.loadStateOverlay.loadState,
+                    case .localDirectory = source
+                {
+                    self.onRetryLoad?()
+                } else {
+                    self.onRetryRemoteLoad?()
+                }
             case .reconnectCloud, .editServer:
                 self.onReconnectRemote?()
+            case .openSystemSettings:
+                if let handler = self.onOpenSystemSettings {
+                    handler()
+                } else {
+                    FileService.openFullDiskAccessSettings()
+                }
+            case .goUp:
+                self.onGoUp?()
             case .clearSearch, .goBack:
                 break
             }
@@ -340,10 +339,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             }
         }
         let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - searchBarH))
-        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, errorOverlayView] {
+        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, loadStateOverlay] {
             v.frame = contentFrame
         }
-        loadStateOverlay.frame = contentFrame
     }
 
     public func showMode(_ mode: ViewMode, pushEntries: Bool = true) {
@@ -387,8 +385,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             isReadOnlySmartFolder: isReadOnlySF
         )
         columnsView.currentArchiveAllEntries = pane.archiveAllEntries
-        let canGoUp = pane.currentURL.isFileURL && pane.currentURL.deletingLastPathComponent().path != pane.currentURL.path
-        errorOverlayView.configure(error: pane.localLoadError, canGoUp: canGoUp)
         showMode(pane.viewMode, pushEntries: false)
         if pane.localLoadError == nil {
             pushEntriesToActiveView()
@@ -578,8 +574,8 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     public func focusContentView(selectFirstIfEmpty: Bool = false) {
-        if !errorOverlayView.isHidden {
-            errorOverlayView.focusPrimaryAction()
+        if !loadStateOverlay.isHidden, loadStateOverlay.presentationStyle == .fullPaneError {
+            loadStateOverlay.focusPrimaryAction()
             return
         }
         switch currentMode {
@@ -635,7 +631,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         galleryView.applyTheme()
         columnsView.applyTheme()
         spatialView.applyTheme()
-        errorOverlayView.applyTheme()
         searchFilterBar.applyTheme()
         loadStateOverlay.applyTheme()
         applyQuickFilterTheme()

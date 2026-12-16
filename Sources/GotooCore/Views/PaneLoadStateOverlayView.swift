@@ -64,6 +64,22 @@ public final class PaneLoadStateOverlayView: NSView {
         actionItems
     }
 
+    public var visibleActionButtons: [GotooPillButton] {
+        actionButtons.filter { !$0.isHidden }
+    }
+
+    public func actionButton(for action: PaneLoadAction) -> GotooPillButton? {
+        guard let idx = actionItems.firstIndex(of: action), actionButtons.indices.contains(idx) else {
+            return nil
+        }
+        return actionButtons[idx]
+    }
+
+    public func focusPrimaryAction() {
+        guard let primary = visibleActionButtons.first else { return }
+        window?.makeFirstResponder(primary)
+    }
+
     public override var isFlipped: Bool { true }
 
     public override init(frame frameRect: NSRect) {
@@ -254,9 +270,10 @@ public final class PaneLoadStateOverlayView: NSView {
         cardView.backgroundColor = theme.surfaceRaised
         switch presentationStyle {
         case .fullPaneError, .topErrorBanner:
-            cardView.borderColor = theme.danger.withAlphaComponent(0.35)
+            let accentColor = errorTintColor(for: loadState, theme: theme)
+            cardView.borderColor = accentColor.withAlphaComponent(0.35)
             cardView.borderWidth = DesignTokens.strokeRegular
-            statusIcon.tintColor = theme.danger
+            statusIcon.tintColor = accentColor
         default:
             cardView.borderColor = theme.hairline
             cardView.borderWidth = DesignTokens.strokeHairline
@@ -282,10 +299,29 @@ public final class PaneLoadStateOverlayView: NSView {
             return "exclamationmark.triangle.fill"
         }
         switch source {
+        case .localDirectory(let error):
+            return error.symbolName
         case .cloudDirectory, .cloudSearch:
             return "icloud.slash"
         case .webdav, .sftp:
             return "externaldrive.badge.exclamationmark"
+        }
+    }
+
+    private func errorTintColor(for state: PaneLoadState, theme: ResolvedTheme) -> NSColor {
+        guard case .failed(let source, _, _, _) = state else {
+            return theme.danger
+        }
+        switch source {
+        case .localDirectory(let error):
+            switch error {
+            case .permissionDenied, .volumeUnavailable:
+                return theme.warning
+            case .notFound, .notADirectory, .readFailed:
+                return theme.danger
+            }
+        case .cloudDirectory, .cloudSearch, .webdav, .sftp:
+            return theme.danger
         }
     }
 
@@ -312,7 +348,7 @@ public final class PaneLoadStateOverlayView: NSView {
                 title: action.defaultTitle,
                 symbol: action.symbolName,
                 style: idx == 0 ? .accent : .neutral,
-                tooltip: action.defaultTitle
+                tooltip: action.defaultTooltip
             )
             btn.font = scale.controlMediumFont
             btn.horizontalPadding = 10
@@ -320,9 +356,19 @@ public final class PaneLoadStateOverlayView: NSView {
             btn.tag = idx
             btn.target = self
             btn.action = #selector(handleActionButtonClicked(_:))
-            btn.setAccessibilityLabel(action.defaultTitle)
+            btn.setAccessibilityRole(.button)
+            btn.setAccessibilityLabel(action.accessibilityLabel)
             cardView.addSubview(btn)
             actionButtons.append(btn)
+        }
+        updateKeyViewChain()
+    }
+
+    private func updateKeyViewChain() {
+        let buttons = visibleActionButtons
+        for idx in buttons.indices {
+            let next = idx + 1 < buttons.count ? buttons[idx + 1] : buttons.first
+            buttons[idx].nextKeyView = next
         }
     }
 

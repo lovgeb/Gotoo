@@ -543,7 +543,7 @@ struct AsyncDirectoryLoadingTests {
     }
 
     @MainActor
-    @Test("DirectoryErrorOverlayView covers all five view modes on chmod 000, supports Retry, Privacy Settings, and Go Up")
+    @Test("PaneLoadStateOverlayView covers all five view modes on chmod 000, supports Retry, Privacy Settings, and Go Up")
     func fileBrowserRecoveryOverlayAcrossAllViewModes() async throws {
         _ = NSApplication.shared
         let root = try makeTempDir()
@@ -600,11 +600,12 @@ struct AsyncDirectoryLoadingTests {
 
         let paneView = try #require(controller.workspaceGrid.paneView(for: paneID))
         let browser = paneView.browserView
-        let overlay = browser.errorOverlayView
+        let overlay = browser.loadStateOverlay
 
         for mode in [ViewMode.list, .icons, .gallery, .columns, .spatial] {
             controller.setViewMode(mode, paneID: paneID)
             #expect(!overlay.isHidden)
+            #expect(overlay.presentationStyle == .fullPaneError)
             #expect(browser.listView.isHidden)
             #expect(browser.iconsView.isHidden)
             #expect(browser.galleryView.isHidden)
@@ -612,20 +613,23 @@ struct AsyncDirectoryLoadingTests {
             #expect(browser.spatialView.isHidden)
         }
 
-        #expect(!overlay.retryButton.isHidden)
-        #expect(!overlay.openPrivacySettingsButton.isHidden)
-        #expect(!overlay.goUpButton.isHidden)
-        #expect(overlay.retryButton.accessibilityLabel() == "重试读取此文件夹")
-        #expect(overlay.openPrivacySettingsButton.accessibilityLabel() == "打开系统设置中的隐私与安全性")
-        #expect(overlay.goUpButton.accessibilityLabel() == "返回上一级文件夹")
+        let retryButton = try #require(overlay.actionButton(for: .retry))
+        let openSettingsButton = try #require(overlay.actionButton(for: .openSystemSettings))
+        let goUpButton = try #require(overlay.actionButton(for: .goUp))
+        #expect(!retryButton.isHidden)
+        #expect(!openSettingsButton.isHidden)
+        #expect(!goUpButton.isHidden)
+        #expect(retryButton.accessibilityLabel() == "重试读取此文件夹")
+        #expect(openSettingsButton.accessibilityLabel() == "打开系统设置中的隐私与安全性")
+        #expect(goUpButton.accessibilityLabel() == "返回上一级文件夹")
 
         // Clicking Open Privacy Settings invokes system preferences URL
-        overlay.openPrivacySettingsButton.performClick(nil)
+        openSettingsButton.performClick(nil)
         #expect(openedSettingsURLs.first?.absoluteString.contains("Privacy_AllFiles") == true)
 
         // Restore permissions and click Retry -> entries load, localReadError clears, overlay hides
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: restricted.path)
-        overlay.retryButton.performClick(nil)
+        retryButton.performClick(nil)
         await controller.waitForPendingDirectoryLoads()
 
         #expect(state.activePane?.localLoadError == nil)
@@ -638,7 +642,8 @@ struct AsyncDirectoryLoadingTests {
         await controller.waitForPendingDirectoryLoads()
         #expect(!overlay.isHidden)
 
-        overlay.goUpButton.performClick(nil)
+        let goUpAfterRelock = try #require(overlay.actionButton(for: .goUp))
+        goUpAfterRelock.performClick(nil)
         await controller.waitForPendingDirectoryLoads()
         #expect(state.activePane?.currentURL.standardizedFileURL.path == root.standardizedFileURL.path)
         #expect(state.activePane?.localLoadError == nil)
@@ -692,10 +697,11 @@ struct AsyncDirectoryLoadingTests {
         } else {
             Issue.record("Expected notFound error after deleting open folder, got \(String(describing: state.activePane?.localLoadError))")
         }
-        let overlay = try #require(controller.workspaceGrid.paneView(for: paneID)?.browserView.errorOverlayView)
+        let overlay = try #require(controller.workspaceGrid.paneView(for: paneID)?.browserView.loadStateOverlay)
         #expect(!overlay.isHidden)
-        #expect(overlay.openPrivacySettingsButton.isHidden)
-        #expect(!overlay.goUpButton.isHidden)
+        #expect(overlay.presentationStyle == .fullPaneError)
+        #expect(overlay.actionButton(for: .openSystemSettings) == nil)
+        #expect(overlay.actionButton(for: .goUp) != nil)
     }
 
     @MainActor

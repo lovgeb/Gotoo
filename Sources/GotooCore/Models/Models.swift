@@ -1661,6 +1661,7 @@ public final class SidebarNode: Identifiable {
 // MARK: - 窗格与标签页状态
 
 public enum PaneLoadSource: Equatable, Sendable {
+    case localDirectory(DirectoryLoadError)
     case cloudDirectory(accountID: UUID, folderID: String)
     case cloudSearch(accountID: UUID, query: String)
     case webdav(serverID: UUID, path: String)
@@ -1673,6 +1674,8 @@ public enum PaneLoadAction: Equatable, Sendable {
     case reconnectCloud(accountID: UUID)
     case editServer(serverID: UUID)
     case goBack
+    case openSystemSettings
+    case goUp
 
     public var defaultTitle: String {
         switch self {
@@ -1686,6 +1689,10 @@ public enum PaneLoadAction: Equatable, Sendable {
             return "编辑服务器连接"
         case .goBack:
             return "返回上一页"
+        case .openSystemSettings:
+            return "打开系统设置"
+        case .goUp:
+            return "返回上一级"
         }
     }
 
@@ -1701,6 +1708,36 @@ public enum PaneLoadAction: Equatable, Sendable {
             return "server.rack"
         case .goBack:
             return "chevron.left"
+        case .openSystemSettings:
+            return "gearshape.fill"
+        case .goUp:
+            return "arrow.up"
+        }
+    }
+
+    public var defaultTooltip: String {
+        switch self {
+        case .retry:
+            return "重新读取此文件夹 (⌘R)"
+        case .openSystemSettings:
+            return "打开 macOS 隐私与安全性中的完全磁盘访问权限"
+        case .goUp:
+            return "返回上一级文件夹 (⌘↑)"
+        case .clearSearch, .reconnectCloud, .editServer, .goBack:
+            return defaultTitle
+        }
+    }
+
+    public var accessibilityLabel: String {
+        switch self {
+        case .retry:
+            return "重试读取此文件夹"
+        case .openSystemSettings:
+            return "打开系统设置中的隐私与安全性"
+        case .goUp:
+            return "返回上一级文件夹"
+        case .clearSearch, .reconnectCloud, .editServer, .goBack:
+            return defaultTitle
         }
     }
 }
@@ -1757,21 +1794,58 @@ public struct PaneState: Identifiable, Sendable {
     public var activeCloudAccountID: UUID? = nil
     public var cloudFolderID: String? = nil
     public var cloudBreadcrumbs: [CloudBreadcrumb] = []
-    public var localLoadError: DirectoryLoadError? = nil
     public var activeArchiveURL: URL? = nil
     public var archiveInternalPath: String = ""
     public var archiveAllEntries: [ArchiveEntry] = []
     public var archiveErrorMessage: String? = nil
     public var loadState: PaneLoadState = .idle
 
+    public static func makeLocalLoadErrorState(error: DirectoryLoadError, canGoUp: Bool) -> PaneLoadState {
+        var actions: [PaneLoadAction] = []
+        if error.showsPrivacySettingsAction {
+            actions.append(.openSystemSettings)
+        }
+        actions.append(.retry)
+        if canGoUp {
+            actions.append(.goUp)
+        }
+        return .failed(
+            source: .localDirectory(error),
+            title: error.title,
+            message: error.detailMessage,
+            actions: actions
+        )
+    }
+
     public var isBrowsingArchive: Bool {
         activeArchiveURL != nil || ArchiveLocationURL.isArchiveURL(currentURL)
+    }
+
+    public var localLoadError: DirectoryLoadError? {
+        get {
+            guard case .failed(let source, _, _, _) = loadState,
+                case .localDirectory(let error) = source
+            else { return nil }
+            return error
+        }
+        set {
+            if let error = newValue {
+                let canGoUp = currentURL.isFileURL && currentURL.deletingLastPathComponent().path != currentURL.path
+                loadState = Self.makeLocalLoadErrorState(error: error, canGoUp: canGoUp)
+            } else if case .failed(let source, _, _, _) = loadState,
+                case .localDirectory = source
+            {
+                loadState = .idle
+            }
+        }
     }
 
     public var cloudErrorMessage: String? {
         get {
             guard case .failed(let source, _, let message, _) = loadState else { return nil }
             switch source {
+            case .localDirectory:
+                return nil
             case .cloudDirectory, .cloudSearch:
                 return message
             case .webdav, .sftp:
@@ -1800,7 +1874,7 @@ public struct PaneState: Identifiable, Sendable {
             switch source {
             case .webdav, .sftp:
                 return message
-            case .cloudDirectory, .cloudSearch:
+            case .localDirectory, .cloudDirectory, .cloudSearch:
                 return nil
             }
         }
@@ -1852,13 +1926,15 @@ public struct PaneState: Identifiable, Sendable {
         self.activeCloudAccountID = activeCloudAccountID
         self.cloudFolderID = cloudFolderID
         self.cloudBreadcrumbs = cloudBreadcrumbs
-        self.localLoadError = localLoadError
         self.activeArchiveURL = activeArchiveURL
         self.archiveInternalPath = archiveInternalPath
         self.archiveAllEntries = archiveAllEntries
         self.archiveErrorMessage = archiveErrorMessage
         if loadState != .idle {
             self.loadState = loadState
+        } else if let localLoadError {
+            let canGoUp = currentURL.isFileURL && currentURL.deletingLastPathComponent().path != currentURL.path
+            self.loadState = Self.makeLocalLoadErrorState(error: localLoadError, canGoUp: canGoUp)
         } else if let cloudErrorMessage, !cloudErrorMessage.isEmpty {
             let accID = activeCloudAccountID ?? UUID()
             self.loadState = .failed(
