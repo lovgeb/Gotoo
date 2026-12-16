@@ -35,6 +35,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onRetryRemoteLoad: (() -> Void)?
     public var onReconnectRemote: (() -> Void)?
     public var onLoadStateAction: ((PaneLoadAction) -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
     public let listView = FileListView(frame: .zero)
     public let iconsView = FileIconsView(frame: .zero)
@@ -84,6 +85,8 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     private var isQuickFilterFocused = false
     private var isActivePane = true
     private var isMultiPane = false
+    private var isUpdatingPane = false
+    private var pendingKeyViewLoopRebuild = false
     public private(set) var typographyTier: TypographyTier = .standard
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -132,6 +135,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         errorOverlayView.onGoUp = { [weak self] in
             self?.onFocused?()
             self?.onGoUp?()
+        }
+        errorOverlayView.onKeyViewLoopNeedsRebuild = { [weak self] in
+            self?.notifyKeyViewLoopNeedsRebuild()
         }
         addSubview(errorOverlayView)
 
@@ -282,6 +288,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
                 FileService.openFullDiskAccessSettings()
             }
         }
+        columnsView.onKeyViewLoopNeedsRebuild = { [weak self] in
+            self?.notifyKeyViewLoopNeedsRebuild()
+        }
 
         spatialView.onOpen = { [weak self] e in self?.onOpen?(e) }
         spatialView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
@@ -360,7 +369,24 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
     }
 
+    private func notifyKeyViewLoopNeedsRebuild() {
+        if isUpdatingPane {
+            pendingKeyViewLoopRebuild = true
+            return
+        }
+        onKeyViewLoopNeedsRebuild?()
+    }
+
     public func update(pane: PaneState) {
+        let wasErrorOverlayVisible = !errorOverlayView.isHidden
+        let hadFocusInErrorOverlay: Bool = {
+            guard wasErrorOverlayVisible, let responder = window?.firstResponder as? NSView else { return false }
+            return responder === errorOverlayView || responder.isDescendant(of: errorOverlayView)
+        }()
+        isUpdatingPane = true
+        pendingKeyViewLoopRebuild = false
+        defer { isUpdatingPane = false }
+
         let newPath = pane.currentURL.isFileURL ? pane.currentURL.path : pane.currentURL.absoluteString
         if (newPath != lastDirectoryPath || pane.localLoadError != nil) && isQuickFilterOpen {
             lastDirectoryPath = newPath
@@ -395,6 +421,15 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         loadStateOverlay.update(state: pane.loadState, hasEntries: !pane.entries.isEmpty)
         needsLayout = true
+        isUpdatingPane = false
+        let needsRebuild = pendingKeyViewLoopRebuild
+        pendingKeyViewLoopRebuild = false
+        if needsRebuild {
+            onKeyViewLoopNeedsRebuild?()
+        }
+        if hadFocusInErrorOverlay && errorOverlayView.isHidden {
+            focusContentView()
+        }
     }
 
     private func pushEntriesToActiveView() {

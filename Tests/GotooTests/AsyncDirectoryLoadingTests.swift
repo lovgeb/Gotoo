@@ -646,6 +646,108 @@ struct AsyncDirectoryLoadingTests {
     }
 
     @MainActor
+    private func walkKeyViewLoop(in window: NSWindow, limit: Int = 512) -> (visited: [NSView], closed: Bool) {
+        guard let start = window.initialFirstResponder else {
+            return ([], false)
+        }
+        var visited: [NSView] = [start]
+        var cursor: NSView? = start.nextKeyView
+        var steps = 0
+        while let current = cursor, steps < limit {
+            if current === start {
+                return (visited, true)
+            }
+            if visited.contains(where: { $0 === current }) {
+                return (visited, false)
+            }
+            visited.append(current)
+            cursor = current.nextKeyView
+            steps += 1
+        }
+        return (visited, false)
+    }
+
+    @MainActor
+    @Test("Async chmod 000 error overlay participates in window key-view loop and restores focus on retry recovery")
+    func fileBrowserErrorOverlayKeyViewLoopAndFocusRecovery() async throws {
+        guard geteuid() != 0 else { return }
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let restricted = root.appendingPathComponent("LockedForKeyLoop", isDirectory: true)
+        try FileManager.default.createDirectory(at: restricted, withIntermediateDirectories: true)
+        try Data("ok".utf8).write(to: restricted.appendingPathComponent("recovered.txt"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: restricted.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: restricted.path)
+        }
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        await controller.waitForPendingDirectoryLoads()
+
+        let win = try #require(controller.window)
+        let paneID = try #require(state.activePane?.id)
+        controller.navigatePane(paneID, to: restricted)
+        await controller.waitForPendingDirectoryLoads()
+
+        let paneView = try #require(controller.workspaceGrid.paneView(for: paneID))
+        let browser = paneView.browserView
+        let overlay = browser.errorOverlayView
+        #expect(!overlay.isHidden)
+
+        // Window key-view loop includes overlay buttons and allows Tab / Shift-Tab exit
+        let errorLoop = walkKeyViewLoop(in: win)
+        #expect(errorLoop.closed)
+        #expect(win.initialFirstResponder === overlay.retryButton)
+        #expect(errorLoop.visited.contains(where: { $0 === overlay.openSettingsButton }))
+        #expect(errorLoop.visited.contains(where: { $0 === overlay.retryButton }))
+        #expect(errorLoop.visited.contains(where: { $0 === overlay.goUpButton }))
+        let nextAfterOverlay = try #require(overlay.goUpButton.nextKeyView)
+        #expect(!nextAfterOverlay.isDescendant(of: overlay))
+        let firstIdx = try #require(errorLoop.visited.firstIndex(where: { $0 === overlay.openSettingsButton }))
+        let prevBeforeOverlay = errorLoop.visited[(firstIdx - 1 + errorLoop.visited.count) % errorLoop.visited.count]
+        #expect(!prevBeforeOverlay.isDescendant(of: overlay))
+
+        // Focus retryButton, restore permissions, click Retry -> overlay hides and focus moves to recovered content
+        browser.focusContentView()
+        #expect(win.firstResponder === overlay.retryButton)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: restricted.path)
+        overlay.retryButton.performClick(nil)
+        await controller.waitForPendingDirectoryLoads()
+
+        #expect(overlay.isHidden)
+        #expect(state.activePane?.localLoadError == nil)
+        let recoveredLoop = walkKeyViewLoop(in: win)
+        #expect(recoveredLoop.closed)
+        #expect(!recoveredLoop.visited.contains(where: { $0 === overlay.retryButton }))
+        if let responderView = win.firstResponder as? NSView {
+            #expect(!responderView.isDescendant(of: overlay))
+        }
+    }
+
+    @MainActor
     @Test("Deleting an open local folder externally and triggering resyncVisibleLocalPanes surfaces missing-folder error even when onlyUpdateIfChanged is true")
     func resyncVisibleLocalPanesSurfacesDeletedFolderError() async throws {
         _ = NSApplication.shared

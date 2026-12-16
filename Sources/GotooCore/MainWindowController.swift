@@ -418,10 +418,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return nil
         }
 
-        if let activeBrowser = workspaceGrid.activePaneView(for: state.activeTab)?.browserView,
-            let content = firstContentKeyView(in: activeBrowser)
-        {
-            return content
+        if let activeBrowser = workspaceGrid.activePaneView(for: state.activeTab)?.browserView {
+            if !activeBrowser.errorOverlayView.isHidden {
+                return activeBrowser.errorOverlayView.retryButton
+            }
+            if let content = firstContentKeyView(in: activeBrowser) {
+                return content
+            }
         }
         if let gridContent = firstContentKeyView(in: workspaceGrid) {
             return gridContent

@@ -6,6 +6,7 @@ public final class DirectoryErrorOverlayView: NSView {
     public var onOpenSystemSettings: (() -> Void)?
     public var onRetry: (() -> Void)?
     public var onGoUp: (() -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
     public private(set) var currentError: DirectoryLoadError?
     public let openSettingsButton: GotooPillButton
@@ -20,6 +21,7 @@ public final class DirectoryErrorOverlayView: NSView {
     private let detailLabel = NSTextField(wrappingLabelWithString: "")
     private let buttonStack = NSStackView()
     private var typographyTier: TypographyTier = .standard
+    private var hasConfiguredKeyViewChain = false
 
     public init(frame frameRect: NSRect = .zero, compact: Bool = false) {
         self.isCompact = compact
@@ -128,9 +130,18 @@ public final class DirectoryErrorOverlayView: NSView {
     }
 
     public func configure(error: DirectoryLoadError?, canGoUp: Bool = false) {
+        let wasHidden = isHidden
+        let previousVisibleButtonIDs = wasHidden ? [] : visibleActionButtons.map(ObjectIdentifier.init)
         currentError = error
         guard let error else {
             isHidden = true
+            if !wasHidden || !hasConfiguredKeyViewChain {
+                hasConfiguredKeyViewChain = true
+                updateKeyViewChain()
+            }
+            if !wasHidden {
+                onKeyViewLoopNeedsRebuild?()
+            }
             return
         }
         isHidden = false
@@ -153,9 +164,18 @@ public final class DirectoryErrorOverlayView: NSView {
             : (isCompact ? error.shortReason : error.detailMessage)
         openSettingsButton.isHidden = !error.showsPrivacySettingsAction
         goUpButton.isHidden = !(canGoUp && !isCompact)
-        updateKeyViewChain()
         applyTheme()
         needsLayout = true
+
+        let currentVisibleButtonIDs = visibleActionButtons.map(ObjectIdentifier.init)
+        let compositionChanged = wasHidden || previousVisibleButtonIDs != currentVisibleButtonIDs
+        if compositionChanged || !hasConfiguredKeyViewChain {
+            hasConfiguredKeyViewChain = true
+            updateKeyViewChain()
+        }
+        if compositionChanged {
+            onKeyViewLoopNeedsRebuild?()
+        }
     }
 
     public func focusPrimaryAction() {
@@ -167,11 +187,11 @@ public final class DirectoryErrorOverlayView: NSView {
     }
 
     private func updateKeyViewChain() {
-        let buttons = visibleActionButtons
-        for idx in buttons.indices {
-            let next = idx + 1 < buttons.count ? buttons[idx + 1] : buttons.first
-            buttons[idx].nextKeyView = next
+        for button in [openSettingsButton, retryButton, goUpButton] {
+            button.nextKeyView = nil
         }
+        guard !isHidden else { return }
+        GotooKeyViewLoop.chain(visibleActionButtons, closeLoop: false)
     }
 
     public func setTypographyTier(_ tier: TypographyTier) {
