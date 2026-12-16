@@ -70,6 +70,26 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             guard let self, let mainController = self.mainController else { return }
             mainController.openExternalURLs([url], preferCurrentPaneIfSingleLaunch: true)
         }
+        NotificationService.shared.onPluginInAppReminder = { [weak self] _, pluginName, title, body, revealURL in
+            guard let self else { return }
+            let prefix = pluginName.isEmpty ? "Plugin" : pluginName
+            let summary = body.isEmpty ? title : "\(title) · \(body)"
+            let message = "[\(prefix)] \(summary)"
+            if let revealURL {
+                let actionTitle = GotooL10n.text(
+                    "plugin.reminder.revealAction",
+                    defaultValue: "Reveal",
+                    comment: "Reveal file button title for in-app plugin reminder"
+                )
+                let action = StatusAction(title: actionTitle) { [weak self] in
+                    self?.mainController?.revealFileInMiddlePane(at: revealURL)
+                }
+                self.state.setStatus(message, severity: .info, action: action)
+            } else {
+                self.state.setStatus(message, severity: .info)
+            }
+        }
+        PluginManager.shared.reloadAll()
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         controller.bootstrap()
@@ -518,6 +538,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 #selector(togglePreview), key: "p", mods: [.command, .shift], actionID: .togglePreview))
         viewMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.view.toggleRightPlugin", defaultValue: "Show/Hide Right Plugin", comment: "Toggle right panel plugin menu item"),
+                #selector(toggleRightPlugin), key: "p", mods: [.command, .option], actionID: .toggleRightPlugin))
+        viewMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.view.toggleRightTerminal", defaultValue: "Show/Hide Right Terminal", comment: "Toggle right terminal menu item"),
                 #selector(toggleRightTerminal), key: "`", mods: [.control, .shift], actionID: .toggleRightTerminal))
         viewMenu.addItem(
@@ -903,9 +927,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         NSApp.keyWindow?.firstResponder is TerminalCanvasView
     }
 
+    private var isPluginWebViewFocused: Bool {
+        guard let view = NSApp.keyWindow?.firstResponder as? NSView else { return false }
+        var cursor: NSView? = view
+        while let current = cursor {
+            if current is PluginWebViewHost {
+                return true
+            }
+            cursor = current.superview
+        }
+        return false
+    }
+
     private var isEditingText: Bool {
         guard let responder = NSApp.keyWindow?.firstResponder else { return false }
-        return responder is NSTextView || responder is NSTextField || responder is TerminalCanvasView
+        return responder is NSTextView || responder is NSTextField || responder is TerminalCanvasView || isPluginWebViewFocused
     }
 
     public func menuNeedsUpdate(_ menu: NSMenu) {
@@ -1275,6 +1311,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         state.unhideAllSidebarItems()
     }
     @objc private func togglePreview() { mainController?.togglePreview() }
+    @objc private func toggleRightPlugin() { mainController?.toggleRightPlugin() }
     @objc private func toggleRightTerminal() { mainController?.toggleRightTerminal() }
     @objc private func toggleStash() { mainController?.toggleStashShelf() }
     @objc private func toggleHidden() { state.toggleShowHiddenFiles() }

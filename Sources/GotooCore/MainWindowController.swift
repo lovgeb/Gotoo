@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 /// 主窗口控制器：统一布局编排、窗格导航、文件操作、同步浏览、Quick Look、命令面板与工具窗口。
 @MainActor
-public final class MainWindowController: NSWindowController, NSWindowDelegate, NSSplitViewDelegate {
+public final class MainWindowController: NSWindowController, NSWindowDelegate, NSSplitViewDelegate, PluginHostContext {
 
     private let state = AppState.shared
 
@@ -68,6 +68,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var isApplyingWorkspaceLayout = false
     private var isApplyingResponsiveLayout = false
     private var isApplyingRightPanelLayout = false
+    private var hasBootstrapped = false
     private var isDraggingSidebarDivider = false
     private var sidebarDividerMovedDuringDrag = false
     private var isSnappingSidebarWidth = false
@@ -140,6 +141,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private var observerIDs: [UUID] = []
     private var taskListenerID: UUID?
+    private var pluginManagerObserverID: UUID?
+    internal var chooseFolderOverrideForTesting: ((URL?, String?) -> URL?)?
     private var lastForegroundResyncAt: Date = .distantPast
     private var folderBriefGeneration: UInt64 = 0
     nonisolated(unsafe) private var spatialClusterTasks: [UUID: Task<Void, Never>] = [:]
@@ -239,12 +242,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         archiveQuickLookTask?.cancel()
         let obs = observerIDs
         let tid = taskListenerID
+        let pmid = pluginManagerObserverID
         Task { @MainActor in
             for id in obs {
                 AppState.shared.removeObserver(id)
             }
             if let tid {
                 TaskQueue.shared.removeChangeListener(tid)
+            }
+            if let pmid {
+                PluginManager.shared.removeObserver(pmid)
             }
         }
     }
@@ -328,6 +335,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         bottomAIPanel.isHidden = !bottomAIPanelVisible
         sidebarView.isHidden = !sidebarVisible
         rightPanelContainer.isHidden = !previewVisible
+        rightPanelContainer.setContainerVisible(previewVisible)
         rightPanelContainer.setMode(rightPanelMode, notify: false)
         toolbarView.setSidebarVisible(sidebarVisible)
 
@@ -1084,6 +1092,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.onToggleSyncBrowsing = { [weak self] in self?.state.toggleSyncBrowsing() }
         toolbarView.onToggleStash = { [weak self] in self?.toggleStashShelf() }
         toolbarView.onTogglePreview = { [weak self] in self?.togglePreview() }
+        toolbarView.onToggleRightPlugin = { [weak self] in self?.toggleRightPlugin() }
+        toolbarView.onSelectRightPlugin = { [weak self] id in self?.openRightPanelPlugin(id: id) }
+        toolbarView.onOpenPluginPreferences = { [weak self] in self?.showPreferences(page: .plugins) }
+        toolbarView.onReloadPlugins = { [weak self] in self?.reloadAllPlugins() }
         toolbarView.onOpenTerminal = { [weak self] in self?.invokeTerminalInCurrentFolder(toggleIfAlreadyActive: true) }
         toolbarView.onOpenEmbeddedTerminal = { [weak self] in self?.openEmbeddedTerminal(toggleIfAlreadyActive: false) }
         toolbarView.onOpenExternalTerminal = { [weak self] appPath in self?.openExternalTerminal(appPath: appPath) }
@@ -1422,8 +1434,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         previewPanel.onFindSimilar = { [weak self] _ in self?.findSimilarForSelection() }
         previewPanel.onDownloadForPreview = { [weak self] entry in self?.downloadForPreview(entry: entry) }
 
+        rightPanelContainer.pluginHostContext = self
         rightPanelContainer.onModeChanged = { [weak self] mode in
             self?.handleRightPanelModeChanged(mode)
+        }
+        rightPanelContainer.onActivePluginChanged = { [weak self] pluginID in
+            guard let self else { return }
+            if self.state.settings.pluginSystem.activeRightPanelPluginID != pluginID {
+                self.state.updateSettings { $0.pluginSystem.activeRightPanelPluginID = pluginID }
+            }
+            self.syncToolbarAndStatus()
+        }
+        rightPanelContainer.onReloadPluginsRequested = { [weak self] in
+            self?.reloadAllPlugins()
         }
         terminalPanel.onOpenInExternalTerminal = { [weak self] dir in
             self?.openExternalTerminal(in: dir)
@@ -1664,6 +1687,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.statusBar.refreshShortcutTooltips()
                 self.previewPanel.refreshShortcutTooltips()
                 self.terminalPanel.refreshShortcutTooltips()
+                self.rightPanelContainer.refreshShortcutTooltips()
                 self.stashShelf.refreshShortcutTooltips()
                 self.sidebarView.refreshShortcutTooltips()
                 self.workspaceGrid.refreshShortcutTooltips()
@@ -1680,6 +1704,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.observe(.interactionSettings) { [weak self] in
                 self?.syncHoverBarMenusEnabled()
             })
+        observerIDs.append(
+            state.observe(.pluginSettings) { [weak self] in
+                self?.syncPluginRuntimeState()
+            })
+        pluginManagerObserverID = PluginManager.shared.observe { [weak self] in
+            self?.syncPluginRuntimeState()
+        }
         observerIDs.append(
             state.observe(.sidebar, fireImmediately: true) { [weak self] in
                 guard let self else { return }
@@ -1847,6 +1878,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             size: CGFloat(state.settings.embeddedTerminalFontSize)
         )
         applyThemeToAll()
+        hasBootstrapped = true
+        if PluginManager.shared.reloadGeneration == 0 {
+            PluginManager.shared.reloadAll()
+        }
+        syncPluginRuntimeState()
         reloadAllVisiblePanes()
         syncTabBar()
         syncWorkspace()
@@ -2184,7 +2220,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             previewVisible: previewVisible,
             stashVisible: stashVisible,
             stashCount: state.stashEntries.count,
-            rightPanelMode: rightPanelMode
+            rightPanelMode: rightPanelMode,
+            rightPanelPlugins: PluginManager.shared.enabledRightPanelPlugins,
+            activeRightPanelPluginID: rightPanelContainer.activePluginID ?? state.settings.pluginSystem.activeRightPanelPluginID
         )
         if let pane {
             let highlightKey = pane.currentURL.isFileURL ? pane.currentURL.path : pane.currentURL.absoluteString
@@ -2356,21 +2394,49 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     return
                 }
 
+                var matchedSelectionURLs: Set<URL> = []
+                var matchedEntries: [FileEntry] = []
+                if let pendingSelection, !pendingSelection.isEmpty {
+                    let exactKeys = Set(pendingSelection.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString })
+                    let resolvedKeys = Set(pendingSelection.map { $0.isFileURL ? $0.resolvingSymlinksInPath().path : $0.absoluteString })
+                    for entry in finalEntries {
+                        let exactKey = entry.url.isFileURL ? entry.url.standardizedFileURL.path : entry.url.absoluteString
+                        let resolvedKey = entry.url.isFileURL ? entry.url.resolvingSymlinksInPath().path : entry.url.absoluteString
+                        if exactKeys.contains(exactKey) || resolvedKeys.contains(resolvedKey) {
+                            matchedSelectionURLs.insert(entry.url)
+                            matchedEntries.append(entry)
+                        }
+                    }
+                    if matchedSelectionURLs.isEmpty {
+                        matchedSelectionURLs = pendingSelection
+                    }
+                }
+
                 self.state.updatePane(id: paneID) { p in
                     p.entries = finalEntries
                     p.localLoadError = nil
-                    if let pendingSelection, !pendingSelection.isEmpty {
-                        p.selection = pendingSelection
+                    if !matchedSelectionURLs.isEmpty {
+                        p.selection = matchedSelectionURLs
+                        p.resolvedSelectedEntries = matchedEntries
                     }
                 }
                 self.syncWorkspace()
-                if let pendingSelection, !pendingSelection.isEmpty {
-                    self.workspaceGrid.paneView(for: paneID)?.browserView.selectURLs(pendingSelection)
+                if !matchedSelectionURLs.isEmpty {
+                    self.workspaceGrid.paneView(for: paneID)?.browserView.selectURLs(matchedSelectionURLs)
+                    if paneID == self.state.activePane?.id {
+                        self.previewPanel.setEntries(matchedEntries)
+                    }
                 }
                 if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
                     self.workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
                 }
                 self.syncToolbarAndStatus()
+                if paneID == self.state.activePane?.id {
+                    self.rightPanelContainer.notifyWorkspaceSelectionChanged(
+                        activeDirectory: self.activeLocalDirectory(),
+                        selectedEntries: self.activeSelection
+                    )
+                }
                 if (updateStatusOnComplete || wasInErrorState), paneID == self.state.activePane?.id {
                     self.state.setStatus("\(finalEntries.count) 个项目 · \(url.lastPathComponent)", severity: .info)
                 }
@@ -3514,10 +3580,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func togglePreview() {
-        if previewVisible && rightPanelMode == .terminal {
+        if previewVisible && (rightPanelMode == .terminal || rightPanelMode == .plugin) {
+            let wasTerminal = (rightPanelMode == .terminal)
             rightPanelMode = .preview
             rightPanelContainer.setMode(.preview, notify: false)
-            restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: true)
+            restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: wasTerminal)
             syncWorkspace()
             syncToolbarAndStatus()
             return
@@ -3530,6 +3597,178 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         setRightPanelVisible(nextVisible)
     }
 
+    public func toggleRightPlugin() {
+        if PluginManager.shared.reloadGeneration == 0 {
+            PluginManager.shared.reloadAll()
+        }
+        let enabled = PluginManager.shared.enabledRightPanelPlugins
+        guard !enabled.isEmpty else {
+            state.setStatus("当前暂无已启用的右栏插件，可在「偏好设置 → 插件与社区」开启", severity: .info)
+            return
+        }
+        if previewVisible && rightPanelMode == .plugin {
+            setRightPanelVisible(false)
+            return
+        }
+        let targetID =
+            state.settings.pluginSystem.activeRightPanelPluginID.flatMap { savedID in
+                enabled.contains(where: { $0.id == savedID }) ? savedID : nil
+            } ?? enabled[0].id
+        openRightPanelPlugin(id: targetID)
+    }
+
+    public func openRightPanelPlugin(id pluginID: String) {
+        if PluginManager.shared.reloadGeneration == 0 {
+            PluginManager.shared.reloadAll()
+        }
+        let enabled = PluginManager.shared.enabledRightPanelPlugins
+        rightPanelContainer.syncPlugins(
+            enabled,
+            pluginSystemSettings: state.settings.pluginSystem,
+            preferredPluginID: pluginID,
+            notifyOnFallback: false
+        )
+        guard let plugin = enabled.first(where: { $0.id == pluginID }) else {
+            state.setStatus("未找到已启用的右栏插件：\(pluginID)", severity: .info)
+            return
+        }
+        rightPanelMode = .plugin
+        if state.settings.pluginSystem.activeRightPanelPluginID != plugin.id {
+            state.updateSettings { $0.pluginSystem.activeRightPanelPluginID = plugin.id }
+        }
+        _ = rightPanelContainer.showPlugin(id: plugin.id, notify: false)
+        let preferredWidth = plugin.manifest.widget?.preferredMinWidth.map { max(DesignTokens.previewMinWidth, CGFloat($0)) }
+        setRightPanelVisible(true, preferredMinWidth: preferredWidth)
+        rightPanelContainer.activePluginWebViewHost?.focusWebView()
+    }
+
+    public func reloadAllPlugins() {
+        PluginManager.shared.reloadAll()
+        let count = PluginManager.shared.enabledPlugins.count
+        state.setStatus("已重载插件（当前已启用 \(count) 个）", severity: .info)
+    }
+
+    private func syncPluginRuntimeState() {
+        let enabled = PluginManager.shared.enabledRightPanelPlugins
+        let pluginSettings = state.settings.pluginSystem
+        let previousMode = rightPanelMode
+        rightPanelContainer.syncPlugins(
+            enabled,
+            pluginSystemSettings: pluginSettings,
+            preferredPluginID: pluginSettings.activeRightPanelPluginID,
+            notifyOnFallback: false
+        )
+        rightPanelMode = rightPanelContainer.mode
+        if rightPanelMode == .plugin,
+            let activeID = rightPanelContainer.activePluginID,
+            pluginSettings.activeRightPanelPluginID != activeID
+        {
+            state.updateSettings { $0.pluginSystem.activeRightPanelPluginID = activeID }
+        }
+        if hasBootstrapped || rightPanelMode != previousMode {
+            syncToolbarAndStatus()
+        }
+    }
+
+    // MARK: - PluginHostContext
+
+    public func activeLocalDirectory() -> URL? {
+        activeLocalDirectoryForTerminal(override: nil)
+    }
+
+    public func activeSelectedEntries() -> [FileEntry] {
+        activeSelection
+    }
+
+    public func chooseFolder(defaultDirectory: URL?, title: String?) -> URL? {
+        if let override = chooseFolderOverrideForTesting {
+            return override(defaultDirectory, title)
+        }
+        let panel = NSOpenPanel()
+        panel.title = title ?? "选择保存文件夹"
+        panel.prompt = "选择"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.directoryURL =
+            defaultDirectory
+            ?? activeLocalDirectory()
+            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        guard panel.runModal() == .OK else { return nil }
+        return panel.url?.standardizedFileURL
+    }
+
+    public func revealFileInMiddlePane(at fileURL: URL) {
+        guard fileURL.isFileURL else { return }
+        let stdFile = fileURL.standardizedFileURL
+        let parentDir = stdFile.deletingLastPathComponent().standardizedFileURL
+
+        if state.tabs.isEmpty {
+            _ = state.addTab(url: parentDir)
+        }
+        guard let pane = state.activePane else { return }
+
+        let paneIsPlainLocal =
+            pane.activeCloudAccountID == nil
+            && pane.activeServerID == nil
+            && pane.activeArchiveURL == nil
+            && !pane.isSearching
+            && pane.currentURL.isFileURL
+
+        let paneStdPath = pane.currentURL.standardizedFileURL.path
+        let paneResolvedPath = pane.currentURL.resolvingSymlinksInPath().path
+        let parentStdPath = parentDir.path
+        let parentResolvedPath = parentDir.resolvingSymlinksInPath().path
+
+        if paneIsPlainLocal && (paneStdPath == parentStdPath || paneResolvedPath == parentResolvedPath) {
+            let anchoredTarget = pane.currentURL.standardizedFileURL
+                .appendingPathComponent(stdFile.lastPathComponent)
+                .standardizedFileURL
+            reloadPane(pane.id, selecting: [anchoredTarget])
+        } else {
+            navigatePane(
+                pane.id,
+                to: parentDir,
+                recordHistory: true,
+                propagateSync: false,
+                fromSync: false,
+                selecting: [stdFile]
+            )
+        }
+    }
+
+    public func showStatus(message: String, severity: StatusSeverity) {
+        state.setStatus(message, severity: severity)
+    }
+
+    public func writeClipboardText(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    public func notifyPluginReminder(
+        pluginID: String,
+        pluginName: String,
+        title: String,
+        body: String,
+        revealURL: URL?,
+        urgent: Bool
+    ) -> PluginReminderDeliveryResult {
+        NotificationService.shared.notifyPluginReminder(
+            pluginID: pluginID,
+            pluginName: pluginName,
+            title: title,
+            body: body,
+            revealURL: revealURL,
+            urgent: urgent
+        )
+    }
+
+    public func pluginReminderPolicy() -> PluginReminderPolicySnapshot {
+        NotificationService.shared.pluginReminderPolicy()
+    }
+
     private func setRightPanelVisible(_ visible: Bool, preferredMinWidth: CGFloat? = nil) {
         previewVisible = visible
         state.updateSettings { $0.showPreview = visible }
@@ -3538,6 +3777,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         CATransaction.setDisableActions(true)
         if visible {
             rightPanelContainer.isHidden = false
+            rightPanelContainer.setContainerVisible(true)
             let divT = contentSplitView.dividerThickness
             let baseW = CGFloat(state.settings.previewWidth)
             let desiredW = preferredMinWidth.map { max(baseW, $0) } ?? baseW
@@ -3546,6 +3786,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             contentSplitView.setPosition(max(effectiveCenterMinWidth, contentSplitView.bounds.width - divT - clampedW), ofDividerAt: 0)
         } else {
             rightPanelContainer.isHidden = true
+            rightPanelContainer.setContainerVisible(false)
             contentSplitView.adjustSubviews()
         }
         syncWorkspace()
@@ -4282,6 +4523,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if paneID == state.activePane?.id {
             previewPanel.setSuppressVisualPreviewForGallery(state.activePane?.viewMode == .gallery)
             previewPanel.setEntries(entries)
+            rightPanelContainer.notifyWorkspaceSelectionChanged(activeDirectory: activeLocalDirectory(), selectedEntries: entries)
             syncStatusBarOnly()
             quickLookOverrideURLs = nil
             if QLPreviewPanel.sharedPreviewPanelExists(),
@@ -7554,6 +7796,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 terminalPanel.updateActiveFolder(dir, autoFollow: state.settings.embeddedTerminalFollowFolder)
             }
             terminalPanel.focusTerminal()
+        } else if mode == .plugin {
+            if let activeID = rightPanelContainer.activePluginID,
+                state.settings.pluginSystem.activeRightPanelPluginID != activeID
+            {
+                state.updateSettings { $0.pluginSystem.activeRightPanelPluginID = activeID }
+            }
+            if previewVisible {
+                rightPanelContainer.activePluginWebViewHost?.focusWebView()
+            }
         }
         syncToolbarAndStatus()
     }
@@ -8044,8 +8295,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "saveWorkspace": promptSaveWorkspace()
             case "openPrefs": showPreferences()
             case "openAIPrefs": showPreferences(page: .ai)
+            case "openPluginPrefs": showPreferences(page: .plugins)
             case "openDefaultFileManagerPrefs": showPreferences(page: .general)
             case "openNotificationPrefs": showPreferences(page: .notifications)
+            case "openDeveloperPrefs": showPreferences(page: .developer)
             case "openServiceHubPrefs": showPreferences(page: .serviceHub)
             case "openTerminal": invokeTerminalInCurrentFolder(toggleIfAlreadyActive: true)
             case "newTerminalSession": openNewEmbeddedTerminalTab()
@@ -8067,6 +8320,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.toggleShowHiddenSidebarItems()
             case "unhideAllSidebarItems":
                 state.unhideAllSidebarItems()
+            case "toggleRightPlugin": toggleRightPlugin()
             case "toggleRightTerminal": toggleRightTerminal()
             case "openExternalTerminal": openExternalTerminal()
             case "openEditor": openActiveOrSelectionInEditor()
@@ -8076,7 +8330,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "saveSortAsDefault": saveCurrentSortAsDefault()
             case "resetFolderSort": resetFolderSortToDefault()
             default:
-                if key.hasPrefix("cloudAccount:"),
+                if key.hasPrefix("openPlugin:") {
+                    let pluginID = String(key.dropFirst("openPlugin:".count))
+                    openRightPanelPlugin(id: pluginID)
+                } else if key.hasPrefix("cloudAccount:"),
                     let id = UUID(uuidString: String(key.dropFirst("cloudAccount:".count)))
                 {
                     selectCloudAccount(id: id)
@@ -8345,6 +8602,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             ctrl.onRebuildSemanticIndex = { [weak self] in
                 guard let self, let url = self.state.activePane?.currentURL, url.isFileURL else { return }
                 self.state.aiCoordinator.scheduleBackgroundIndex(for: url, settings: self.state.settings.ai, force: true)
+            }
+            ctrl.onOpenRightPanelPlugin = { [weak self] pluginID in
+                self?.openRightPanelPlugin(id: pluginID)
             }
             ctrl.onUserDidMove = { [weak self] in
                 guard let self, !self.isRepositioningDockedDialog else { return }
@@ -9082,7 +9342,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         sidebarVisible = layout.showSidebar
         previewVisible = layout.showPreview
-        rightPanelMode = layout.rightPanelMode
+        if layout.rightPanelMode == .plugin && PluginManager.shared.enabledRightPanelPlugins.isEmpty {
+            rightPanelMode = .preview
+        } else {
+            rightPanelMode = layout.rightPanelMode
+        }
         stashVisible = layout.showStash
         stashOpenedByAutoDetect = false
         stashShelf.cancelAutoHideCountdown()
@@ -9097,6 +9361,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         sidebarView.isHidden = !sidebarVisible
         rightPanelContainer.isHidden = !previewVisible
+        rightPanelContainer.setContainerVisible(previewVisible)
         rightPanelContainer.setMode(rightPanelMode, notify: false)
         stashShelf.isHidden = !stashVisible
         toolbarView.setSidebarVisible(sidebarVisible)
@@ -9224,7 +9489,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         var panels: [String] = []
         if sidebarVisible { panels.append("侧栏") }
         if previewVisible {
-            panels.append(rightPanelMode == .terminal ? "终端" : "检查器")
+            switch rightPanelMode {
+            case .terminal:
+                panels.append("终端")
+            case .plugin:
+                panels.append("插件")
+            case .preview:
+                panels.append("检查器")
+            }
         }
         if stashVisible { panels.append("暂存架") }
         if !panels.isEmpty {

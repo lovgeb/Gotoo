@@ -8141,23 +8141,35 @@ struct GotooTests {
     }
 
     @MainActor
-    @Test("PreferencesWindowController 10-page catalog, cross-page search, Service Hub diagnostics, and single-page sidebar toggles")
+    @Test("PreferencesWindowController 12-page catalog, cross-page search, live Plugins/Developer/Notifications wiring, and single-page sidebar toggles")
     func preferencesRexSearchAndNewPages() {
-        #expect(PreferencesPageID.allCases.count == 10)
-        #expect(PreferencesPageID.sidebarGroups.count == 3)
-        #expect(PreferencesPageID(rawValue: "plugins") == nil)
+        let state = AppState.shared
+        let origPluginSettings = state.settings.pluginSystem
+        defer {
+            state.updateSettings { $0.pluginSystem = origPluginSettings }
+            PluginManager.shared.reloadAll()
+        }
+        state.updateSettings {
+            $0.pluginSystem.enabled = true
+            $0.pluginSystem.disabledPluginIDs = []
+        }
+        PluginManager.shared.reloadAll()
+
+        #expect(PreferencesPageID.allCases.count == 12)
+        #expect(PreferencesPageID.sidebarGroups.count == 4)
+        #expect(PreferencesPageID(rawValue: "plugins") == .plugins)
         #expect(PreferencesPageID(rawValue: "notifications") == .notifications)
-        #expect(PreferencesPageID(rawValue: "developer") == nil)
+        #expect(PreferencesPageID(rawValue: "developer") == .developer)
 
         let prefs = PreferencesWindowController(restoreLastCategory: false)
 
-        // Status card never shows unwired plugin badges
+        // Status card shows live enabled plugin count without preview placeholders
         let statusSummary = prefs.serviceStatusCardForTesting.statusSummaryText
-        #expect(!statusSummary.contains("插件开"))
-        #expect(!statusSummary.contains("插件关"))
+        #expect(statusSummary.contains("已启用"))
+        #expect(statusSummary.contains("个插件"))
         #expect(!statusSummary.contains("插件预览"))
 
-        // Verify cross-page search index hits & navigation
+        // Verify cross-page search index hits & navigation across all 12 pages
         prefs.applySettingsSearchForTesting("终端")
         #expect(prefs.searchResultPageIDsForTesting.contains(.terminal))
         prefs.selectSearchHitForTesting(at: 0)
@@ -8168,17 +8180,16 @@ struct GotooTests {
         prefs.selectSearchHitForTesting(at: 0)
         #expect(prefs.selectedPageID == .notifications)
 
-        // Removed unwired pages return zero search hits
-        prefs.applySettingsSearchForTesting("插件")
-        #expect(prefs.searchResultPageIDsForTesting.isEmpty)
+        prefs.applySettingsSearchForTesting("计算器")
+        #expect(prefs.searchResultPageIDsForTesting.contains(.plugins))
+        prefs.selectSearchHitForTesting(at: 0)
+        #expect(prefs.selectedPageID == .plugins)
 
-        prefs.applySettingsSearchForTesting("喝水")
-        #expect(prefs.searchResultPageIDsForTesting.isEmpty)
+        prefs.applySettingsSearchForTesting("热重载")
+        #expect(prefs.searchResultPageIDsForTesting.contains(.developer))
+        prefs.selectSearchHitForTesting(at: 0)
+        #expect(prefs.selectedPageID == .developer)
 
-        prefs.applySettingsSearchForTesting("治愈")
-        #expect(prefs.searchResultPageIDsForTesting.isEmpty)
-
-        // Relocated diagnostic actions jump to Service Hub
         prefs.applySettingsSearchForTesting("MCP")
         #expect(prefs.searchResultPageIDsForTesting.first == .serviceHub)
         prefs.selectSearchHitForTesting(at: 0)
@@ -8192,28 +8203,47 @@ struct GotooTests {
         prefs.applySettingsSearchForTesting("")
         #expect(prefs.searchResultPageIDsForTesting.isEmpty)
 
-        // Verify Service Hub renders overview + relocated diagnostics without plugin controls
+        // Verify Service Hub renders overview + live plugin status + diagnostics
         prefs.showPage(.serviceHub)
         let hubTexts = prefs.renderedTextsInBodyForTesting
         #expect(hubTexts.contains("运行总览"))
         #expect(hubTexts.contains("本地 AI 与语义索引"))
+        #expect(hubTexts.contains("插件运行时与社区"))
         #expect(hubTexts.contains("数据目录与 MCP 诊断"))
         #expect(hubTexts.contains("配置与索引数据目录"))
         #expect(hubTexts.contains("MCP 待审队列与命令行诊断"))
         #expect(hubTexts.contains("系统与日志诊断包"))
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "重载插件") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "插件与社区…") == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: "打开规范文档") == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: "导出诊断包…") == true)
-        #expect(!hubTexts.contains("插件运行时与社区"))
-        #expect(!hubTexts.contains("插件目录"))
 
-        // Verify wired Notifications page keeps only live controls
+        // Verify live Plugins page renders built-in calculator without preview labels
+        prefs.showPage(.plugins)
+        let pluginTexts = prefs.renderedTextsInBodyForTesting
+        #expect(pluginTexts.contains("灵算计算器"))
+        #expect(pluginTexts.contains("内置"))
+        #expect(!pluginTexts.contains("P1 预览"))
+
+        // Verify wired Notifications page includes live plugin reminders & delivery style
         prefs.showPage(.notifications)
         let notifTexts = prefs.renderedTextsInBodyForTesting
         #expect(notifTexts.contains("批量文件任务完成时发送提醒"))
         #expect(notifTexts.contains("安装包自动安装完成后发送提醒"))
+        #expect(notifTexts.contains("允许插件发送定时与智能提醒"))
+        #expect(notifTexts.contains("提醒呈现方式"))
         #expect(notifTexts.contains("启用免打扰时段"))
-        #expect(!notifTexts.contains("允许插件发送定时与智能提醒"))
         #expect(!notifTexts.contains("P1 预览"))
+
+        // Verify live Developer page includes dev toggles & plugin directories
+        prefs.showPage(.developer)
+        let devTexts = prefs.renderedTextsInBodyForTesting
+        #expect(devTexts.contains("启用插件开发者模式"))
+        #expect(devTexts.contains("允许 WKWebView 审查器（Inspect Element）"))
+        #expect(devTexts.contains("输出详细插件运行时日志"))
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "插件目录") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "插件数据") == true)
+        #expect(!devTexts.contains("P1 预览"))
 
         // Verify wired VoiceOver toggle remains accessible on General
         prefs.showPage(.general)
@@ -10317,5 +10347,163 @@ struct GotooTests {
         // Wait past the cancelled task's sleep to verify no stale Ghost-Diff window opens
         try await Task.sleep(nanoseconds: 400_000_000)
         #expect(controller.activeGhostDiffWindowForTesting == nil)
+    }
+
+    @MainActor
+    @Test("RightPanelContainerView plugin switching, teardown fallback, ToolbarView plugin menu, and ShortcutRegistry binding")
+    func rightPanelPluginIntegrationAndFallback() throws {
+        let tempRoot = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        var isolatedSettings = PluginSystemSettings(enabled: true)
+        let manager = PluginManager(
+            builtInDirectory: PluginManager.resolveDefaultBuiltInDirectory(),
+            installedDirectory: tempRoot.appendingPathComponent("Installed", isDirectory: true),
+            pluginDataDirectory: tempRoot.appendingPathComponent("PluginData", isDirectory: true),
+            settingsProvider: { isolatedSettings },
+            settingsUpdater: { mutate in mutate(&isolatedSettings) }
+        )
+        manager.reloadAll()
+
+        let calcPlugin = try #require(manager.plugin(id: "com.gotoo.calculator"))
+        #expect(calcPlugin.source == .builtIn)
+        #expect(calcPlugin.hasRightPanelTab == true)
+
+        func containsSegmentedPill(in view: NSView) -> Bool {
+            if view is GotooSegmentedPill { return true }
+            return view.subviews.contains { containsSegmentedPill(in: $0) }
+        }
+
+        // 1. Default zero-plugin RightPanelContainerView keeps zero regression geometry & zero GotooSegmentedPill
+        let preview = PreviewPanelView(frame: .zero)
+        preview.disableLiveQuickLookView = true
+        let terminal = EmbeddedTerminalPanelView(frame: .zero)
+        let container = RightPanelContainerView(
+            previewPanel: preview,
+            terminalPanel: terminal,
+            frame: NSRect(x: 0, y: 0, width: 320, height: 560)
+        )
+        container.layoutSubtreeIfNeeded()
+        #expect(!containsSegmentedPill(in: container))
+        #expect(container.showsTabBarForTesting == false)
+        #expect(preview.frame == container.bounds)
+        #expect(terminal.frame == container.bounds)
+
+        // 2. Syncing enabled right-panel plugins reveals 28pt tab bar + 6pt spacing & caches PluginWebViewHost on activation
+        var modeEvents: [RightPanelMode] = []
+        container.onModeChanged = { modeEvents.append($0) }
+        container.syncPlugins([calcPlugin], pluginSystemSettings: isolatedSettings)
+        container.layoutSubtreeIfNeeded()
+        #expect(!containsSegmentedPill(in: container))
+        #expect(container.showsTabBarForTesting == true)
+        #expect(container.tabBar.frame.height == RightPanelTabBarView.barHeight)
+        #expect(abs(preview.frame.height - (container.bounds.height - RightPanelTabBarView.barHeight - 6)) <= 0.5)
+        #expect(container.cachedPluginHostCountForTesting == 0)
+
+        let opened = container.showPlugin(id: calcPlugin.id, notify: true)
+        #expect(opened == true)
+        #expect(container.mode == .plugin)
+        #expect(container.activePluginID == calcPlugin.id)
+        #expect(container.cachedPluginHostCountForTesting == 1)
+        #expect(container.activePluginWebViewHost != nil)
+        #expect(preview.isHidden == true)
+
+        // 3. Terminal mode hides tab bar and restores full container bounds
+        container.setMode(.terminal, notify: false)
+        container.layoutSubtreeIfNeeded()
+        #expect(container.showsTabBarForTesting == false)
+        #expect(terminal.frame == container.bounds)
+
+        // 4. Switching back to plugin reuses cached host; disabling tears down host and falls back to .preview
+        container.setMode(.plugin, notify: false)
+        #expect(container.cachedPluginHostCountForTesting == 1)
+        container.syncPlugins([], pluginSystemSettings: isolatedSettings)
+        container.layoutSubtreeIfNeeded()
+        #expect(container.mode == .preview)
+        #expect(container.activePluginID == nil)
+        #expect(container.cachedPluginHostCountForTesting == 0)
+        #expect(container.showsTabBarForTesting == false)
+        #expect(preview.frame == container.bounds)
+        #expect(modeEvents.last == .preview)
+
+        // 5. ToolbarView hides plugin button when zero plugins, shows symbol + live shortcut tooltip when enabled
+        let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 1080, height: 40))
+        toolbar.sync(
+            pane: nil, tab: nil, sidebarVisible: true, previewVisible: false, stashVisible: false, stashCount: 0,
+            rightPanelMode: .preview, rightPanelPlugins: [], activeRightPanelPluginID: nil
+        )
+        toolbar.layoutSubtreeIfNeeded()
+        #expect(toolbar.pluginButtonForTesting.isHidden == true)
+        #expect(toolbar.pluginButtonForTesting.frame == .zero)
+
+        toolbar.sync(
+            pane: nil, tab: nil, sidebarVisible: true, previewVisible: true, stashVisible: false, stashCount: 0,
+            rightPanelMode: .plugin, rightPanelPlugins: [calcPlugin], activeRightPanelPluginID: calcPlugin.id
+        )
+        toolbar.layoutSubtreeIfNeeded()
+        #expect(toolbar.pluginButtonForTesting.isHidden == false)
+        #expect(toolbar.pluginButtonForTesting.symbolName == "plus.forwardslash.minus")
+        #expect((toolbar.pluginButtonForTesting.toolTip ?? "").contains("⌥⌘P"))
+        #expect(toolbar.pluginButtonForTesting.isToggledOn == true)
+
+        // 6. ShortcutRegistry.toggleRightPlugin defaults to ⌥⌘P with zero conflict
+        let binding = ShortcutRegistry.defaultBinding(for: .toggleRightPlugin)
+        #expect(binding.displayString == "⌥⌘P")
+        #expect(ShortcutRegistry.findConflict(for: binding, excluding: .toggleRightPlugin, custom: [:]) == nil)
+    }
+
+    @MainActor
+    @Test("MainWindowController.revealFileInMiddlePane navigates active middle pane without opening extra tabs and refreshes in place")
+    func mainWindowRevealFileInMiddlePaneNavigationAndSelection() async throws {
+        let state = AppState.shared
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let dirA = try makeTempDir()
+        let dirB = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+        let savedFile1 = dirB.appendingPathComponent("伯虎十二月.md")
+        try Data("# 伯虎十二月\n".utf8).write(to: savedFile1)
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        controller.navigate(to: dirA)
+        await controller.waitForPendingDirectoryLoads()
+
+        let tabCountBefore = state.tabs.count
+        #expect(state.activePane?.currentURL.standardizedFileURL.resolvingSymlinksInPath().path == dirA.resolvingSymlinksInPath().path)
+
+        // 1. Cross-directory reveal navigates active middle pane directly to dirB and selects savedFile1
+        controller.revealFileInMiddlePane(at: savedFile1)
+        await controller.waitForPendingDirectoryLoads()
+
+        #expect(state.tabs.count == tabCountBefore)
+        #expect(state.activePane?.currentURL.standardizedFileURL.resolvingSymlinksInPath().path == dirB.resolvingSymlinksInPath().path)
+        let selectedNames1 = state.activePane?.selectedEntries.map(\.name) ?? []
+        #expect(selectedNames1 == ["伯虎十二月.md"])
+
+        // 2. Same-directory reveal force-refreshes dirB in place and selects newly saved file without opening a tab
+        let savedFile2 = dirB.appendingPathComponent("伯虎十二月 (2).md")
+        try Data("# 伯虎十二月 (2)\n".utf8).write(to: savedFile2)
+
+        controller.revealFileInMiddlePane(at: savedFile2)
+        await controller.waitForPendingDirectoryLoads()
+
+        #expect(state.tabs.count == tabCountBefore)
+        #expect(state.activePane?.entries.contains(where: { $0.name == "伯虎十二月 (2).md" }) == true)
+        let selectedNames2 = state.activePane?.selectedEntries.map(\.name) ?? []
+        #expect(selectedNames2 == ["伯虎十二月 (2).md"])
     }
 }

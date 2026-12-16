@@ -229,46 +229,144 @@ struct NotificationAndPluginGatingTests {
     }
 
     @MainActor
-    @Test("Preferences 10-page catalog keeps wired Notifications controls, Service Hub diagnostics, and removes unwired Plugin/Developer pages")
-    func preferencesPluginPreviewGatingAndActiveDiagnostics() {
+    @Test("Preferences 12-page catalog wires live Plugins, Developer, Notifications plugin reminders, Service Hub diagnostics, and General VoiceOver")
+    func preferencesTwelvePageLivePluginWiring() {
+        let state = AppState.shared
+        let origPluginSettings = state.settings.pluginSystem
+        let origNotifSettings = state.settings.notifications
+        defer {
+            state.updateSettings {
+                $0.pluginSystem = origPluginSettings
+                $0.notifications = origNotifSettings
+            }
+            PluginManager.shared.reloadAll()
+        }
+
+        state.updateSettings {
+            $0.pluginSystem.enabled = true
+            $0.pluginSystem.disabledPluginIDs = []
+            $0.notifications.allowPluginReminders = true
+            $0.notifications.reminderDeliveryStyle = .bubbleAndSystem
+        }
+        PluginManager.shared.reloadAll()
+
         let prefs = PreferencesWindowController(restoreLastCategory: false)
 
-        // Unwired plugin and developer pages are removed; notifications page stays wired
-        #expect(PreferencesPageID.allCases.count == 10)
-        #expect(PreferencesPageID(rawValue: "plugins") == nil)
-        #expect(PreferencesPageID(rawValue: "developer") == nil)
+        // 12-page catalog restores live .plugins and .developer alongside .notifications
+        #expect(PreferencesPageID.allCases.count == 12)
+        #expect(PreferencesPageID.sidebarGroups.count == 4)
+        #expect(PreferencesPageID(rawValue: "plugins") == .plugins)
+        #expect(PreferencesPageID(rawValue: "developer") == .developer)
         #expect(PreferencesPageID(rawValue: "notifications") == .notifications)
 
-        // Sidebar status card must never show active or preview plugin runtime labels
+        // Sidebar status card displays real enabled plugin count without preview badges
         let statusSummary = prefs.serviceStatusCardForTesting.statusSummaryText
-        #expect(!statusSummary.contains("插件开"))
-        #expect(!statusSummary.contains("插件关"))
+        #expect(statusSummary.contains("已启用"))
+        #expect(statusSummary.contains("个插件"))
         #expect(!statusSummary.contains("插件预览"))
+        #expect(!statusSummary.contains("P1 预览"))
 
-        // Service Hub renders active overview + relocated diagnostics + bundled spec link
+        // Service Hub renders active overview + live plugin status + diagnostics + bundled spec link
         prefs.showPage(.serviceHub)
         let hubTexts = prefs.renderedTextsInBodyForTesting
         #expect(hubTexts.contains("数据目录与 MCP 诊断"))
-        #expect(!hubTexts.contains(where: { $0.contains("已启用插件系统") }))
-        #expect(!hubTexts.contains("插件运行时与社区"))
+        #expect(hubTexts.contains("插件运行时与社区"))
+        #expect(hubTexts.contains(where: { $0.contains("已启用") && $0.contains("个插件") }))
+        #expect(!hubTexts.contains("P1 预览"))
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "重载插件") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "插件与社区…") == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: "配置目录") == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: "语义索引") == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: "MCP 待审") == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: "复制 MCP 配置") == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: "打开规范文档") == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: "导出诊断包…") == true)
-        #expect(!hubTexts.contains("插件目录"))
 
-        // Notifications page contains only wired task/auto-install/quiet-hours toggles
+        // Plugins page renders built-in calculator card and live toggles (zero preview badges)
+        prefs.showPage(.plugins)
+        let pluginTexts = prefs.renderedTextsInBodyForTesting
+        #expect(!pluginTexts.contains("P1 预览"))
+        #expect(pluginTexts.contains("灵算计算器"))
+        #expect(pluginTexts.contains("内置"))
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "启用 Gotoo 插件系统") == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "允许从 GitHub 开放社区安装插件") == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "启用插件：灵算计算器") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "安装本地插件…") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "重新扫描") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "打开") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "恢复官方源") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "开发者调试…") == true)
+        #expect(prefs.textFieldIsEnabledInBodyForTesting(placeholder: PluginSystemSettings.defaultRegistryURL) == true)
+
+        // Disabling calculator via PluginManager updates runtime + preferences state
+        PluginManager.shared.setPluginEnabled("com.gotoo.calculator", enabled: false)
+        #expect(PluginManager.shared.enabledRightPanelPlugins.contains(where: { $0.id == "com.gotoo.calculator" }) == false)
+        prefs.showPage(.plugins)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "打开") == false)
+        PluginManager.shared.setPluginEnabled("com.gotoo.calculator", enabled: true)
+        #expect(PluginManager.shared.enabledRightPanelPlugins.contains(where: { $0.id == "com.gotoo.calculator" }) == true)
+
+        // Notifications page wires live plugin reminders switch & delivery style to NotificationService
         prefs.showPage(.notifications)
         let notifTexts = prefs.renderedTextsInBodyForTesting
         #expect(!notifTexts.contains("P1 预览"))
-        #expect(!notifTexts.contains("允许插件发送定时与智能提醒"))
+        #expect(notifTexts.contains("允许插件发送定时与智能提醒"))
+        #expect(notifTexts.contains("提醒呈现方式"))
         #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "批量文件任务完成时发送提醒") == true)
         #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "安装包自动安装完成后发送提醒") == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "允许插件发送定时与智能提醒") == true)
+        #expect(prefs.segmentedIsEnabledInBodyForTesting(accessibilityLabel: "提醒呈现方式") == true)
         #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "启用免打扰时段") == true)
 
-        // Relocated VoiceOver toggle is enabled on General
+        let delivery = RecordedNotificationDelivery()
+        let notifService = NotificationService(
+            delivery: delivery,
+            settingsProvider: { AppState.shared.settings.notifications },
+            calendar: Self.utcCalendar(),
+            nowProvider: { Self.utcDate(hour: 14) }
+        )
+        var inAppReminders: [String] = []
+        notifService.onPluginInAppReminder = { _, _, title, _, _ in
+            inAppReminders.append(title)
+        }
+        state.updateSettings {
+            $0.notifications.allowPluginReminders = true
+            $0.notifications.reminderDeliveryStyle = .bubbleOnly
+        }
+        let allowedResult = notifService.notifyPluginReminder(
+            pluginID: "com.gotoo.calculator",
+            pluginName: "灵算计算器",
+            title: "计算完成",
+            body: "结果已保存"
+        )
+        #expect(allowedResult.delivered == true)
+        #expect(inAppReminders == ["计算完成"])
+
+        state.updateSettings { $0.notifications.allowPluginReminders = false }
+        let blockedResult = notifService.notifyPluginReminder(
+            pluginID: "com.gotoo.calculator",
+            pluginName: "灵算计算器",
+            title: "静默测试",
+            body: "应被拦截"
+        )
+        #expect(blockedResult.delivered == false)
+        #expect(blockedResult.reason == "disabled_by_user")
+
+        // Developer page wires real dev toggles, hot-reload controls, and plugin data directories
+        prefs.showPage(.developer)
+        let devTexts = prefs.renderedTextsInBodyForTesting
+        #expect(!devTexts.contains("P1 预览"))
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "启用插件开发者模式") == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "允许 WKWebView 审查器（Inspect Element）") == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "输出详细插件运行时日志") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "添加本地目录…") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "立即重载全部") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "插件目录") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "插件数据") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "复制 MCP 配置") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "导出诊断包…") == true)
+
+        // Relocated VoiceOver toggle remains enabled on General
         prefs.showPage(.general)
         #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "播报非必要后台状态更新（VoiceOver）") == true)
     }

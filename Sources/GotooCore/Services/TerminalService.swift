@@ -27,16 +27,19 @@ public enum TerminalLaunchMode: String, CaseIterable, LegacyRawValueDecodable {
 public enum RightPanelMode: String, CaseIterable, LegacyRawValueDecodable {
     case preview
     case terminal
+    case plugin
 
     public static let legacyRawValues: [String: Self] = [
         "检查器": .preview,
         "终端": .terminal,
+        "插件": .plugin,
     ]
 
     public var localizedTitle: String {
         switch self {
         case .preview: return GotooL10n.text("enum.rightPanelMode.preview", defaultValue: "Inspector")
         case .terminal: return GotooL10n.text("enum.rightPanelMode.terminal", defaultValue: "Terminal")
+        case .plugin: return GotooL10n.text("enum.rightPanelMode.plugin", defaultValue: "Plugin")
         }
     }
 }

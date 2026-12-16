@@ -330,8 +330,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("保存当前工作区…", "将全部标签页与窗格布局保存为工作区", "square.stack.3d.up", "", "saveWorkspace"),
             ("打开偏好设置…", "主题、密度、动效与文件行为设置", "gearshape", sc(.openPreferences), "openPrefs"),
             ("打开 AI 与本地模型设置…", "配置隐私边界、Ollama / BYOK 模型与语义索引", "brain.head.profile", "", "openAIPrefs"),
-            ("打开通知与提醒设置…", "配置任务与自动安装提醒及免打扰时段", "bell.badge", "", "openNotificationPrefs"),
-            ("打开服务中枢总览…", "查看本地 AI 索引、Tailscale、MCP 与本地数据诊断", "sparkles", "", "openServiceHubPrefs"),
+            ("打开插件与社区设置…", "管理内置与本地插件、社区源与运行权限", "puzzlepiece.extension", "", "openPluginPrefs"),
+            ("打开通知与提醒设置…", "配置任务、自动安装与插件智能提醒及免打扰时段", "bell.badge", "", "openNotificationPrefs"),
+            ("打开开发者设置…", "插件热重载开发目录、WebView 审查器与 MCP 诊断", "hammer", "", "openDeveloperPrefs"),
+            ("打开服务中枢总览…", "查看本地 AI 索引、Tailscale、MCP 与插件运行时状态", "sparkles", "", "openServiceHubPrefs"),
             ("默认文件管理 App 设置…", "将 Gotoo 设为系统默认文件管理器或恢复访达", "folder.badge.gearshape", "", "openDefaultFileManagerPrefs"),
             ("在终端中打开当前目录", "按当前终端偏好在当前路径打开终端", "terminal", sc(.openTerminal), "openTerminal"),
             ("新建终端标签", "在右栏内置终端新增本地 Shell 会话", "plus.square.on.square", sc(.newTerminalSession), "newTerminalSession"),
@@ -343,6 +345,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("显示/隐藏侧栏「Tailscale」分组", "切换左侧栏 Tailscale 分组可见性", "bolt.horizontal.circle", "", "toggleTailscaleSidebarSection"),
             ("显示/隐藏侧栏已屏蔽的单条项目", "临时显示或收起右键单独隐藏的侧栏项目", "eye.slash", "", "toggleShowHiddenSidebarItems"),
             ("恢复全部已隐藏的侧栏项目", "取消所有侧栏单条项目的隐藏状态", "arrow.uturn.backward.circle", "", "unhideAllSidebarItems"),
+            ("显示/隐藏右栏插件", "展开或切换右侧面板为已启用插件", "puzzlepiece.extension", sc(.toggleRightPlugin), "toggleRightPlugin"),
             ("显示/隐藏右栏内置终端", "展开或切换右侧面板为当前目录内置终端", "terminal.fill", sc(.toggleRightTerminal), "toggleRightTerminal"),
             ("在外部终端中打开当前目录", "使用所选外部终端应用打开当前文件夹", "arrow.up.forward.app", "", "openExternalTerminal"),
             ("在编辑器中打开当前项目", "使用偏好设置中选定的代码/文本编辑器打开", "chevron.left.forwardslash.chevron.right", "", "openEditor"),
@@ -351,6 +354,23 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         ]
         for (title, sub, icon, shortcutText, key) in actions {
             list.append(Command(title: title, subtitle: sub, icon: icon, shortcut: shortcutText, payload: .action(key)))
+        }
+
+        // 2.2 已启用的右栏插件快捷入口
+        let enabledRightPlugins = PluginManager.shared.enabledRightPanelPlugins
+        let primaryPluginID = state.settings.pluginSystem.activeRightPanelPluginID ?? enabledRightPlugins.first?.id
+        for plugin in enabledRightPlugins {
+            let trimmedDesc = plugin.manifest.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let subtitle = trimmedDesc.isEmpty ? "在右侧栏打开「\(plugin.tabTitle)」插件" : trimmedDesc
+            list.append(
+                Command(
+                    title: "打开插件：\(plugin.manifest.name)",
+                    subtitle: subtitle,
+                    icon: plugin.resolvedSymbolName,
+                    shortcut: plugin.id == primaryPluginID ? sc(.toggleRightPlugin) : "",
+                    payload: .action("openPlugin:\(plugin.id)")
+                )
+            )
         }
 
         let ejectSubtitle: String

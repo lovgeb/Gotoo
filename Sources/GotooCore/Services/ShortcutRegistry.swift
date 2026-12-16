@@ -53,6 +53,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case toggleSyncBrowsing
     case toggleSidebar
     case togglePreview
+    case toggleRightPlugin
     case toggleRightTerminal
     case toggleStash
     case toggleHidden
@@ -275,6 +276,8 @@ public enum ShortcutRegistry {
             action: .toggleSyncBrowsing, title: "双窗格同步浏览", category: "窗格", defaultBinding: KeyBinding(key: "d", modifiers: [.command, .option])),
         ShortcutDescriptor(action: .toggleSidebar, title: "显示/隐藏侧栏", category: "界面", defaultBinding: KeyBinding(key: "s", modifiers: [.command, .option])),
         ShortcutDescriptor(action: .togglePreview, title: "显示/隐藏预览检查器", category: "界面", defaultBinding: KeyBinding(key: "p", modifiers: [.command, .shift])),
+        ShortcutDescriptor(
+            action: .toggleRightPlugin, title: "显示/隐藏右栏插件", category: "界面", defaultBinding: KeyBinding(key: "p", modifiers: [.command, .option])),
         ShortcutDescriptor(
             action: .toggleRightTerminal, title: "显示/隐藏右栏终端", category: "界面", defaultBinding: KeyBinding(key: "`", modifiers: [.control, .shift])),
         ShortcutDescriptor(action: .toggleStash, title: "显示/隐藏暂存架", category: "界面", defaultBinding: KeyBinding(key: "s", modifiers: [.command, .shift])),
