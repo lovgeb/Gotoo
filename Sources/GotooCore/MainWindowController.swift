@@ -183,6 +183,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     internal private(set) var folderBriefTaskSpawnCountForTesting: Int = 0
     internal private(set) var spatialClusterTaskCancelCountForTesting: Int = 0
     internal private(set) var folderBriefTaskCancelCountForTesting: Int = 0
+    internal private(set) var archiveListReloadCountForTesting: Int = 0
 
     internal func resetPerformanceCountersForTesting() {
         syncWorkspaceCountForTesting = 0
@@ -3383,6 +3384,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func reloadPane(
         _ paneID: UUID,
         selecting pendingSelection: Set<URL>?,
+        forceReloadArchive: Bool = true,
+        preserveSearchUIState: Bool = false,
         onLoaded: (@MainActor () -> Void)? = nil
     ) {
         guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
@@ -3408,6 +3411,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             loadRemoteDirectory(config: cfg, path: pane.remotePath ?? cfg.basePath, into: paneID)
             return
         }
+        if pane.isSearching {
+            performSearch(query: pane.searchQuery, scope: pane.searchScope, paneID: paneID)
+            return
+        }
         if let archiveURL = pane.activeArchiveURL {
             loadArchiveDirectory(
                 paneID: paneID,
@@ -3415,12 +3422,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 internalPath: pane.archiveInternalPath,
                 recordHistory: false,
                 fromSync: true,
-                forceReload: true
+                forceReload: forceReloadArchive || pane.archiveAllEntries.isEmpty,
+                preserveSearchUIState: preserveSearchUIState
             )
-            return
-        }
-        if pane.isSearching {
-            performSearch(query: pane.searchQuery, scope: pane.searchScope)
             return
         }
         let settings = state.settings
@@ -5043,7 +5047,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncTabBar()
         syncWorkspace()
         syncToolbarAndStatus()
-        reloadPane(pid)
+        reloadPane(pid, selecting: nil, forceReloadArchive: false, preserveSearchUIState: true)
         if window?.firstResponder == nil || window?.firstResponder === window {
             restoreActivePaneFirstResponder()
         }
@@ -5165,7 +5169,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             syncTabBar()
             syncWorkspace()
             syncToolbarAndStatus()
-            reloadPane(pid)
+            reloadPane(pid, selecting: nil, forceReloadArchive: false, preserveSearchUIState: true)
             return
         }
 
@@ -5356,6 +5360,100 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     case .failure(let err):
                         self.statusBar.clearInlineAction()
                         self.state.setStatus("远程搜索失败：\(err.message)", severity: .error)
+                    }
+                }
+            }
+            return
+        }
+
+        if let archiveURL = pane.activeArchiveURL {
+            let parsed = SearchQuery(rawQuery: trimmed)
+            let token = UUID()
+            directorySearchToken = token
+            directorySearchCancellation?.cancel()
+            let cancelToken = CancellationToken()
+            directorySearchCancellation = cancelToken
+            spotlightSession.stop()
+            let cachedEntries = pane.archiveAllEntries
+            let internalPath = pane.archiveInternalPath
+            let showHidden = state.settings.showHiddenFiles
+            let fallbackNotice: String?
+            if effectiveMatchContent && effectiveScope == .semantic {
+                fallbackNotice = "归档内暂不支持语义与全文内容搜索，已按路径与元数据匹配"
+            } else if effectiveMatchContent {
+                fallbackNotice = "归档内暂不支持全文内容搜索，已按路径与元数据匹配"
+            } else if effectiveScope == .semantic {
+                fallbackNotice = "归档内暂不支持语义搜索，已按路径与元数据匹配"
+            } else {
+                fallbackNotice = nil
+            }
+
+            if cachedEntries.isEmpty {
+                state.setStatus("正在读取并搜索压缩包：\(archiveURL.lastPathComponent)…", severity: .info)
+            }
+
+            Task { [weak self] in
+                guard let self else { return }
+                let allEntries: [ArchiveEntry]
+                if cachedEntries.isEmpty {
+                    let loadResult = await ArchiveBrowseService.listEntriesAsync(in: archiveURL)
+                    guard !cancelToken.isCancelled else { return }
+                    switch loadResult {
+                    case .success(let loaded):
+                        allEntries = loaded
+                    case .failure(let err):
+                        await MainActor.run {
+                            guard !cancelToken.isCancelled, self.directorySearchToken == token else { return }
+                            self.state.updatePane(id: pid) { p in
+                                p.entries = []
+                                p.archiveErrorMessage = err.message
+                            }
+                            self.syncWorkspace()
+                            self.syncToolbarAndStatus()
+                            self.state.setStatus("归档搜索失败：\(err.message)", severity: .error)
+                        }
+                        return
+                    }
+                } else {
+                    allEntries = cachedEntries
+                }
+
+                guard !cancelToken.isCancelled else { return }
+                let hits = await Task.detached(priority: .userInitiated) {
+                    SearchService.searchArchiveEntries(
+                        allEntries,
+                        in: archiveURL,
+                        internalPath: internalPath,
+                        query: parsed,
+                        showHidden: showHidden,
+                        isCancelled: { cancelToken.isCancelled }
+                    )
+                }.value
+
+                await MainActor.run {
+                    guard !cancelToken.isCancelled, self.directorySearchToken == token else { return }
+                    guard let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid }),
+                        activeP.activeArchiveURL?.standardizedFileURL.path == archiveURL.standardizedFileURL.path
+                    else { return }
+                    let sorted = FileService.sortEntries(
+                        hits,
+                        by: activeP.sortKey,
+                        ascending: activeP.sortAscending,
+                        folderPlacement: self.state.settings.folderPlacement
+                    )
+                    self.state.updatePane(id: pid) { p in
+                        if p.archiveAllEntries.isEmpty && !allEntries.isEmpty {
+                            p.archiveAllEntries = allEntries
+                        }
+                        p.entries = sorted
+                        p.archiveErrorMessage = nil
+                    }
+                    self.syncWorkspace()
+                    self.syncToolbarAndStatus()
+                    if let fallbackNotice {
+                        self.state.setStatus("归档搜索「\(trimmed)」命中 \(sorted.count) 项（\(fallbackNotice)）", severity: .info)
+                    } else {
+                        self.state.setStatus("归档搜索「\(trimmed)」命中 \(sorted.count) 项", severity: .info)
                     }
                 }
             }
@@ -7825,6 +7923,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public var currentArchiveInspectorWindow: ArchiveInspectorWindowController? { archiveInspectorWindow }
 
+    public func browseArchive(for url: URL? = nil, inPane paneID: UUID? = nil) {
+        let target: URL?
+        if let url {
+            target = url
+        } else if let first = activeSelection.first, first.isArchive, !first.isRemote, first.url.isFileURL {
+            target = first.url
+        } else {
+            target = nil
+        }
+        guard let target else {
+            state.setStatus("请先选择本地压缩包（ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ / 7Z / RAR）", severity: .info)
+            return
+        }
+        guard ArchiveBrowseService.isSupportedArchive(target) else {
+            state.setStatus("暂不支持浏览该压缩格式，可使用「解压到此处」解包", severity: .info)
+            return
+        }
+        if state.settings.openArchivesInline,
+            let targetPaneID = paneID ?? state.activePane?.id
+        {
+            navigatePane(targetPaneID, to: ArchiveLocationURL.make(archiveURL: target, internalPath: ""))
+        } else {
+            showArchiveInspector(for: target)
+        }
+    }
+
     public func showArchiveInspector(for url: URL? = nil) {
         let target: URL?
         if let url {
@@ -7866,7 +7990,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         internalPath: String,
         recordHistory: Bool,
         fromSync: Bool = false,
-        forceReload: Bool = false
+        forceReload: Bool = false,
+        preserveSearchUIState: Bool = false
     ) {
         let stdArchive = archiveURL.standardizedFileURL
         guard FileManager.default.fileExists(atPath: stdArchive.path) else {
@@ -7910,7 +8035,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.entries = sorted
                 pane.selection = []
                 pane.resolvedSelectedEntries = []
-                pane.resetSearchState()
+                if !preserveSearchUIState {
+                    pane.resetSearchState()
+                }
                 pane.activeServerID = nil
                 pane.remotePath = nil
                 pane.activeCloudAccountID = nil
@@ -7921,7 +8048,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if !fromSync {
                 state.setActivePane(id: paneID)
             }
-            clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
+            if !preserveSearchUIState {
+                clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
+            }
             workspaceGrid.paneView(for: paneID)?.browserView.columnsView.resetNavigationState()
             syncTabBar()
             syncWorkspace()
@@ -7974,6 +8103,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncToolbarAndStatus()
         state.setStatus("正在读取压缩包：\(stdArchive.lastPathComponent)…", severity: .info)
 
+        archiveListReloadCountForTesting += 1
         directoryLoadTaskByPane[paneID] = Task { @MainActor [weak self] in
             guard let self else { return }
             let result = await self.runArchiveOperationWithPassword(archiveURL: stdArchive, sessionID: paneID) { password in
@@ -10698,12 +10828,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .compress: compressEntries(sel)
         case .compressWithOptions: compressWithOptions()
         case .browseArchive:
-            if let f = sel.first {
-                if ArchiveBrowseService.isSupportedArchive(f.url) {
-                    navigatePane(pid, to: ArchiveLocationURL.make(archiveURL: f.url, internalPath: ""))
-                } else {
-                    showArchiveInspector(for: f.url)
-                }
+            if let f = sel.first, !f.isRemote, f.url.isFileURL {
+                browseArchive(for: f.url, inPane: pid)
             }
         case .openArchiveWithSystem:
             if let f = sel.first, f.url.isFileURL {
@@ -11468,7 +11594,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
     }
 
-    private func executePaletteCommand(_ cmd: CommandPaletteView.Command) {
+    internal func executePaletteCommand(_ cmd: CommandPaletteView.Command) {
         switch cmd.payload {
         case .navigate(let url): navigate(to: url)
         case .workspace(let id):
@@ -11500,7 +11626,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "toggleSync": state.toggleSyncBrowsing()
             case "syncSelect": showSyncSelect()
             case "folderSync": showFolderSync()
-            case "browseArchive": showArchiveInspector()
+            case "browseArchive": browseArchive()
             case "matchSelect": showMatchSelect()
             case "invertSelection": invertSelection()
             case "selectSameType": selectSameType()

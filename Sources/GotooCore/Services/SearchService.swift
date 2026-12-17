@@ -234,9 +234,13 @@ public struct SearchQuery: Sendable {
     }
 
     public func matches(_ entry: FileEntry, now: Date = Date()) -> Bool {
+        matches(entry, supplementaryText: nil, now: now)
+    }
+
+    public func matches(_ entry: FileEntry, supplementaryText: String?, now: Date = Date()) -> Bool {
         guard !isEmpty else { return true }
         return evaluationGroups.contains { andTerms in
-            !andTerms.isEmpty && andTerms.allSatisfy { matchesTerm($0, entry: entry, now: now) }
+            !andTerms.isEmpty && andTerms.allSatisfy { matchesTerm($0, entry: entry, supplementaryText: supplementaryText, now: now) }
         }
     }
 
@@ -247,12 +251,13 @@ public struct SearchQuery: Sendable {
         }
     }
 
-    private func matchesTerm(_ term: Term, entry: FileEntry, now: Date) -> Bool {
+    private func matchesTerm(_ term: Term, entry: FileEntry, supplementaryText: String?, now: Date) -> Bool {
         switch term {
         case .text(let needle, let neg):
             let hit =
                 entry.name.localizedCaseInsensitiveContains(needle)
                 || entry.localizedKind.localizedCaseInsensitiveContains(needle)
+                || (supplementaryText?.localizedCaseInsensitiveContains(needle) ?? false)
             return neg ? !hit : hit
 
         case .regex(let pattern, let neg):
@@ -800,6 +805,61 @@ public enum SearchService {
         var totalPrefetchKeyRequests: Int {
             visitedItemCount * prefetchedKeys.count
         }
+    }
+
+    /// Pure, read-only in-memory search over archive entries supporting full SearchQuery syntax and path matching.
+    public static func searchArchiveEntries(
+        _ entries: [ArchiveEntry],
+        in archiveURL: URL,
+        internalPath: String = "",
+        query: SearchQuery,
+        showHidden: Bool,
+        limit: Int = 400,
+        now: Date = Date(),
+        isCancelled: @Sendable () -> Bool = { false }
+    ) -> [FileEntry] {
+        guard !entries.isEmpty, limit > 0, !isCancelled() else { return [] }
+        let trimmedPrefix = internalPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let normalizedPrefix: String
+        if trimmedPrefix.isEmpty {
+            normalizedPrefix = ""
+        } else if let sanitized = ArchiveBrowseService.sanitizeRelativePath(trimmedPrefix) {
+            normalizedPrefix = sanitized
+        } else {
+            return []
+        }
+        let subdirPrefix = normalizedPrefix.isEmpty ? "" : "\(normalizedPrefix)/"
+        let stdArchive = archiveURL.standardizedFileURL
+        var results: [FileEntry] = []
+        results.reserveCapacity(min(entries.count, limit))
+
+        for entry in entries {
+            if isCancelled() { return [] }
+            guard !entry.path.isEmpty else { continue }
+
+            let relativePath: String
+            if subdirPrefix.isEmpty {
+                relativePath = entry.path
+            } else {
+                guard entry.path.hasPrefix(subdirPrefix) else { continue }
+                relativePath = String(entry.path.dropFirst(subdirPrefix.count))
+                guard !relativePath.isEmpty else { continue }
+            }
+
+            if !showHidden {
+                let isHiddenInSubtree = relativePath.split(separator: "/").contains { $0.hasPrefix(".") }
+                if isHiddenInSubtree { continue }
+            }
+
+            let fileEntry = FileEntry.fromArchiveEntry(entry, in: stdArchive)
+            if query.matches(fileEntry, supplementaryText: entry.path, now: now) {
+                results.append(fileEntry)
+                if results.count >= limit {
+                    break
+                }
+            }
+        }
+        return results
     }
 
     /// Cancellable recursive folder search supporting full SearchQuery syntax.
