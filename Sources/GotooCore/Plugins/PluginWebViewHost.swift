@@ -97,6 +97,7 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
 
     private var currentTheme: ResolvedTheme
     private var currentSettings: UserSettings
+    private var currentLocale: String
     private var isPanelVisible: Bool = true
     private var hasFinishedInitialLoad: Bool = false
     private var pendingOpenedFilePayload: [String: Any]?
@@ -114,10 +115,12 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         pluginDataDirectory: URL? = nil,
         theme: ResolvedTheme? = nil,
         settings: UserSettings? = nil,
+        locale: String? = nil,
         frame: NSRect = .zero
     ) {
         let resolvedTheme = theme ?? AppState.shared.resolvedTheme
         let resolvedSettings = settings ?? AppState.shared.settings
+        let resolvedLocale = GotooL10n.normalizeLocaleIdentifier(locale ?? GotooL10n.currentLocaleIdentifier)
         let resolvedDataDir =
             pluginDataDirectory
             ?? (try? PluginManager.shared.pluginDataDirectory(for: plugin.id))
@@ -126,13 +129,15 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         self.plugin = plugin
         self.currentTheme = resolvedTheme
         self.currentSettings = resolvedSettings
+        self.currentLocale = resolvedLocale
         self.schemeHandler = PluginSchemeHandler(plugin: plugin)
         self.bridgeHandler = PluginBridgeHandler(
             plugin: plugin,
             hostContext: hostContext,
             pluginDataDirectory: resolvedDataDir,
             theme: resolvedTheme,
-            settings: resolvedSettings
+            settings: resolvedSettings,
+            locale: resolvedLocale
         )
 
         let contentController = WKUserContentController()
@@ -241,7 +246,14 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
             return await override()
         }
         guard hasUnsavedBoundFileEdits else { return .saved }
-        guard hasFinishedInitialLoad else { return .failed("插件页面尚未就绪，无法保存") }
+        guard hasFinishedInitialLoad else {
+            return .failed(
+                GotooL10n.text(
+                    "plugin.webview.error.notReadyForSave",
+                    defaultValue: "Plugin page is not ready yet and cannot be saved"
+                )
+            )
+        }
         let script = """
             if (window.__gotooHostDispatch && typeof window.__gotooHostDispatch.saveDirty === "function") {
               return await window.__gotooHostDispatch.saveDirty();
@@ -256,9 +268,11 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
             if dict["saved"] == "true" {
                 return .saved
             }
-            return .failed(dict["error"] ?? "保存未完成")
+            return .failed(dict["error"] ?? GotooL10n.text("plugin.webview.error.saveIncomplete", defaultValue: "Save did not complete"))
         case .completed:
-            return hasUnsavedBoundFileEdits ? .failed("保存未完成") : .saved
+            return hasUnsavedBoundFileEdits
+                ? .failed(GotooL10n.text("plugin.webview.error.saveIncomplete", defaultValue: "Save did not complete"))
+                : .saved
         case .timedOut:
             return .timedOut
         case .failed(let message):
@@ -355,6 +369,16 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         }
     }
 
+    public func applyLocale(_ locale: String) {
+        let normalized = GotooL10n.normalizeLocaleIdentifier(locale)
+        currentLocale = normalized
+        bridgeHandler.updateLocale(normalized)
+        refreshBootstrapUserScript()
+        if hasFinishedInitialLoad {
+            pushLocaleToWebView()
+        }
+    }
+
     public func applyPluginSystemSettings(_ settings: PluginSystemSettings) {
         currentSettings.pluginSystem = settings
         bridgeHandler.updatePluginSystemSettings(settings)
@@ -418,6 +442,12 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     private func pushThemeToWebView() {
         guard let json = PluginBridgeHandler.jsonObjectLiteral(bridgeHandler.currentThemePayload()) else { return }
         let js = "window.__gotooHostDispatch && window.__gotooHostDispatch.theme(\(json));"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    private func pushLocaleToWebView() {
+        let literal = PluginBridgeHandler.jsonLiteral(currentLocale)
+        let js = "window.__gotooHostDispatch && window.__gotooHostDispatch.locale(\(literal));"
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
@@ -529,6 +559,7 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         hasFinishedInitialLoad = true
+        pushLocaleToWebView()
         if plugin.manifest.hasPermission(.themeRead) {
             pushThemeToWebView()
         }

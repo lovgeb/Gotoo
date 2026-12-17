@@ -412,9 +412,10 @@ struct NotificationAndPluginGatingTests {
         // Plugins page renders built-in calculator card and live toggles (zero preview badges)
         prefs.showPage(.plugins)
         let pluginTexts = prefs.renderedTextsInBodyForTesting
+        let expectedCalculatorName = PluginManager.shared.plugin(id: "com.gotoo.calculator")?.localizedName ?? "Soulver Calculator"
         #expect(!pluginTexts.contains("P1 预览"))
-        #expect(pluginTexts.contains("灵算计算器"))
-        #expect(pluginTexts.contains("内置"))
+        #expect(pluginTexts.contains(expectedCalculatorName))
+        #expect(pluginTexts.contains(PluginSource.builtIn.displayTitle))
         #expect(
             prefs.toggleIsEnabledInBodyForTesting(
                 accessibilityLabel: GotooL10n.text("prefs.plugins.enableSystemTitle", defaultValue: "Enable Gotoo Plugin System")) == true)
@@ -426,7 +427,7 @@ struct NotificationAndPluginGatingTests {
             prefs.toggleIsEnabledInBodyForTesting(
                 accessibilityLabel: String(
                     format: GotooL10n.text("prefs.plugins.enableToggleAccessibility", defaultValue: "Enable plugin: %@"),
-                    "灵算计算器"
+                    expectedCalculatorName
                 )
             ) == true
         )

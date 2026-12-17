@@ -166,8 +166,17 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
                 }
                 let choice = await WindowSheetCoordinator.chooseSaveDiscardCancel(
                     in: self.window,
-                    title: "插件中有未保存的更改，是否先保存再继续？",
-                    message: "以下文件包含未保存的修改：\(summary)。重新加载或停用插件前请选择保存或放弃更改。"
+                    title: GotooL10n.text(
+                        "plugin.dirtyGuard.sync.title",
+                        defaultValue: "Save unsaved plugin changes before continuing?"
+                    ),
+                    message: String(
+                        format: GotooL10n.text(
+                            "plugin.dirtyGuard.sync.message",
+                            defaultValue: "The following files have unsaved changes: %@. Choose whether to save or discard changes before reloading or disabling the plugin."
+                        ),
+                        summary
+                    )
                 )
                 guard !Task.isCancelled else { return }
                 switch choice {
@@ -312,8 +321,17 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
             }
             let choice = await WindowSheetCoordinator.chooseSaveDiscardCancel(
                 in: self.window,
-                title: "重新加载插件前是否保存更改？",
-                message: "以下文件有未保存的修改：\(summary)。"
+                title: GotooL10n.text(
+                    "plugin.dirtyGuard.reload.title",
+                    defaultValue: "Save changes before reloading plugin?"
+                ),
+                message: String(
+                    format: GotooL10n.text(
+                        "plugin.dirtyGuard.reload.message",
+                        defaultValue: "The following files have unsaved changes: %@."
+                    ),
+                    summary
+                )
             )
             guard !Task.isCancelled else { return }
             switch choice {
@@ -337,13 +355,31 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
             case .saved:
                 continue
             case .conflict:
-                pluginHostContext?.showStatus(message: "保存因外部文件冲突中止，请在计算器中处理冲突", severity: .error)
+                pluginHostContext?.showStatus(
+                    message: GotooL10n.text(
+                        "plugin.dirtyGuard.status.conflict",
+                        defaultValue: "Save aborted due to an external file conflict. Resolve the conflict in the calculator."
+                    ),
+                    severity: .error
+                )
                 return false
             case .timedOut:
-                pluginHostContext?.showStatus(message: "插件保存响应超时，已取消重载以保护未保存修改", severity: .error)
+                pluginHostContext?.showStatus(
+                    message: GotooL10n.text(
+                        "plugin.dirtyGuard.status.timedOut",
+                        defaultValue: "Plugin save timed out; reload cancelled to protect unsaved changes"
+                    ),
+                    severity: .error
+                )
                 return false
             case .failed(let message):
-                pluginHostContext?.showStatus(message: "保存失败：\(message)", severity: .error)
+                pluginHostContext?.showStatus(
+                    message: String(
+                        format: GotooL10n.text("plugin.dirtyGuard.status.failed", defaultValue: "Save failed: %@"),
+                        message
+                    ),
+                    severity: .error
+                )
                 return false
             }
         }
@@ -365,7 +401,9 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
                 }
             }
         }
-        return names.isEmpty ? "计算文档" : names.joined(separator: "、")
+        return names.isEmpty
+            ? GotooL10n.text("plugin.dirtyGuard.defaultDocName", defaultValue: "Calculation document")
+            : names.joined(separator: GotooL10n.text("prefs.plugins.listSeparator", defaultValue: ", "))
     }
 
     public func notifyWorkspaceSelectionChanged(activeDirectory: URL?, selectedEntries: [FileEntry]) {
@@ -385,6 +423,12 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
         let settings = AppState.shared.settings
         for cached in cachedPluginHosts.values {
             cached.host.applyTheme(theme, settings: settings)
+        }
+    }
+
+    public func applyLocale(_ locale: String) {
+        for cached in cachedPluginHosts.values {
+            cached.host.applyLocale(locale)
         }
     }
 

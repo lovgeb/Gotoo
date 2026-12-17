@@ -69,8 +69,8 @@ public final class WindowSheetCoordinator {
         in window: NSWindow?,
         title: String,
         message: String,
-        confirmTitle: String = "确定",
-        cancelTitle: String = "取消",
+        confirmTitle: String = GotooL10n.text("common.ok", defaultValue: "OK"),
+        cancelTitle: String = GotooL10n.text("common.cancel", defaultValue: "Cancel"),
         style: NSAlert.Style = .warning,
         isDestructive: Bool = false
     ) async -> Bool {
@@ -108,9 +108,9 @@ public final class WindowSheetCoordinator {
         in window: NSWindow?,
         title: String,
         message: String,
-        saveTitle: String = "保存",
-        discardTitle: String = "放弃更改",
-        cancelTitle: String = "取消",
+        saveTitle: String = GotooL10n.text("common.save", defaultValue: "Save"),
+        discardTitle: String = GotooL10n.text("common.discardChanges", defaultValue: "Discard Changes"),
+        cancelTitle: String = GotooL10n.text("common.cancel", defaultValue: "Cancel"),
         style: NSAlert.Style = .warning
     ) async -> SaveDiscardCancelChoice {
         if let hook = saveDiscardCancelHandlerForTesting {
@@ -156,8 +156,8 @@ public final class WindowSheetCoordinator {
         message: String,
         initialValue: String = "",
         placeholder: String? = nil,
-        confirmTitle: String = "确定",
-        cancelTitle: String = "取消",
+        confirmTitle: String = GotooL10n.text("common.ok", defaultValue: "OK"),
+        cancelTitle: String = GotooL10n.text("common.cancel", defaultValue: "Cancel"),
         allowEmpty: Bool = false
     ) async -> String? {
         if let hook = promptTextHandlerForTesting {
@@ -340,8 +340,8 @@ public final class TextPromptSheetController: GotooAccessibleWindowController {
         message: String,
         initialValue: String = "",
         placeholder: String? = nil,
-        confirmTitle: String = "确定",
-        cancelTitle: String = "取消",
+        confirmTitle: String = GotooL10n.text("common.ok", defaultValue: "OK"),
+        cancelTitle: String = GotooL10n.text("common.cancel", defaultValue: "Cancel"),
         allowEmpty: Bool = false
     ) {
         self.allowEmpty = allowEmpty

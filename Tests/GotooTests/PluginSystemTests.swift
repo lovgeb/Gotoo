@@ -1750,6 +1750,7 @@ struct PluginSystemTests {
         #expect(try String(contentsOf: unopenedFile, encoding: .utf8) == "DO NOT OVERWRITE\n")
     }
 
+<<<<<<< HEAD
     // MARK: - 12. 乐观冲突检测、内容哈希、脏态通道与关闭/退出/重载守卫
 
     @MainActor
@@ -2055,5 +2056,150 @@ struct PluginSystemTests {
         // 5) 清理干净后再次退出立即返回 .terminateNow
         #expect(!controller.hasDirtyPluginEdits)
         #expect(appDelegate.applicationShouldTerminate(NSApp) == .terminateNow)
+    }
+
+    // MARK: - 13. Manifest Localizations & Host Locale Bridge
+
+    @Test("PluginManifest decodes optional localizations map and resolves en/zh-Hans with schemaVersion 1 compatibility")
+    func pluginManifestLocalizationsResolution() throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-plugin-l10n")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let entryURL = workspace.appendingPathComponent("ui/index.html")
+        try FileManager.default.createDirectory(at: entryURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("<!doctype html><html><body>ok</body></html>".utf8).write(to: entryURL)
+
+        let manifestJSON = """
+            {
+              "schemaVersion": 1,
+              "id": "com.gotoo.localized-sample",
+              "name": "示例插件",
+              "version": "1.0.0",
+              "description": "默认中文描述",
+              "kind": ["widget"],
+              "slots": ["slot.rightPanel.tab"],
+              "widget": {
+                "entry": "ui/index.html",
+                "tabTitle": "示例",
+                "symbolName": "sparkles"
+              },
+              "fileAssociations": [
+                {
+                  "suffixes": [".demo.md"],
+                  "autoOpenOnSelect": true,
+                  "displayName": "示例文档"
+                }
+              ],
+              "permissions": ["theme.read"],
+              "settingsSchema": [
+                {
+                  "key": "precision",
+                  "title": "小数精度",
+                  "type": "number",
+                  "description": "保留的小数位数"
+                }
+              ],
+              "localizations": {
+                "en": {
+                  "name": "Sample Plugin",
+                  "description": "English plugin description",
+                  "widget": {
+                    "tabTitle": "Sample"
+                  },
+                  "fileAssociations": {
+                    ".demo.md": "Sample Document"
+                  },
+                  "settingsSchema": {
+                    "precision": {
+                      "title": "Decimal Precision",
+                      "description": "Number of decimal places to keep"
+                    }
+                  }
+                },
+                "zh-Hans": {
+                  "name": "示例插件",
+                  "description": "简体中文描述",
+                  "widget": {
+                    "tabTitle": "示例"
+                  },
+                  "fileAssociations": {
+                    ".demo.md": "示例文档"
+                  },
+                  "settingsSchema": {
+                    "precision": {
+                      "title": "小数精度",
+                      "description": "保留的小数位数"
+                    }
+                  }
+                }
+              }
+            }
+            """
+        try Data(manifestJSON.utf8).write(to: workspace.appendingPathComponent("manifest.json"))
+
+        let manifest = try PluginManifest.loadAndValidate(from: workspace).get()
+        #expect(manifest.localizedName(for: "en") == "Sample Plugin")
+        #expect(manifest.localizedName(for: "zh-Hans") == "示例插件")
+        #expect(manifest.localizedName(for: "en-US") == "Sample Plugin")
+        #expect(manifest.localizedName(for: "zh-CN") == "示例插件")
+        #expect(manifest.localizedDescription(for: "en") == "English plugin description")
+        #expect(manifest.localizedDescription(for: "zh-Hans") == "简体中文描述")
+        #expect(manifest.resolvedTabTitle(for: "en") == "Sample")
+        #expect(manifest.resolvedTabTitle(for: "zh-Hans") == "示例")
+
+        let assoc = try #require(manifest.fileAssociations.first)
+        #expect(manifest.localizedDisplayName(for: assoc, localeIdentifier: "en") == "Sample Document")
+        #expect(manifest.localizedDisplayName(for: assoc, localeIdentifier: "zh-Hans") == "示例文档")
+
+        let setting = try #require(manifest.settingsSchema.first)
+        #expect(manifest.localizedSettingTitle(for: setting, localeIdentifier: "en") == "Decimal Precision")
+        #expect(manifest.localizedSettingDescription(for: setting, localeIdentifier: "en") == "Number of decimal places to keep")
+        #expect(manifest.localizedSettingTitle(for: setting, localeIdentifier: "zh-Hans") == "小数精度")
+
+        // Built-in soulver-calculator manifest must resolve both en and zh-Hans
+        let builtInCalc = try #require(PluginManager.shared.plugin(id: "com.gotoo.calculator"))
+        #expect(builtInCalc.manifest.localizedName(for: "en") == "Soulver Calculator")
+        #expect(builtInCalc.manifest.localizedName(for: "zh-Hans") == "灵算计算器")
+        #expect(builtInCalc.manifest.resolvedTabTitle(for: "en") == "Calculator")
+        #expect(builtInCalc.manifest.resolvedTabTitle(for: "zh-Hans") == "计算器")
+    }
+
+    @MainActor
+    @Test("PluginBridgeHandler injects resolved locale and runtime locale dispatcher into bootstrap script")
+    func pluginBridgeBootstrapInjectsLocale() throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-plugin-locale-bridge")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        try Self.writePluginFixture(at: workspace, id: "com.gotoo.locale.test", name: "Locale Test")
+        let manifest = try PluginManifest.loadAndValidate(from: workspace).get()
+        let plugin = LoadedPlugin(manifest: manifest, rootURL: workspace, source: .localDev, isEnabled: true)
+        let storageRoot = workspace.appendingPathComponent("PluginData", isDirectory: true)
+        let host = MockPluginHostContext()
+
+        let enBridge = PluginBridgeHandler(
+            plugin: plugin,
+            hostContext: host,
+            pluginDataDirectory: storageRoot,
+            locale: "en"
+        )
+        let enScript = enBridge.makeBootstrapScriptSource()
+        #expect(enScript.contains(#"let currentLocale = "en";"#))
+        #expect(enScript.contains("document.documentElement.lang = currentLocale;"))
+        #expect(enScript.contains("get locale() { return currentLocale; }"))
+        #expect(enScript.contains("gotoo-locale"))
+        #expect(enScript.contains("i18n: Object.freeze"))
+
+        let zhBridge = PluginBridgeHandler(
+            plugin: plugin,
+            hostContext: host,
+            pluginDataDirectory: storageRoot,
+            locale: "zh-Hans-CN"
+        )
+        #expect(zhBridge.localeIdentifier == "zh-Hans")
+        let zhScript = zhBridge.makeBootstrapScriptSource()
+        #expect(zhScript.contains(#"let currentLocale = "zh-Hans";"#))
+
+        zhBridge.updateLocale("en-US")
+        #expect(zhBridge.localeIdentifier == "en")
     }
 }

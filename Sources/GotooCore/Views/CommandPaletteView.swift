@@ -449,11 +449,11 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         let enabledRightPlugins = PluginManager.shared.enabledRightPanelPlugins
         let primaryPluginID = state.settings.pluginSystem.activeRightPanelPluginID ?? enabledRightPlugins.first?.id
         for plugin in enabledRightPlugins {
-            let trimmedDesc = plugin.manifest.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let trimmedDesc = plugin.localizedDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let subtitle = trimmedDesc.isEmpty ? "在右侧栏打开「\(plugin.tabTitle)」插件" : trimmedDesc
             list.append(
                 Command(
-                    title: "打开插件：\(plugin.manifest.name)",
+                    title: "打开插件：\(plugin.localizedName)",
                     subtitle: subtitle,
                     icon: plugin.resolvedSymbolName,
                     shortcut: plugin.id == primaryPluginID ? sc(.toggleRightPlugin) : "",
