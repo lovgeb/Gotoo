@@ -38,15 +38,34 @@ public enum PluginSchemeError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .invalidScheme(let scheme):
-            return "不允许的插件协议：\(scheme)"
+            return String(
+                format: GotooL10n.text("plugin.scheme.error.invalidScheme", defaultValue: "Disallowed plugin URL scheme: %@"),
+                scheme
+            )
         case .hostMismatch(let expected, let actual):
-            return "跨插件资源访问被拒绝（期望 \(expected)，实际 \(actual)）"
+            return String(
+                format: GotooL10n.text(
+                    "plugin.scheme.error.hostMismatch",
+                    defaultValue: "Cross-plugin resource access denied (expected %@, got %@)"
+                ),
+                expected,
+                actual
+            )
         case .unsafePath(let path):
-            return "拒绝不安全的插件资源路径：\(path)"
+            return String(
+                format: GotooL10n.text("plugin.scheme.error.unsafePath", defaultValue: "Rejected unsafe plugin resource path: %@"),
+                path
+            )
         case .resourceNotFound(let path):
-            return "找不到插件资源：\(path)"
+            return String(
+                format: GotooL10n.text("plugin.scheme.error.resourceNotFound", defaultValue: "Plugin resource not found: %@"),
+                path
+            )
         case .ioError(let detail):
-            return "读取插件资源失败：\(detail)"
+            return String(
+                format: GotooL10n.text("plugin.scheme.error.ioError", defaultValue: "Failed to read plugin resource: %@"),
+                detail
+            )
         }
     }
 }
@@ -198,7 +217,11 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
         do {
             let attrs = try fileManager.attributesOfItem(atPath: fileURL.path)
             if let sizeNum = attrs[.size] as? NSNumber, sizeNum.intValue > Self.maxAssetByteSize {
-                return .failure(.ioError("插件静态资源超过 32 MB 上限"))
+                return .failure(
+                    .ioError(
+                        GotooL10n.text("plugin.scheme.error.assetTooLarge", defaultValue: "Plugin static asset exceeds the 32 MB limit")
+                    )
+                )
             }
             data = try Data(contentsOf: fileURL)
         } catch {
@@ -230,7 +253,12 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
                 NSError(
                     domain: "com.gotoo.plugin.scheme",
                     code: 400,
-                    userInfo: [NSLocalizedDescriptionKey: "缺少插件请求 URL"]
+                    userInfo: [
+                        NSLocalizedDescriptionKey: GotooL10n.text(
+                            "plugin.scheme.error.missingRequestURL",
+                            defaultValue: "Missing plugin request URL"
+                        )
+                    ]
                 )
             )
             return
@@ -256,7 +284,12 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
                     NSError(
                         domain: "com.gotoo.plugin.scheme",
                         code: 500,
-                        userInfo: [NSLocalizedDescriptionKey: "无法构造插件资源响应"]
+                        userInfo: [
+                            NSLocalizedDescriptionKey: GotooL10n.text(
+                                "plugin.scheme.error.responseBuildFailed",
+                                defaultValue: "Unable to construct plugin resource response"
+                            )
+                        ]
                     )
                 )
             }

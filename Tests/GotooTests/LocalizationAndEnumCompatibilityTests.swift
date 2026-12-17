@@ -312,6 +312,33 @@ struct LocalizationAndEnumCompatibilityTests {
         }
     }
 
+    @Test("GotooL10n normalizes locale identifiers and resolves Wave 3 plugin & sheet strings in en and zh-Hans")
+    func wave3PluginAndSheetLocalization() {
+        #expect(GotooL10n.normalizeLocaleIdentifier("en-US") == "en")
+        #expect(GotooL10n.normalizeLocaleIdentifier("zh-Hans-CN") == "zh-Hans")
+        #expect(GotooL10n.normalizeLocaleIdentifier("zh_CN") == "zh-Hans")
+        #expect(GotooL10n.resolvedAppLocaleIdentifier(preferredLanguages: ["en-US", "zh-Hans-CN"]) == "en")
+        #expect(GotooL10n.resolvedAppLocaleIdentifier(preferredLanguages: ["zh-Hans-CN", "en-US"]) == "zh-Hans")
+        #expect(GotooL10n.resolvedAppLocaleIdentifier(preferredLanguages: ["fr-FR"]) == "en")
+
+        let pairs: [(key: String, en: String, zhHans: String)] = [
+            ("common.ok", "OK", "确定"),
+            ("common.cancel", "Cancel", "取消"),
+            ("plugin.source.builtIn", "Built-in", "内置"),
+            ("plugin.source.installed", "Installed", "已安装"),
+            ("plugin.source.localDev", "Local Dev", "本地开发"),
+            ("plugin.permission.themeRead", "Read app theme & colors", "读取应用主题配色"),
+            ("plugin.permission.workspaceSaveFile", "Save files to chosen folder", "向选定目录保存文件"),
+            ("plugin.scheme.error.invalidURL", "Invalid plugin resource URL", "无效的插件资源 URL"),
+            ("plugin.bridge.error.invalidMessage", "Invalid bridge message payload", "无效的桥接消息体"),
+        ]
+
+        for pair in pairs {
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "en") == pair.en)
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "zh-Hans") == pair.zhHans)
+        }
+    }
+
     @MainActor
     private func findSubviews<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
         var result: [T] = []

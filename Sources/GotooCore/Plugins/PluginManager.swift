@@ -12,11 +12,11 @@ public enum PluginSource: String, Codable, Hashable, Sendable {
     public var displayTitle: String {
         switch self {
         case .builtIn:
-            return "内置"
+            return GotooL10n.text("plugin.source.builtIn", defaultValue: "Built-in")
         case .installed:
-            return "已安装"
+            return GotooL10n.text("plugin.source.installed", defaultValue: "Installed")
         case .localDev:
-            return "本地开发"
+            return GotooL10n.text("plugin.source.localDev", defaultValue: "Local Dev")
         }
     }
 
@@ -42,6 +42,8 @@ public struct LoadedPlugin: Identifiable, Equatable, Sendable {
     public let loadedAt: Date
     public let revision: Int
 
+    public var localizedName: String { manifest.localizedName() }
+    public var localizedDescription: String? { manifest.localizedDescription() }
     public var tabTitle: String { manifest.resolvedTabTitle }
     public var resolvedSymbolName: String { manifest.resolvedSymbolName }
     public var hasRightPanelTab: Bool { manifest.hasRightPanelTab }
@@ -346,7 +348,13 @@ public final class PluginManager {
                         PluginLoadDiagnostic(
                             path: rawPath,
                             source: .localDev,
-                            message: "本地开发插件目录不存在：\(rawPath)",
+                            message: String(
+                                format: GotooL10n.text(
+                                    "plugin.manager.error.devDirMissing",
+                                    defaultValue: "Local dev plugin directory does not exist: %@"
+                                ),
+                                rawPath
+                            ),
                             occurredAt: now
                         )
                     )
@@ -393,7 +401,7 @@ public final class PluginManager {
         }
 
         plugins = loadedByID.values.sorted { lhs, rhs in
-            let nameOrder = lhs.manifest.name.localizedStandardCompare(rhs.manifest.name)
+            let nameOrder = lhs.localizedName.localizedStandardCompare(rhs.localizedName)
             if nameOrder != .orderedSame {
                 return nameOrder == .orderedAscending
             }
@@ -529,11 +537,22 @@ public final class PluginManager {
         expectedSHA256: String? = nil
     ) -> Result<PluginInstallResult, PluginValidationError> {
         guard sourceURL.isFileURL else {
-            return .failure(.unsupportedPackageFormat("仅支持本地文件或目录"))
+            return .failure(
+                .unsupportedPackageFormat(
+                    GotooL10n.text("plugin.manager.error.localOnly", defaultValue: "Only local files or directories are supported")
+                )
+            )
         }
         var isDir: ObjCBool = false
         guard fileManager.fileExists(atPath: sourceURL.path, isDirectory: &isDir) else {
-            return .failure(.installFailed("源路径不存在：\(sourceURL.path)"))
+            return .failure(
+                .installFailed(
+                    String(
+                        format: GotooL10n.text("plugin.manager.error.sourceNotFound", defaultValue: "Source path does not exist: %@"),
+                        sourceURL.path
+                    )
+                )
+            )
         }
 
         do {
@@ -555,7 +574,11 @@ public final class PluginManager {
 
         if isDir.boolValue {
             if let expectedSHA256, !expectedSHA256.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .failure(.unsupportedPackageFormat("SHA-256 校验仅适用于归档文件"))
+                return .failure(
+                    .unsupportedPackageFormat(
+                        GotooL10n.text("plugin.manager.error.sha256ArchivesOnly", defaultValue: "SHA-256 verification applies only to archive files")
+                    )
+                )
             }
             guard let canonicalSource = PrivacyGuard.canonicalFileURL(sourceURL) else {
                 return .failure(.symlinkEscape(sourceURL.path))
@@ -576,7 +599,14 @@ public final class PluginManager {
         } else {
             let lowerName = sourceURL.lastPathComponent.lowercased()
             guard lowerName.hasSuffix(".zip") else {
-                return .failure(.unsupportedPackageFormat("仅支持插件目录、.gotooplugin 或 .zip 归档"))
+                return .failure(
+                    .unsupportedPackageFormat(
+                        GotooL10n.text(
+                            "plugin.manager.error.supportedFormats",
+                            defaultValue: "Only plugin directories, .gotooplugin, or .zip archives are supported"
+                        )
+                    )
+                )
             }
 
             let actualSHA: String
@@ -701,9 +731,19 @@ public final class PluginManager {
     private func uninstallRestrictionError(for loaded: LoadedPlugin) -> PluginValidationError {
         switch loaded.source {
         case .builtIn:
-            return .uninstallNotAllowed("无法卸载内置插件「\(loaded.manifest.name)」")
+            return .uninstallNotAllowed(
+                String(
+                    format: GotooL10n.text("plugin.manager.error.cannotUninstallBuiltIn", defaultValue: "Cannot uninstall built-in plugin \"%@\""),
+                    loaded.localizedName
+                )
+            )
         case .localDev:
-            return .uninstallNotAllowed("本地开发插件请在开发者设置中移除挂载目录")
+            return .uninstallNotAllowed(
+                GotooL10n.text(
+                    "plugin.manager.error.cannotUninstallLocalDev",
+                    defaultValue: "Remove mounted local dev plugins in Developer Settings"
+                )
+            )
         case .installed:
             return .pluginNotFound(loaded.id)
         }
@@ -721,7 +761,11 @@ public final class PluginManager {
         {
             return .success(only)
         }
-        return .failure(.manifestNotFound("归档内未找到有效的顶层 manifest.json"))
+        return .failure(
+            .manifestNotFound(
+                GotooL10n.text("plugin.manager.error.archiveMissingManifest", defaultValue: "No valid top-level manifest.json found in archive")
+            )
+        )
     }
 
     /// 递归检查目录中全部节点（含隐藏文件与符号链接），防止符号链接越界或断裂链接逃逸。
@@ -739,7 +783,14 @@ public final class PluginManager {
                 options: []
             )
         else {
-            return .failure(.ioError("无法遍历插件目录：\(canonicalRoot.path)"))
+            return .failure(
+                .ioError(
+                    String(
+                        format: GotooL10n.text("plugin.manager.error.cannotEnumerateDir", defaultValue: "Unable to enumerate plugin directory: %@"),
+                        canonicalRoot.path
+                    )
+                )
+            )
         }
 
         while let next = enumerator.nextObject() as? URL {
@@ -767,7 +818,14 @@ public final class PluginManager {
         do {
             try process.run()
         } catch {
-            return .failure(.installFailed("无法启动 unzip：\(error.localizedDescription)"))
+            return .failure(
+                .installFailed(
+                    String(
+                        format: GotooL10n.text("plugin.manager.error.unzipLaunchFailed", defaultValue: "Unable to launch unzip: %@"),
+                        error.localizedDescription
+                    )
+                )
+            )
         }
 
         let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
@@ -775,7 +833,11 @@ public final class PluginManager {
 
         guard process.terminationStatus == 0 else {
             let errMsg = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            return .failure(.installFailed(errMsg.isEmpty ? "unzip 解压失败（退出码 \(process.terminationStatus)）" : errMsg))
+            let fallbackMsg = String(
+                format: GotooL10n.text("plugin.manager.error.unzipFailed", defaultValue: "unzip extraction failed (exit code %lld)"),
+                Int64(process.terminationStatus)
+            )
+            return .failure(.installFailed(errMsg.isEmpty ? fallbackMsg : errMsg))
         }
         return .success(())
     }

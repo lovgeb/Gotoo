@@ -7,6 +7,75 @@
     return;
   }
 
+  const i18n = window.GotooCalcI18n || engine.i18n || null;
+  let runtimeLocaleOverride = null;
+
+  function normalizeLocale(raw) {
+    if (i18n && typeof i18n.normalizeLocale === "function") {
+      return i18n.normalizeLocale(raw);
+    }
+    if (typeof raw !== "string") return null;
+    const cleaned = raw.trim().replace(/_/g, "-").toLowerCase();
+    if (!cleaned) return null;
+    if (cleaned === "zh" || cleaned.startsWith("zh-")) return "zh-Hans";
+    if (cleaned === "en" || cleaned.startsWith("en-")) return "en";
+    return null;
+  }
+
+  function getActiveLocale() {
+    if (runtimeLocaleOverride) return runtimeLocaleOverride;
+    const bridge = getBridge();
+    if (bridge && typeof bridge.locale === "string") {
+      const fromBridge = normalizeLocale(bridge.locale);
+      if (fromBridge) return fromBridge;
+    }
+    const rootEl = document && document.documentElement;
+    if (rootEl) {
+      const fromData = normalizeLocale(rootEl.dataset && rootEl.dataset.gotooLocale);
+      if (fromData) return fromData;
+      const fromLang = normalizeLocale(rootEl.lang);
+      if (fromLang) return fromLang;
+    }
+    if (typeof navigator === "object" && navigator && typeof navigator.language === "string") {
+      const fromNav = normalizeLocale(navigator.language);
+      if (fromNav) return fromNav;
+    }
+    return "zh-Hans";
+  }
+
+  function t(key, params) {
+    if (i18n && typeof i18n.t === "function") {
+      return i18n.t(key, params, getActiveLocale());
+    }
+    return key;
+  }
+
+  function applyLocale(nextLocale) {
+    if (nextLocale !== undefined && nextLocale !== null) {
+      const normalized = normalizeLocale(nextLocale);
+      if (normalized) {
+        runtimeLocaleOverride = normalized;
+        if (i18n && typeof i18n.setLocale === "function") {
+          i18n.setLocale(normalized);
+        }
+      }
+    }
+    const active = getActiveLocale();
+    if (document && document.documentElement) {
+      document.documentElement.lang = active;
+      if (document.documentElement.dataset) {
+        document.documentElement.dataset.gotooLocale = active;
+      }
+    }
+    if (i18n && typeof i18n.applyDOMTranslations === "function") {
+      i18n.applyDOMTranslations(document, active);
+    }
+    updateDocumentModeUI();
+    if (state.lastDoc) {
+      renderSheet();
+    }
+  }
+
   const STORAGE_KEYS = {
     draft: "draft",
     lastSaveDirectory: "lastSaveDirectory",
@@ -357,7 +426,7 @@
     }
     return {
       path: null,
-      displayName: "文稿",
+      displayName: t("toolbar.folderPill.defaultName"),
       source: "default",
     };
   }
@@ -367,16 +436,17 @@
     const maxLen = state.widthTier === "compact" ? 10 : state.widthTier === "medium" ? 13 : 18;
     els.folderName.textContent = middleTruncate(target.displayName, maxLen);
 
-    const pathDesc =
-      target.path ||
-      "~/Documents（默认保存位置）";
+    const pathDesc = target.path || t("toolbar.folderPill.defaultPath");
     const modeDesc =
       target.source === "active"
-        ? "跟随当前中栏目录"
+        ? t("toolbar.folderPill.mode.active")
         : target.source === "pinned"
-          ? "已固定保存文件夹"
-          : "默认文稿目录";
-    els.folderPill.title = `保存目录：${pathDesc}\n模式：${modeDesc}\n点击更换保存文件夹 (⇧⌘S)`;
+          ? t("toolbar.folderPill.mode.pinned")
+          : t("toolbar.folderPill.mode.default");
+    els.folderPill.title = t("toolbar.folderPill.tooltip", {
+      path: pathDesc,
+      mode: modeDesc,
+    });
 
     const followItem = els.moreMenu.querySelector('[data-action="follow-active-dir"]');
     if (followItem) {
@@ -394,12 +464,12 @@
     }
     if (!state.lastDoc || els.editor.value.trim() === "") {
       els.filenamePreview.textContent = "";
-      els.filenamePreview.title = "保存为 .calc.md (⌘S)";
+      els.filenamePreview.title = t("toolbar.filenamePreview.emptyTitle");
       return;
     }
-    const name = engine.suggestFileName(state.lastDoc);
+    const name = engine.suggestFileName(state.lastDoc, new Date(), { locale: getActiveLocale() });
     els.filenamePreview.textContent = name;
-    els.filenamePreview.title = `智能文件名：${name} (⌘S 保存)`;
+    els.filenamePreview.title = t("toolbar.filenamePreview.tooltip", { name });
   }
 
   function updateDocumentModeUI() {
@@ -421,23 +491,28 @@
       els.filePill.classList.toggle("is-readonly", Boolean(state.boundFile.readOnly));
 
       const statusText = state.boundFile.readOnly
-        ? "只读（请使用 ⇧⌘S 另存为）"
+        ? t("toolbar.filePill.status.readonly")
         : state.isDirty
-          ? "有未保存更改"
-          : "已同步";
-      els.filePill.title = `${state.boundFile.path}\n状态：${statusText}\n⌘S 原地保存 · ⇧⌘S 另存为 · ⌘N 新建草稿`;
+          ? t("toolbar.filePill.status.dirty")
+          : t("toolbar.filePill.status.synced");
+      els.filePill.title = t("toolbar.filePill.tooltip", {
+        path: state.boundFile.path,
+        status: statusText,
+      });
       els.filePill.setAttribute(
         "aria-label",
-        `当前文件 ${state.boundFile.fileName}${state.isDirty ? "（有未保存更改）" : ""}`
+        state.isDirty
+          ? t("toolbar.filePill.ariaCurrentDirty", { name: state.boundFile.fileName })
+          : t("toolbar.filePill.ariaCurrent", { name: state.boundFile.fileName })
       );
 
       els.btnSave.classList.toggle("is-dirty", state.isDirty && !state.boundFile.readOnly);
       els.btnSave.title = state.boundFile.readOnly
-        ? `「${state.boundFile.fileName}」为只读文件，请使用另存为 ⇧⌘S`
-        : `原地更新保存「${state.boundFile.fileName}」 ⌘S`;
+        ? t("toolbar.save.titleReadonly", { name: state.boundFile.fileName })
+        : t("toolbar.save.titleInPlace", { name: state.boundFile.fileName });
     } else {
       els.btnSave.classList.remove("is-dirty");
-      els.btnSave.title = "保存为 .calc.md 并在中栏定位 ⌘S";
+      els.btnSave.title = t("toolbar.save.title");
       updateFolderPillUI();
       updateFilenamePreview();
     }
@@ -455,7 +530,7 @@
       els.menuItemRestoreDraft.hidden = !canRestoreDraft;
     }
     if (els.labelClearAll) {
-      els.labelClearAll.textContent = isBound ? "新建空白草稿" : "新建 / 清空";
+      els.labelClearAll.textContent = isBound ? t("menu.newBlankDraft") : t("menu.clearAll");
     }
     if (els.menuItemClearAll) {
       els.menuItemClearAll.classList.toggle("is-danger", !isBound);
@@ -597,7 +672,7 @@
     renderSheet();
 
     if (restoredFromDirty) {
-      showToast(`已恢复「${payload.fileName}」未保存改动`, { duration: 3200 });
+      showToast(t("toast.restoredDirty", { name: payload.fileName }), { duration: 3200 });
     }
   }
 
@@ -628,11 +703,11 @@
     const bridge = getBridge();
     if (bridge && bridge.workspace && typeof bridge.workspace.revealInGotoo === "function") {
       Promise.resolve(bridge.workspace.revealInGotoo(filePath)).catch((err) => {
-        const msg = err && err.message ? err.message : "无法在中栏定位文件";
+        const msg = err && err.message ? err.message : t("toast.revealFailed");
         showToast(msg, { isError: true });
       });
     } else {
-      showToast(`当前文件：${filePath}`, { duration: 3000 });
+      showToast(t("toast.currentFile", { path: filePath }), { duration: 3000 });
     }
   }
 
@@ -827,9 +902,9 @@
     const mode = state.prefs.statMode;
 
     const labelMap = {
-      sum: "总数",
-      avg: "均值",
-      count: "计数",
+      sum: t("total.label.sum"),
+      avg: t("total.label.avg"),
+      count: t("total.label.count"),
     };
 
     const symbolMap = {
@@ -847,14 +922,18 @@
     if (els.totalModeSymbol) {
       els.totalModeSymbol.textContent = symbolMap[mode] || "Σ";
     }
-    els.totalModeLabel.textContent = labelMap[mode] || "总数";
+    els.totalModeLabel.textContent = labelMap[mode] || t("total.label.sum");
     els.totalValue.textContent = valueMap[mode] || summary.totalFormatted;
 
     els.menuStatSum.textContent = summary.totalFormatted;
     els.menuStatAvg.textContent = summary.averageFormatted;
-    els.menuStatCount.textContent = `${summary.count} 项`;
+    els.menuStatCount.textContent = t("total.countItems", { count: summary.count });
 
-    const tooltip = `总数：${summary.totalFormatted} · 均值：${summary.averageFormatted} · 计数：${summary.count} 项\n点击数值复制 (⌥⌘C)，⇧+点击复制纯数字`;
+    const tooltip = t("total.tooltip", {
+      total: summary.totalFormatted,
+      avg: summary.averageFormatted,
+      count: summary.count,
+    });
     els.totalCapsule.title = tooltip;
     els.totalValueBtn.title = tooltip;
 
@@ -877,6 +956,7 @@
     const text = els.editor.value;
     const doc = engine.evaluateDocument(text, {
       useGrouping: state.prefs.useGrouping,
+      locale: getActiveLocale(),
     });
     state.lastDoc = doc;
     state.activeLineIndex = computeCaretLineIndex();
@@ -934,7 +1014,11 @@
         answerDiv.appendChild(errSpan);
       } else if (line.formatted) {
         answerDiv.classList.add("is-clickable");
-        answerDiv.title = `${line.formatted}\n点击复制 · ⇧+点击复制纯数字 (${line.plainFormatted}) · ⌥+点击插入行引用 ($${line.lineNumber})`;
+        answerDiv.title = t("answer.rowTooltip", {
+          formatted: line.formatted,
+          plain: line.plainFormatted,
+          line: line.lineNumber,
+        });
         const valSpan = document.createElement("span");
         valSpan.className = "answer-value";
         valSpan.textContent = line.formatted;
@@ -1064,7 +1148,7 @@
     const valSpan = row.firstElementChild;
     if (!valSpan) return;
 
-    valSpan.textContent = "已复制";
+    valSpan.textContent = t("answer.copied");
     valSpan.classList.add("answer-copied");
 
     const timer = setTimeout(() => {
@@ -1095,7 +1179,7 @@
     const ok = await copyText(textToCopy);
     if (ok) {
       flashTotalCopied();
-      notifyHostStatus(`已复制：${textToCopy}`, "info");
+      notifyHostStatus(t("toast.copiedValue", { value: textToCopy }), "info");
     }
   }
 
@@ -1112,17 +1196,17 @@
     }
     if (state.lastDoc.summary.count > 0) {
       out.push(`---`);
-      out.push(`总计 = ${state.lastDoc.summary.totalFormatted}`);
+      out.push(t("copyAll.totalLine", { total: state.lastDoc.summary.totalFormatted }));
     }
     const text = out.join("\n");
     if (!text) {
-      showToast("暂无可复制的内容");
+      showToast(t("toast.nothingToCopy"));
       return;
     }
     const ok = await copyText(text);
     if (ok) {
-      showToast("已复制全部算式与结果");
-      notifyHostStatus("已复制全部计算结果", "info");
+      showToast(t("toast.copiedAll"));
+      notifyHostStatus(t("toast.copiedAllStatus"), "info");
     }
   }
 
@@ -1194,8 +1278,8 @@
       updateDocumentModeUI();
       renderSheet();
 
-      showToast("已新建空白草稿", {
-        actionLabel: "撤销",
+      showToast(t("toast.newBlankDraft"), {
+        actionLabel: t("toast.undo"),
         duration: 6000,
         onAction: () => {
           if (!state.lastClearedState) return;
@@ -1234,8 +1318,8 @@
     state.hasStoredDraft = false;
     storageSet(STORAGE_KEYS.draft, "");
 
-    showToast("已清空计算笔记", {
-      actionLabel: "撤销",
+    showToast(t("toast.clearedNotebook"), {
+      actionLabel: t("toast.undo"),
       duration: 6000,
       onAction: () => {
         if (state.lastClearedState !== null) {
@@ -1275,13 +1359,13 @@
     els.editor.focus();
     updateDocumentModeUI();
     renderSheet();
-    showToast("已返回上次草稿", { duration: 2800 });
+    showToast(t("toast.restoredDraft"), { duration: 2800 });
   }
 
   async function chooseFolder({ saveAfter = false, forceSaveAs = false } = {}) {
     const bridge = getBridge();
     if (!bridge || !bridge.workspace || typeof bridge.workspace.chooseFolder !== "function") {
-      showToast("当前处于独立预览模式，请在 Gotoo 中选择保存目录", { isError: true });
+      showToast(t("toast.standaloneChooseFolder"), { isError: true });
       return false;
     }
     const target = getResolvedTargetDirectory();
@@ -1290,7 +1374,10 @@
     try {
       const res = await bridge.workspace.chooseFolder({
         defaultPath,
-        title: saveAfter || forceSaveAs ? "选择另存为的目标文件夹" : "更改默认保存文件夹",
+        title:
+          saveAfter || forceSaveAs
+            ? t("dialog.chooseFolder.saveAs")
+            : t("dialog.chooseFolder.default"),
       });
       if (!res || res.cancelled || !res.path) {
         return false;
@@ -1307,11 +1394,11 @@
           forceNewFile: true,
         });
       } else {
-        showToast(`保存目录已设为「${basenameOfPath(res.path) || res.path}」`);
+        showToast(t("toast.folderSet", { name: basenameOfPath(res.path) || res.path }));
       }
       return true;
     } catch (err) {
-      const msg = err && err.message ? err.message : "选择文件夹失败";
+      const msg = err && err.message ? err.message : t("toast.chooseFolderFailed");
       showToast(msg, { isError: true });
       notifyHostStatus(msg, "error");
       return false;
@@ -1323,7 +1410,7 @@
       if (!state.boundFile) {
         return chooseFolder({ saveAfter: false });
       }
-      showToast("内容为空，请先输入计算内容");
+      showToast(t("toast.emptyContent"));
       els.editor.focus();
       return false;
     }
@@ -1334,17 +1421,17 @@
     if (state.isSaving) return;
     const rawText = els.editor.value;
     if (rawText.trim() === "") {
-      showToast("内容为空，请先输入计算内容");
+      showToast(t("toast.emptyContent"));
       els.editor.focus();
       return;
     }
 
     const isInPlaceUpdate = Boolean(state.boundFile) && !forceNewFile;
     if (isInPlaceUpdate && state.boundFile.readOnly) {
-      const roMsg = `「${state.boundFile.fileName}」为只读文件，请另存为新文件 (⇧⌘S)`;
+      const roMsg = t("toast.readonlySaveBlocked", { name: state.boundFile.fileName });
       showToast(roMsg, {
         isError: true,
-        actionLabel: "另存为 ⇧⌘S",
+        actionLabel: t("toast.saveAsAction"),
         duration: 6500,
         onAction: () => {
           hideToast();
@@ -1355,15 +1442,20 @@
       return;
     }
 
-    const doc = engine.evaluateDocument(rawText, { useGrouping: state.prefs.useGrouping });
+    const activeLocale = getActiveLocale();
+    const doc = engine.evaluateDocument(rawText, {
+      useGrouping: state.prefs.useGrouping,
+      locale: activeLocale,
+    });
     const now = new Date();
     const suggestedFileName = isInPlaceUpdate
       ? state.boundFile.fileName
-      : engine.suggestFileName(doc, now);
+      : engine.suggestFileName(doc, now, { locale: activeLocale });
     const content = engine.exportMarkdown(rawText, doc, {
       useGrouping: state.prefs.useGrouping,
       fileName: suggestedFileName,
       now,
+      locale: activeLocale,
     });
 
     const bridge = getBridge();
@@ -1376,7 +1468,7 @@
       a.download = suggestedFileName;
       a.click();
       URL.revokeObjectURL(url);
-      showToast(`已导出「${suggestedFileName}」`);
+      showToast(t("toast.exportedStandalone", { name: suggestedFileName }));
       return;
     }
 
@@ -1442,43 +1534,47 @@
         updateDocumentModeUI();
 
         if (isInPlaceUpdate) {
-          const msg = `已更新「${savedName}」`;
+          const msg = t("toast.updatedFile", { name: savedName });
           notifyHostStatus(msg, "success");
           showToast(msg, {
-            actionLabel: savedPath ? "在中栏定位" : undefined,
+            actionLabel: savedPath ? t("toast.revealAction") : undefined,
             duration: 4000,
             onAction: savedPath ? () => revealFilePath(savedPath) : undefined,
           });
         } else {
-          const renameNote = res.renamedFromConflict ? "（自动防重命名）" : "";
-          const prefix = forceNewFile ? "已另存为" : "已保存";
-          const msg = `${prefix}「${savedName}」${renameNote}`;
-          notifyHostStatus(`${msg}并在中栏定位`, "success");
+          const renameNote = res.renamedFromConflict ? t("toast.renamedNote") : "";
+          const prefix = forceNewFile ? t("toast.savedAsPrefix") : t("toast.savedPrefix");
+          const msg = t("toast.savedMessage", { prefix, name: savedName, renameNote });
+          notifyHostStatus(t("toast.savedStatus", { message: msg }), "success");
           showToast(msg, {
-            actionLabel: savedPath ? "在中栏定位" : undefined,
+            actionLabel: savedPath ? t("toast.revealAction") : undefined,
             duration: 6000,
             onAction: savedPath ? () => revealFilePath(savedPath) : undefined,
           });
         }
       } else {
-        showToast("保存未完成，请重试", { isError: true });
+        showToast(t("toast.saveIncomplete"), { isError: true });
       }
     } catch (err) {
       const rawErrMsg =
-        err && err.message ? String(err.message) : String(err || "保存文件失败");
+        err && err.message ? String(err.message) : String(err || t("toast.saveFailedDefault"));
+      const rawErrLower = rawErrMsg.toLowerCase();
       const errCode = err && err.code ? String(err.code) : "";
       const isOverwriteBlocked =
         isInPlaceUpdate &&
         (errCode === "overwrite_not_authorized" ||
           rawErrMsg.includes("overwrite_not_authorized") ||
           rawErrMsg.includes("不可写") ||
-          rawErrMsg.includes("只读"));
+          rawErrMsg.includes("只读") ||
+          rawErrLower.includes("not writable") ||
+          rawErrLower.includes("read-only") ||
+          rawErrLower.includes("readonly"));
 
       if (isOverwriteBlocked) {
-        const tip = `无法原地更新「${state.boundFile.fileName}」，请另存为新文件 (⇧⌘S)`;
+        const tip = t("toast.overwriteBlocked", { name: state.boundFile.fileName });
         showToast(tip, {
           isError: true,
-          actionLabel: "另存为 ⇧⌘S",
+          actionLabel: t("toast.saveAsAction"),
           duration: 7000,
           onAction: () => {
             hideToast();
@@ -1487,8 +1583,9 @@
         });
         notifyHostStatus(tip, "warning");
       } else {
-        showToast(`保存失败：${rawErrMsg}`, { isError: true });
-        notifyHostStatus(`保存失败：${rawErrMsg}`, "error");
+        const failMsg = t("toast.saveFailed", { reason: rawErrMsg });
+        showToast(failMsg, { isError: true });
+        notifyHostStatus(failMsg, "error");
       }
     } finally {
       state.isSaving = false;
@@ -1589,7 +1686,7 @@
         saveAsNewFile();
         break;
       case "insert-subtotal":
-        insertLineAtCursor("小计");
+        insertLineAtCursor(t("insert.subtotalKeyword"));
         break;
       case "insert-divider":
         insertLineAtCursor("---");
@@ -1652,7 +1749,7 @@
     } else if (key === "t" && !alt && !shift) {
       matched = true;
       closePopovers();
-      insertLineAtCursor("小计");
+      insertLineAtCursor(t("insert.subtotalKeyword"));
     } else if (key === "l" && alt && !shift) {
       matched = true;
       closePopovers();
@@ -1709,7 +1806,10 @@
       const ok = await copyText(toCopy);
       if (ok) {
         flashRowCopied(idx, line.formatted);
-        notifyHostStatus(`已复制第 ${line.lineNumber} 行结果：${toCopy}`, "info");
+        notifyHostStatus(
+          t("toast.copiedLineResult", { line: line.lineNumber, value: toCopy }),
+          "info"
+        );
       }
     });
 
@@ -1868,6 +1968,14 @@
       }
     });
 
+    // Host-dispatched locale sync from PluginWebViewHost.applyLocale
+    window.addEventListener("gotoo-locale", (e) => {
+      const nextLocale = e && e.detail && e.detail.locale;
+      if (typeof nextLocale === "string" && nextLocale.trim()) {
+        applyLocale(nextLocale);
+      }
+    });
+
     // Responsive ResizeObserver for split-pane drag & wrapped line height sync
     if (typeof ResizeObserver === "function") {
       const ro = new ResizeObserver(() => {
@@ -1886,10 +1994,22 @@
   }
 
   async function bootstrap() {
+    applyLocale();
     bindEvents();
     applyLayoutClasses();
 
     const bridge = getBridge();
+
+    // 0. Connect locale bridge
+    if (bridge && bridge.i18n && typeof bridge.i18n.onChange === "function") {
+      try {
+        bridge.i18n.onChange((nextLocale) => {
+          applyLocale(nextLocale);
+        });
+      } catch (err) {
+        console.warn("[calc] i18n.onChange failed:", err);
+      }
+    }
 
     // 1. Connect theme bridge
     if (bridge && bridge.theme) {

@@ -385,10 +385,10 @@ public final class ToolbarView: NSView {
             pluginBtn.symbolName = primary.resolvedSymbolName
             let label =
                 unreadCount > 0
-                ? (summary.map { "\(primary.manifest.name) · \($0)" } ?? "\(primary.manifest.name)（\(unreadCount) 条未读提醒）")
-                : primary.manifest.name
+                ? (summary.map { "\(primary.localizedName) · \($0)" } ?? "\(primary.localizedName)（\(unreadCount) 条未读提醒）")
+                : primary.localizedName
             pluginBtn.toolTip = GotooTooltipController.tooltipText(label, action: .toggleRightPlugin)
-            pluginBtn.setAccessibilityLabel(primary.manifest.name)
+            pluginBtn.setAccessibilityLabel(primary.localizedName)
         } else {
             pluginBtn.symbolName = PluginManifest.defaultSymbolName
             let label = unreadCount > 0 ? "右栏插件（\(unreadCount) 条未读提醒）" : "右栏插件"
@@ -1195,7 +1195,7 @@ public final class ToolbarView: NSView {
             let isSelected = currentPreviewVisible && currentRightPanelMode == .plugin && plugin.id == primaryID
             return HoverMenuActionItem(
                 id: "plugin-\(plugin.id)",
-                title: plugin.manifest.name,
+                title: plugin.localizedName,
                 symbol: plugin.resolvedSymbolName,
                 shortcut: plugin.id == primaryID ? toggleShortcut : nil,
                 isToggledOn: isSelected,

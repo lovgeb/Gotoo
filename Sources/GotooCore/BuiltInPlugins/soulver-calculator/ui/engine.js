@@ -1,6 +1,9 @@
 (function (root, factory) {
   "use strict";
-  const api = factory();
+  const i18n =
+    (root && typeof root === "object" && root.GotooCalcI18n) ||
+    (typeof require === "function" ? require("./i18n.js") : null);
+  const api = factory(i18n);
   if (typeof module === "object" && module.exports) {
     module.exports = api;
     module.exports.Decimal = api.Decimal;
@@ -11,12 +14,23 @@
     module.exports.suggestFileName = api.suggestFileName;
     module.exports.exportMarkdown = api.exportMarkdown;
     module.exports.extractRawFromMarkdown = api.extractRawFromMarkdown;
+    module.exports.i18n = api.i18n;
   }
   if (root && typeof root === "object") {
     root.GotooCalcEngine = api;
   }
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (i18n) {
   "use strict";
+
+  let activeLocale = undefined;
+
+  function tr(key, params, localeOverride) {
+    const loc = localeOverride !== undefined ? localeOverride : activeLocale;
+    if (i18n && typeof i18n.t === "function") {
+      return i18n.t(key, params, loc);
+    }
+    return key;
+  }
 
   const INTERNAL_DIV_SCALE = 14;
   const INTERNAL_MUL_MAX_SCALE = 24;
@@ -38,7 +52,7 @@
       super(message);
       this.name = "CalcError";
       this.code = code;
-      this.shortLabel = shortLabel || "语法错误";
+      this.shortLabel = shortLabel || tr("engine.error.short.syntax");
     }
   }
 
@@ -62,7 +76,11 @@
       }
       const absStr = (d < 0n ? -d : d).toString();
       if (absStr.length > MAX_DIGITS) {
-        throw new CalcError("OVERFLOW", "数值超出精度上限", "数值溢出");
+        throw new CalcError(
+          "OVERFLOW",
+          tr("engine.error.overflowPrecision"),
+          tr("engine.error.short.overflow")
+        );
       }
       this.digits = d;
       this.scale = s;
@@ -71,17 +89,29 @@
     static fromString(raw) {
       const cleaned = String(raw).trim().replace(/,/g, "");
       if (!cleaned) {
-        throw new CalcError("INVALID_NUMBER", "无效数字", "无效数字");
+        throw new CalcError(
+          "INVALID_NUMBER",
+          tr("engine.error.invalidNumber"),
+          tr("engine.error.short.invalidNumber")
+        );
       }
       const sciMatch = cleaned.match(/^([+-]?)(\d+(?:\.\d*)?|\.\d+)(?:[eE]([+-]?\d+))?$/);
       if (!sciMatch) {
-        throw new CalcError("INVALID_NUMBER", `无法解析数字: ${raw}`, "无效数字");
+        throw new CalcError(
+          "INVALID_NUMBER",
+          tr("engine.error.parseNumber", { raw }),
+          tr("engine.error.short.invalidNumber")
+        );
       }
       const sign = sciMatch[1] === "-" ? -1n : 1n;
       const body = sciMatch[2];
       const exp = sciMatch[3] ? parseInt(sciMatch[3], 10) : 0;
       if (!Number.isFinite(exp) || Math.abs(exp) > MAX_ABS_EXPONENT) {
-        throw new CalcError("OVERFLOW", "数值超出范围", "数值溢出");
+        throw new CalcError(
+          "OVERFLOW",
+          tr("engine.error.overflowRange"),
+          tr("engine.error.short.overflow")
+        );
       }
       const dotIdx = body.indexOf(".");
       let rawDigits;
@@ -103,7 +133,11 @@
       }
       const shiftUp = -adjustedScale;
       if (shiftUp > MAX_DIGITS) {
-        throw new CalcError("OVERFLOW", "数值超出范围", "数值溢出");
+        throw new CalcError(
+          "OVERFLOW",
+          tr("engine.error.overflowRange"),
+          tr("engine.error.short.overflow")
+        );
       }
       digits *= pow10(shiftUp);
       return new Decimal(digits, 0);
@@ -111,7 +145,11 @@
 
     static fromNumber(n) {
       if (!Number.isFinite(n)) {
-        throw new CalcError("OVERFLOW", "数值无效或溢出", "数值溢出");
+        throw new CalcError(
+          "OVERFLOW",
+          tr("engine.error.overflowInvalid"),
+          tr("engine.error.short.overflow")
+        );
       }
       return Decimal.fromString(String(n));
     }
@@ -187,7 +225,7 @@
 
     div(other, maxScale = INTERNAL_DIV_SCALE) {
       if (other.isZero()) {
-        throw new CalcError("DIV_ZERO", "不能除以 0", "不能 ÷ 0");
+        throw new CalcError("DIV_ZERO", tr("engine.error.divZero"), tr("engine.error.short.divZero"));
       }
       if (this.isZero()) {
         return Decimal.ZERO;
@@ -200,7 +238,11 @@
       let den;
       if (shift >= 0) {
         if (shift > MAX_DIGITS) {
-          throw new CalcError("OVERFLOW", "数值超出范围", "数值溢出");
+          throw new CalcError(
+            "OVERFLOW",
+            tr("engine.error.overflowRange"),
+            tr("engine.error.short.overflow")
+          );
         }
         num = absA * pow10(shift);
         den = absB;
@@ -226,14 +268,22 @@
       }
       if (this.isZero()) {
         if (other.isNegative()) {
-          throw new CalcError("DIV_ZERO", "0 不能取负次幂", "不能 ÷ 0");
+          throw new CalcError(
+            "DIV_ZERO",
+            tr("engine.error.zeroNegPow"),
+            tr("engine.error.short.divZero")
+          );
         }
         return Decimal.ZERO;
       }
       if (other.scale === 0) {
         const expNum = Number(other.digits);
         if (!Number.isSafeInteger(expNum) || Math.abs(expNum) > MAX_ABS_EXPONENT) {
-          throw new CalcError("OVERFLOW", "指数过大", "数值溢出");
+          throw new CalcError(
+            "OVERFLOW",
+            tr("engine.error.expTooLarge"),
+            tr("engine.error.short.overflow")
+          );
         }
         const negExp = expNum < 0;
         let e = Math.abs(expNum);
@@ -251,11 +301,15 @@
         return negExp ? Decimal.ONE.div(result) : result;
       }
       if (this.isNegative()) {
-        throw new CalcError("DOMAIN", "负数不能开非整数次幂", "无效运算");
+        throw new CalcError(
+          "DOMAIN",
+          tr("engine.error.negNonIntPow"),
+          tr("engine.error.short.domain")
+        );
       }
       const val = Math.pow(this.toNumber(), other.toNumber());
       if (!Number.isFinite(val)) {
-        throw new CalcError("OVERFLOW", "数值溢出", "数值溢出");
+        throw new CalcError("OVERFLOW", tr("engine.error.overflow"), tr("engine.error.short.overflow"));
       }
       return Decimal.fromNumber(Number(val.toPrecision(12)));
     }
@@ -653,13 +707,21 @@
         const targetIndex = tok.refLine - 1;
         if (tok.refLine < 1 || targetIndex >= currentLineIndex) {
           if (!refError) {
-            refError = new CalcError("INVALID_REF", `只能引用当前行上方的行 ($${tok.refLine})`, "无法引用");
+            refError = new CalcError(
+              "INVALID_REF",
+              tr("engine.error.invalidRef", { line: tok.refLine }),
+              tr("engine.error.short.invalidRef")
+            );
           }
         } else {
           const target = lineResults[targetIndex];
           if (!target || !target.decimal) {
             if (!refError) {
-              refError = new CalcError("EMPTY_REF", `第 ${tok.refLine} 行无可用数值`, "引用无值");
+              refError = new CalcError(
+                "EMPTY_REF",
+                tr("engine.error.emptyRef", { line: tok.refLine }),
+                tr("engine.error.short.emptyRef")
+              );
             }
           } else {
             tok.decimal = target.decimal;
@@ -677,7 +739,11 @@
         }
         if (!found) {
           if (!refError) {
-            refError = new CalcError("EMPTY_REF", "上方无可用数值行", "上方无值");
+            refError = new CalcError(
+              "EMPTY_REF",
+              tr("engine.error.noPrevRef"),
+              tr("engine.error.short.noPrevRef")
+            );
           }
         } else {
           tok.decimal = found.decimal;
@@ -922,7 +988,11 @@
           consume();
           const right = parseUnary();
           if (!right.isPercent) {
-            throw new CalcError("SYNTAX", "「的」后需要百分比", "语法错误");
+            throw new CalcError(
+              "SYNTAX",
+              tr("engine.error.deNeedsPercent"),
+              tr("engine.error.short.syntax")
+            );
           }
           left = { value: left.value.mul(right.value), isPercent: false };
         } else {
@@ -970,7 +1040,11 @@
     function parsePrimary() {
       const cur = peek();
       if (!cur) {
-        throw new CalcError("SYNTAX", "表达式不完整", "语法错误");
+        throw new CalcError(
+          "SYNTAX",
+          tr("engine.error.incompleteExpr"),
+          tr("engine.error.short.syntax")
+        );
       }
       const tok = cur.token;
       if (tok.type === "number") {
@@ -986,24 +1060,44 @@
         const inner = parseAdditive();
         const close = peek();
         if (!close || close.token.type !== "operator" || close.token.op !== "RPAREN") {
-          throw new CalcError("SYNTAX", "缺少右括号 )", "缺少括号");
+          throw new CalcError(
+            "SYNTAX",
+            tr("engine.error.missingParen"),
+            tr("engine.error.short.missingParen")
+          );
         }
         consume();
         return inner;
       }
-      throw new CalcError("SYNTAX", `意外符号: ${tok.text}`, "语法错误");
+      throw new CalcError(
+        "SYNTAX",
+        tr("engine.error.unexpectedToken", { token: tok.text }),
+        tr("engine.error.short.syntax")
+      );
     }
 
     const result = parseAdditive();
     if (pos < mathStream.length) {
       const leftover = mathStream[pos].token;
       if (leftover.type === "operator" && leftover.op === "RPAREN") {
-        throw new CalcError("SYNTAX", "多余的右括号 )", "多余括号");
+        throw new CalcError(
+          "SYNTAX",
+          tr("engine.error.extraParen"),
+          tr("engine.error.short.extraParen")
+        );
       }
       if (isValueToken(leftover)) {
-        throw new CalcError("SYNTAX", "相邻数值之间缺少运算符", "缺少运算符");
+        throw new CalcError(
+          "SYNTAX",
+          tr("engine.error.missingOp"),
+          tr("engine.error.short.missingOp")
+        );
       }
-      throw new CalcError("SYNTAX", `无法解析: ${leftover.text}`, "语法错误");
+      throw new CalcError(
+        "SYNTAX",
+        tr("engine.error.cannotParse", { token: leftover.text }),
+        tr("engine.error.short.syntax")
+      );
     }
     return result;
   }
@@ -1101,7 +1195,11 @@
       const calcErr =
         err instanceof CalcError
           ? err
-          : new CalcError("SYNTAX", err && err.message ? err.message : "语法错误", "语法错误");
+          : new CalcError(
+              "SYNTAX",
+              err && err.message ? err.message : tr("engine.error.syntax"),
+              tr("engine.error.short.syntax")
+            );
       return {
         hasExpression: true,
         tokens: displayTokens,
@@ -1113,6 +1211,16 @@
   }
 
   function evaluateDocument(text, options = {}) {
+    const prevLocale = activeLocale;
+    activeLocale = options && options.locale !== undefined ? options.locale : prevLocale;
+    try {
+      return evaluateDocumentImpl(text, options);
+    } finally {
+      activeLocale = prevLocale;
+    }
+  }
+
+  function evaluateDocumentImpl(text, options = {}) {
     const normalizedText = String(text ?? "").replace(/\r\n?/g, "\n");
     const useGrouping = Boolean(options.useGrouping);
     const rawLines = normalizedText.split("\n");
@@ -1304,7 +1412,11 @@
           if (rhsResult.error || !rhsResult.hasExpression) {
             const err =
               rhsResult.error ||
-              new CalcError("SYNTAX", "变量右侧缺少有效数值", "语法错误");
+              new CalcError(
+                "SYNTAX",
+                tr("engine.error.varMissingValue"),
+                tr("engine.error.short.syntax")
+              );
             lineResults.push({
               lineNumber,
               raw,
@@ -1510,8 +1622,9 @@
     return sanitizeFileStem(joined);
   }
 
-  function suggestFileName(text, now = new Date()) {
-    const doc = typeof text === "string" ? evaluateDocument(text) : text;
+  function suggestFileName(text, now = new Date(), options = {}) {
+    const locale = options && options.locale !== undefined ? options.locale : undefined;
+    const doc = typeof text === "string" ? evaluateDocument(text, { locale }) : text;
     const lines = doc && Array.isArray(doc.lines) ? doc.lines : [];
 
     // 1. First non-empty pure heading or plain text line within the first 3 lines
@@ -1538,7 +1651,7 @@
     }
 
     // 3. Fallback timestamp name
-    return `计算记录-${formatTimestampForName(now)}${CALC_FILE_SUFFIX}`;
+    return `${tr("engine.filePrefix", null, locale)}-${formatTimestampForName(now)}${CALC_FILE_SUFFIX}`;
   }
 
   // ---- Markdown Export & Recovery ----
@@ -1553,10 +1666,11 @@
   function exportMarkdown(text, docResult = null, options = {}) {
     const rawText = String(text ?? "").replace(/\r\n?/g, "\n");
     const useGrouping = Boolean(options.useGrouping);
+    const locale = options && options.locale !== undefined ? options.locale : undefined;
     const now = options.now instanceof Date ? options.now : new Date();
-    const doc = docResult || evaluateDocument(rawText, { useGrouping });
+    const doc = docResult || evaluateDocument(rawText, { useGrouping, locale });
 
-    const suggested = options.fileName || suggestFileName(doc, now);
+    const suggested = options.fileName || suggestFileName(doc, now, { locale });
     const title = stripCalcExtensions(suggested) || suggested.replace(/(?:\.calc)?\.md$/i, "");
     const timestamp = formatTimestampForDoc(now);
     const { summary, lines } = doc;
@@ -1566,13 +1680,22 @@
     out.push("");
     if (summary.count > 0) {
       out.push(
-        `> 总计：**${summary.totalFormatted}**（${summary.count} 项 · 均值 ${summary.averageFormatted}） · 保存于 ${timestamp}`
+        tr(
+          "engine.md.summary",
+          {
+            total: summary.totalFormatted,
+            count: summary.count,
+            avg: summary.averageFormatted,
+            timestamp,
+          },
+          locale
+        )
       );
     } else {
-      out.push(`> 暂无有效计算项 · 保存于 ${timestamp}`);
+      out.push(tr("engine.md.summaryEmpty", { timestamp }, locale));
     }
     out.push("");
-    out.push("| 行 | 表达式与说明 | 结果 |");
+    out.push(tr("engine.md.tableHeader", null, locale));
     out.push("|---:|---|---:|");
 
     // Trim trailing completely empty lines from the visual table (keep internal empty lines)
@@ -1598,7 +1721,14 @@
 
     if (summary.count > 0) {
       out.push(
-        `| **总计** | **共 ${summary.count} 项有效计算** | **${summary.totalFormatted}** |`
+        tr(
+          "engine.md.tableTotalRow",
+          {
+            count: summary.count,
+            total: summary.totalFormatted,
+          },
+          locale
+        )
       );
     }
 
@@ -1757,5 +1887,6 @@
     suggestFileName,
     exportMarkdown,
     extractRawFromMarkdown,
+    i18n,
   };
 });

@@ -222,6 +222,12 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
         }
     }
 
+    public func applyLocale(_ locale: String) {
+        for cached in cachedPluginHosts.values {
+            cached.host.applyLocale(locale)
+        }
+    }
+
     public func applyTextScale() {
         needsLayout = true
     }

@@ -8853,8 +8853,9 @@ struct GotooTests {
         // Verify live Plugins page renders built-in calculator without preview labels
         prefs.showPage(.plugins)
         let pluginTexts = prefs.renderedTextsInBodyForTesting
-        #expect(pluginTexts.contains("灵算计算器"))
-        #expect(pluginTexts.contains("内置"))
+        let expectedCalculatorName = PluginManager.shared.plugin(id: "com.gotoo.calculator")?.localizedName ?? "Soulver Calculator"
+        #expect(pluginTexts.contains(expectedCalculatorName))
+        #expect(pluginTexts.contains(PluginSource.builtIn.displayTitle))
         #expect(!pluginTexts.contains("P1 预览"))
 
         // Verify wired Notifications page includes live plugin reminders & delivery style

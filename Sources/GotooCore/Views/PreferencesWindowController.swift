@@ -3249,7 +3249,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
         } else {
             let pluginRows: [SettingRow] = loadedPlugins.map { plugin in
-                let descText = plugin.manifest.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let descText = plugin.localizedDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let hasDesc = !descText.isEmpty
                 let rowH = DesignTokens.scaledDimension(hasDesc ? 94 : 74)
                 return .customView(height: rowH) { [weak self] rowView, rowW, t in
@@ -3263,7 +3263,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         symbol: plugin.resolvedSymbolName,
                         pointSize: 15,
                         weight: .medium,
-                        accessibilityLabel: plugin.manifest.name
+                        accessibilityLabel: plugin.localizedName
                     )
                     iconView.tintColor = plugin.isEnabled ? t.accent : t.inkTertiary
                     iconView.frame = iconBg.bounds
@@ -3281,7 +3281,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     }
                     sw.isEnabled = pluginSettings.enabled
                     sw.setAccessibilityLabel(
-                        String(format: GotooL10n.text("prefs.plugins.enableToggleAccessibility", defaultValue: "Enable plugin: %@"), plugin.manifest.name))
+                        String(format: GotooL10n.text("prefs.plugins.enableToggleAccessibility", defaultValue: "Enable plugin: %@"), plugin.localizedName))
                     rightCursor -= 36
                     sw.frame = NSRect(x: rightCursor, y: 18, width: 36, height: 20)
                     rowView.addSubview(sw)
@@ -3316,7 +3316,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     let titleMaxRight = max(textX + 80, rightCursor - 10)
                     let nameH = DesignTokens.scaledDimension(20)
                     let verH = DesignTokens.scaledDimension(18)
-                    let nameLbl = NSTextField.gotooOpticallyCenteredLabel(plugin.manifest.name, font: DesignTokens.fontMedium(13))
+                    let nameLbl = NSTextField.gotooOpticallyCenteredLabel(plugin.localizedName, font: DesignTokens.fontMedium(13))
                     nameLbl.textColor = t.inkPrimary
                     nameLbl.lineBreakMode = .byTruncatingTail
                     let nameW = min(max(60, titleMaxRight - textX - 110), ceil(nameLbl.intrinsicContentSize.width) + 4)

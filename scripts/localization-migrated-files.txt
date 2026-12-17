@@ -15,3 +15,12 @@ Sources/GotooCore/Views/FileContextMenu.swift
 Sources/GotooCore/Views/SidebarView.swift
 Sources/GotooCore/Services/FileService.swift
 Sources/GotooCore/Views/PreferencesWindowController.swift
+
+# Wave 3 migrated files: shared sheet coordinator and plugin system host files.
+Sources/GotooCore/Views/WindowSheetCoordinator.swift
+Sources/GotooCore/Views/RightPanelContainerView.swift
+Sources/GotooCore/Plugins/PluginManifest.swift
+Sources/GotooCore/Plugins/PluginManager.swift
+Sources/GotooCore/Plugins/PluginSchemeHandler.swift
+Sources/GotooCore/Plugins/PluginBridgeHandler.swift
+Sources/GotooCore/Plugins/PluginWebViewHost.swift

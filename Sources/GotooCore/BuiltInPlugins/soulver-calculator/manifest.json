@@ -41,5 +41,27 @@
     "clipboard.write",
     "ui.status"
   ],
-  "settingsSchema": []
+  "settingsSchema": [],
+  "localizations": {
+    "en": {
+      "name": "Soulver Calculator",
+      "description": "Soulver-style right-pane natural language calculation notebook: supports auto totals, mixed prose & math, percentages, variables, line references, subtotals, and smart Markdown saving with instant reveal in Gotoo.",
+      "widget": {
+        "tabTitle": "Calculator"
+      },
+      "fileAssociations": {
+        ".calc.md": "Soulver Calculation Sheet"
+      }
+    },
+    "zh-Hans": {
+      "name": "灵算计算器",
+      "description": "Soulver 风格的右栏自然语言计算笔记本：支持自动汇总、中文备注混排、百分比/变量/行引用/小计，并可智能命名保存为 Markdown 立即在 Gotoo 中栏定位。",
+      "widget": {
+        "tabTitle": "计算器"
+      },
+      "fileAssociations": {
+        ".calc.md": "灵算计算表"
+      }
+    }
+  }
 }
