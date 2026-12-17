@@ -1,0 +1,535 @@
+import AppKit
+import Foundation
+import Testing
+@testable import GotooCore
+
+@Suite("Expandable List, Folder Sizes & Spring-Loading Tests", .serialized)
+struct ExpandableListFolderSizesSpringLoadingTests {
+
+    private final class MockSpringDraggingInfo: NSObject, NSDraggingInfo {
+        private let ownedPasteboard: NSPasteboard
+        private let operationMask: NSDragOperation
+        var location: NSPoint
+        var mockHighlight: NSSpringLoadingHighlight = .none
+        var resetSpringLoadingCount: Int = 0
+
+        init(urls: [URL], mask: NSDragOperation = [.copy, .move, .link], location: NSPoint = .zero) {
+            let pb = NSPasteboard.withUniqueName()
+            pb.writeObjects(urls as [NSURL])
+            self.ownedPasteboard = pb
+            self.operationMask = mask
+            self.location = location
+            super.init()
+        }
+
+        deinit {
+            ownedPasteboard.releaseGlobally()
+        }
+
+        var draggingPasteboard: NSPasteboard { ownedPasteboard }
+        var draggingSourceOperationMask: NSDragOperation { operationMask }
+        var draggingLocation: NSPoint { location }
+
+        var draggingDestinationWindow: NSWindow? { nil }
+        var draggedImageLocation: NSPoint { .zero }
+        var draggedImage: NSImage? { nil }
+        var draggingSource: Any? { nil }
+        var draggingSequenceNumber: Int { 0 }
+        var draggingFormation: NSDraggingFormation {
+            get { .default }
+            set {}
+        }
+        var animatesToDestination: Bool {
+            get { false }
+            set {}
+        }
+        var numberOfValidItemsForDrop: Int {
+            get { 1 }
+            set {}
+        }
+        var springLoadingHighlight: NSSpringLoadingHighlight { mockHighlight }
+
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        override func namesOfPromisedFilesDropped(atDestination dropDestination: URL) -> [String]? { nil }
+        func enumerateDraggingItems(
+            options enumOpts: NSDraggingItemEnumerationOptions,
+            for view: NSView?,
+            classes classArray: [AnyClass],
+            searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+            using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+        ) {}
+        func resetSpringLoading() {
+            resetSpringLoadingCount += 1
+        }
+    }
+
+    private final class ConcurrencyTracker: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current = 0
+        private var peak = 0
+        private var calls = 0
+
+        func enter() {
+            lock.lock()
+            current += 1
+            calls += 1
+            if current > peak {
+                peak = current
+            }
+            lock.unlock()
+        }
+
+        func exit() {
+            lock.lock()
+            current -= 1
+            lock.unlock()
+        }
+
+        var peakConcurrency: Int {
+            lock.lock()
+            let value = peak
+            lock.unlock()
+            return value
+        }
+
+        var callCount: Int {
+            lock.lock()
+            let value = calls
+            lock.unlock()
+            return value
+        }
+    }
+
+    private func makeTempDir(prefix: String = "gotoo-exp-test") throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func makeKeyEvent(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags = [],
+        characters: String = ""
+    ) throws -> NSEvent {
+        let event = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: modifiers,
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: characters,
+            isARepeat: false,
+            keyCode: keyCode
+        )
+        return try #require(event)
+    }
+
+    // MARK: - 1. Flat Expandable List Rows
+
+    @MainActor
+    @Test("FileListView expands and collapses folder rows inline and supports arrow-key navigation")
+    func fileListExpandCollapseAndArrowKeys() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir(prefix: "gotoo-expand-list")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let folderA = root.appendingPathComponent("Alpha", isDirectory: true)
+        let nestedFile = folderA.appendingPathComponent("inside.txt")
+        let rootFile = root.appendingPathComponent("readme.txt")
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: nestedFile)
+        try Data("root".utf8).write(to: rootFile)
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        listView.currentDirectory = root
+        let entries = FileService.loadEntries(at: root, showHidden: false, sortKey: .name, ascending: true, folderPlacement: .top)
+        listView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+
+        #expect(listView.displayRowCountForTesting == 2)
+        let folderMeta0 = try #require(listView.displayRowMetadataForTesting(at: 0))
+        #expect(folderMeta0.entry.name == "Alpha")
+        #expect(folderMeta0.depth == 0)
+        #expect(folderMeta0.isExpanded == false)
+
+        // Select row 0 (Alpha) and press Right Arrow -> expands inline
+        listView.selectURLs([folderA])
+        let rightArrow = try makeKeyEvent(keyCode: 124)
+        #expect(listView.handleKeyEventForTesting(rightArrow) == true)
+        await listView.waitForPendingExpansionsForTesting()
+
+        #expect(listView.displayRowCountForTesting == 3)
+        let expandedMeta = try #require(listView.displayRowMetadataForTesting(at: 0))
+        #expect(expandedMeta.isExpanded == true)
+        let childMeta = try #require(listView.displayRowMetadataForTesting(at: 1))
+        #expect(childMeta.entry.name == "inside.txt")
+        #expect(childMeta.depth == 1)
+        #expect(childMeta.parentID == expandedMeta.entry.id)
+
+        // Press Right Arrow again on already-expanded folder -> moves selection to first child
+        #expect(listView.handleKeyEventForTesting(rightArrow) == true)
+        #expect(listView.selectedEntries.first?.name == "inside.txt")
+
+        // Press Left Arrow on child row -> jumps selection back to parent folder without collapsing
+        let leftArrow = try makeKeyEvent(keyCode: 123)
+        #expect(listView.handleKeyEventForTesting(leftArrow) == true)
+        #expect(listView.selectedEntries.first?.name == "Alpha")
+        #expect(listView.displayRowCountForTesting == 3)
+
+        // Press Left Arrow on expanded parent folder -> collapses it
+        #expect(listView.handleKeyEventForTesting(leftArrow) == true)
+        #expect(listView.displayRowCountForTesting == 2)
+        let collapsedMeta = try #require(listView.displayRowMetadataForTesting(at: 0))
+        #expect(collapsedMeta.isExpanded == false)
+
+        // Press Left Arrow on root collapsed folder -> navigates to sidebar
+        var navigatedToSidebar = false
+        listView.onNavigateToSidebar = {
+            navigatedToSidebar = true
+            return true
+        }
+        #expect(listView.handleKeyEventForTesting(leftArrow) == true)
+        #expect(navigatedToSidebar == true)
+    }
+
+    @MainActor
+    @Test("FileListView recursive expansion caps depth at maxExpansionDepth")
+    func fileListRecursiveExpansionDepthCap() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir(prefix: "gotoo-expand-depth")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var current = root
+        for level in 0...10 {
+            current = current.appendingPathComponent("Level\(level)", isDirectory: true)
+            try FileManager.default.createDirectory(at: current, withIntermediateDirectories: true)
+        }
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        listView.currentDirectory = root
+        let entries = FileService.loadEntries(at: root, showHidden: false, sortKey: .name, ascending: true, folderPlacement: .top)
+        listView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: true)
+        await listView.waitForPendingExpansionsForTesting()
+
+        var maxObservedDepth = 0
+        for row in 0..<listView.displayRowCountForTesting {
+            if let meta = listView.displayRowMetadataForTesting(at: row) {
+                maxObservedDepth = max(maxObservedDepth, meta.depth)
+            }
+        }
+        #expect(maxObservedDepth == FileListView.maxExpansionDepth)
+        #expect(listView.displayRowCountForTesting == FileListView.maxExpansionDepth + 1)
+    }
+
+    @MainActor
+    @Test("FileListView supports inline folder expansion in grouped mode and resets on directory change")
+    func fileListGroupedExpansionAndDirectoryReset() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir(prefix: "gotoo-expand-grouped")
+        let other = try makeTempDir(prefix: "gotoo-expand-other")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: other)
+        }
+
+        let folder = root.appendingPathComponent("Docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("doc".utf8).write(to: folder.appendingPathComponent("spec.md"))
+        try Data("note".utf8).write(to: root.appendingPathComponent("note.txt"))
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        listView.currentDirectory = root
+        let entries = FileService.loadEntries(at: root, showHidden: false, sortKey: .name, ascending: true, folderPlacement: .top)
+        listView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .kind, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+
+        // Find the row containing Docs
+        var docsRow: Int?
+        for row in 0..<listView.displayRowCountForTesting {
+            if listView.displayRowMetadataForTesting(at: row)?.entry.name == "Docs" {
+                docsRow = row
+                break
+            }
+        }
+        let targetRow = try #require(docsRow)
+        let countBefore = listView.displayRowCountForTesting
+
+        listView.toggleFolderExpansionForTesting(at: targetRow, recursive: false)
+        await listView.waitForPendingExpansionsForTesting()
+
+        #expect(listView.displayRowCountForTesting == countBefore + 1)
+        let childMeta = try #require(listView.displayRowMetadataForTesting(at: targetRow + 1))
+        #expect(childMeta.entry.name == "spec.md")
+        #expect(childMeta.depth == 1)
+
+        // Switching directory resets expanded state
+        listView.currentDirectory = other
+        listView.setEntries([], sortKey: .name, ascending: true, groupBy: .kind, folderPlacement: .top)
+        #expect(listView.displayRowCountForTesting == 0)
+    }
+
+    // MARK: - 2. Background Folder Sizing (DirectorySizeCache, Sorting, Settings)
+
+    @Test("UserSettings.calculateAllFolderSizes defaults to false and round-trips through Codable")
+    func userSettingsCalculateAllFolderSizesCodable() throws {
+        let defaultSettings = UserSettings()
+        #expect(defaultSettings.calculateAllFolderSizes == false)
+
+        var updated = defaultSettings
+        updated.calculateAllFolderSizes = true
+        let encoded = try JSONEncoder().encode(updated)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: encoded)
+        #expect(decoded.calculateAllFolderSizes == true)
+
+        // Legacy JSON missing the key must decode as false
+        let legacyDecoded = try JSONDecoder().decode(UserSettings.self, from: Data("{}".utf8))
+        #expect(legacyDecoded.calculateAllFolderSizes == false)
+    }
+
+    @Test("DirectorySizeCache caches results, invalidates on modification date change, and evicts LRU")
+    func directorySizeCacheHitInvalidationAndLRU() async throws {
+        let root = try makeTempDir(prefix: "gotoo-size-cache")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dirA = root.appendingPathComponent("A", isDirectory: true)
+        let dirB = root.appendingPathComponent("B", isDirectory: true)
+        let dirC = root.appendingPathComponent("C", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirC, withIntermediateDirectories: true)
+        try Data(repeating: 0x41, count: 100).write(to: dirA.appendingPathComponent("a.bin"))
+        try Data(repeating: 0x42, count: 200).write(to: dirB.appendingPathComponent("b.bin"))
+        try Data(repeating: 0x43, count: 300).write(to: dirC.appendingPathComponent("c.bin"))
+
+        let tracker = ConcurrencyTracker()
+        let cache = DirectorySizeCache(maxConcurrentScans: 2, maxCachedEntries: 2) { url, isCancelled in
+            tracker.enter()
+            defer { tracker.exit() }
+            return FileService.calculateDirectorySize(at: url, isCancelled: isCancelled)
+        }
+
+        let firstA = try #require(await cache.size(for: dirA))
+        #expect(firstA.bytes == 100)
+        #expect(tracker.callCount == 1)
+
+        // Second lookup is a cache hit (no extra scan)
+        let cachedA = try #require(await cache.size(for: dirA))
+        #expect(cachedA.bytes == 100)
+        #expect(tracker.callCount == 1)
+
+        // Populate B and C -> A should be evicted because maxCachedEntries == 2
+        _ = await cache.size(for: dirB)
+        _ = await cache.size(for: dirC)
+        #expect(await cache.cachedCount == 2)
+        #expect(await cache.cachedSize(for: dirA) == nil)
+        #expect(await cache.cachedSize(for: dirB) != nil)
+        #expect(await cache.cachedSize(for: dirC) != nil)
+
+        // Mutating dirB's modification date invalidates its cache entry
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(60)],
+            ofItemAtPath: dirB.path
+        )
+        #expect(await cache.cachedSize(for: dirB) == nil)
+    }
+
+    @Test("DirectorySizeCache bounds concurrent scans to maxConcurrentScans and skips ineligible URLs")
+    func directorySizeCacheConcurrencyAndEligibility() async throws {
+        let root = try makeTempDir(prefix: "gotoo-size-conc")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var dirs: [URL] = []
+        for idx in 0..<6 {
+            let d = root.appendingPathComponent("Dir\(idx)", isDirectory: true)
+            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+            dirs.append(d)
+        }
+
+        let symlinkURL = root.appendingPathComponent("SymDir")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: dirs[0])
+
+        let tracker = ConcurrencyTracker()
+        let cache = DirectorySizeCache(maxConcurrentScans: 2, maxCachedEntries: 32) { _, isCancelled in
+            tracker.enter()
+            defer { tracker.exit() }
+            if !isCancelled() {
+                Thread.sleep(forTimeInterval: 0.03)
+            }
+            return (bytes: 512, itemCount: 1)
+        }
+
+        await withTaskGroup(of: DirectorySizeResult?.self) { group in
+            for dir in dirs {
+                group.addTask {
+                    await cache.size(for: dir)
+                }
+            }
+            var completed = 0
+            for await res in group where res != nil {
+                completed += 1
+            }
+            #expect(completed == 6)
+        }
+        #expect(tracker.peakConcurrency <= 2)
+        #expect(tracker.callCount == 6)
+
+        // Symlink and non-file URL must be skipped without invoking calculator
+        let callsBefore = tracker.callCount
+        #expect(await cache.size(for: symlinkURL) == nil)
+        let remoteURL = try #require(URL(string: "sftp://example.com/data"))
+        #expect(await cache.size(for: remoteURL) == nil)
+        #expect(tracker.callCount == callsBefore)
+    }
+
+    @Test("FileEntry.formattedSize and FileService.sortEntries honor cached directory sizes")
+    func formattedSizeAndSortWithCachedDirectorySizes() throws {
+        let root = try makeTempDir(prefix: "gotoo-size-sort")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let smallDir = root.appendingPathComponent("Small", isDirectory: true)
+        let bigDir = root.appendingPathComponent("Big", isDirectory: true)
+        let uncalcDir = root.appendingPathComponent("Uncalculated", isDirectory: true)
+        try FileManager.default.createDirectory(at: smallDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: bigDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: uncalcDir, withIntermediateDirectories: true)
+
+        let smallEntry = FileService.makeEntry(for: smallDir)
+        let bigEntry = FileService.makeEntry(for: bigDir)
+        let uncalcEntry = FileService.makeEntry(for: uncalcDir)
+
+        #expect(smallEntry.formattedSize(cachedDirectorySize: nil) == "--")
+        #expect(smallEntry.formattedSize(cachedDirectorySize: 2048) != "--")
+
+        let cachedSizes: [String: Int64] = [
+            smallEntry.id: 1024,
+            bigEntry.id: 10_000,
+        ]
+        let asc = FileService.sortEntries(
+            [bigEntry, uncalcEntry, smallEntry],
+            by: .size,
+            ascending: true,
+            folderPlacement: .top,
+            cachedDirectorySizes: cachedSizes
+        )
+        #expect(asc.map(\.name) == ["Uncalculated", "Small", "Big"])
+
+        let desc = FileService.sortEntries(
+            [smallEntry, uncalcEntry, bigEntry],
+            by: .size,
+            ascending: false,
+            folderPlacement: .top,
+            cachedDirectorySizes: cachedSizes
+        )
+        #expect(desc.map(\.name) == ["Big", "Small", "Uncalculated"])
+    }
+
+    // MARK: - 3. System-Native Spring-Loading
+
+    @Test("SpringLoadingState transitions cleanly across enter, update, highlight, activate, and exit")
+    func springLoadingStateTransitions() {
+        var state = SpringLoadingState<String>()
+        #expect(state.enter(target: nil) == [])
+        #expect(state.target == nil)
+
+        #expect(state.enter(target: "folder-a") == [.enabled])
+        #expect(state.target == "folder-a")
+
+        let sameUpdate = state.update(target: "folder-a")
+        #expect(sameUpdate.options == [.enabled])
+        #expect(sameUpdate.targetChanged == false)
+
+        #expect(state.updateHighlight(.standard) == true)
+        #expect(state.updateHighlight(.standard) == false)
+        #expect(state.updateHighlight(.emphasized) == true)
+
+        let movedUpdate = state.update(target: "folder-b")
+        #expect(movedUpdate.options == [.enabled])
+        #expect(movedUpdate.targetChanged == true)
+        #expect(state.target == "folder-b")
+
+        #expect(state.activate(false) == nil)
+        #expect(state.activate(true) == "folder-b")
+
+        #expect(state.exit() == true)
+        #expect(state.target == nil)
+        #expect(state.highlight == .none)
+        #expect(state.exit() == false)
+    }
+
+    @MainActor
+    @Test("TabBarView spring-loading switches to hovered inactive tab and ignores active tab")
+    func tabBarSpringLoadingActivation() throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir(prefix: "gotoo-tab-spring")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let draggedFile = root.appendingPathComponent("drag.txt")
+        try Data("x".utf8).write(to: draggedFile)
+
+        let tab1 = WindowTab(customTitle: "One", panes: [PaneState(currentURL: root)])
+        let tab2 = WindowTab(customTitle: "Two", panes: [PaneState(currentURL: root)])
+
+        let tabBar = TabBarView(frame: NSRect(x: 0, y: 0, width: 420, height: 34))
+        tabBar.setTabs([tab1, tab2], activeID: tab1.id)
+        tabBar.layoutSubtreeIfNeeded()
+
+        var selectedTabID: UUID?
+        tabBar.onSelectTab = { id in
+            selectedTabID = id
+        }
+
+        let rects = tabBar.tabRectsForTesting
+        #expect(rects.count == 2)
+
+        // Active tab (tab1) should not spring-load
+        let activeCenter = NSPoint(x: rects[0].midX, y: rects[0].midY)
+        let activeInfo = MockSpringDraggingInfo(urls: [draggedFile], location: activeCenter)
+        #expect(tabBar.springLoadingEntered(activeInfo) == [])
+
+        // Inactive tab (tab2) should enable spring-loading and activate selection
+        let inactiveCenter = NSPoint(x: rects[1].midX, y: rects[1].midY)
+        let inactiveInfo = MockSpringDraggingInfo(urls: [draggedFile], location: inactiveCenter)
+        #expect(tabBar.springLoadingEntered(inactiveInfo) == [.enabled])
+        inactiveInfo.mockHighlight = .emphasized
+        tabBar.springLoadingHighlightChanged(inactiveInfo)
+        tabBar.springLoadingActivated(true, draggingInfo: inactiveInfo)
+        #expect(selectedTabID == tab2.id)
+        tabBar.springLoadingExited(inactiveInfo)
+    }
+
+    @MainActor
+    @Test("PathBarView SegmentButton spring-loading navigates on ancestor segments and skips current segment")
+    func pathBarSegmentButtonSpringLoading() throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir(prefix: "gotoo-path-spring")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sub = root.appendingPathComponent("Sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let file = sub.appendingPathComponent("item.txt")
+        try Data("y".utf8).write(to: file)
+
+        let ancestorButton = SegmentButton(title: "Root", url: root, isLast: false)
+        var navigatedURL: URL?
+        ancestorButton.onClick = { url in
+            navigatedURL = url
+        }
+
+        let dragInfo = MockSpringDraggingInfo(urls: [file])
+        #expect(ancestorButton.springLoadingEntered(dragInfo) == [.enabled])
+        dragInfo.mockHighlight = .emphasized
+        ancestorButton.springLoadingHighlightChanged(dragInfo)
+        ancestorButton.springLoadingActivated(true, draggingInfo: dragInfo)
+        #expect(navigatedURL == root)
+        ancestorButton.springLoadingExited(dragInfo)
+
+        let currentButton = SegmentButton(title: "Sub", url: sub, isLast: true)
+        #expect(currentButton.springLoadingEntered(dragInfo) == [])
+    }
+}

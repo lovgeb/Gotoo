@@ -57,6 +57,11 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private var tertiaryLabels: [NSTextField] = []
     private var sectionDividers: [HairlineView] = []
     private let footerDivider = HairlineView(frame: .zero)
+    nonisolated(unsafe) private var dirSizeTask: Task<Void, Never>?
+
+    deinit {
+        dirSizeTask?.cancel()
+    }
 
     public convenience init(entry: FileEntry) {
         self.init(entries: [entry])
@@ -602,13 +607,16 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             self?.iconView.image = img
         }
         if entry.isDirectory && !entry.isRemote {
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                let stats = FileService.calculateDirectorySize(at: targetURL)
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
+            dirSizeTask?.cancel()
+            dirSizeTask = Task { @MainActor [weak self] in
+                let stats = await DirectorySizeCache.shared.size(for: targetURL)
+                guard let self, !Task.isCancelled else { return }
+                if let stats {
                     let str = FileSizeFormatter.formatSystem(stats.bytes)
                     self.sizeValLabel.stringValue = "\(str) · 共 \(stats.itemCount) 个子项目"
                     self.subtitleLabel.stringValue = "\(self.entry.localizedKind) · \(str)"
+                } else {
+                    self.sizeValLabel.stringValue = "—"
                 }
             }
         }
