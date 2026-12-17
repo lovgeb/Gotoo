@@ -43,11 +43,39 @@ public final class StatusBarView: NSView {
     private let aiBriefLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .right)
     private let aiOrganizeBtn = GotooPillButton(title: "AI 整理", symbol: "sparkles", style: .ghost, compactIconOnly: false, tooltip: "AI 整理当前目录 (⌥⌘O)")
     private let taskProgress = NSProgressIndicator(frame: .zero)
-    private let taskButton = GotooPillButton(title: "", symbol: "checklist", style: .ghost, compactIconOnly: true, tooltip: "任务队列 (⇧⌘L)")
+    private let taskButton = GotooPillButton(
+        title: "",
+        symbol: "checklist",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "任务队列 (⇧⌘L)",
+        isToggleable: true
+    )
     private let freeSpaceLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .right)
-    private let aiInboxBtn = GotooPillButton(title: "", symbol: "tray.2.fill", style: .ghost, compactIconOnly: true, tooltip: "AI 智能收件箱 (⌥⌘I)")
-    private let aiDedupeBtn = GotooPillButton(title: "", symbol: "square.on.square.dashed", style: .ghost, compactIconOnly: true, tooltip: "视觉与字节去重 (⌥⌘U)")
-    private let aiTimelineBtn = GotooPillButton(title: "", symbol: "clock.arrow.2.circlepath", style: .ghost, compactIconOnly: true, tooltip: "操作时间轴 (⌥⌘T)")
+    private let aiInboxBtn = GotooPillButton(
+        title: "",
+        symbol: "tray.2.fill",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "AI 智能收件箱 (⌥⌘I)",
+        isToggleable: true
+    )
+    private let aiDedupeBtn = GotooPillButton(
+        title: "",
+        symbol: "square.on.square.dashed",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "视觉与字节去重 (⌥⌘U)",
+        isToggleable: true
+    )
+    private let aiTimelineBtn = GotooPillButton(
+        title: "",
+        symbol: "clock.arrow.2.circlepath",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "操作时间轴 (⌥⌘T)",
+        isToggleable: true
+    )
     private let aiClusterSep = HairlineView(frame: .zero)
     private var currentBrief: FolderBrief?
     private var canShowAIOrganize: Bool = false
@@ -134,12 +162,6 @@ public final class StatusBarView: NSView {
         columnSplitMetrics = metrics
         needsLayout = true
     }
-
-    private static let sizeFormatter: ByteCountFormatter = {
-        let f = ByteCountFormatter()
-        f.countStyle = .file
-        return f
-    }()
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -634,9 +656,9 @@ public final class StatusBarView: NSView {
                 let state = AppState.shared
                 let quota = state.cloudQuotas[accountID] ?? state.cloudAccount(id: accountID)?.lastQuota
                 if let quota {
-                    let usedStr = Self.sizeFormatter.string(fromByteCount: quota.usedBytes)
+                    let usedStr = FileSizeFormatter.formatSystem(quota.usedBytes)
                     if let total = quota.totalBytes, total > 0 {
-                        let totalStr = Self.sizeFormatter.string(fromByteCount: total)
+                        let totalStr = FileSizeFormatter.formatSystem(total)
                         freeSpaceLabel.stringValue = "云端已用 \(usedStr) / \(totalStr)"
                     } else {
                         freeSpaceLabel.stringValue = "云端已用 \(usedStr)"
@@ -649,7 +671,7 @@ public final class StatusBarView: NSView {
                 lastCapacityPath = pane.currentURL.absoluteString
                 let totalBytes = pane.entries.reduce(Int64(0)) { $0 + max(0, $1.fileSize ?? 0) }
                 if totalBytes > 0 {
-                    freeSpaceLabel.stringValue = "只读归档 · \(Self.sizeFormatter.string(fromByteCount: totalBytes))"
+                    freeSpaceLabel.stringValue = "只读归档 · \(FileSizeFormatter.formatSystem(totalBytes))"
                 } else {
                     freeSpaceLabel.stringValue = "只读归档"
                 }
@@ -669,7 +691,7 @@ public final class StatusBarView: NSView {
                         DispatchQueue.main.async {
                             guard let self, self.capacityGeneration == gen else { return }
                             if let cap {
-                                self.freeSpaceLabel.stringValue = "可用 \(Self.sizeFormatter.string(fromByteCount: cap.available))"
+                                self.freeSpaceLabel.stringValue = "可用 \(FileSizeFormatter.formatSystem(cap.available))"
                             } else {
                                 self.freeSpaceLabel.stringValue = ""
                             }

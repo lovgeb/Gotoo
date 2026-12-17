@@ -35,6 +35,16 @@
   - 同排横向跨控件基线/光学中线（如底栏/标签栏/面包屑栏）：所有相邻图标与文字元素中线差 `<= 1.0px`（`0.5pt`）。
   - 新增或修改任何自绘图文控件时，必须在 `Tests/GotooTests/ComprehensiveOptimizationTests.swift` 中补充 2x 离屏光栅化像素回归断言。
 
+## 控件边框与设计令牌防回归规范（硬约束）
+
+- **默认模式严禁加重/加粗交互控件外框**：
+  - 工具栏与次级功能区的轻量按钮默认采用「浅色底填充（`controlBg` / `accentSoft`）+ 无外框或细腻低透明微线」，所有非聚焦的常规交互控件在默认模式（`theme.isIncreasedContrast == false`）下**必须保持视觉一致性**，严禁为部分控件单独加上粗边框或高对比度深色描边，导致浅色底无框按钮与深框按钮并排割裂。
+  - 严禁在默认模式下将 `DesignTokens.strokeRegular`（`1.0pt`）或 WCAG `>= 3.0:1` 深色/高不透明度边框套用到 `GotooPillButton`、`GotooSegmentedPill`、`ToolbarView`（`navGroupBg`、`searchContainer`）、`RightPanelTabBarView`、`TabBarView`、`PathBarView`、`GotooCapsuleSearchField`、`GotooCapsuleTextField`、`GotooPopUpButton`、`GotooToggleSwitch`、`GotooCheckBox` 或 `ConvertSliderCell`。
+- **强对比与粗描边的唯一合法作用域**：
+  - `>= 3.0:1` 强对比边界与 `1.0pt`（`DesignTokens.strokeRegular`）描边仅允许出现在系统「增强对比度」模式（`theme.isIncreasedContrast == true`）、当前键盘/输入焦点高亮环（`theme.accent`）以及全屏错误警示卡片中。
+- **已明确拒绝的改动（禁止重复采纳）**：
+  - Batch 3 曾尝试在默认模式下引入 `1.0pt` 与 `3:1` 深色控件边框，已于 `f01628d` 回退；Stitch Loop 建议 `72b2e799-363d-4b01-b6a5-a09dfc4c6291`（PR #117 `"Shared control borders fail 3:1 non-text contrast"`）在默认模式下强加 `controlBorder` / `strokeRegular` 亦已被人类明确拒绝并回退。后续任何自动建议不得再次引入默认模式加粗边框。
+
 ---
 
 ## Repository Targets & Overview
@@ -104,6 +114,13 @@ shellcheck scripts/build-app.sh
 ./scripts/build-app.sh release
 ```
 
+### 5. Localization
+
+```bash
+# Verify localization catalogs, migrated files, and persisted enum raw values
+python3 scripts/check-localization.py
+```
+
 ## Guidelines
 
 - Keep `Package.swift` free of third-party SwiftPM runtime dependencies (system `sqlite3` only) and keep code pure Swift 6 / AppKit.
@@ -130,6 +147,8 @@ pre-commit run --all-files
 
 ### Swift (macOS / Swift 6 toolchain + SwiftLint)
 
+CI pins SwiftLint `0.65.1` (`.github/workflows/lint.yml`); match this version locally to avoid rule drift.
+
 ```bash
 swiftlint lint --strict --config .swiftlint.yml Package.swift Sources Tests scripts/generate-icon.swift
 swift format lint --strict --configuration .swift-format --recursive Package.swift Sources Tests scripts/generate-icon.swift
@@ -153,6 +172,12 @@ swift format --in-place --configuration .swift-format --recursive Package.swift 
 
 ```bash
 shellcheck -x --severity=warning scripts/*.sh
+```
+
+### Localization
+
+```bash
+python3 scripts/check-localization.py
 ```
 
 ### Pre-Commit Config Validation

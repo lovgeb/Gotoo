@@ -284,6 +284,97 @@ struct KeyboardFocusAndKeyViewLoopTests {
     }
 
     @MainActor
+    @Test("SearchFilterBarView filter chips support keyboard focus, removal keys, VoiceOver press, focus handoff, and visual key-view loop order")
+    func searchFilterChipKeyboardNavigationAndKeyViewLoop() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let bar = SearchFilterBarView(frame: NSRect(x: 0, y: 0, width: 720, height: SearchFilterBarView.barHeight))
+        var emittedQueries: [String] = []
+        var emittedMatchContent: [Bool] = []
+        bar.onQueryChanged = { emittedQueries.append($0) }
+        bar.onMatchContentChanged = { emittedMatchContent.append($0) }
+        bar.update(
+            queryText: "ext:pdf modified:7d size:>1MB",
+            scope: .currentFolder,
+            matchContent: true,
+            isRemotePane: false,
+            isReadOnlySmartFolder: false
+        )
+        bar.layoutSubtreeIfNeeded()
+        let win = makeTestWindow(contentView: bar)
+        bar.layoutSubtreeIfNeeded()
+
+        let initialChips = bar.chipButtonsForTesting
+        #expect(initialChips.count == 4)
+        #expect(initialChips[0].acceptsFirstResponder)
+        #expect(initialChips[0].canBecomeKeyView)
+        #expect(initialChips[0].focusRingCornerRadius == initialChips[0].bounds.height / 2)
+
+        // Verify GotooKeyViewLoop includes chips in left-to-right order before addChipButton and saveButton
+        let rebuilt = GotooKeyViewLoop.rebuild(in: win, orderedRoots: [bar])
+        let loop = walkKeyViewLoop(in: win)
+        #expect(loop.closed)
+        let chipIndices = try initialChips.map { chip in
+            try #require(rebuilt.firstIndex(where: { $0 === chip }))
+        }
+        let addIdx = try #require(rebuilt.firstIndex(where: { $0 === bar.addChipButtonForTesting }))
+        let saveIdx = try #require(rebuilt.firstIndex(where: { $0 === bar.saveButtonForTesting }))
+        #expect(chipIndices == chipIndices.sorted())
+        #expect((chipIndices.last ?? -1) < addIdx)
+        #expect(addIdx < saveIdx)
+
+        // Space removes focused first chip and hands focus to the next remaining chip
+        #expect(win.makeFirstResponder(initialChips[0]))
+        #expect(initialChips[0].showsKeyboardFocusRing)
+        #expect(initialChips[0].isKeyboardFocused)
+        initialChips[0].keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        #expect(bar.chipButtonsForTesting.count == 3)
+        #expect(emittedQueries.count == 1)
+        #expect(win.firstResponder === bar.chipButtonsForTesting[0])
+        #expect(bar.chipButtonsForTesting[0].isKeyboardFocused)
+        #expect(bar.chipButtonsForTesting[0].nextKeyView === bar.chipButtonsForTesting[1])
+        #expect(bar.chipButtonsForTesting[2].nextKeyView === bar.addChipButtonForTesting)
+        #expect(bar.addChipButtonForTesting.nextKeyView === bar.saveButtonForTesting)
+
+        // Return removes focused last chip ("名称与内容") and hands focus to the previous chip
+        let lastChip = bar.chipButtonsForTesting[2]
+        #expect(win.makeFirstResponder(lastChip))
+        lastChip.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        #expect(emittedMatchContent == [false])
+        #expect(bar.chipButtonsForTesting.count == 2)
+        #expect(win.firstResponder === bar.chipButtonsForTesting[1])
+        #expect(bar.chipButtonsForTesting[1].isKeyboardFocused)
+
+        // Delete removes focused chip and hands focus to the remaining chip
+        bar.chipButtonsForTesting[1].keyDown(with: try makeKeyEvent(keyCode: 51))
+        #expect(bar.chipButtonsForTesting.count == 1)
+        #expect(win.firstResponder === bar.chipButtonsForTesting[0])
+        #expect(bar.chipButtonsForTesting[0].isKeyboardFocused)
+
+        // Forward Delete removes the final chip and hands focus to addChipButton
+        bar.chipButtonsForTesting[0].keyDown(with: try makeKeyEvent(keyCode: 117))
+        #expect(bar.chipButtonsForTesting.isEmpty)
+        #expect(win.firstResponder === bar.addChipButtonForTesting)
+
+        // Full Keyboard Access off skips chips in Tab navigation, while VoiceOver accessibilityPerformPress still removes them
+        bar.update(
+            queryText: "ext:pdf",
+            scope: .currentFolder,
+            matchContent: false,
+            isRemotePane: false,
+            isReadOnlySmartFolder: false
+        )
+        bar.layoutSubtreeIfNeeded()
+        #expect(bar.chipButtonsForTesting.count == 1)
+        let voChip = bar.chipButtonsForTesting[0]
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = false
+        #expect(!voChip.canBecomeKeyView)
+        #expect(voChip.accessibilityPerformPress())
+        #expect(bar.chipButtonsForTesting.isEmpty)
+    }
+
+    @MainActor
     @Test("PathBarView and SegmentButton support keyboard navigation and editing")
     func pathBarAndSegmentKeyboardNavigation() throws {
         GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
@@ -631,5 +722,564 @@ struct KeyboardFocusAndKeyViewLoopTests {
         let timelineLoop = walkKeyViewLoop(in: hostWin)
         #expect(timelineLoop.closed)
         #expect(!timelineLoop.visited.isEmpty)
+    }
+
+    @MainActor
+    @Test("DirectoryErrorOverlayView chains buttons linearly without self-loops and coalesces rebuild notifications")
+    func directoryErrorOverlayLinearChainingAndCoalescing() {
+        let overlay = DirectoryErrorOverlayView(frame: NSRect(x: 0, y: 0, width: 220, height: 200), compact: true)
+        overlay.isHidden = true
+        var rebuildCount = 0
+        overlay.onKeyViewLoopNeedsRebuild = { rebuildCount += 1 }
+
+        // Multi-button permission error: linear chain, last button has nextKeyView == nil
+        let permError = DirectoryLoadError.permissionDenied(path: "/tmp/locked")
+        overlay.configure(error: permError)
+        #expect(!overlay.isHidden)
+        #expect(overlay.visibleActionButtons.count == 2)
+        #expect(overlay.openSettingsButton.nextKeyView === overlay.retryButton)
+        #expect(overlay.retryButton.nextKeyView == nil)
+        #expect(rebuildCount == 1)
+
+        // Identical reconfiguration coalesces without firing another rebuild
+        overlay.configure(error: permError)
+        #expect(rebuildCount == 1)
+
+        // Single-button non-permission error: no self-loop, hidden button cleared
+        overlay.configure(error: .notFound(path: "/"))
+        #expect(overlay.visibleActionButtons.count == 1)
+        #expect(overlay.visibleActionButtons[0] === overlay.retryButton)
+        #expect(overlay.openSettingsButton.nextKeyView == nil)
+        #expect(overlay.retryButton.nextKeyView == nil)
+        #expect(overlay.retryButton.nextKeyView !== overlay.retryButton)
+        #expect(rebuildCount == 2)
+
+        // Clearing error hides overlay, clears links, and fires once
+        overlay.configure(error: nil)
+        #expect(overlay.isHidden)
+        #expect(overlay.openSettingsButton.nextKeyView == nil)
+        #expect(overlay.retryButton.nextKeyView == nil)
+        #expect(rebuildCount == 3)
+
+        // Repeated nil reconfiguration coalesces
+        overlay.configure(error: nil)
+        #expect(rebuildCount == 3)
+    }
+
+    @MainActor
+    @Test("MainWindowController integrates PaneLoadStateOverlayView into key-view loop for Tab and Shift-Tab exit")
+    func mainWindowKeyViewLoopIntegratesStandardDirectoryErrorOverlay() async throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        await controller.waitForPendingDirectoryLoads()
+
+        let win = try #require(controller.window)
+        let paneID = try #require(state.activePane?.id)
+        let paneView = try #require(controller.workspaceGrid.paneView(for: paneID))
+        let browser = paneView.browserView
+        let overlay = browser.loadStateOverlay
+
+        // Multi-button permission error overlay
+        let lockedURL = URL(fileURLWithPath: "/tmp/gotoo-kvl-locked")
+        let permPane = PaneState(id: paneID, currentURL: lockedURL, viewMode: .list, localLoadError: .permissionDenied(path: lockedURL.path))
+        browser.update(pane: permPane)
+
+        let openSettingsBtn = try #require(overlay.actionButton(for: .openSystemSettings))
+        let retryBtn = try #require(overlay.actionButton(for: .retry))
+        let goUpBtn = try #require(overlay.actionButton(for: .goUp))
+
+        let permLoop = walkKeyViewLoop(in: win)
+        #expect(permLoop.closed)
+        #expect(win.initialFirstResponder === openSettingsBtn)
+        #expect(permLoop.visited.contains(where: { $0 === openSettingsBtn }))
+        #expect(permLoop.visited.contains(where: { $0 === retryBtn }))
+        #expect(permLoop.visited.contains(where: { $0 === goUpBtn }))
+
+        // Tab from last overlay button exits the overlay; Shift-Tab from first button exits the overlay
+        let nextAfterOverlay = try #require(goUpBtn.nextKeyView)
+        #expect(!nextAfterOverlay.isDescendant(of: overlay))
+        let firstIdx = try #require(permLoop.visited.firstIndex(where: { $0 === openSettingsBtn }))
+        let prevBeforeOverlay = permLoop.visited[(firstIdx - 1 + permLoop.visited.count) % permLoop.visited.count]
+        #expect(!prevBeforeOverlay.isDescendant(of: overlay))
+
+        // Single-button standard overlay (root path cannot go up, non-permission error)
+        let rootURL = URL(fileURLWithPath: "/")
+        let singleBtnPane = PaneState(id: paneID, currentURL: rootURL, viewMode: .list, localLoadError: .notFound(path: rootURL.path))
+        browser.update(pane: singleBtnPane)
+
+        let singleRetryBtn = try #require(overlay.actionButton(for: .retry))
+        let singleLoop = walkKeyViewLoop(in: win)
+        #expect(singleLoop.closed)
+        #expect(overlay.visibleActionButtons.count == 1)
+        #expect(singleRetryBtn.nextKeyView !== singleRetryBtn)
+        let nextAfterSingle = try #require(singleRetryBtn.nextKeyView)
+        #expect(!nextAfterSingle.isDescendant(of: overlay))
+        let retryIdx = try #require(singleLoop.visited.firstIndex(where: { $0 === singleRetryBtn }))
+        let prevBeforeSingle = singleLoop.visited[(retryIdx - 1 + singleLoop.visited.count) % singleLoop.visited.count]
+        #expect(!prevBeforeSingle.isDescendant(of: overlay))
+
+        // Focus restoration on recovery when primary button holds focus
+        overlay.focusPrimaryAction()
+        #expect(win.firstResponder === singleRetryBtn)
+
+        let recoveredPane = PaneState(id: paneID, currentURL: URL(fileURLWithPath: "/tmp"), viewMode: .list, localLoadError: nil)
+        browser.update(pane: recoveredPane)
+
+        #expect(overlay.isHidden)
+        let recoveredLoop = walkKeyViewLoop(in: win)
+        #expect(recoveredLoop.closed)
+        #expect(!recoveredLoop.visited.contains(where: { $0 === singleRetryBtn }))
+        if let responderView = win.firstResponder as? NSView {
+            #expect(!responderView.isDescendant(of: overlay))
+        }
+    }
+
+    @MainActor
+    @Test("Miller column compact single-button DirectoryErrorOverlayView exits window key-view loop and restores focus on recovery")
+    func millerColumnsCompactSingleButtonOverlayExitsWindowKeyViewLoop() async throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let rootDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-kvl-columns-\(UUID().uuidString)", isDirectory: true)
+        let vanishingDir = rootDir.appendingPathComponent("VanishingSubfolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: vanishingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        await controller.waitForPendingDirectoryLoads()
+
+        let win = try #require(controller.window)
+        let paneID = try #require(state.activePane?.id)
+        controller.setViewMode(.columns, paneID: paneID)
+        controller.navigatePane(paneID, to: rootDir)
+        await controller.waitForPendingDirectoryLoads()
+
+        let paneView = try #require(controller.workspaceGrid.paneView(for: paneID))
+        let columnsView = paneView.browserView.columnsView
+        let entryURL = try #require(state.activePane?.entries.first?.url)
+
+        // Remove subfolder after root listing so selecting it produces a non-permission (.notFound) single-button compact overlay
+        try FileManager.default.removeItem(at: vanishingDir)
+        columnsView.selectURLsForTesting([entryURL], inColumn: 0)
+        await columnsView.waitForPendingColumnLoads()
+
+        let compactOverlay = try #require(columnsView.columnErrorOverlayForTesting(at: 1))
+        #expect(!compactOverlay.isHidden)
+        #expect(compactOverlay.visibleActionButtons.count == 1)
+        #expect(compactOverlay.visibleActionButtons[0] === compactOverlay.retryButton)
+
+        let loop = walkKeyViewLoop(in: win)
+        #expect(loop.closed)
+        #expect(loop.visited.contains(where: { $0 === compactOverlay.retryButton }))
+        #expect(compactOverlay.retryButton.nextKeyView !== compactOverlay.retryButton)
+
+        let nextView = try #require(compactOverlay.retryButton.nextKeyView)
+        #expect(!nextView.isDescendant(of: compactOverlay))
+        let retryIdx = try #require(loop.visited.firstIndex(where: { $0 === compactOverlay.retryButton }))
+        let prevView = loop.visited[(retryIdx - 1 + loop.visited.count) % loop.visited.count]
+        #expect(!prevView.isDescendant(of: compactOverlay))
+
+        // Focus compact overlay retryButton, restore folder, retry, and verify focus restores to column table
+        compactOverlay.focusPrimaryAction()
+        #expect(win.firstResponder === compactOverlay.retryButton)
+
+        try FileManager.default.createDirectory(at: vanishingDir, withIntermediateDirectories: true)
+        columnsView.triggerColumnRetryForTesting(at: 1)
+        await columnsView.waitForPendingColumnLoads()
+
+        #expect(compactOverlay.isHidden)
+        let recoveredTable = try #require(columnsView.columnTableForTesting(at: 1))
+        #expect(win.firstResponder === recoveredTable)
+
+        let recoveredLoop = walkKeyViewLoop(in: win)
+        #expect(recoveredLoop.closed)
+        #expect(!recoveredLoop.visited.contains(where: { $0 === compactOverlay.retryButton }))
+        #expect(recoveredLoop.visited.contains(where: { $0 === recoveredTable }))
+    }
+
+    // MARK: - 7. Focus-Aware Text Fields, Mouse-Click Guard & Pill Button
+
+    @MainActor
+    private func makeOtherEvent(type: NSEvent.EventType) throws -> NSEvent {
+        try #require(
+            NSEvent.otherEvent(
+                with: type,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                subtype: 0,
+                data1: 0,
+                data2: 0
+            ))
+    }
+
+    @MainActor
+    private func makeMouseEvent(type: NSEvent.EventType) throws -> NSEvent {
+        try #require(
+            NSEvent.mouseEvent(
+                with: type,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1.0
+            ))
+    }
+
+    @MainActor
+    @Test("All five borderless search and filter text fields activate focus border immediately on first responder")
+    func borderlessTextFieldsImmediateFocusBorder() {
+        let theme = AppState.shared.resolvedTheme
+        let expectedAccentBorder = theme.accent.withAlphaComponent(0.85)
+        let expectedHairlineWidth: CGFloat = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+        let expectedToolbarUnfocusedWidth: CGFloat = theme.isIncreasedContrast ? 1.0 : 0.5
+        let expectedQuickFilterAccentBorder = theme.accent.withAlphaComponent(0.75)
+
+        // 1. GotooCapsuleSearchField
+        let capsule = GotooCapsuleSearchField(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
+        let capsuleWin = makeTestWindow(contentView: capsule)
+        #expect(capsuleWin.makeFirstResponder(capsule.textField))
+        #expect(capsule.bgView.borderWidth == 1.5)
+        #expect(capsule.bgView.borderColor == expectedAccentBorder)
+        #expect(capsuleWin.makeFirstResponder(nil))
+        #expect(capsule.bgView.borderWidth == expectedHairlineWidth)
+
+        // 2. ToolbarView.searchField
+        let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 800, height: 38))
+        let toolbarWin = makeTestWindow(contentView: toolbar)
+        var toolbarFocusStates: [Bool] = []
+        toolbar.onSearchFocusChanged = { toolbarFocusStates.append($0) }
+        #expect(toolbarWin.makeFirstResponder(toolbar.searchFieldForTesting))
+        #expect(toolbar.searchContainerForTesting.borderWidth == 1.5)
+        #expect(toolbar.searchContainerForTesting.borderColor == expectedAccentBorder)
+        #expect(toolbarFocusStates == [true])
+        #expect(toolbarWin.makeFirstResponder(nil))
+        #expect(toolbar.searchContainerForTesting.borderWidth == expectedToolbarUnfocusedWidth)
+        #expect(toolbarFocusStates == [true, false])
+
+        // 3. CommandPaletteView.searchField
+        let palette = CommandPaletteView()
+        #expect(palette.makeFirstResponder(palette.searchField))
+        #expect(palette.searchContainer.borderWidth == 1.5)
+        #expect(palette.searchContainer.borderColor == expectedAccentBorder)
+        #expect(palette.makeFirstResponder(nil))
+        #expect(palette.searchContainer.borderWidth == expectedToolbarUnfocusedWidth)
+
+        // 4. WorkspacePopoverController.searchField and nameField
+        let popover = WorkspacePopoverController()
+        _ = popover.view
+        let popoverWin = makeTestWindow(contentView: popover.view)
+        #expect(popoverWin.makeFirstResponder(popover.searchField))
+        #expect(popover.searchContainer.borderWidth == 1.5)
+        #expect(popover.searchContainer.borderColor == expectedAccentBorder)
+        #expect(popoverWin.makeFirstResponder(popover.nameField))
+        #expect(popover.searchContainer.borderWidth == expectedHairlineWidth)
+        #expect(popover.nameFieldBg.borderWidth == 1.5)
+        #expect(popover.nameFieldBg.borderColor == expectedAccentBorder)
+        #expect(popoverWin.makeFirstResponder(nil))
+        #expect(popover.nameFieldBg.borderWidth == expectedHairlineWidth)
+
+        // 5. FileBrowserView.quickFilterField
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 520, height: 320))
+        let browserWin = makeTestWindow(contentView: browser)
+        browser.openQuickFilter()
+        #expect(browserWin.firstResponder === browser.quickFilterFieldForTesting.currentEditor())
+        #expect(browser.quickFilterBarForTesting.borderWidth == 1.0)
+        #expect(browser.quickFilterBarForTesting.borderColor == expectedQuickFilterAccentBorder)
+        #expect(browserWin.makeFirstResponder(nil))
+        #expect(browser.quickFilterBarForTesting.borderWidth == DesignTokens.strokeHairline)
+
+        // Placeholder updates during active editing must not spuriously clear focus state
+        var focusEvents: [Bool] = []
+        let standalone = GotooFocusAwareTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        standalone.onFocusChanged = { focusEvents.append($0) }
+        let standaloneWin = makeTestWindow(contentView: standalone)
+        #expect(standaloneWin.makeFirstResponder(standalone))
+        standalone.placeholderAttributedString = NSAttributedString(string: "Updated")
+        #expect(focusEvents == [true])
+        #expect(standaloneWin.makeFirstResponder(nil))
+        #expect(focusEvents == [true, false])
+    }
+
+    @MainActor
+    @Test("isCurrentEventMouseClick allows non-mouse system events and suppresses mouse click focus rings")
+    func mouseClickGuardEventTypes() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer {
+            GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil
+            GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        }
+
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 100))
+        let btn = IconToolButton(symbol: "sidebar.left", tooltip: "侧栏")
+        btn.frame = NSRect(x: 10, y: 10, width: 28, height: 28)
+        let pill = GotooPillButton(title: "确定", style: .neutral)
+        pill.frame = NSRect(x: 50, y: 10, width: 72, height: 26)
+        root.addSubview(btn)
+        root.addSubview(pill)
+        let win = makeTestWindow(contentView: root)
+
+        let nonMouseTypes: [NSEvent.EventType] = [
+            .appKitDefined,
+            .systemDefined,
+            .applicationDefined,
+        ]
+        for eventType in nonMouseTypes {
+            GotooKeyboardNavigation.currentEventOverrideForTesting = try makeOtherEvent(type: eventType)
+            #expect(!isCurrentEventMouseClick())
+            #expect(btn.acceptsFirstResponder)
+            #expect(win.makeFirstResponder(btn))
+            #expect(btn.showsKeyboardFocusRing)
+            #expect(win.makeFirstResponder(nil))
+        }
+
+        let mouseTypes: [NSEvent.EventType] = [
+            .leftMouseDown,
+            .rightMouseDown,
+            .otherMouseDown,
+            .leftMouseUp,
+            .rightMouseUp,
+            .otherMouseUp,
+        ]
+        for eventType in mouseTypes {
+            GotooKeyboardNavigation.currentEventOverrideForTesting = try makeMouseEvent(type: eventType)
+            #expect(isCurrentEventMouseClick())
+            #expect(!btn.acceptsFirstResponder)
+            #expect(win.makeFirstResponder(pill))
+            #expect(!pill.showsKeyboardFocusRing)
+            #expect(win.makeFirstResponder(nil))
+        }
+    }
+
+    @MainActor
+    @Test("GotooPillButton reads GotooKeyboardNavigation.isFullKeyboardAccessEnabled on focus")
+    func pillButtonUsesSharedFullKeyboardAccessFlag() {
+        defer {
+            GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil
+            GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        }
+
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 80))
+        let pill = GotooPillButton(title: "保存", style: .accent)
+        pill.frame = NSRect(x: 16, y: 16, width: 80, height: 26)
+        root.addSubview(pill)
+        let win = makeTestWindow(contentView: root)
+
+        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        #expect(win.makeFirstResponder(pill))
+        #expect(pill.showsKeyboardFocusRing)
+
+        #expect(win.makeFirstResponder(nil))
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = false
+        #expect(win.makeFirstResponder(pill))
+        #expect(!pill.showsKeyboardFocusRing)
+    }
+
+    // MARK: - 8. Accessible Window Controllers & Dynamic Loop Rebuilding
+
+    @MainActor
+    @Test("All 18 migrated auxiliary windows and sheets inherit GotooAccessibleWindowController with closed key-view loops")
+    func allMigratedAccessibleWindowControllers() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-acc-wc-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("sample.txt")
+        let fileB = dir.appendingPathComponent("other.txt")
+        let imgFile = dir.appendingPathComponent("photo.png")
+        let archiveFile = dir.appendingPathComponent("bundle.zip")
+        try Data("hello".utf8).write(to: fileA)
+        try Data("world".utf8).write(to: fileB)
+        try Data().write(to: imgFile)
+        try Data().write(to: archiveFile)
+
+        let entryA = FileEntry(url: fileA, isDirectory: false, fileSize: 5)
+        let entryB = FileEntry(url: fileB, isDirectory: false, fileSize: 5)
+        let imgEntry = FileEntry(url: imgFile, isDirectory: false, fileSize: 0)
+
+        let op = AIFileOperation(
+            kind: .move,
+            sourceURL: fileA,
+            destinationURL: dir.appendingPathComponent("Moved/sample.txt"),
+            rationale: "整理文件",
+            confidence: 0.95
+        )
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "整理计划",
+            summary: "移动 1 个文件",
+            providerName: "Test",
+            operations: [op]
+        )
+        let report = AIPlanExecutor.ExecutionReport(
+            transactionID: nil,
+            succeededCount: 0,
+            skippedCount: 0,
+            errors: ["Permission denied"],
+            failedOperations: [
+                AIPlanExecutor.FailedOperation(operation: op, fileName: "sample.txt", reason: "Permission denied")
+            ]
+        )
+
+        let controllers: [(name: String, controller: GotooAccessibleWindowController)] = [
+            ("TextPromptSheetController", TextPromptSheetController(title: "重命名", message: "输入名称", initialValue: "demo")),
+            ("PermissionOnboardingSheetController", PermissionOnboardingSheetController()),
+            ("AIExecutionErrorSheetController", AIExecutionErrorSheetController(report: report, originalPlan: plan)),
+            ("FileHashWindowController", FileHashWindowController(url: fileA)),
+            ("MatchSelectWindowController", MatchSelectWindowController()),
+            ("SyncSelectWindowController", SyncSelectWindowController()),
+            ("CompressOptionsWindowController", CompressOptionsWindowController(defaultName: "Archive")),
+            ("ConnectServerWindowController", ConnectServerWindowController()),
+            ("SSHQuickConnectWindowController", SSHQuickConnectWindowController()),
+            ("FileInfoWindowController", FileInfoWindowController(entries: [entryA])),
+            ("FileInfoWindowController(multi)", FileInfoWindowController(entries: [entryA, entryB])),
+            ("ConflictResolutionWindowController", ConflictResolutionWindowController(source: fileA, existing: fileB, remainingCount: 2)),
+            ("ConvertImageWindowController", ConvertImageWindowController(entries: [imgEntry])),
+            ("TaskListWindowController", TaskListWindowController()),
+            ("ArchiveInspectorWindowController", ArchiveInspectorWindowController(archiveURL: archiveFile)),
+            ("BatchRenameWindowController", BatchRenameWindowController(entries: [entryA])),
+            ("CloudDriveWindowController", CloudDriveWindowController()),
+            ("FolderSyncWindowController", FolderSyncWindowController(leftURL: dir, rightURL: dir)),
+            ("GhostDiffWindowController", GhostDiffWindowController(plan: plan)),
+        ]
+
+        for item in controllers {
+            let win = try #require(item.controller.window, "\(item.name) should have a window")
+            defer {
+                item.controller.close()
+                win.orderOut(nil)
+            }
+
+            // 1. Valid closed key-view loop immediately after initialization
+            #expect(win.autorecalculatesKeyViewLoop == false, "\(item.name) must disable autorecalculatesKeyViewLoop")
+            let initLoop = walkKeyViewLoop(in: win)
+            #expect(initLoop.closed, "\(item.name) key-view loop must be closed after init")
+            #expect(!initLoop.visited.isEmpty, "\(item.name) key-view loop must contain focusable controls")
+            #expect(
+                initLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor },
+                "\(item.name) key-view loop must not include hidden views"
+            )
+
+            // 2. Rebuilt deterministically on showWindow(_:)
+            item.controller.showWindow(nil)
+            #expect(win.autorecalculatesKeyViewLoop == false, "\(item.name) must keep autorecalculatesKeyViewLoop disabled on showWindow")
+            let shownLoop = walkKeyViewLoop(in: win)
+            #expect(shownLoop.closed, "\(item.name) key-view loop must be closed after showWindow")
+            #expect(!shownLoop.visited.isEmpty, "\(item.name) key-view loop must remain populated after showWindow")
+        }
+    }
+
+    @MainActor
+    @Test("Dynamic mode, protocol, and provider switches rebuild key-view loop excluding hidden controls")
+    func dynamicModeSwitchesRebuildKeyViewLoop() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-dyn-kvl-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("sample.txt")
+        try Data("hello".utf8).write(to: fileA)
+        let entryA = FileEntry(url: fileA, isDirectory: false, fileSize: 5)
+
+        // 1. ConnectServerWindowController protocol switch (WebDAV -> SSH)
+        let serverWC = ConnectServerWindowController()
+        let serverWin = try #require(serverWC.window)
+        defer { serverWC.close() }
+        let webdavLoop = walkKeyViewLoop(in: serverWin)
+        #expect(webdavLoop.closed)
+        #expect(webdavLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+
+        serverWC.selectProtocol(.ssh)
+        let sshLoop = walkKeyViewLoop(in: serverWin)
+        #expect(sshLoop.closed)
+        #expect(sshLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+        let webdavIDs = Set(webdavLoop.visited.map(ObjectIdentifier.init))
+        let sshIDs = Set(sshLoop.visited.map(ObjectIdentifier.init))
+        #expect(webdavIDs != sshIDs)
+
+        // 2. BatchRenameWindowController mode switch (.addReplace -> .sequence -> .caseChange)
+        let renameWC = BatchRenameWindowController(entries: [entryA])
+        let renameWin = try #require(renameWC.window)
+        defer { renameWC.close() }
+        let addLoop = walkKeyViewLoop(in: renameWin)
+        #expect(addLoop.closed)
+        #expect(addLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+
+        renameWC.selectModeForTesting(.sequence)
+        let seqLoop = walkKeyViewLoop(in: renameWin)
+        #expect(seqLoop.closed)
+        #expect(seqLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+        #expect(Set(addLoop.visited.map(ObjectIdentifier.init)) != Set(seqLoop.visited.map(ObjectIdentifier.init)))
+
+        renameWC.selectModeForTesting(.caseChange)
+        let caseLoop = walkKeyViewLoop(in: renameWin)
+        #expect(caseLoop.closed)
+        #expect(caseLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+
+        // 3. CloudDriveWindowController provider switch (.googleDrive -> .cloud123)
+        let cloudWC = CloudDriveWindowController()
+        let cloudWin = try #require(cloudWC.window)
+        defer { cloudWC.close() }
+        let googleLoop = walkKeyViewLoop(in: cloudWin)
+        #expect(googleLoop.closed)
+        #expect(googleLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+
+        cloudWC.selectProviderForTesting(.cloud123)
+        let panLoop = walkKeyViewLoop(in: cloudWin)
+        #expect(panLoop.closed)
+        #expect(panLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+        #expect(Set(googleLoop.visited.map(ObjectIdentifier.init)) != Set(panLoop.visited.map(ObjectIdentifier.init)))
     }
 }

@@ -367,4 +367,226 @@ struct AutoStashTests {
         let received = await waitUntil { emittedNames == ["new-download.pdf"] }
         #expect(received)
     }
+
+    private final class ThreadCheckRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var mainThreadHits: Int = 0
+        private var backgroundHits: Int = 0
+
+        func record(isMainThread: Bool) {
+            lock.withLock {
+                if isMainThread {
+                    mainThreadHits += 1
+                } else {
+                    backgroundHits += 1
+                }
+            }
+        }
+
+        var snapshot: (mainThreadHits: Int, backgroundHits: Int) {
+            lock.withLock { (mainThreadHits, backgroundHits) }
+        }
+    }
+
+    @Test("Fallback poll loop stops with zero idle wakeups once watcher and baseline are healthy")
+    func fallbackPollLoopStopsWhenHealthy() async throws {
+        let dir = try makeTempDir()
+        defer { cleanup(dir) }
+
+        let service = AutoStashService(stabilityDelay: 0.04, fallbackPollInterval: 0.05)
+        defer { service.stop() }
+
+        service.configure(enabled: true, directories: [dir])
+
+        let becameHealthy = await waitUntil(timeout: 2.0) {
+            service.isDirectoryHealthyForTesting(dir) && !service.isFallbackPollLoopActiveForTesting
+        }
+        #expect(becameHealthy)
+
+        let ticksAfterHealthy = service.fallbackPollTickCountForTesting
+        #expect(ticksAfterHealthy == 0)
+
+        // 等待多个轮询周期，确认健康状态下不会产生任何空闲轮询唤醒
+        try await Task.sleep(nanoseconds: 220_000_000)
+        #expect(service.isFallbackPollLoopActiveForTesting == false)
+        #expect(service.fallbackPollTickCountForTesting == ticksAfterHealthy)
+    }
+
+    @Test("Health-gated fallback poll recovers unreadable directory without emitting pre-existing files and then stops polling")
+    func fallbackPollRecoversUnreadableDirectoryWithoutFlooding() async throws {
+        let dir = try makeTempDir()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            cleanup(dir)
+        }
+
+        let preExisting = dir.appendingPathComponent("preexisting.pdf")
+        try Data("existing".utf8).write(to: preExisting)
+
+        // 模拟启动时目录尚未获得读取权限（例如 TCC 尚未授权）
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: dir.path)
+
+        let service = AutoStashService(stabilityDelay: 0.04, fallbackPollInterval: 0.04)
+        defer { service.stop() }
+
+        var emittedNames: [String] = []
+        service.onNewEntriesReady = { entries in
+            emittedNames.append(contentsOf: entries.map(\.name))
+        }
+
+        service.configure(enabled: true, directories: [dir])
+
+        let polledWhileUnhealthy = await waitUntil(timeout: 2.0) {
+            service.fallbackPollTickCountForTesting >= 1
+        }
+        #expect(polledWhileUnhealthy)
+        #expect(service.isDirectoryHealthyForTesting(dir) == false)
+        #expect(service.isFallbackPollLoopActiveForTesting == true)
+
+        // 恢复目录权限后，兜底轮询应在后台补采基线并自动停止，且不误报既有文件
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+
+        let recovered = await waitUntil(timeout: 2.0) {
+            service.isDirectoryHealthyForTesting(dir) && !service.isFallbackPollLoopActiveForTesting
+        }
+        #expect(recovered)
+
+        let ticksAtRecovery = service.fallbackPollTickCountForTesting
+        try await Task.sleep(nanoseconds: 150_000_000)
+        #expect(emittedNames.isEmpty)
+        #expect(service.isFallbackPollLoopActiveForTesting == false)
+        #expect(service.fallbackPollTickCountForTesting == ticksAtRecovery)
+
+        // 恢复健康后新增文件应正常被检测并发射
+        let fresh = dir.appendingPathComponent("after-recovery.txt")
+        try Data("fresh".utf8).write(to: fresh)
+        service.scanNowForTesting()
+
+        let received = await waitUntil(timeout: 2.0) { emittedNames == ["after-recovery.txt"] }
+        #expect(received)
+    }
+
+    @Test("Main-thread duration stays below 16 ms on a 5,000-file folder and all scans run off main thread")
+    func mainThreadDurationUnder16msFor5000Files() async throws {
+        let dir = try makeTempDir()
+        defer { cleanup(dir) }
+
+        let fm = FileManager.default
+        for i in 0..<5000 {
+            let path = dir.appendingPathComponent(String(format: "item_%04d.txt", i)).path
+            fm.createFile(atPath: path, contents: nil)
+        }
+
+        let recorder = ThreadCheckRecorder()
+        let service = AutoStashService(stabilityDelay: 0.05, fallbackPollInterval: 2.0)
+        service.onBackgroundWorkThreadCheckForTesting = { isMain in
+            recorder.record(isMainThread: isMain)
+        }
+        defer { service.stop() }
+
+        let clock = ContinuousClock()
+        let configureDuration = clock.measure {
+            service.configure(enabled: true, directories: [dir])
+        }
+        let healthy = await waitUntil(timeout: 5.0) {
+            service.isDirectoryHealthyForTesting(dir)
+        }
+        #expect(healthy)
+        await service.waitForPendingScansForTesting()
+
+        let processChangeDuration = clock.measure {
+            service.processChange(in: dir)
+        }
+        await service.waitForPendingScansForTesting()
+
+        let ensureWatchersDuration = clock.measure {
+            service.ensureWatchersActiveAndScan()
+        }
+        await service.waitForPendingScansForTesting()
+
+        #expect(configureDuration < .milliseconds(16))
+        #expect(processChangeDuration < .milliseconds(16))
+        #expect(ensureWatchersDuration < .milliseconds(16))
+        #expect(service.isFallbackPollLoopActiveForTesting == false)
+
+        let threadStats = recorder.snapshot
+        #expect(threadStats.mainThreadHits == 0)
+        #expect(threadStats.backgroundHits >= 3)
+    }
+
+    @Test("Stale background scan and stability results after stop or disable never invoke callbacks")
+    func staleBackgroundResultsAfterStopOrDisableAreDiscarded() async throws {
+        let dir = try makeTempDir()
+        defer { cleanup(dir) }
+
+        let service = AutoStashService(stabilityDelay: 0.03, fallbackPollInterval: nil)
+        defer { service.stop() }
+
+        var emittedEntries: [FileEntry] = []
+        var emittedURLs: [URL] = []
+        service.onNewEntriesReady = { emittedEntries.append(contentsOf: $0) }
+        service.onNewURLsDetected = { emittedURLs.append(contentsOf: $0) }
+
+        // 1. 后台扫描执行期间调用 stop()，过期扫描结果不得触发回调
+        service.configure(enabled: true, directories: [dir])
+        let initialHealthy = await waitUntil { service.isDirectoryHealthyForTesting(dir) }
+        #expect(initialHealthy)
+
+        service.backgroundWorkDelayNanosForTesting = 80_000_000
+        try Data("stale-scan".utf8).write(to: dir.appendingPathComponent("stale-scan.txt"))
+        service.scanNowForTesting()
+        try await Task.sleep(nanoseconds: 15_000_000)
+        service.stop()
+
+        try await Task.sleep(nanoseconds: 180_000_000)
+        #expect(emittedEntries.isEmpty)
+        #expect(emittedURLs.isEmpty)
+
+        // 2. 后台稳定性检查执行期间调用 configure(enabled: false)，过期结果不得触发回调
+        service.backgroundWorkDelayNanosForTesting = 0
+        service.configure(enabled: true, directories: [dir])
+        let reHealthy = await waitUntil { service.isDirectoryHealthyForTesting(dir) }
+        #expect(reHealthy)
+
+        try Data("stale-stability".utf8).write(to: dir.appendingPathComponent("stale-stability.txt"))
+        service.scanNowForTesting()
+        await service.waitForPendingScansForTesting()
+
+        service.backgroundWorkDelayNanosForTesting = 90_000_000
+        try await Task.sleep(nanoseconds: 45_000_000)
+        service.configure(enabled: false, directories: [dir])
+
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(emittedEntries.isEmpty)
+        #expect(emittedURLs.isEmpty)
+    }
+
+    @Test("Bursty processChange calls coalesce cleanly and emit each new file once in sorted order")
+    func burstyProcessChangeCoalescesCleanly() async throws {
+        let dir = try makeTempDir()
+        defer { cleanup(dir) }
+
+        let service = AutoStashService(stabilityDelay: 0.05, fallbackPollInterval: nil)
+        defer { service.stop() }
+
+        var emittedNames: [String] = []
+        service.onNewEntriesReady = { entries in
+            emittedNames.append(contentsOf: entries.map(\.name))
+        }
+
+        service.configure(enabled: true, directories: [dir])
+        let healthy = await waitUntil { service.isDirectoryHealthyForTesting(dir) }
+        #expect(healthy)
+
+        for name in ["c.txt", "a.txt", "b.txt"] {
+            try Data(name.utf8).write(to: dir.appendingPathComponent(name))
+        }
+        for _ in 0..<20 {
+            service.processChange(in: dir)
+        }
+
+        let received = await waitUntil(timeout: 2.0) { emittedNames.count == 3 }
+        #expect(received)
+        #expect(emittedNames == ["a.txt", "b.txt", "c.txt"])
+    }
 }

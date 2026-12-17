@@ -42,6 +42,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var syncBrowseTaskByPane: [UUID: Task<Void, Never>] = [:]
     private var similarSearchToken = UUID()
     nonisolated(unsafe) private var splitSaveDebounceWork: DispatchWorkItem?
+    nonisolated(unsafe) private var workspaceSwitcherSyncDebounceWork: DispatchWorkItem?
+    internal private(set) var workspaceSwitcherSyncCountForTesting: Int = 0
+    internal private(set) var layoutWorkspaceSwitcherCountForTesting: Int = 0
+    internal private(set) var sidebarZoomSyncCountForTesting: Int = 0
+    internal var hasPendingWorkspaceSwitcherSyncForTesting: Bool { workspaceSwitcherSyncDebounceWork != nil }
     private let paneProxy = PaneViewActionProxy()
     private var contextMenuTarget: (paneID: UUID, entries: [FileEntry])?
 
@@ -118,6 +123,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     nonisolated(unsafe) private var activeAIIntentTask: Task<Void, Never>?
     private var aiIntentGeneration: UInt64 = 0
     private var indexActivityObserverID: UUID?
+    private var isEmptyingTrash = false
 
     public var isAIIntentRunning: Bool { activeAIIntentTask != nil }
     internal var aiIntentPlannerOverrideForTesting: ((String, URL, [URL]) async -> AIActionPlan)?
@@ -160,6 +166,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     nonisolated(unsafe) private var appDidBecomeActiveObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var filePromiseObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var archiveQuickLookTask: Task<Void, Never>?
+    nonisolated(unsafe) private var remoteQuickLookTask: Task<Void, Never>?
+    private var remoteQuickLookTaskItem: TaskQueue.TaskItem?
+    private var remoteQuickLookGeneration: UInt64 = 0
+    private var activeSaveBackUploadPaths: Set<String> = []
+    private var pendingSaveBackSessionsByPath: [String: RemoteEditSession] = [:]
 
     internal private(set) var syncWorkspaceCountForTesting: Int = 0
     internal private(set) var reloadAllVisiblePanesCountForTesting: Int = 0
@@ -175,6 +186,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         folderBriefTaskSpawnCountForTesting = 0
         spatialClusterTaskCancelCountForTesting = 0
         folderBriefTaskCancelCountForTesting = 0
+        previewPanel.resetPerformanceCountersForTesting()
     }
 
     public init(state: AppState = .shared) {
@@ -229,6 +241,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     deinit {
         splitSaveDebounceWork?.cancel()
+        workspaceSwitcherSyncDebounceWork?.cancel()
         sidebarSnapTimer?.cancel()
         sidebarSnapTimer = nil
         bottomAIAnimTimer?.cancel()
@@ -253,6 +266,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             NotificationCenter.default.removeObserver(filePromiseObserver)
         }
         archiveQuickLookTask?.cancel()
+        remoteQuickLookTask?.cancel()
         let targetState = state
         let obs = observerIDs
         let tid = taskListenerID
@@ -354,6 +368,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         rightPanelContainer.isHidden = !previewVisible
         rightPanelContainer.setContainerVisible(previewVisible)
         rightPanelContainer.setMode(rightPanelMode, notify: false)
+        previewPanel.setPanelActive(isPreviewPanelActive)
         toolbarView.setSidebarVisible(sidebarVisible)
 
         window.setContentSize(DesignTokens.defaultWindowSize)
@@ -465,10 +480,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return nil
         }
 
-        if let activeBrowser = workspaceGrid.activePaneView(for: state.activeTab)?.browserView,
-            let content = firstContentKeyView(in: activeBrowser)
-        {
-            return content
+        if let activeBrowser = workspaceGrid.activePaneView(for: state.activeTab)?.browserView {
+            if activeBrowser.loadStateOverlay.isFullPaneOverlay {
+                return activeBrowser.loadStateOverlay.visibleActionButtons.first(where: \.isEnabled)
+                    ?? activeBrowser.loadStateOverlay
+            }
+            if let content = firstContentKeyView(in: activeBrowser) {
+                return content
+            }
         }
         if let gridContent = firstContentKeyView(in: workspaceGrid) {
             return gridContent
@@ -480,12 +499,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         layoutWindowSubtree()
         syncDockedDialogs()
         if !isApplyingWorkspaceLayout {
-            syncWorkspaceSwitcher()
+            scheduleWorkspaceSwitcherSync()
         }
     }
 
     public func windowDidMove(_ notification: Notification) {
         syncDockedDialogs()
+        if !isApplyingWorkspaceLayout {
+            scheduleWorkspaceSwitcherSync()
+        }
+    }
+
+    public func windowDidEndLiveResize(_ notification: Notification) {
+        flushPendingWorkspaceSwitcherSync()
+    }
+
+    private func scheduleWorkspaceSwitcherSync() {
+        workspaceSwitcherSyncDebounceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.workspaceSwitcherSyncDebounceWork = nil
+            if !self.isApplyingWorkspaceLayout {
+                self.syncWorkspaceSwitcher()
+            }
+        }
+        workspaceSwitcherSyncDebounceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    private func flushPendingWorkspaceSwitcherSync() {
+        guard let work = workspaceSwitcherSyncDebounceWork else { return }
+        work.cancel()
+        workspaceSwitcherSyncDebounceWork = nil
         if !isApplyingWorkspaceLayout {
             syncWorkspaceSwitcher()
         }
@@ -544,7 +589,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             observerIDs.removeAll()
             state.detachFromSharedParent()
         }
+        workspaceSwitcherSyncDebounceWork?.cancel()
+        workspaceSwitcherSyncDebounceWork = nil
         cancelSidebarSnapAnimation()
+        cancelRemoteQuickLookDownload()
+        archiveQuickLookTask?.cancel()
+        archiveQuickLookTask = nil
+        RemoteEditSessionWatcher.shared.stopAll()
+        RemotePreviewCache.shared.clearAll()
+        FileDragDrop.transientServerResolver = nil
         terminalPanel.terminateSession()
         stashExpiryTask?.cancel()
         stashExpiryTask = nil
@@ -582,6 +635,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let root = window?.contentView else { return }
         let h = root.bounds.height
         guard h > 0 else { return }
+        layoutWorkspaceSwitcherCountForTesting += 1
         let toolH = effectiveToolbarHeight
         let midY = h - toolH + floor((toolH - 26) / 2)
 
@@ -616,6 +670,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func syncSidebarZoomButton() {
+        sidebarZoomSyncCountForTesting += 1
         let isExpanded = sidebarVisible && !sidebarView.isCompactRail
         sidebarZoomButton.isToggledOn = isExpanded
         if !isExpanded {
@@ -904,10 +959,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let shouldBeCompactRail = sidebarView.bounds.width < DesignTokens.sidebarCompactRailSwitchThreshold
             sidebarView.setCompactRail(shouldBeCompactRail)
         }
-        if resizedSplit === mainSplitView || sidebarVisible {
+        if resizedSplit === mainSplitView {
             layoutWorkspaceSwitcher()
             toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
-            syncSidebarZoomButton()
         }
         if resizedSplit === mainSplitView || resizedSplit === contentSplitView {
             syncBarColumnSplitMetrics()
@@ -918,6 +972,37 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         scheduleSplitSettingsPersistence(for: resizedSplit)
+    }
+
+    public var isRightPanelVisible: Bool {
+        previewVisible && !rightPanelContainer.isHidden
+    }
+
+    public func stepSidebarSplit(delta: CGFloat) {
+        mainSplitView.stepDivider(at: 0, delta: delta)
+    }
+
+    public func setSidebarSplitRatio(_ ratio: CGFloat) {
+        mainSplitView.setDividerRatio(ratio, at: 0)
+    }
+
+    public func equalizeMainSplit() {
+        mainSplitView.equalizeDividers()
+    }
+
+    public func stepInspectorSplit(delta: CGFloat) {
+        guard previewVisible, !rightPanelContainer.isHidden else { return }
+        contentSplitView.stepDivider(at: 0, delta: -delta)
+    }
+
+    public func setInspectorSplitRatio(_ ratio: CGFloat) {
+        guard previewVisible, !rightPanelContainer.isHidden else { return }
+        contentSplitView.setDividerRatio(ratio, at: 0)
+    }
+
+    public func equalizeContentSplit() {
+        guard previewVisible, !rightPanelContainer.isHidden else { return }
+        contentSplitView.equalizeDividers()
     }
 
     private func handleProgrammaticSplitResize(_ splitView: GotooCanvasSplitView) {
@@ -937,7 +1022,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             layoutWorkspaceSwitcher()
             toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
             layoutRightColumn()
-            syncSidebarZoomButton()
         }
         if splitView === mainSplitView || splitView === contentSplitView {
             syncBarColumnSplitMetrics()
@@ -1162,6 +1246,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.onSaveCurrentSortAsDefault = { [weak self] in self?.saveCurrentSortAsDefault() }
         toolbarView.onResetFolderSortToDefault = { [weak self] in self?.resetFolderSortToDefault() }
         toolbarView.onLayoutSelected = { [weak self] layout in self?.setPaneLayout(layout) }
+        toolbarView.onStepSidebarWidth = { [weak self] delta in self?.stepSidebarSplit(delta: delta) }
+        toolbarView.onSetSidebarRatio = { [weak self] ratio in self?.setSidebarSplitRatio(ratio) }
+        toolbarView.onEqualizeMainSplit = { [weak self] in self?.equalizeMainSplit() }
+        toolbarView.onStepInspectorWidth = { [weak self] delta in self?.stepInspectorSplit(delta: delta) }
+        toolbarView.onSetInspectorRatio = { [weak self] ratio in self?.setInspectorSplitRatio(ratio) }
+        toolbarView.onEqualizeContentSplit = { [weak self] in self?.equalizeContentSplit() }
         toolbarView.onToggleSyncBrowsing = { [weak self] in self?.state.toggleSyncBrowsing() }
         toolbarView.onToggleStash = { [weak self] in self?.toggleStashShelf() }
         toolbarView.onTogglePreview = { [weak self] in self?.togglePreview() }
@@ -1401,7 +1491,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.showPreferences(page: .remoteHosts)
         }
         sidebarView.onDeleteServer = { [weak self] id in self?.state.deleteServer(id: id) }
-        sidebarView.onDropFiles = { [weak self] urls, node, isCopy in self?.handleSidebarDrop(urls: urls, node: node, forceCopy: isCopy) }
+        sidebarView.onDropFiles = { [weak self] urls, node, isCopy in
+            _ = self?.handleSidebarDrop(urls: urls, node: node, forceCopy: isCopy)
+        }
         sidebarView.onAddCloudDrive = { [weak self] in self?.openConnectCloudDrive() }
         sidebarView.onSelectCloudAccount = { [weak self] accountID in self?.selectCloudAccount(id: accountID) }
         sidebarView.onRefreshCloudQuota = { [weak self] accountID in
@@ -1439,7 +1531,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.showInfoDialog(for: entry)
         }
         sidebarView.onEmptyTrash = { [weak self] in
-            self?.emptyTrash()
+            _ = self?.emptyTrash()
         }
         sidebarView.onNavigateRight = { [weak self] in
             self?.focusActivePaneFromSidebar()
@@ -1599,6 +1691,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onRetryRemoteLoad = { [weak self] pid in self?.retryRemoteLoad(inPane: pid) }
         paneProxy.onReconnectRemote = { [weak self] pid in self?.reconnectRemote(inPane: pid) }
         paneProxy.onLoadStateAction = { [weak self] pid, action in self?.handlePaneLoadAction(action, inPane: pid) }
+        paneProxy.onKeyViewLoopNeedsRebuild = { [weak self] in self?.rebuildKeyViewLoop() }
         workspaceGrid.paneActionProxy = paneProxy
 
         previewPanel.onCalculateHash = { [weak self] entry in self?.showHashWindow(for: entry) }
@@ -1943,6 +2036,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.syncStatusBarOnly()
         }
 
+        FileDragDrop.transientServerResolver = { [weak self] entry in
+            self?.resolveTransientServerConfig(for: entry)
+        }
+
+        RemoteEditSessionWatcher.shared.onSaveDetected = { [weak self] session in
+            self?.handleRemoteEditSaved(session)
+        }
+
         filePromiseObserver = NotificationCenter.default.addObserver(
             forName: FileDragDrop.filePromiseDidCompleteNotification,
             object: nil,
@@ -1953,10 +2054,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             MainActor.assumeIsolated {
                 guard let self else { return }
                 if let errorMessage, !errorMessage.isEmpty {
-                    self.state.setStatus("从压缩包拖出解压失败：\(errorMessage)", severity: .error)
+                    self.state.setStatus("拖出传输失败：\(errorMessage)", severity: .error)
                 } else if let dest {
                     self.reloadVisiblePanesMatching(url: dest)
-                    self.state.setStatus("已从压缩包解压到 \(dest.lastPathComponent)", severity: .success)
+                    self.state.setStatus("已拖出保存到 \(dest.lastPathComponent)", severity: .success)
                 }
             }
         }
@@ -2146,12 +2247,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let contentView = window?.contentView {
             DesignTokens.refreshFonts(in: contentView)
         }
+        if let paletteContent = palette.contentView {
+            DesignTokens.refreshFonts(in: paletteContent)
+        }
+        palette.applyTextScale()
         if includeRegisteredWindows {
             GotooThemeRegistry.shared.applyThemeToAll(refreshFonts: true)
         }
+        var refreshedRoots = Set<ObjectIdentifier>()
+        if let mainRoot = window?.contentView {
+            refreshedRoots.insert(ObjectIdentifier(mainRoot))
+        }
+        if let paletteRoot = palette.contentView {
+            refreshedRoots.insert(ObjectIdentifier(paletteRoot))
+        }
         for win in [permissionOnboardingSheet?.window, executionErrorSheet?.window].compactMap({ $0 }) {
-            if let root = win.contentView {
+            if let root = win.contentView, refreshedRoots.insert(ObjectIdentifier(root)).inserted {
                 DesignTokens.refreshFonts(in: root)
+            }
+        }
+        if let appWindows = NSApp?.windows {
+            for win in appWindows {
+                if let root = win.contentView, refreshedRoots.insert(ObjectIdentifier(root)).inserted {
+                    DesignTokens.refreshFonts(in: root)
+                }
+                if let responsiveWindow = win as? any TextScaleResponsive, win !== palette {
+                    responsiveWindow.applyTextScale()
+                }
+                if let responsiveVC = win.contentViewController as? any TextScaleResponsive {
+                    responsiveVC.applyTextScale()
+                }
             }
         }
         if let wsView = workspacePopover?.view {
@@ -2165,6 +2290,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func syncTabBar() {
         tabBarView.setTabs(state.tabs, activeID: state.activeTabID)
         layoutRightColumn()
+    }
+
+    private var isPreviewPanelActive: Bool {
+        previewVisible && rightPanelMode == .preview
+    }
+
+    private func syncPreviewPanel(
+        entries: [FileEntry]? = nil,
+        suppressVisualPreviewForGallery: Bool? = nil,
+        force: Bool = false
+    ) {
+        let activePane = state.activePane
+        let resolvedSuppress = suppressVisualPreviewForGallery ?? (activePane?.viewMode == .gallery)
+        let resolvedEntries = entries ?? activePane?.selectedEntries ?? []
+        previewPanel.setSuppressVisualPreviewForGallery(resolvedSuppress)
+        if isPreviewPanelActive {
+            if !previewPanel.isPanelActive {
+                previewPanel.setEntries(resolvedEntries, force: force)
+                previewPanel.setPanelActive(true)
+            } else {
+                previewPanel.setEntries(resolvedEntries, force: force)
+            }
+        } else {
+            previewPanel.setPanelActive(false)
+            previewPanel.setEntries(resolvedEntries, force: force)
+        }
     }
 
     private func syncWorkspace() {
@@ -2189,11 +2340,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
             }
         }
-        previewPanel.setSuppressVisualPreviewForGallery(tab.activePane?.viewMode == .gallery)
-        previewPanel.setEntries(tab.activePane?.selectedEntries ?? [])
+        syncPreviewPanel(
+            entries: tab.activePane?.selectedEntries ?? [],
+            suppressVisualPreviewForGallery: tab.activePane?.viewMode == .gallery
+        )
         updateEmbeddedTerminalDirectoryIfNeeded(pane: tab.activePane)
         refreshFolderBriefForVisiblePanes(tab: tab)
         refreshSpatialClustersIfNeeded(tab: tab)
+        pruneClosedRemoteSessions()
         publishExternalContext()
     }
 
@@ -2606,7 +2760,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
                 self.state.updatePane(id: paneID) { p in
                     p.entries = finalEntries
-                    p.localLoadError = nil
+                    p.loadState = .idle
                     if !matchedSelectionURLs.isEmpty {
                         p.selection = matchedSelectionURLs
                         p.resolvedSelectedEntries = matchedEntries
@@ -2616,7 +2770,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if !matchedSelectionURLs.isEmpty {
                     self.workspaceGrid.paneView(for: paneID)?.browserView.selectURLs(matchedSelectionURLs)
                     if paneID == self.state.activePane?.id {
-                        self.previewPanel.setEntries(matchedEntries)
+                        self.syncPreviewPanel(entries: matchedEntries)
                     }
                 }
                 if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
@@ -2647,11 +2801,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     return
                 }
 
+                let canGoUp = url.isFileURL && url.deletingLastPathComponent().path != url.path
+                var actions: [PaneLoadAction] = []
+                if error.showsPrivacySettingsAction {
+                    actions.append(.openSystemSettings)
+                }
+                actions.append(.retry)
+                if canGoUp {
+                    actions.append(.goUp)
+                }
+
                 self.state.updatePane(id: paneID) { p in
                     p.entries = []
                     p.selection = []
                     p.resolvedSelectedEntries = []
-                    p.localLoadError = error
+                    p.loadState = .failed(
+                        source: .localDirectory(error),
+                        title: error.title,
+                        message: error.detailMessage,
+                        actions: actions
+                    )
                 }
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
@@ -2763,7 +2932,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             if prevPath != nextPath {
                 pane.entries = []
-                pane.localLoadError = nil
             }
             paneSortKey = pane.sortKey
             paneSortAscending = pane.sortAscending
@@ -2889,6 +3057,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             showConnectServer()
         case .goBack:
             goBack(paneID: paneID)
+        case .openSystemSettings:
+            openPrivacyAndSecuritySettings()
+        case .goUp:
+            goUp(paneID: paneID)
         }
     }
 
@@ -3118,7 +3290,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let remotePath = entry.url.path.isEmpty ? "/" : entry.url.path
                 loadRemoteDirectory(config: cfg, path: remotePath, into: paneID)
             } else {
-                openRemoteFilePreview(entry: entry, config: cfg)
+                openRemoteFilePreview(entry: entry, config: cfg, paneID: paneID)
             }
             return
         }
@@ -3922,6 +4094,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             rightPanelAutoOpenedFromFileSelection = false
             restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
         }
+        if rightPanelMode != previousMode {
+            syncPreviewPanel()
+        }
         if hasBootstrapped || rightPanelMode != previousMode {
             syncToolbarAndStatus()
         }
@@ -4034,6 +4209,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         previewVisible = visible
         if !visible {
             rightPanelAutoOpenedFromFileSelection = false
+            previewPanel.setPanelActive(false)
         }
         state.updateSettings { $0.showPreview = visible }
         isApplyingRightPanelLayout = true
@@ -4334,7 +4510,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.activeSmartFolderName = smartFolder?.name
             p.activeRawSpotlightPredicate = nil
             p.activeRawSpotlightScopes = []
-            p.localLoadError = nil
+            p.loadState = .idle
         }
 
         if let cloudID = pane.activeCloudAccountID {
@@ -4785,8 +4961,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             $0.resolvedSelectedEntries = entries
         }
         if paneID == state.activePane?.id {
-            previewPanel.setSuppressVisualPreviewForGallery(state.activePane?.viewMode == .gallery)
-            previewPanel.setEntries(entries)
+            syncPreviewPanel(
+                entries: entries,
+                suppressVisualPreviewForGallery: state.activePane?.viewMode == .gallery
+            )
             rightPanelContainer.notifyWorkspaceSelectionChanged(activeDirectory: activeLocalDirectory(), selectedEntries: entries)
             handleFileAssociationRouting(for: entries)
             syncStatusBarOnly()
@@ -4795,8 +4973,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let panel = QLPreviewPanel.shared(),
                 panel.isVisible
             {
+                cancelRemoteQuickLookDownload()
                 if entries.contains(where: { !$0.isDirectory && ArchiveLocationURL.isArchiveURL($0.url) }) {
                     materializeArchiveSelectionForQuickLook(openPanelWhenReady: false)
+                } else if hasRemoteQuickLookCandidate(in: entries) {
+                    materializeRemoteSelectionForQuickLook(openPanelWhenReady: false)
                 } else if resolvedQuickLookURLs().isEmpty {
                     panel.orderOut(nil)
                 } else {
@@ -4856,6 +5037,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 rightPanelMode = .plugin
                 _ = rightPanelContainer.showPlugin(id: matchedPlugin.id, notify: false)
+                syncPreviewPanel(entries: entries)
                 syncToolbarAndStatus()
                 return
             }
@@ -4868,6 +5050,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             rightPanelAutoOpenedFromFileSelection = false
             rightPanelMode = restoreMode
             rightPanelContainer.setMode(restoreMode, notify: false)
+            syncPreviewPanel(entries: entries)
             restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
             syncToolbarAndStatus()
         }
@@ -4895,12 +5078,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let panel = QLPreviewPanel.shared(),
             panel.isVisible
         {
+            cancelRemoteQuickLookDownload()
+            archiveQuickLookTask?.cancel()
             panel.orderOut(nil)
             return
         }
         let hasArchiveFiles = activeSelection.contains { !$0.isDirectory && ArchiveLocationURL.isArchiveURL($0.url) }
         if hasArchiveFiles {
             materializeArchiveSelectionForQuickLook(openPanelWhenReady: true)
+            return
+        }
+        if hasRemoteQuickLookCandidate(in: activeSelection) {
+            materializeRemoteSelectionForQuickLook(openPanelWhenReady: true)
             return
         }
         guard !resolvedQuickLookURLs().isEmpty, let panel = QLPreviewPanel.shared() else { return }
@@ -5493,67 +5682,86 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    public func duplicateSelected() {
+    private func paneExists(id paneID: UUID) -> Bool {
+        state.tabs.contains { tab in
+            tab.panes.contains { $0.id == paneID }
+        }
+    }
+
+    @discardableResult
+    public func duplicateSelected() -> Task<Void, Never>? {
         if let pane = state.activePane, pane.isBrowsingArchive {
             state.setStatus("压缩包为只读虚拟目录，无法制作副本", severity: .info)
-            return
+            return nil
         }
         if let pane = state.activePane,
             let cloudID = pane.activeCloudAccountID,
             let account = state.cloudAccount(id: cloudID)
         {
             let sel = activeSelection
-            guard !sel.isEmpty else { return }
+            guard !sel.isEmpty else { return nil }
             let targetFolderID = pane.cloudFolderID ?? account.rootFolderID
             copyCloudEntries(sel, toAccount: account, folderID: targetFolderID, paneID: pane.id, appendCopySuffix: true)
-            return
+            return nil
         }
         if let pane = state.activePane, pane.activeServerID != nil {
             state.setStatus("远程目录暂不支持制作副本", severity: .info)
-            return
+            return nil
         }
         let sel = activeSelection
-        guard !sel.isEmpty else { return }
-        switch FileService.duplicate(sel) {
-        case .success(let created):
-            state.undoService.record(.createdCopies(created, label: "制作副本 \(created.count) 项"))
-            state.setStatus("已制作副本 \(created.count) 项", severity: .success)
-            if let pane = state.activePane {
-                let dir = created.first?.deletingLastPathComponent() ?? activeTargetDirectory(for: pane)
-                reloadAndSelect(urls: created, inPane: pane.id, directory: dir)
-            } else {
-                refresh()
+        guard !sel.isEmpty else { return nil }
+        let targetPaneID = state.activePane?.id
+        let fallbackDir = state.activePane.map { activeTargetDirectory(for: $0) }
+        return Task.detached(priority: .userInitiated) { [weak self] in
+            let result = FileService.duplicate(sel)
+            await MainActor.run {
+                guard let self else { return }
+                switch result {
+                case .success(let created):
+                    self.state.undoService.record(.createdCopies(created, label: "制作副本 \(created.count) 项"))
+                    self.state.setStatus("已制作副本 \(created.count) 项", severity: .success)
+                    if let paneID = targetPaneID,
+                        let pane = self.state.activeTab?.panes.first(where: { $0.id == paneID })
+                    {
+                        let dir = created.first?.deletingLastPathComponent() ?? fallbackDir ?? self.activeTargetDirectory(for: pane)
+                        self.reloadAndSelect(urls: created, inPane: paneID, directory: dir)
+                    } else {
+                        self.refresh()
+                    }
+                case .failure(let err):
+                    self.state.setStatus(err.message, severity: .error)
+                }
             }
-        case .failure(let err):
-            state.setStatus(err.message, severity: .error)
         }
     }
 
-    public func moveToTrash(entries overrideEntries: [FileEntry]? = nil) {
+    @discardableResult
+    public func moveToTrash(entries overrideEntries: [FileEntry]? = nil) -> Task<Void, Never>? {
         if state.activePane?.isBrowsingArchive == true || (overrideEntries?.first?.isArchiveMember == true) {
             state.setStatus("压缩包为只读虚拟目录，无法移到废纸篓", severity: .info)
-            return
+            return nil
         }
         if let pane = state.activePane,
             let cloudID = pane.activeCloudAccountID,
             let account = state.cloudAccount(id: cloudID)
         {
             let sel = overrideEntries ?? activeSelection
-            guard !sel.isEmpty else { return }
+            guard !sel.isEmpty else { return nil }
             trashCloudEntries(sel, account: account, paneID: pane.id)
-            return
+            return nil
         }
         if let pane = state.activePane, pane.activeServerID != nil {
             deleteRemoteEntry(entries: overrideEntries)
-            return
+            return nil
         }
         let sel = overrideEntries ?? activeSelection
-        guard !sel.isEmpty else { return }
+        guard !sel.isEmpty else { return nil }
+        let targetPaneID = state.activePane?.id
         if state.settings.confirmDelete {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            return Task { @MainActor [weak self] in
+                guard self != nil else { return }
                 let confirmed = await WindowSheetCoordinator.confirm(
-                    in: self.window,
+                    in: self?.window,
                     title: "移到废纸篓？",
                     message: "将把 \(sel.count) 个项目移到废纸篓：\(sel.prefix(5).map(\.name).joined(separator: "、"))",
                     confirmTitle: "移到废纸篓",
@@ -5561,43 +5769,52 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     style: .warning
                 )
                 guard confirmed else { return }
-                self.performLocalMoveToTrash(sel)
+                let task = self?.performLocalMoveToTrash(sel, targetPaneID: targetPaneID)
+                await task?.value
             }
-            return
         }
-        performLocalMoveToTrash(sel)
+        return performLocalMoveToTrash(sel, targetPaneID: targetPaneID)
     }
 
-    private func performLocalMoveToTrash(_ sel: [FileEntry]) {
-        switch FileService.trashURLsReturningTrashed(sel.map(\.url)) {
-        case .success(let trashedPairs):
-            if !trashedPairs.isEmpty {
-                state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
-            }
-            let parentDirs = Set(sel.map { $0.url.deletingLastPathComponent() })
-            if let pid = state.activePane?.id {
-                state.updatePane(id: pid) {
-                    $0.selection = []
-                    $0.resolvedSelectedEntries = []
+    @discardableResult
+    private func performLocalMoveToTrash(_ sel: [FileEntry], targetPaneID: UUID?) -> Task<Void, Never> {
+        let urls = sel.map(\.url)
+        let count = sel.count
+        let parentDirs = Set(urls.map { $0.deletingLastPathComponent() })
+        return Task.detached(priority: .userInitiated) { [weak self] in
+            let result = FileService.trashURLsReturningTrashed(urls)
+            await MainActor.run {
+                guard let self else { return }
+                switch result {
+                case .success(let trashedPairs):
+                    if !trashedPairs.isEmpty {
+                        self.state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
+                    }
+                    if let pid = targetPaneID, self.paneExists(id: pid) {
+                        self.state.updatePane(id: pid) {
+                            $0.selection = []
+                            $0.resolvedSelectedEntries = []
+                        }
+                    }
+                    for dir in parentDirs {
+                        self.reloadVisiblePanesMatching(url: dir)
+                    }
+                    if let pid = targetPaneID, self.paneExists(id: pid) {
+                        self.reloadPane(pid)
+                    }
+                    self.resyncVisibleLocalPanes()
+                    let undoAction: StatusAction? =
+                        trashedPairs.isEmpty
+                        ? nil
+                        : StatusAction(title: "撤销") { [weak self] in
+                            self?.undoLastFileOp()
+                        }
+                    self.state.setStatus("已移到废纸篓：\(count) 项", severity: .success, action: undoAction)
+                case .failure(let err):
+                    self.state.setStatus(err.inlineSummary, severity: .error)
+                    UserFacingErrorMapper.presentAlert(title: "移到废纸篓失败", error: err, for: self.window)
                 }
             }
-            for dir in parentDirs {
-                reloadVisiblePanesMatching(url: dir)
-            }
-            if let pid = state.activePane?.id {
-                reloadPane(pid)
-            }
-            resyncVisibleLocalPanes()
-            let undoAction: StatusAction? =
-                trashedPairs.isEmpty
-                ? nil
-                : StatusAction(title: "撤销") { [weak self] in
-                    self?.undoLastFileOp()
-                }
-            state.setStatus("已移到废纸篓：\(sel.count) 项", severity: .success, action: undoAction)
-        case .failure(let err):
-            state.setStatus(err.inlineSummary, severity: .error)
-            UserFacingErrorMapper.presentAlert(title: "移到废纸篓失败", error: err, for: window)
         }
     }
 
@@ -5750,17 +5967,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         refresh()
     }
 
-    public func emptyTrash(confirm: Bool = true) {
-        let items = FileService.trashContents()
-        guard !items.isEmpty else {
-            state.setStatus("废纸篓已经是空的", severity: .info)
-            return
+    @discardableResult
+    public func emptyTrash(confirm: Bool = true) -> Task<Void, Never>? {
+        emptyTrash(confirm: confirm, in: nil)
+    }
+
+    @discardableResult
+    internal func emptyTrash(confirm: Bool = true, in trashURL: URL? = nil) -> Task<Void, Never>? {
+        guard !isEmptyingTrash else {
+            state.setStatus("正在清倒废纸篓…", severity: .info)
+            return nil
         }
-        if confirm {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+        isEmptyingTrash = true
+        return Task { @MainActor [weak self] in
+            let items = await Task.detached(priority: .userInitiated) {
+                FileService.trashContents(in: trashURL)
+            }.value
+            if items.isEmpty {
+                if let self {
+                    self.isEmptyingTrash = false
+                    self.state.setStatus("废纸篓已经是空的", severity: .info)
+                }
+                return
+            }
+            if confirm {
+                guard self != nil else { return }
                 let confirmed = await WindowSheetCoordinator.confirm(
-                    in: self.window,
+                    in: self?.window,
                     title: "清倒废纸篓？",
                     message: "废纸篓中有 \(items.count) 个项目，清倒后将永久抹除且无法恢复。",
                     confirmTitle: "清倒废纸篓",
@@ -5768,49 +6001,60 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     style: .critical,
                     isDestructive: true
                 )
-                guard confirmed else { return }
-                self.performEmptyTrash()
+                guard confirmed else {
+                    self?.isEmptyingTrash = false
+                    return
+                }
+                guard self != nil else { return }
+            } else if self == nil {
+                return
             }
-            return
+            let result = await Task.detached(priority: .userInitiated) {
+                FileService.emptyTrash(in: trashURL)
+            }.value
+            guard let self else { return }
+            self.isEmptyingTrash = false
+            self.finishEmptyTrash(result, trashURL: trashURL)
         }
-        performEmptyTrash()
     }
 
-    private func performEmptyTrash() {
-        switch FileService.emptyTrash() {
+    private func finishEmptyTrash(_ result: Result<Int, FileOpError>, trashURL: URL?) {
+        switch result {
         case .success(let count):
             state.setStatus("已清倒废纸篓（移除 \(count) 项）", severity: .success)
-            reloadVisiblePanesMatching(url: FileService.defaultTrashURL())
+            reloadVisiblePanesMatching(url: trashURL ?? FileService.defaultTrashURL())
             state.rebuildSidebarNodes()
         case .failure(let err):
             state.setStatus(err.inlineSummary, severity: .error)
         }
     }
 
-    public func deleteDirectly(entries overrideEntries: [FileEntry]? = nil) {
+    @discardableResult
+    public func deleteDirectly(entries overrideEntries: [FileEntry]? = nil) -> Task<Void, Never>? {
         if state.activePane?.isBrowsingArchive == true || (overrideEntries?.first?.isArchiveMember == true) {
             state.setStatus("压缩包为只读虚拟目录，无法删除条目", severity: .info)
-            return
+            return nil
         }
         if let pane = state.activePane,
             let cloudID = pane.activeCloudAccountID,
             let account = state.cloudAccount(id: cloudID)
         {
             let sel = overrideEntries ?? activeSelection
-            guard !sel.isEmpty else { return }
+            guard !sel.isEmpty else { return nil }
             deleteCloudEntriesPermanently(sel, account: account, paneID: pane.id)
-            return
+            return nil
         }
         if let pane = state.activePane, pane.activeServerID != nil {
             deleteRemoteEntry(entries: overrideEntries)
-            return
+            return nil
         }
         let sel = overrideEntries ?? activeSelection
-        guard !sel.isEmpty else { return }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        guard !sel.isEmpty else { return nil }
+        let targetPaneID = state.activePane?.id
+        return Task { @MainActor [weak self] in
+            guard self != nil else { return }
             let confirmed = await WindowSheetCoordinator.confirm(
-                in: self.window,
+                in: self?.window,
                 title: "永久删除 \(sel.count) 个项目？",
                 message: "此操作不可恢复，将直接从磁盘抹除。",
                 confirmTitle: "立即删除",
@@ -5819,31 +6063,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 isDestructive: true
             )
             guard confirmed else { return }
-            self.performDirectDelete(sel)
+            let task = self?.performDirectDelete(sel, targetPaneID: targetPaneID)
+            await task?.value
         }
     }
 
-    private func performDirectDelete(_ sel: [FileEntry]) {
-        switch FileService.delete(sel, directly: true) {
-        case .success:
-            let parentDirs = Set(sel.map { $0.url.deletingLastPathComponent() })
-            if let pid = state.activePane?.id {
-                state.updatePane(id: pid) {
-                    $0.selection = []
-                    $0.resolvedSelectedEntries = []
+    @discardableResult
+    internal func performDirectDelete(_ sel: [FileEntry], targetPaneID: UUID? = nil) -> Task<Void, Never> {
+        let resolvedPaneID = targetPaneID ?? state.activePane?.id
+        let count = sel.count
+        let parentDirs = Set(sel.map { $0.url.deletingLastPathComponent() })
+        return Task.detached(priority: .userInitiated) { [weak self] in
+            let result = FileService.delete(sel, directly: true)
+            await MainActor.run {
+                guard let self else { return }
+                switch result {
+                case .success:
+                    if let pid = resolvedPaneID, self.paneExists(id: pid) {
+                        self.state.updatePane(id: pid) {
+                            $0.selection = []
+                            $0.resolvedSelectedEntries = []
+                        }
+                    }
+                    for dir in parentDirs {
+                        self.reloadVisiblePanesMatching(url: dir)
+                    }
+                    if let pid = resolvedPaneID, self.paneExists(id: pid) {
+                        self.reloadPane(pid)
+                    }
+                    self.resyncVisibleLocalPanes()
+                    self.state.setStatus("已永久删除 \(count) 项", severity: .success)
+                case .failure(let err):
+                    self.state.setStatus(err.inlineSummary, severity: .error)
+                    UserFacingErrorMapper.presentAlert(title: "永久删除失败", error: err, for: self.window)
                 }
             }
-            for dir in parentDirs {
-                reloadVisiblePanesMatching(url: dir)
-            }
-            if let pid = state.activePane?.id {
-                reloadPane(pid)
-            }
-            resyncVisibleLocalPanes()
-            state.setStatus("已永久删除 \(sel.count) 项", severity: .success)
-        case .failure(let err):
-            state.setStatus(err.inlineSummary, severity: .error)
-            UserFacingErrorMapper.presentAlert(title: "永久删除失败", error: err, for: window)
         }
     }
 
@@ -5889,7 +6143,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if src.activeCloudAccountID == dstCloudID {
                 if isMove {
                     let sourceParentIDs: [String]? = {
-                        guard let srcFolder = src.cloudFolderID,
+                        guard !src.isSearching,
+                            let srcFolder = src.cloudFolderID,
                             !srcFolder.isEmpty,
                             srcFolder != GoogleDriveClient.sharedDrivesVirtualID
                         else {
@@ -6061,45 +6316,52 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         enqueueDroppedURLs(urls, to: dest, forceCopy: forceCopy)
     }
 
-    private func handleSidebarDrop(urls: [URL], node: SidebarNode, forceCopy: Bool) {
+    @discardableResult
+    internal func handleSidebarDrop(urls: [URL], node: SidebarNode, forceCopy: Bool) -> Task<Void, Never>? {
         if node.kind == .cloudAccount, let accountID = node.cloudAccountID {
             handleDropToCloudAccount(accountID: accountID, urls: urls)
-            return
+            return nil
         }
         if node.kind == .tag {
             let localURLs = urls.filter(\.isFileURL)
             guard !localURLs.isEmpty else {
                 state.setStatus("远程或云端项目暂不支持 Finder 标签", severity: .info)
-                return
+                return nil
             }
             let report = FileService.appendFinderTag(node.title, to: urls)
             state.recordUsedTags([node.title])
             reportTagOperation(report)
             refresh()
-            return
+            return nil
         }
         if node.kind == .trash {
             let fileURLs = urls.filter(\.isFileURL)
             guard !fileURLs.isEmpty else {
                 state.setStatus("云端项目请使用右键「移到云端废纸篓」", severity: .info)
-                return
+                return nil
             }
-            switch FileService.trashURLsReturningTrashed(fileURLs) {
-            case .failure(let err):
-                state.setStatus(err.message, severity: .error)
-            case .success(let trashedPairs):
-                if !trashedPairs.isEmpty {
-                    state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
+            return Task.detached(priority: .userInitiated) { [weak self] in
+                let result = FileService.trashURLsReturningTrashed(fileURLs)
+                await MainActor.run {
+                    guard let self else { return }
+                    switch result {
+                    case .failure(let err):
+                        self.state.setStatus(err.message, severity: .error)
+                    case .success(let trashedPairs):
+                        if !trashedPairs.isEmpty {
+                            self.state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
+                        }
+                        self.state.setStatus("已移到废纸篓：\(fileURLs.count) 项", severity: .success)
+                        self.reloadAllVisiblePanes()
+                        self.syncWorkspace()
+                        self.syncToolbarAndStatus()
+                    }
                 }
-                state.setStatus("已移到废纸篓：\(fileURLs.count) 项", severity: .success)
-                reloadAllVisiblePanes()
-                syncWorkspace()
-                syncToolbarAndStatus()
             }
-            return
         }
-        guard let path = node.path else { return }
+        guard let path = node.path else { return nil }
         enqueueDroppedURLs(urls, to: URL(fileURLWithPath: path), forceCopy: forceCopy)
+        return nil
     }
 
     private func enqueueDroppedURLs(_ urls: [URL], to dest: URL, forceCopy: Bool) {
@@ -6638,6 +6900,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             switch result {
             case .success(let localURL):
+                if FileQuarantine.hasQuarantineAttribute(at: parsed.archiveURL) {
+                    if case .failure(let err) = FileQuarantine.propagate(from: parsed.archiveURL, to: localURL) {
+                        self.state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
+                        return
+                    }
+                    if case .failure(let err) = FileQuarantine.ensureQuarantined(at: localURL) {
+                        self.state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
+                        return
+                    }
+                }
                 NSWorkspace.shared.open(localURL)
                 self.state.setStatus("已打开归档文件：\(entry.name)", severity: .info)
             case .failure(let err):
@@ -6702,6 +6974,455 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     panel.makeKeyAndOrderFront(nil)
                 }
                 panel.reloadData()
+            }
+        }
+    }
+
+    private final class QuickLookTransferContinuationBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<OpResult, Never>?
+
+        init(_ continuation: CheckedContinuation<OpResult, Never>) {
+            self.continuation = continuation
+        }
+
+        func resume(returning result: OpResult) {
+            let cont: CheckedContinuation<OpResult, Never>? = lock.withLock {
+                let current = continuation
+                continuation = nil
+                return current
+            }
+            cont?.resume(returning: result)
+        }
+    }
+
+    @MainActor
+    private final class QuickLookListenerHandle {
+        var id: UUID?
+
+        func clear() {
+            if let id {
+                TaskQueue.shared.removeChangeListener(id)
+                self.id = nil
+            }
+        }
+    }
+
+    private enum RemoteQuickLookTarget {
+        case server(
+            entry: FileEntry,
+            config: ServerConnectionConfig,
+            remotePath: String,
+            cacheKey: RemotePreviewCache.CacheKey
+        )
+        case cloud(entry: FileEntry, account: CloudDriveAccount)
+    }
+
+    private func cancelRemoteQuickLookDownload() {
+        remoteQuickLookGeneration &+= 1
+        remoteQuickLookTask?.cancel()
+        remoteQuickLookTask = nil
+        if let activeTask = remoteQuickLookTaskItem {
+            remoteQuickLookTaskItem = nil
+            TaskQueue.shared.cancel(activeTask)
+        }
+    }
+
+    private func resolveTransientServerConfig(for entry: FileEntry) -> ServerConnectionConfig? {
+        for tab in state.tabs {
+            for pane in tab.panes {
+                if let srvID = pane.activeServerID,
+                    pane.entries.contains(where: { $0.id == entry.id }),
+                    let cfg = resolveServerConfig(id: srvID)
+                {
+                    return cfg
+                }
+            }
+        }
+        if let pane = state.activePane,
+            let srvID = pane.activeServerID,
+            let cfg = resolveServerConfig(id: srvID)
+        {
+            return cfg
+        }
+        return nil
+    }
+
+    private func resolveRemoteServerConfig(for entry: FileEntry, pane: PaneState?) -> ServerConnectionConfig? {
+        if let srvID = pane?.activeServerID, let cfg = resolveServerConfig(id: srvID) {
+            return cfg
+        }
+        return FileDragDrop.resolveServerConfig(for: entry)
+    }
+
+    internal static func makeRemotePreviewCacheKey(for entry: FileEntry, serverID: UUID) -> RemotePreviewCache.CacheKey {
+        let remotePath = entry.url.path.isEmpty ? "/\(entry.name)" : entry.url.path
+        let mtimeMs = Int64((entry.modificationDate?.timeIntervalSince1970 ?? 0) * 1000)
+        return RemotePreviewCache.CacheKey(
+            sourceID: serverID.uuidString,
+            remotePath: remotePath,
+            modificationTimestampMs: mtimeMs,
+            fileSize: entry.fileSize ?? -1
+        )
+    }
+
+    private func hasRemoteQuickLookCandidate(in entries: [FileEntry]) -> Bool {
+        entries.contains { entry in
+            guard !entry.isDirectory else { return false }
+            if let parsed = CloudLocationURL.parse(entry.url),
+                let account = state.cloudAccount(id: parsed.accountID)
+            {
+                return !state.cloudDriveService.isMaterialized(account: account, entry: entry)
+            }
+            return entry.isRemote && !ArchiveLocationURL.isArchiveURL(entry.url)
+        }
+    }
+
+    private func materializeRemoteSelectionForQuickLook(openPanelWhenReady: Bool) {
+        guard let pane = state.activePane else { return }
+        let paneID = pane.id
+        let maxAutoBytes = RemotePreviewCache.defaultMaxAutoDownloadBytes
+        var uncachedTargets: [RemoteQuickLookTarget] = []
+        var oversizedNames: [String] = []
+
+        for entry in activeSelection where !entry.isDirectory {
+            if let parsedCloud = CloudLocationURL.parse(entry.url),
+                let account = state.cloudAccount(id: parsedCloud.accountID)
+            {
+                if state.cloudDriveService.isMaterialized(account: account, entry: entry) {
+                    continue
+                }
+                if !entry.isGoogleWorkspaceDoc, let size = entry.fileSize, size > maxAutoBytes {
+                    oversizedNames.append(entry.name)
+                    continue
+                }
+                uncachedTargets.append(.cloud(entry: entry, account: account))
+            } else if entry.isRemote, let cfg = resolveRemoteServerConfig(for: entry, pane: pane),
+                cfg.kind == .sftp || cfg.kind == .webdav
+            {
+                let key = Self.makeRemotePreviewCacheKey(for: entry, serverID: cfg.id)
+                if RemotePreviewCache.shared.cachedFileURL(key: key) != nil {
+                    continue
+                }
+                if let size = entry.fileSize, size > maxAutoBytes {
+                    oversizedNames.append(entry.name)
+                    continue
+                }
+                let remotePath = entry.url.path.isEmpty ? "/\(entry.name)" : entry.url.path
+                uncachedTargets.append(.server(entry: entry, config: cfg, remotePath: remotePath, cacheKey: key))
+            }
+        }
+
+        if uncachedTargets.isEmpty {
+            if !oversizedNames.isEmpty && resolvedQuickLookURLs().isEmpty {
+                let limitMB = maxAutoBytes / (1024 * 1024)
+                state.setStatus("文件「\(oversizedNames[0])」超过 \(limitMB) MB 快速查看自动下载限制，请手动下载后查看", severity: .info)
+                return
+            }
+            if let panel = QLPreviewPanel.shared(), !resolvedQuickLookURLs().isEmpty {
+                if openPanelWhenReady && !panel.isVisible {
+                    panel.makeKeyAndOrderFront(nil)
+                }
+                panel.reloadData()
+            }
+            return
+        }
+
+        cancelRemoteQuickLookDownload()
+        let generation = remoteQuickLookGeneration
+        state.setStatus("正在准备快速查看（下载 \(uncachedTargets.count) 个远程文件）…", severity: .info)
+
+        remoteQuickLookTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var firstError: String?
+            for target in uncachedTargets {
+                if Task.isCancelled || self.remoteQuickLookGeneration != generation { return }
+                let res = await self.downloadRemoteItemForQuickLook(target: target, paneID: paneID)
+                if Task.isCancelled || self.remoteQuickLookGeneration != generation { return }
+                if case .failure(let err) = res, firstError == nil {
+                    firstError = err.message
+                }
+            }
+            guard !Task.isCancelled, self.remoteQuickLookGeneration == generation else { return }
+            self.remoteQuickLookTask = nil
+            self.remoteQuickLookTaskItem = nil
+
+            let resolved = self.resolvedQuickLookURLs()
+            if resolved.isEmpty {
+                if let firstError {
+                    self.state.setStatus("快速查看失败：\(firstError)", severity: .error)
+                } else if let oversized = oversizedNames.first {
+                    let limitMB = maxAutoBytes / (1024 * 1024)
+                    self.state.setStatus("文件「\(oversized)」超过 \(limitMB) MB 快速查看自动下载限制，请手动下载后查看", severity: .info)
+                }
+                return
+            }
+            if let oversized = oversizedNames.first {
+                let limitMB = maxAutoBytes / (1024 * 1024)
+                self.state.setStatus("已跳过超过 \(limitMB) MB 的文件：\(oversized)", severity: .info)
+            }
+            if let panel = QLPreviewPanel.shared() {
+                if openPanelWhenReady && !panel.isVisible {
+                    panel.makeKeyAndOrderFront(nil)
+                }
+                panel.reloadData()
+            }
+        }
+    }
+
+    private func downloadRemoteItemForQuickLook(
+        target: RemoteQuickLookTarget,
+        paneID: UUID
+    ) async -> OpResult {
+        switch target {
+        case .server(let entry, let config, let remotePath, let cacheKey):
+            let destURL = RemotePreviewCache.shared.allocateDestinationURL(
+                for: cacheKey,
+                filename: sanitizedLocalDownloadFilename(entry.name),
+                sessionID: paneID
+            )
+            let password = KeychainHelper.loadPassword(account: config.id.uuidString)
+            let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
+            let res: OpResult = await withCheckedContinuation { continuation in
+                let contBox = QuickLookTransferContinuationBox(continuation)
+                let listenerHandle = QuickLookListenerHandle()
+                let taskItem = TaskQueue.shared.enqueueRemoteTransfer(
+                    kind: .download,
+                    title: "快速查看 \(entry.name)",
+                    destination: destURL
+                ) { item, onProgress in
+                    let transferResult: OpResult
+                    switch config.kind {
+                    case .webdav:
+                        transferResult = NetworkService.downloadWebDAVStreaming(
+                            config: config,
+                            remotePath: remotePath,
+                            password: password,
+                            to: destURL,
+                            tailscaleRoute: tailscaleRoute,
+                            onProgress: onProgress,
+                            onTaskCreated: { urlTask in
+                                item.bindURLSessionTask(urlTask)
+                            }
+                        )
+                    case .sftp:
+                        transferResult = NetworkService.downloadSFTP(
+                            config: config,
+                            remotePath: remotePath,
+                            to: destURL,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute,
+                            onProgress: onProgress,
+                            onProcessCreated: { proc in
+                                item.bindSubprocess(proc)
+                            }
+                        )
+                    default:
+                        transferResult = .failure(FileOpError(message: "当前协议暂不支持快速查看"))
+                    }
+                    let wasCancelled = item.isCancelled
+                    Task { @MainActor in
+                        listenerHandle.clear()
+                        if wasCancelled {
+                            RemotePreviewCache.shared.cleanupPartialFile(at: destURL)
+                            contBox.resume(returning: .failure(FileOpError(message: "已取消下载")))
+                        } else {
+                            contBox.resume(returning: transferResult)
+                        }
+                    }
+                    return transferResult
+                }
+                self.remoteQuickLookTaskItem = taskItem
+                listenerHandle.id = TaskQueue.shared.addChangeListener { [weak taskItem] in
+                    guard let taskItem else {
+                        listenerHandle.clear()
+                        return
+                    }
+                    if case .cancelled = taskItem.state {
+                        listenerHandle.clear()
+                        RemotePreviewCache.shared.cleanupPartialFile(at: destURL)
+                        contBox.resume(returning: .failure(FileOpError(message: "已取消下载")))
+                    }
+                }
+            }
+            if case .success = res, FileManager.default.fileExists(atPath: destURL.path) {
+                RemotePreviewCache.shared.commitMaterializedFile(key: cacheKey, fileURL: destURL, sessionID: paneID)
+                return .success(())
+            }
+            RemotePreviewCache.shared.cleanupPartialFile(at: destURL)
+            return res
+
+        case .cloud(let entry, let account):
+            let service = state.cloudDriveService
+            let cachedURL = service.cachedFileURL(account: account, entry: entry)
+            let res: OpResult = await withCheckedContinuation { continuation in
+                let contBox = QuickLookTransferContinuationBox(continuation)
+                let listenerHandle = QuickLookListenerHandle()
+                let taskItem = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                    kind: .download,
+                    title: "快速查看 \(entry.name)",
+                    destination: cachedURL
+                ) { item, onProgress in
+                    let onTask: @Sendable (URLSessionTask) -> Void = { urlTask in
+                        item.bindURLSessionTask(urlTask)
+                    }
+                    let matRes = await service.materializeToCache(
+                        account: account,
+                        entry: entry,
+                        onProgress: onProgress,
+                        onTaskCreated: onTask
+                    )
+                    let opRes = matRes.map { _ in () }
+                    let wasCancelled = item.isCancelled
+                    await MainActor.run {
+                        listenerHandle.clear()
+                        if wasCancelled {
+                            try? FileManager.default.removeItem(at: cachedURL)
+                            contBox.resume(returning: .failure(FileOpError(message: "已取消下载")))
+                        } else {
+                            contBox.resume(returning: opRes)
+                        }
+                    }
+                    return opRes
+                }
+                self.remoteQuickLookTaskItem = taskItem
+                listenerHandle.id = TaskQueue.shared.addChangeListener { [weak taskItem] in
+                    guard let taskItem else {
+                        listenerHandle.clear()
+                        return
+                    }
+                    if case .cancelled = taskItem.state {
+                        listenerHandle.clear()
+                        try? FileManager.default.removeItem(at: cachedURL)
+                        contBox.resume(returning: .failure(FileOpError(message: "已取消下载")))
+                    }
+                }
+            }
+            if case .failure = res {
+                try? FileManager.default.removeItem(at: cachedURL)
+            }
+            return res
+        }
+    }
+
+    private func pruneClosedRemoteSessions() {
+        let openPaneIDs = Set(state.tabs.flatMap(\.panes).map(\.id))
+        let watchedPaneIDs = RemoteEditSessionWatcher.shared.trackedPaneIDs
+        for paneID in watchedPaneIDs where !openPaneIDs.contains(paneID) {
+            RemoteEditSessionWatcher.shared.stopSessions(forPane: paneID)
+        }
+        let cachedPaneIDs = RemotePreviewCache.shared.trackedSessionIDs
+        for paneID in cachedPaneIDs where !openPaneIDs.contains(paneID) {
+            RemotePreviewCache.shared.evictSession(paneID)
+        }
+    }
+
+    private func handleRemoteEditSaved(_ session: RemoteEditSession) {
+        let localPath = session.localURL.standardizedFileURL.path
+        guard FileManager.default.fileExists(atPath: localPath) else { return }
+        if activeSaveBackUploadPaths.contains(localPath) {
+            pendingSaveBackSessionsByPath[localPath] = session
+            return
+        }
+        activeSaveBackUploadPaths.insert(localPath)
+        state.setStatus("检测到本地保存，正在自动回传：\(session.displayName)…", severity: .info)
+
+        let finishSaveBack: @MainActor @Sendable (OpResult, Bool) -> Void = { [weak self] result, isCancelled in
+            guard let self else { return }
+            self.activeSaveBackUploadPaths.remove(localPath)
+            if !isCancelled {
+                switch result {
+                case .success:
+                    self.state.setStatus("已自动回传远程文件：\(session.displayName)", severity: .success)
+                    if self.state.tabs.flatMap(\.panes).contains(where: { $0.id == session.paneID }) {
+                        self.reloadPane(session.paneID)
+                    }
+                case .failure(let err):
+                    self.state.setStatus("自动回传失败（\(session.displayName)）：\(err.message)", severity: .error)
+                }
+            }
+            if let queued = self.pendingSaveBackSessionsByPath.removeValue(forKey: localPath) {
+                self.handleRemoteEditSaved(queued)
+            }
+        }
+
+        switch session.target {
+        case .sftp(let config, let remotePath, let password, let tailscaleRoute):
+            let destURL = NetworkService.buildSFTPURL(config: config, remotePath: remotePath) ?? session.localURL
+            _ = TaskQueue.shared.enqueueRemoteTransfer(
+                kind: .upload,
+                title: "自动回传 \(session.displayName)",
+                destination: destURL
+            ) { item, onProgress in
+                let res = NetworkService.uploadSFTP(
+                    localURL: session.localURL,
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    onProgress: onProgress,
+                    onProcessCreated: { proc in
+                        item.bindSubprocess(proc)
+                    }
+                )
+                let cancelled = item.isCancelled
+                Task { @MainActor in
+                    finishSaveBack(res, cancelled)
+                }
+                return res
+            }
+
+        case .webdav(let config, let remotePath, let password, let tailscaleRoute):
+            let destURL = NetworkService.buildWebDAVURL(config: config, remotePath: remotePath) ?? session.localURL
+            _ = TaskQueue.shared.enqueueRemoteTransfer(
+                kind: .upload,
+                title: "自动回传 \(session.displayName)",
+                destination: destURL
+            ) { item, onProgress in
+                let res = NetworkService.uploadWebDAVStreaming(
+                    localURL: session.localURL,
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    onProgress: onProgress,
+                    onTaskCreated: { urlTask in
+                        item.bindURLSessionTask(urlTask)
+                    }
+                )
+                let cancelled = item.isCancelled
+                Task { @MainActor in
+                    finishSaveBack(res, cancelled)
+                }
+                return res
+            }
+
+        case .cloud(let account, let parentFolderID, let filename, let mimeType):
+            let service = state.cloudDriveService
+            let destURL = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: parentFolderID)
+            _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                kind: .upload,
+                title: "自动回传 \(session.displayName)",
+                destination: destURL
+            ) { item, onProgress in
+                let onTask: @Sendable (URLSessionTask) -> Void = { urlTask in
+                    item.bindURLSessionTask(urlTask)
+                }
+                let res = await service.uploadFile(
+                    account: account,
+                    localURL: session.localURL,
+                    parentFolderID: parentFolderID,
+                    filename: filename,
+                    mimeType: mimeType,
+                    onProgress: onProgress,
+                    onTaskCreated: onTask
+                )
+                let opRes = res.map { _ in () }
+                let cancelled = item.isCancelled
+                await MainActor.run {
+                    finishSaveBack(opRes, cancelled)
+                }
+                return opRes
             }
         }
     }
@@ -6857,7 +7578,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     p.searchScope = .spotlight
                     p.selection = []
                     p.resolvedSelectedEntries = []
-                    p.localLoadError = nil
+                    p.loadState = .idle
                     p.entries = sorted
                 }
                 self.syncWorkspace()
@@ -6966,12 +7687,122 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             openEmbeddedSSHSession(target: .savedServer(config), initialRemotePath: path == "/" ? nil : path)
             return
 
-        case .smb, .ftp:
+        case .smb:
             let res = NetworkService.openNativeMount(config: config)
             if case .failure(let err) = res {
                 state.setStatus(err.message, severity: .error)
             } else {
                 state.setStatus("已通过系统挂载：\(config.name)", severity: .info)
+            }
+
+        case .ftp:
+            let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
+            let effectivePath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
+            let targetURL = RemoteLocationURL.make(serverID: config.id, remotePath: effectivePath)
+            let source = PaneLoadSource.ftp(serverID: config.id, path: effectivePath)
+            state.updatePane(id: paneID) { p in
+                let isChangingFolder =
+                    p.currentURL.absoluteString != targetURL.absoluteString
+                    || p.activeServerID != config.id
+                    || p.remotePath != effectivePath
+                    || p.isSearching
+                if recordHistory && p.currentURL.absoluteString != targetURL.absoluteString {
+                    p.backStack.append(p.currentURL)
+                    p.forwardStack.removeAll()
+                }
+                p.currentURL = targetURL
+                p.isSearching = false
+                p.searchQuery = ""
+                p.selection = []
+                p.resolvedSelectedEntries = []
+                p.activeServerID = config.id
+                p.remotePath = effectivePath
+                p.activeCloudAccountID = nil
+                p.cloudFolderID = nil
+                p.cloudBreadcrumbs = []
+                if isChangingFolder {
+                    p.entries = []
+                }
+                p.loadState = .loading(source: source, message: "正在读取 FTP 目录：\(config.name)…")
+            }
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+            state.setStatus("正在读取 FTP 目录…", severity: .info)
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let res = NetworkService.listFTP(
+                    config: config,
+                    remotePath: effectivePath,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
+                )
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
+                    switch res {
+                    case .success(let items):
+                        var resultCount = 0
+                        self.state.updatePane(id: paneID) { p in
+                            p.currentURL = targetURL
+                            p.isSearching = false
+                            p.searchQuery = ""
+                            p.isSearchFilterBarVisible = false
+                            p.activeSmartFolderID = nil
+                            p.activeSmartFolderName = nil
+                            p.activeRawSpotlightPredicate = nil
+                            p.activeRawSpotlightScopes = []
+                            p.selection = []
+                            p.resolvedSelectedEntries = []
+                            p.activeServerID = config.id
+                            p.remotePath = effectivePath
+                            p.activeCloudAccountID = nil
+                            p.cloudFolderID = nil
+                            p.cloudBreadcrumbs = []
+                            p.localLoadError = nil
+                            if p.activeArchiveURL != nil {
+                                ArchivePreviewCache.shared.evictSession(paneID)
+                            }
+                            p.activeArchiveURL = nil
+                            p.archiveInternalPath = ""
+                            p.archiveAllEntries = []
+                            p.archiveErrorMessage = nil
+                            p.loadState = .idle
+                            if self.state.settings.rememberFolderSort {
+                                let pref = self.state.settings.resolvedSortPreference(for: targetURL)
+                                p.sortKey = pref.sortKey
+                                p.sortAscending = pref.sortAscending
+                                p.groupBy = pref.groupBy
+                            }
+                            let sorted = FileService.sortEntries(
+                                items,
+                                by: p.sortKey,
+                                ascending: p.sortAscending,
+                                folderPlacement: self.state.settings.folderPlacement
+                            )
+                            p.entries = sorted
+                            resultCount = sorted.count
+                        }
+                        self.syncTabBar()
+                        self.syncWorkspace()
+                        self.syncToolbarAndStatus()
+                        self.state.setStatus("FTP 已连接 · \(resultCount) 项", severity: .success)
+                    case .failure(let err):
+                        self.state.updatePane(id: paneID) { p in
+                            var actions: [PaneLoadAction] = [.retry, .editServer(serverID: config.id)]
+                            if p.canGoBack {
+                                actions.append(.goBack)
+                            }
+                            p.loadState = .failed(
+                                source: source,
+                                title: "FTP 读取失败",
+                                message: err.message,
+                                actions: actions
+                            )
+                        }
+                        self.syncWorkspace()
+                        self.syncToolbarAndStatus()
+                        self.state.setStatus(err.message, severity: .error)
+                    }
+                }
             }
 
         case .webdav:
@@ -7035,7 +7866,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         p.activeCloudAccountID = nil
                         p.cloudFolderID = nil
                         p.cloudBreadcrumbs = []
-                        p.localLoadError = nil
                         if p.activeArchiveURL != nil {
                             ArchivePreviewCache.shared.evictSession(paneID)
                         }
@@ -7145,7 +7975,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             p.activeCloudAccountID = nil
                             p.cloudFolderID = nil
                             p.cloudBreadcrumbs = []
-                            p.localLoadError = nil
                             if p.activeArchiveURL != nil {
                                 ArchivePreviewCache.shared.evictSession(paneID)
                             }
@@ -7206,7 +8035,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             openConnectCloudDrive(editing: account, autoStartOAuth: account?.provider == .googleDrive)
             return
         }
-        if pane.activeServerID != nil {
+        if let serverID = pane.activeServerID {
+            NetworkService.disconnectSFTP(serverID: serverID)
             showConnectServer()
         }
     }
@@ -7226,15 +8056,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return "\(base)/\(child)"
     }
 
-    private func openRemoteFilePreview(entry: FileEntry, config: ServerConnectionConfig) {
+    private func openRemoteFilePreview(entry: FileEntry, config: ServerConnectionConfig, paneID: UUID) {
         let remotePath = entry.url.path.isEmpty ? "/\(entry.name)" : entry.url.path
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("GotooRemotePreview", isDirectory: true)
-        let localURL = FileService.uniqueTarget(tempDir, sanitizedLocalDownloadFilename(entry.name))
-        guard localURL.deletingLastPathComponent().standardizedFileURL == tempDir.standardizedFileURL else {
-            state.setStatus("无效的远程文件名：\(entry.name)", severity: .error)
-            return
-        }
+        let cacheKey = Self.makeRemotePreviewCacheKey(for: entry, serverID: config.id)
+        let safeName = sanitizedLocalDownloadFilename(entry.name)
+        let localURL = RemotePreviewCache.shared.allocateDestinationURL(
+            for: cacheKey,
+            filename: safeName,
+            sessionID: paneID
+        )
         let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
         state.setStatus("已加入队列下载预览：\(entry.name)…", severity: .info)
         enqueueRemoteDownload(
             config: config,
@@ -7246,22 +8078,60 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             switch res {
             case .success:
+                let committedURL = RemotePreviewCache.shared.commitMaterializedFile(
+                    key: cacheKey,
+                    fileURL: localURL,
+                    sessionID: paneID
+                )
                 let sourceURL: URL?
                 switch config.kind {
                 case .webdav:
                     sourceURL = NetworkService.buildWebDAVURL(config: config, remotePath: remotePath)
                 case .sftp:
                     sourceURL = NetworkService.buildSFTPURL(config: config, remotePath: remotePath)
+                case .ftp:
+                    sourceURL = NetworkService.buildFTPURL(config: config, remotePath: remotePath)
                 default:
                     sourceURL = entry.url
                 }
-                if case .failure(let err) = FileQuarantine.ensureQuarantined(at: localURL, sourceURL: sourceURL) {
+                if case .failure(let err) = FileQuarantine.ensureQuarantined(at: committedURL, sourceURL: sourceURL) {
                     self.state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
                     return
                 }
-                self.state.setStatus("已打开远程文件：\(entry.name)", severity: .success)
-                NSWorkspace.shared.open(localURL)
+                let editTarget: RemoteEditTarget?
+                switch config.kind {
+                case .sftp:
+                    editTarget = .sftp(
+                        config: config,
+                        remotePath: remotePath,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                case .webdav:
+                    editTarget = .webdav(
+                        config: config,
+                        remotePath: remotePath,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                default:
+                    editTarget = nil
+                }
+                if let editTarget {
+                    RemoteEditSessionWatcher.shared.register(
+                        session: RemoteEditSession(
+                            paneID: paneID,
+                            localURL: committedURL,
+                            displayName: entry.name,
+                            target: editTarget,
+                            isCachedInRemotePreviewCache: true
+                        )
+                    )
+                }
+                self.state.setStatus("已打开远程文件（保存将自动回传）：\(entry.name)", severity: .success)
+                NSWorkspace.shared.open(committedURL)
             case .failure(let err):
+                RemotePreviewCache.shared.cleanupPartialFile(at: localURL)
                 self.state.setStatus(err.message, severity: .error)
             }
         }
@@ -7363,6 +8233,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 enqueueRemoteDownload(
                     config: cfg,
                     remotePath: remotePath,
+                    isDirectory: entry.isDirectory,
                     password: pwd,
                     destination: localTarget,
                     title: "下载 \(entry.name)"
@@ -7477,6 +8348,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func enqueueRemoteDownload(
         config: ServerConnectionConfig,
         remotePath: String,
+        isDirectory: Bool = false,
         password: String?,
         destination: URL,
         title: String,
@@ -7507,11 +8379,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     config: config,
                     remotePath: remotePath,
                     to: destination,
+                    isDirectory: isDirectory,
                     password: password,
                     tailscaleRoute: tailscaleRoute,
+                    isCancelled: { taskItem.isCancelled },
+                    isPaused: { taskItem.isPaused },
+                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
                     onProgress: onProgress,
                     onProcessCreated: { proc in
-                        taskItem.bindSubprocess(proc)
+                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                    }
+                )
+            case .ftp:
+                res = NetworkService.downloadFTP(
+                    config: config,
+                    remotePath: remotePath,
+                    to: destination,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    isCancelled: { taskItem.isCancelled },
+                    isPaused: { taskItem.isPaused },
+                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                    onProgress: onProgress,
+                    onProcessCreated: { proc in
+                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
                     }
                 )
             default:
@@ -7530,7 +8421,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let (pane, cfg) = activeRemoteContext() else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
-        panel.canChooseDirectories = cfg.kind == .sftp
+        panel.canChooseDirectories = (cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp)
         panel.allowsMultipleSelection = true
         panel.prompt = "上传"
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
@@ -7556,6 +8447,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             } else if cfg.kind == .sftp {
                 let listRes = await Task.detached(priority: .userInitiated) {
                     NetworkService.listSFTP(
+                        config: cfg,
+                        remotePath: parentPath,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                }.value
+                existingEntries = (try? listRes.get()) ?? []
+            } else if cfg.kind == .ftp {
+                let listRes = await Task.detached(priority: .userInitiated) {
+                    NetworkService.listFTP(
                         config: cfg,
                         remotePath: parentPath,
                         password: pwd,
@@ -7589,57 +8490,238 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let targets = planned.map { ($0.item, self.joinedRemotePath(parent: parentPath, child: $0.resolvedName)) }
                 self.state.setStatus("已加入任务队列上传 \(targets.count) 个项目…", severity: .info)
 
-                _ = TaskQueue.shared.enqueueRemoteTransfer(
+                if cfg.kind == .webdav {
+                    _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                        kind: .upload,
+                        title: "上传 \(targets.count) 项 → \(cfg.name)",
+                        destination: FileManager.default.temporaryDirectory
+                    ) { [weak self] taskItem, onProgress in
+                        var directoriesToCreate: [String] = []
+                        var seenDirectories: Set<String> = []
+                        var uploadItems: [NetworkService.WebDAVUploadItem] = []
+
+                        for (localURL, remoteTarget) in targets {
+                            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(localURL: localURL, remoteRootPath: remoteTarget) {
+                                for dir in plan.directories where seenDirectories.insert(dir).inserted {
+                                    directoriesToCreate.append(dir)
+                                }
+                                for file in plan.files {
+                                    uploadItems.append(
+                                        NetworkService.WebDAVUploadItem(
+                                            localURL: file.localURL,
+                                            remotePath: file.remotePath,
+                                            byteSize: file.size
+                                        )
+                                    )
+                                }
+                            } else {
+                                uploadItems.append(
+                                    NetworkService.WebDAVUploadItem(localURL: localURL, remotePath: remoteTarget)
+                                )
+                            }
+                        }
+
+                        for remoteDir in directoriesToCreate {
+                            if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                                return .failure(FileOpError(message: "任务已取消"))
+                            }
+                            let mkRes = await NetworkService.createWebDAVDirectory(
+                                config: cfg,
+                                remotePath: remoteDir,
+                                password: pwd,
+                                tailscaleRoute: tailscaleRoute,
+                                allowExisting: true
+                            )
+                            if case .failure(let err) = mkRes {
+                                taskItem.stagedErrorEntries = [
+                                    TaskQueue.TaskErrorEntry(
+                                        itemName: (remoteDir as NSString).lastPathComponent,
+                                        sourcePath: nil,
+                                        message: err.message
+                                    )
+                                ]
+                                await MainActor.run { [weak self] in
+                                    if !taskItem.isCancelled {
+                                        self?.state.setStatus(err.message, severity: .error)
+                                    }
+                                }
+                                return .failure(err)
+                            }
+                        }
+
+                        let res = await NetworkService.uploadWebDAVBatch(
+                            items: uploadItems,
+                            config: cfg,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute,
+                            maxConcurrency: 4,
+                            taskItem: taskItem,
+                            onProgress: onProgress
+                        )
+                        switch res {
+                        case .success:
+                            await MainActor.run { [weak self] in
+                                if !taskItem.isCancelled {
+                                    self?.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
+                                    self?.reloadPane(pid)
+                                }
+                            }
+                        case .failure(let err):
+                            await MainActor.run { [weak self] in
+                                if !taskItem.isCancelled {
+                                    self?.state.setStatus(err.message, severity: .error)
+                                }
+                            }
+                        }
+                        return res
+                    }
+                    return
+                }
+
+                _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                     kind: .upload,
                     title: "上传 \(targets.count) 项 → \(cfg.name)",
                     destination: FileManager.default.temporaryDirectory
                 ) { [weak self] taskItem, onProgress in
-                    let totalBytesAll = max(
-                        1,
-                        targets.reduce(Int64(0)) { acc, pair in
-                            let sz = (try? FileManager.default.attributesOfItem(atPath: pair.0.path)[.size] as? Int64) ?? 0
-                            return acc + sz
-                        })
+                    var uploadPlans: [(localURL: URL, remoteTarget: String, plan: LocalDirectoryUploadPlanner.UploadPlan?)] = []
+                    var totalBytesAll: Int64 = 0
+                    for (localURL, remoteTarget) in targets {
+                        if cfg.kind == .ftp {
+                            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(localURL: localURL, remoteRootPath: remoteTarget) {
+                                uploadPlans.append((localURL, remoteTarget, plan))
+                                totalBytesAll += plan.totalBytes
+                            } else {
+                                let sz = FileService.totalByteSize(of: [localURL])
+                                uploadPlans.append((localURL, remoteTarget, nil))
+                                totalBytesAll += max(0, sz)
+                            }
+                        } else {
+                            let sz = FileService.totalByteSize(of: [localURL])
+                            uploadPlans.append((localURL, remoteTarget, nil))
+                            totalBytesAll += max(0, sz)
+                        }
+                    }
+                    let effectiveTotalBytes = max(1, totalBytesAll)
                     var completedBefore: Int64 = 0
                     var failures: [String] = []
                     var errorEntries: [TaskQueue.TaskErrorEntry] = []
-                    for (localURL, remoteTarget) in targets {
-                        if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled {
+
+                    for (localURL, remoteTarget, maybePlan) in uploadPlans {
+                        if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
                             return .failure(FileOpError(message: "任务已取消"))
                         }
-                        let itemSize = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
+
+                        if cfg.kind == .ftp, let plan = maybePlan {
+                            var dirFailed = false
+                            for remoteDir in plan.directories {
+                                if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                                    return .failure(FileOpError(message: "任务已取消"))
+                                }
+                                let mkRes = await Task.detached(priority: .userInitiated) {
+                                    NetworkService.createFTPDirectory(
+                                        config: cfg,
+                                        remotePath: remoteDir,
+                                        password: pwd,
+                                        tailscaleRoute: tailscaleRoute,
+                                        allowExisting: true
+                                    )
+                                }.value
+                                if case .failure(let err) = mkRes {
+                                    failures.append("\(localURL.lastPathComponent)：\(err.message)")
+                                    errorEntries.append(
+                                        TaskQueue.TaskErrorEntry(
+                                            itemName: localURL.lastPathComponent,
+                                            sourcePath: localURL.path,
+                                            message: err.message
+                                        )
+                                    )
+                                    dirFailed = true
+                                    break
+                                }
+                            }
+                            if dirFailed { continue }
+                            for file in plan.files {
+                                if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                                    return .failure(FileOpError(message: "任务已取消"))
+                                }
+                                let baseBytes = completedBefore
+                                let fileSize = file.size
+                                let fileProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
+                                    let overallDone = baseBytes + min(fileSize, itemDone)
+                                    let ratio = min(0.99, Double(overallDone) / Double(effectiveTotalBytes))
+                                    onProgress(ratio, overallDone, effectiveTotalBytes)
+                                }
+                                let res = await Task.detached(priority: .userInitiated) {
+                                    NetworkService.uploadFTP(
+                                        localURL: file.localURL,
+                                        config: cfg,
+                                        remotePath: file.remotePath,
+                                        password: pwd,
+                                        tailscaleRoute: tailscaleRoute,
+                                        isCancelled: { taskItem.isCancelled },
+                                        isPaused: { taskItem.isPaused },
+                                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                                        onProgress: fileProgress,
+                                        onProcessCreated: { proc in
+                                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                                        }
+                                    )
+                                }.value
+                                if case .failure(let err) = res {
+                                    failures.append("\(file.localURL.lastPathComponent)：\(err.message)")
+                                    errorEntries.append(
+                                        TaskQueue.TaskErrorEntry(
+                                            itemName: file.localURL.lastPathComponent,
+                                            sourcePath: file.localURL.path,
+                                            message: err.message
+                                        )
+                                    )
+                                    continue
+                                }
+                                completedBefore += fileSize
+                            }
+                            continue
+                        }
+
+                        let itemSize = max(0, FileService.totalByteSize(of: [localURL]))
                         let baseBytes = completedBefore
                         let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
                             let overallDone = baseBytes + min(itemSize, itemDone)
-                            let ratio = min(0.99, Double(overallDone) / Double(totalBytesAll))
-                            onProgress(ratio, overallDone, totalBytesAll)
+                            let ratio = min(0.99, Double(overallDone) / Double(effectiveTotalBytes))
+                            onProgress(ratio, overallDone, effectiveTotalBytes)
                         }
-                        let res: OpResult
-                        if cfg.kind == .webdav {
-                            res = NetworkService.uploadWebDAVStreaming(
+                        let res = await Task.detached(priority: .userInitiated) {
+                            if cfg.kind == .ftp {
+                                return NetworkService.uploadFTP(
+                                    localURL: localURL,
+                                    config: cfg,
+                                    remotePath: remoteTarget,
+                                    password: pwd,
+                                    tailscaleRoute: tailscaleRoute,
+                                    isCancelled: { taskItem.isCancelled },
+                                    isPaused: { taskItem.isPaused },
+                                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                                    onProgress: itemProgress,
+                                    onProcessCreated: { proc in
+                                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                                    }
+                                )
+                            }
+                            return NetworkService.uploadSFTP(
                                 localURL: localURL,
                                 config: cfg,
                                 remotePath: remoteTarget,
                                 password: pwd,
                                 tailscaleRoute: tailscaleRoute,
-                                onProgress: itemProgress,
-                                onTaskCreated: { urlTask in
-                                    taskItem.bindURLSessionTask(urlTask)
-                                }
-                            )
-                        } else {
-                            res = NetworkService.uploadSFTP(
-                                localURL: localURL,
-                                config: cfg,
-                                remotePath: remoteTarget,
-                                password: pwd,
-                                tailscaleRoute: tailscaleRoute,
+                                isCancelled: { taskItem.isCancelled },
+                                isPaused: { taskItem.isPaused },
+                                waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
                                 onProgress: itemProgress,
                                 onProcessCreated: { proc in
-                                    taskItem.bindSubprocess(proc)
+                                    taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
                                 }
                             )
-                        }
+                        }.value
                         if case .failure(let err) = res {
                             failures.append("\(localURL.lastPathComponent)：\(err.message)")
                             errorEntries.append(
@@ -7657,8 +8739,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         taskItem.stagedErrorEntries = errorEntries
                         return .failure(FileOpError(message: failures.joined(separator: "\n")))
                     }
-                    onProgress(1.0, totalBytesAll, totalBytesAll)
-                    DispatchQueue.main.async {
+                    onProgress(1.0, effectiveTotalBytes, effectiveTotalBytes)
+                    await MainActor.run {
                         if !taskItem.isCancelled {
                             self?.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
                             self?.reloadPane(pid)
@@ -7691,6 +8773,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         } else if config.kind == .sftp {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let res = NetworkService.createSFTPDirectory(
+                    config: config,
+                    remotePath: remoteTarget,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
+                )
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    switch res {
+                    case .success: self.state.setStatus("已创建远程文件夹：\(name)", severity: .success); self.reloadPane(paneID)
+                    case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                    }
+                }
+            }
+        } else if config.kind == .ftp {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let res = NetworkService.createFTPDirectory(
                     config: config,
                     remotePath: remoteTarget,
                     password: pwd,
@@ -7750,6 +8848,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         }
                     }
                 }
+            } else if cfg.kind == .ftp {
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let res = NetworkService.renameFTP(
+                        config: cfg,
+                        fromPath: fromPath,
+                        toPath: toPath,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        switch res {
+                        case .success: self.state.setStatus("已重命名：\(newName)", severity: .success); self.reloadPane(pid)
+                        case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                        }
+                    }
+                }
             }
         }
     }
@@ -7785,7 +8900,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             (
                 name: entry.name,
                 path: entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path,
-                isDirectory: entry.isDirectory
+                isDirectory: entry.isDirectory,
+                isSymlink: entry.isSymlink
             )
         }
 
@@ -7831,18 +8947,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if succeeded > 0 {
                     self.reloadPane(pid)
                 }
-            } else if cfg.kind == .sftp {
+            } else if cfg.kind == .sftp || cfg.kind == .ftp {
                 let resSummary: (succeeded: Int, lastError: FileOpError?) = await Task.detached(priority: .userInitiated) {
                     var succeeded = 0
                     var lastError: FileOpError?
                     for spec in itemSpecs {
-                        let res = NetworkService.deleteSFTP(
-                            config: cfg,
-                            remotePath: spec.path,
-                            isDirectory: spec.isDirectory,
-                            password: pwd,
-                            tailscaleRoute: tailscaleRoute
-                        )
+                        let res: OpResult
+                        if cfg.kind == .sftp {
+                            res = NetworkService.deleteSFTP(
+                                config: cfg,
+                                remotePath: spec.path,
+                                isDirectory: spec.isDirectory,
+                                isSymlink: spec.isSymlink,
+                                password: pwd,
+                                tailscaleRoute: tailscaleRoute
+                            )
+                        } else {
+                            res = NetworkService.deleteFTP(
+                                config: cfg,
+                                remotePath: spec.path,
+                                isDirectory: spec.isDirectory,
+                                isSymlink: spec.isSymlink,
+                                password: pwd,
+                                tailscaleRoute: tailscaleRoute
+                            )
+                        }
                         switch res {
                         case .success: succeeded += 1
                         case .failure(let err): lastError = err
@@ -8009,48 +9138,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             recordStashUserInteraction()
             state.addToStash(sel)
         case .mergeFolders:
-            let dirs = sel.filter(\.isDirectory)
-            guard let target = dirs.first?.url else { return }
-            switch FileService.mergeFolders(Array(dirs.dropFirst()), into: target, removeSources: true) {
-            case .success(let result):
-                let label = "合并文件夹至 \(target.lastPathComponent)"
-                var steps: [UndoService.Action] = []
-                if let createdDest = result.createdDestination {
-                    steps.append(.createdCopies([createdDest], label: label))
-                }
-                if !result.moved.isEmpty {
-                    steps.append(.moves(result.moved, label: label))
-                }
-                if !result.trashedFolders.isEmpty {
-                    steps.append(.trashed(result.trashedFolders, label: label))
-                }
-                if !steps.isEmpty {
-                    state.undoService.record(steps.count == 1 ? steps[0] : .composite(steps, label: label))
-                }
-                state.setStatus("已合并 \(result.moved.count) 个项目至 \(target.lastPathComponent)", severity: .success)
-                refresh()
-            case .failure(let err):
-                state.setStatus(err.message, severity: .error)
-            }
+            mergeSelectedFolders(sel)
         case .flattenFolders:
-            switch FileService.flattenFolders(sel) {
-            case .success(let result):
-                let label = "解散文件夹 \(sel.filter(\.isDirectory).count) 项"
-                var steps: [UndoService.Action] = []
-                if !result.moved.isEmpty {
-                    steps.append(.moves(result.moved, label: label))
-                }
-                if !result.trashedFolders.isEmpty {
-                    steps.append(.trashed(result.trashedFolders, label: label))
-                }
-                if !steps.isEmpty {
-                    state.undoService.record(steps.count == 1 ? steps[0] : .composite(steps, label: label))
-                }
-                state.setStatus("已扁平化提取 \(result.moved.count) 个文件", severity: .success)
-                refresh()
-            case .failure(let err):
-                state.setStatus(err.message, severity: .error)
-            }
+            flattenSelectedFolders(sel)
         case .setTag(let tag): applyTag(tag, to: sel)
         case .editTags: showTagEditorPopover(for: sel)
         case .invertSelection: invertSelection()
@@ -8227,6 +9317,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         } else if mode == .preview {
             restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
         }
+        syncPreviewPanel()
         syncToolbarAndStatus()
     }
 
@@ -8373,6 +9464,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if !wasRightVisible {
                 setRightPanelVisible(false)
             } else {
+                syncPreviewPanel()
                 syncToolbarAndStatus()
             }
         }
@@ -8631,6 +9723,71 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         convertImageWindow = ctrl
         ctrl.showWindow(nil)
         ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    @discardableResult
+    internal func mergeSelectedFolders(_ sel: [FileEntry]) -> Task<Void, Never>? {
+        let dirs = sel.filter(\.isDirectory)
+        guard let target = dirs.first?.url else { return nil }
+        let sources = Array(dirs.dropFirst())
+        return Task.detached(priority: .userInitiated) { [weak self] in
+            let result = FileService.mergeFolders(sources, into: target, removeSources: true)
+            await MainActor.run {
+                guard let self else { return }
+                switch result {
+                case .success(let folderResult):
+                    let label = "合并文件夹至 \(target.lastPathComponent)"
+                    var steps: [UndoService.Action] = []
+                    if let createdDest = folderResult.createdDestination {
+                        steps.append(.createdCopies([createdDest], label: label))
+                    }
+                    if !folderResult.moved.isEmpty {
+                        steps.append(.moves(folderResult.moved, label: label))
+                    }
+                    if !folderResult.trashedFolders.isEmpty {
+                        steps.append(.trashed(folderResult.trashedFolders, label: label))
+                    }
+                    if !steps.isEmpty {
+                        self.state.undoService.record(steps.count == 1 ? steps[0] : .composite(steps, label: label))
+                    }
+                    self.refresh()
+                    self.state.setStatus("已合并 \(folderResult.moved.count) 个项目至 \(target.lastPathComponent)", severity: .success)
+                case .failure(let err):
+                    self.refresh()
+                    self.state.setStatus(err.message, severity: .error)
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    internal func flattenSelectedFolders(_ sel: [FileEntry]) -> Task<Void, Never>? {
+        let dirCount = sel.filter(\.isDirectory).count
+        return Task.detached(priority: .userInitiated) { [weak self] in
+            let result = FileService.flattenFolders(sel)
+            await MainActor.run {
+                guard let self else { return }
+                switch result {
+                case .success(let folderResult):
+                    let label = "解散文件夹 \(dirCount) 项"
+                    var steps: [UndoService.Action] = []
+                    if !folderResult.moved.isEmpty {
+                        steps.append(.moves(folderResult.moved, label: label))
+                    }
+                    if !folderResult.trashedFolders.isEmpty {
+                        steps.append(.trashed(folderResult.trashedFolders, label: label))
+                    }
+                    if !steps.isEmpty {
+                        self.state.undoService.record(steps.count == 1 ? steps[0] : .composite(steps, label: label))
+                    }
+                    self.refresh()
+                    self.state.setStatus("已扁平化提取 \(folderResult.moved.count) 个文件", severity: .success)
+                case .failure(let err):
+                    self.refresh()
+                    self.state.setStatus(err.message, severity: .error)
+                }
+            }
+        }
     }
 
     public func transformSelectedImages(_ transform: ImageTransform) {
@@ -9216,6 +10373,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
         syncStatusBarOnly()
         syncBottomAIPanelDirectoryContext()
+        bottomAIPanel.announcementService.announce(
+            "已收起底部面板",
+            priority: .medium,
+            channel: .bottomAIPanel,
+            element: window ?? bottomAIPanel
+        )
         if let activePV = workspaceGrid.activePaneView(for: state.activeTab) {
             window?.makeFirstResponder(activePV.browserView)
         }
@@ -9277,9 +10440,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         let maxH = maxBottomAIPanelHeight()
         let targetH = min(maxH, max(BottomAIPanelView.minHeight, CGFloat(state.settings.bottomAIPanelHeight)))
-        updateBottomAIExpandedFlag(for: targetH, maxH: maxH)
-        bottomAIPanel.setExpandedState(isBottomAIPanelExpanded)
+        updateBottomAIExpandedFlag(for: targetH, maxH: maxH, announce: false)
+        bottomAIPanel.setExpandedState(isBottomAIPanelExpanded, announce: false)
         if !wasVisible {
+            bottomAIPanel.announcementService.announce(
+                "已打开底部面板：\(mode.title)",
+                priority: .medium,
+                channel: .bottomAIPanel,
+                element: window ?? bottomAIPanel
+            )
             animateBottomAIPanel(
                 from: wasAnimatingH,
                 to: targetH,
@@ -9299,13 +10468,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         rebuildKeyViewLoop()
     }
 
-    private func updateBottomAIExpandedFlag(for height: CGFloat, maxH: CGFloat) {
+    private func updateBottomAIExpandedFlag(for height: CGFloat, maxH: CGFloat, announce: Bool = true) {
         let expandedTarget = min(maxH, max(360, round(maxH * 0.80)))
         isBottomAIPanelExpanded = (expandedTarget > BottomAIPanelView.defaultHeight + 24) && (height >= expandedTarget - 16)
         if !isBottomAIPanelExpanded {
             lastNonExpandedBottomAIHeight = height
         }
-        bottomAIPanel.setExpandedState(isBottomAIPanelExpanded)
+        bottomAIPanel.setExpandedState(isBottomAIPanelExpanded, announce: announce)
     }
 
     private func cancelBottomAIPanelAnimation() {
@@ -9443,7 +10612,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         } else {
             let ctrl = TransactionTimelineWindowController(journal: journal, embedded: true)
             ctrl.onRolledBack = { [weak self] msg in
-                self?.state.setStatus(msg, severity: .success)
+                self?.state.setStatus(msg, severity: .success, announce: false)
                 self?.refresh()
             }
             ctrl.onRequestClose = { [weak self] in
@@ -9681,7 +10850,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.updatePane(id: pid) { p in
                     p.isSearching = true
                     p.searchQuery = title
-                    p.localLoadError = nil
+                    p.loadState = .idle
                     p.entries = [target] + results
                 }
                 self.syncWorkspace()
@@ -9800,6 +10969,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         rightPanelContainer.isHidden = !previewVisible
         rightPanelContainer.setContainerVisible(previewVisible)
         rightPanelContainer.setMode(rightPanelMode, notify: false)
+        syncPreviewPanel()
         stashShelf.isHidden = !stashVisible
         toolbarView.setSidebarVisible(sidebarVisible)
 
@@ -9943,6 +11113,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func syncWorkspaceSwitcher() {
+        workspaceSwitcherSyncDebounceWork?.cancel()
+        workspaceSwitcherSyncDebounceWork = nil
+        workspaceSwitcherSyncCountForTesting += 1
         let summary = currentWorkspaceChangeSummary()
         if let activeWS = state.activeWorkspace {
             workspaceSwitcher.configure(
@@ -9963,7 +11136,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         layoutWorkspaceSwitcher()
         toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
-        workspacePopover?.reloadData()
+        if workspacePopover?.isShown == true {
+            workspacePopover?.reloadData()
+        }
     }
 
     private func syncHoverBarMenusEnabled() {
@@ -9974,6 +11149,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if !enabled {
             workspacePopover?.closePopover()
         }
+    }
+
+    internal func ensureWorkspacePopoverForTesting() -> WorkspacePopoverController {
+        ensureWorkspacePopover()
     }
 
     private func ensureWorkspacePopover() -> WorkspacePopoverController {
@@ -10234,7 +11413,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.activeCloudAccountID = account.id
             p.cloudFolderID = resolvedFolderID
             p.cloudBreadcrumbs = nextBreadcrumbs
-            p.localLoadError = nil
             p.activeServerID = nil
             p.remotePath = nil
             if p.activeArchiveURL != nil {
@@ -10266,16 +11444,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.refreshCloudQuota(for: account.id)
         }
 
-        Task { [weak self] in
+        let folderTitle = nextBreadcrumbs.last?.name ?? account.displayName
+        directoryLoadTaskByPane[paneID] = Task { @MainActor [weak self] in
             guard let self else { return }
-            let res = await self.state.cloudDriveService.listDirectory(account: account, folderID: resolvedFolderID)
-            await MainActor.run {
-                guard self.remoteLoadTokenByPane[paneID] == reqToken else { return }
-                switch res {
-                case .success(let items):
-                    let pane = self.state.activeTab?.panes.first(where: { $0.id == paneID })
+            defer {
+                if self.remoteLoadTokenByPane[paneID] == reqToken {
+                    self.directoryLoadTaskByPane.removeValue(forKey: paneID)
+                }
+            }
+
+            var accumulated: [FileEntry] = []
+            var seenIDs = Set<String>()
+            var receivedAnyPage = false
+
+            do {
+                let stream = self.state.cloudDriveService.listDirectoryPages(
+                    account: account,
+                    folderID: resolvedFolderID
+                )
+                for try await page in stream {
+                    guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
+                    receivedAnyPage = true
+                    for entry in page where seenIDs.insert(entry.id).inserted {
+                        accumulated.append(entry)
+                    }
+                    let pane = self.state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })
                     let sorted = FileService.sortEntries(
-                        items,
+                        accumulated,
                         by: pane?.sortKey ?? self.state.settings.defaultSortKey,
                         ascending: pane?.sortAscending ?? self.state.settings.defaultSortAscending,
                         folderPlacement: self.state.settings.folderPlacement
@@ -10287,25 +11482,40 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.syncTabBar()
                     self.syncWorkspace()
                     self.syncToolbarAndStatus()
-                    let folderTitle = nextBreadcrumbs.last?.name ?? account.displayName
-                    self.state.setStatus("\(sorted.count) 个项目 · \(folderTitle)", severity: .info)
-                case .failure(let err):
+                    self.state.setStatus("已加载 \(sorted.count) 个项目 · \(folderTitle)…", severity: .info)
+                }
+
+                guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
+                if !receivedAnyPage {
                     self.state.updatePane(id: paneID) { p in
-                        var actions: [PaneLoadAction] = [.retry, .reconnectCloud(accountID: account.id)]
-                        if p.canGoBack {
-                            actions.append(.goBack)
-                        }
-                        p.loadState = .failed(
-                            source: source,
-                            title: "读取云端目录失败",
-                            message: err.message,
-                            actions: actions
-                        )
+                        p.entries = []
+                        p.loadState = .idle
                     }
+                    self.syncTabBar()
                     self.syncWorkspace()
                     self.syncToolbarAndStatus()
-                    self.state.setStatus("读取云端目录失败：\(err.message)", severity: .error)
                 }
+                self.state.setStatus("\(accumulated.count) 个项目 · \(folderTitle)", severity: .info)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
+                let err = (error as? FileOpError) ?? FileOpError.from(error, action: "读取云盘目录")
+                self.state.updatePane(id: paneID) { p in
+                    var actions: [PaneLoadAction] = [.retry, .reconnectCloud(accountID: account.id)]
+                    if p.canGoBack {
+                        actions.append(.goBack)
+                    }
+                    p.loadState = .failed(
+                        source: source,
+                        title: "读取云端目录失败",
+                        message: err.message,
+                        actions: actions
+                    )
+                }
+                self.syncWorkspace()
+                self.syncToolbarAndStatus()
+                self.state.setStatus("读取云端目录失败：\(err.message)", severity: .error)
             }
         }
     }
@@ -10351,14 +11561,34 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func continueOpeningCloudEntry(_ entry: FileEntry, account: CloudDriveAccount, inPane paneID: UUID) {
         let service = state.cloudDriveService
         let cloudSourceURL = Self.cloudQuarantineSourceURL(account: account, entry: entry)
+        let parentFolderID =
+            state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })?.cloudFolderID
+            ?? account.rootFolderID
+        let registerCloudEditWatch: @MainActor @Sendable (URL) -> Void = { localURL in
+            RemoteEditSessionWatcher.shared.register(
+                session: RemoteEditSession(
+                    paneID: paneID,
+                    localURL: localURL,
+                    displayName: entry.name,
+                    target: .cloud(
+                        account: account,
+                        parentFolderID: parentFolderID,
+                        filename: entry.name,
+                        mimeType: entry.mimeType
+                    ),
+                    isCachedInRemotePreviewCache: false
+                )
+            )
+        }
         if service.isMaterialized(account: account, entry: entry) {
             let cachedURL = service.cachedFileURL(account: account, entry: entry)
             if case .failure(let err) = FileQuarantine.ensureQuarantined(at: cachedURL, sourceURL: cloudSourceURL) {
                 state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
                 return
             }
+            registerCloudEditWatch(cachedURL)
             NSWorkspace.shared.open(cachedURL)
-            state.setStatus("已打开本地缓存文件：\(entry.name)", severity: .success)
+            state.setStatus("已打开本地缓存文件（保存将自动回传）：\(entry.name)", severity: .success)
             return
         }
 
@@ -10386,7 +11616,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         self.state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
                         return
                     }
-                    self.state.setStatus("已打开云端文件：\(entry.name)", severity: .success)
+                    registerCloudEditWatch(localURL)
+                    self.state.setStatus("已打开云端文件（保存将自动回传）：\(entry.name)", severity: .success)
                     self.reloadPane(paneID)
                     NSWorkspace.shared.open(localURL)
                 case .failure(let err):
@@ -10467,7 +11698,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             sizeOnDisk: diskSize
                         )
                         self.state.setStatus("预览下载完成：\(entry.name)", severity: .success)
-                        self.previewPanel.setEntries([updatedEntry])
+                        self.syncPreviewPanel(entries: [updatedEntry], force: true)
                         if let activePaneID {
                             self.reloadPane(activePaneID)
                         }
@@ -10488,7 +11719,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     reloadPane(pid)
                 }
                 let refreshed = FileService.makeEntry(for: entry.url)
-                previewPanel.setEntries([refreshed])
+                syncPreviewPanel(entries: [refreshed], force: true)
             } catch {
                 let mapped = UserFacingErrorMapper.map(error, action: "触发云端下载")
                 state.setStatus(mapped.inlineSummary, severity: .error)
@@ -10525,7 +11756,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 switch res {
                 case .success:
                     let localEntry = FileService.makeEntry(for: localURL)
-                    self.previewPanel.setEntries([localEntry])
+                    self.syncPreviewPanel(entries: [localEntry], force: true)
                     self.state.setStatus("远程预览已就绪：\(entry.name)", severity: .success)
                 case .failure(let err):
                     self.state.setStatus("远程预览下载失败：\(err.message)", severity: .error)
@@ -10923,15 +12154,77 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return "\(stem) 副本.\(ext)"
     }
 
-    private func moveCloudURLs(_ urls: [URL], toAccount account: CloudDriveAccount, folderID: String, paneID: UUID) {
-        let allEntries = state.tabs.flatMap(\.panes).flatMap(\.entries)
-        let entries = urls.compactMap { url in
-            allEntries.first(where: { $0.url == url })
-                ?? CloudLocationURL.parse(url).map { parsed in
-                    FileEntry(url: url, name: parsed.remoteID, isDirectory: false, isRemote: true, remoteID: parsed.remoteID)
-                }
+    internal static func resolveCloudMoveInputs(
+        urls: [URL],
+        panes: [PaneState]
+    ) -> (entries: [FileEntry], sourcePaneID: UUID?, fallbackParentIDs: [String]?) {
+        var entryByURL: [URL: (entry: FileEntry, pane: PaneState)] = [:]
+        for pane in panes {
+            for entry in pane.entries where entryByURL[entry.url] == nil {
+                entryByURL[entry.url] = (entry, pane)
+            }
         }
-        moveCloudEntries(entries, toAccount: account, folderID: folderID, paneID: paneID, sourcePaneID: nil)
+
+        var entries: [FileEntry] = []
+        entries.reserveCapacity(urls.count)
+        var matchedPaneIDs = Set<UUID>()
+        var matchedPane: PaneState?
+        var matchedCount = 0
+
+        for url in urls {
+            if let matched = entryByURL[url] {
+                entries.append(matched.entry)
+                matchedPaneIDs.insert(matched.pane.id)
+                matchedPane = matched.pane
+                matchedCount += 1
+            } else if let parsed = CloudLocationURL.parse(url) {
+                entries.append(
+                    FileEntry(url: url, name: parsed.remoteID, isDirectory: false, isRemote: true, remoteID: parsed.remoteID)
+                )
+            }
+        }
+
+        let singleMatchedPane = (matchedPaneIDs.count == 1) ? matchedPane : nil
+        let sourcePaneID = singleMatchedPane?.id
+        let fallbackParentIDs: [String]? = {
+            guard matchedCount == entries.count,
+                let pane = singleMatchedPane,
+                !pane.isSearching,
+                let folder = pane.cloudFolderID,
+                !folder.isEmpty,
+                folder != GoogleDriveClient.sharedDrivesVirtualID
+            else {
+                return nil
+            }
+            return [folder]
+        }()
+        return (entries, sourcePaneID, fallbackParentIDs)
+    }
+
+    internal static func parentIDsByFileID(from entries: [FileEntry]) -> [String: [String]] {
+        var map: [String: [String]] = [:]
+        for entry in entries {
+            guard let fileID = entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID,
+                let parents = entry.remoteParentIDs,
+                !parents.isEmpty
+            else {
+                continue
+            }
+            map[fileID] = parents
+        }
+        return map
+    }
+
+    private func moveCloudURLs(_ urls: [URL], toAccount account: CloudDriveAccount, folderID: String, paneID: UUID) {
+        let resolved = Self.resolveCloudMoveInputs(urls: urls, panes: state.tabs.flatMap(\.panes))
+        moveCloudEntries(
+            resolved.entries,
+            toAccount: account,
+            folderID: folderID,
+            paneID: paneID,
+            sourcePaneID: resolved.sourcePaneID,
+            currentParentIDs: resolved.fallbackParentIDs
+        )
     }
 
     private func moveCloudEntries(
@@ -10946,10 +12239,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID
         }
         guard !targets.isEmpty else { return }
+        let perFileParentIDs = Self.parentIDsByFileID(from: entries)
         let resolvedParentIDs: [String]? =
             currentParentIDs
             ?? sourcePaneID.flatMap { id in
-                guard let folder = state.tabs.flatMap(\.panes).first(where: { $0.id == id })?.cloudFolderID,
+                guard let sourcePane = state.tabs.flatMap(\.panes).first(where: { $0.id == id }),
+                    !sourcePane.isSearching,
+                    let folder = sourcePane.cloudFolderID,
                     !folder.isEmpty,
                     folder != GoogleDriveClient.sharedDrivesVirtualID
                 else {
@@ -10964,7 +12260,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 account: account,
                 fileIDs: targets,
                 toParentID: folderID,
-                currentParentIDs: resolvedParentIDs
+                currentParentIDs: resolvedParentIDs,
+                parentIDsByFileID: perFileParentIDs.isEmpty ? nil : perFileParentIDs
             )
             await MainActor.run {
                 if let lastError = result.lastError {
@@ -11217,7 +12514,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard env["GOTOO_SNAPSHOT"] == nil, env["XCTestConfigurationFilePath"] == nil else { return }
         stashExpiryTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                try? await Task.sleep(for: .seconds(30))
                 guard !Task.isCancelled, let self else { break }
                 self.pruneExpiredStashAndHideIfEmpty()
             }
@@ -11688,16 +12985,18 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preco
 
     public override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
         MainActor.assumeIsolated {
+            cancelRemoteQuickLookDownload()
             quickLookOverrideURLs = nil
             panel.dataSource = nil
             panel.delegate = nil
         }
     }
 
-    private func resolvedQuickLookURLs() -> [URL] {
+    internal func resolvedQuickLookURLs() -> [URL] {
         if let override = quickLookOverrideURLs, !override.isEmpty {
             return override
         }
+        let currentPane = state.activePane
         return activeSelection.compactMap { entry in
             if let parsed = CloudLocationURL.parse(entry.url),
                 let acc = state.cloudAccount(id: parsed.accountID),
@@ -11712,6 +13011,13 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preco
                     entryPath: parsedArchive.internalPath,
                     in: parsedArchive.archiveURL
                 )
+            }
+            if entry.isRemote,
+                !entry.isDirectory,
+                let cfg = resolveRemoteServerConfig(for: entry, pane: currentPane)
+            {
+                let key = Self.makeRemotePreviewCacheKey(for: entry, serverID: cfg.id)
+                return RemotePreviewCache.shared.cachedFileURL(key: key)
             }
             return (!entry.isRemote && entry.url.isFileURL) ? entry.url : nil
         }

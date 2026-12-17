@@ -3,7 +3,7 @@ import GotooAI
 
 /// 批量重命名窗口（上下文动态表单：仅显示当前规则所需参数 + 实时双向预览 + 正则/$n 模板/AI 语义 + 预置 + 撤销 + 日志）。
 @MainActor
-public final class BatchRenameWindowController: NSWindowController, GotooThemeable {
+public final class BatchRenameWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     private let entries: [FileEntry]
     private var rule = BatchRenameRule()
@@ -13,7 +13,13 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
     private var presets: [RenamePresetStore.Preset] = []
 
     public var onComplete: (([(from: URL, to: URL)]) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public var currentRuleForTesting: BatchRenameRule { rule }
+
+    internal func selectModeForTesting(_ mode: BatchRenameRule.Mode) {
+        modePopUp.selectCase(mode, in: BatchRenameRule.Mode.allCases)
+        ruleChanged()
+    }
 
     private let presetPopUp = GotooPopUpButton(frame: .zero)
     private let delPresetBtn = GotooPillButton(
@@ -58,6 +64,8 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
     )
 
     private let rulesCard = GotooCardView(frame: .zero)
+    private let rulesScroll = GotooScrollView(frame: .zero)
+    private let rulesDocView = NSView(frame: .zero)
     private let previewCard = GotooCardView(frame: .zero)
     private let previewTable = NSTableView(frame: .zero)
     private let previewScroll = GotooScrollView(frame: .zero)
@@ -72,6 +80,8 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         style: .accent
     )
     private var formLabels: [NSTextField] = []
+    private var topBarRow1Views: [NSView] = []
+    private var topBarRow2Views: [NSView] = []
 
     // 上下文参数容器，按当前 rule.mode 显示对应分组并动态收缩卡片高度
     private let topBar = NSView(frame: .zero)
@@ -106,15 +116,26 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 660, height: 500)
         super.init(window: window)
+        window.delegate = self
         buildUI()
         registerForThemeUpdates()
         applyTheme()
         reloadPresets()
         applyModeVisibility()
-        refreshPreview()
+        refreshPreview(announce: false)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public func applyTextScale() {
+        previewTable.rowHeight = DesignTokens.scaledRowHeight(25)
+        if previewTable.numberOfRows > 0 {
+            previewTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<previewTable.numberOfRows))
+        }
+        layoutCards()
+        attachSharedControlsForMode()
+        previewTable.reloadData()
+    }
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
@@ -142,10 +163,15 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
             rangeActionPopUp, rangeFromEndCheck, casePopUp, dateSourcePopUp,
             aiAnalyzeButton, cancelBtn, applyButton,
         ] {
-            view.needsDisplay = true
+            if let responsive = view as? any TextScaleResponsive {
+                responsive.applyTextScale()
+            } else {
+                view.needsDisplay = true
+            }
         }
         topBar.subviews.forEach { $0.needsDisplay = true }
-        previewTable.reloadData()
+        rulesScroll.applyThemeToScrollers()
+        applyTextScale()
     }
 
     private func buildUI() {
@@ -159,9 +185,15 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
 
         modePopUp.setCases(BatchRenameRule.Mode.allCases, selected: rule.mode, title: \.localizedTitle)
         positionPopUp.setCases(BatchRenameRule.AddPosition.allCases, selected: rule.addPosition, title: \.localizedTitle)
+        positionPopUp.setAccessibilityLabel(
+            GotooL10n.text("batchRename.accessibility.position", defaultValue: "Insert Position")
+        )
         rangeActionPopUp.setCases(BatchRenameRule.RangeAction.allCases, selected: rule.rangeAction, title: \.localizedTitle)
         casePopUp.setCases(BatchRenameRule.CaseStyle.allCases, selected: rule.caseStyle, title: \.localizedTitle)
         dateSourcePopUp.setCases(BatchRenameRule.DateSource.allCases, selected: rule.dateSource, title: \.localizedTitle)
+        dateSourcePopUp.setAccessibilityLabel(
+            GotooL10n.text("batchRename.accessibility.dateSource", defaultValue: "Date Source")
+        )
 
         for pop in [modePopUp, positionPopUp, rangeActionPopUp, casePopUp, dateSourcePopUp] {
             pop.onSelect = { [weak self] _, _ in
@@ -221,7 +253,13 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         let cardW = content.bounds.width - 32
         rulesCard.frame = NSRect(x: 16, y: content.bounds.height - 170, width: cardW, height: 158)
         rulesCard.layoutSubtreeIfNeeded()
-        let rc = rulesCard.contentContainer
+        rulesScroll.documentView = rulesDocView
+        rulesScroll.hasVerticalScroller = true
+        rulesScroll.drawsBackground = false
+        rulesScroll.borderType = .noBorder
+        rulesScroll.autoresizingMask = [.width, .height]
+        rulesCard.contentContainer.addSubview(rulesScroll)
+        let rc = rulesDocView
 
         func makeLbl(_ t: String, x: CGFloat, y: CGFloat, w: CGFloat? = nil, align: NSTextAlignment = .right) -> NSTextField {
             let l = NSTextField(labelWithString: t)
@@ -256,7 +294,11 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         modePopUp.frame = NSRect(x: fieldX, y: 6, width: 176, height: 26)
         let extCheckW = max(96, ceil(extCheck.intrinsicContentSize.width) + 8)
         extCheck.frame = NSRect(x: modePopUp.frame.maxX + 12, y: 9, width: extCheckW, height: 20)
-        for v: NSView in [pLbl, presetPopUp, savePresetBtn, delPresetBtn, openLogsBtn, mLbl, modePopUp, extCheck] {
+        topBarRow1Views = [pLbl, presetPopUp, savePresetBtn, delPresetBtn, openLogsBtn]
+        topBarRow2Views = [mLbl, modePopUp, extCheck]
+        GotooAccessibilityHelpers.associateLabel(pLbl, with: presetPopUp)
+        GotooAccessibilityHelpers.associateLabel(mLbl, with: modePopUp)
+        for v: NSView in topBarRow1Views + topBarRow2Views {
             topBar.addSubview(v)
         }
         rc.addSubview(topBar)
@@ -277,6 +319,8 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         replaceField.autoresizingMask = [.width]
         regexCheck.frame = NSRect(x: cardW - regexW - 12, y: 7, width: regexW, height: 20)
         regexCheck.autoresizingMask = [.minXMargin]
+        GotooAccessibilityHelpers.associateLabel(findLbl, with: findField)
+        GotooAccessibilityHelpers.associateLabel(repLbl, with: replaceField)
         for v: NSView in [findLbl, findField, repLbl, replaceField, regexCheck] { ctxFindReplaceRow.addSubview(v) }
         rc.addSubview(ctxFindReplaceRow)
 
@@ -288,6 +332,7 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         addField.autoresizingMask = [.width]
         addPosHost.frame = NSRect(x: cardW - 140, y: 4, width: 126, height: 26)
         addPosHost.autoresizingMask = [.minXMargin]
+        GotooAccessibilityHelpers.associateLabel(addLbl, with: addField)
         for v: NSView in [addLbl, addField, addPosHost] { ctxAddPosRow.addSubview(v) }
         rc.addSubview(ctxAddPosRow)
 
@@ -302,6 +347,9 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         rangeLengthField.frame = NSRect(x: rlLbl.frame.maxX + 6, y: 3, width: 52, height: 28)
         let fromEndW = max(92, ceil(rangeFromEndCheck.intrinsicContentSize.width) + 8)
         rangeFromEndCheck.frame = NSRect(x: rangeLengthField.frame.maxX + 10, y: 7, width: fromEndW, height: 20)
+        GotooAccessibilityHelpers.associateLabel(rLbl, with: rangeActionPopUp)
+        GotooAccessibilityHelpers.associateLabel(rsLbl, with: rangeStartField)
+        GotooAccessibilityHelpers.associateLabel(rlLbl, with: rangeLengthField)
         for v: NSView in [rLbl, rangeActionPopUp, rsLbl, rangeStartField, rlLbl, rangeLengthField, rangeFromEndCheck] { ctxRangeRow.addSubview(v) }
         rc.addSubview(ctxRangeRow)
 
@@ -315,6 +363,9 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         let dLbl = makeLbl(GotooL10n.text("batchRename.label.digits", defaultValue: "Digits"), x: stepField.frame.maxX + 8, y: 8, w: 44)
         digitsField.frame = NSRect(x: dLbl.frame.maxX + 6, y: 3, width: 56, height: 28)
         seqPosHost.frame = NSRect(x: digitsField.frame.maxX + 10, y: 4, width: 126, height: 26)
+        GotooAccessibilityHelpers.associateLabel(sLbl, with: startField)
+        GotooAccessibilityHelpers.associateLabel(stLbl, with: stepField)
+        GotooAccessibilityHelpers.associateLabel(dLbl, with: digitsField)
         for v: NSView in [sLbl, startField, stLbl, stepField, dLbl, digitsField, seqPosHost] { ctxSeqRow.addSubview(v) }
         rc.addSubview(ctxSeqRow)
 
@@ -326,6 +377,7 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         templateField.autoresizingMask = [.width]
         tplDateHost.frame = NSRect(x: cardW - 140, y: 4, width: 126, height: 26)
         tplDateHost.autoresizingMask = [.minXMargin]
+        GotooAccessibilityHelpers.associateLabel(tLbl, with: templateField)
         for v: NSView in [tLbl, templateField, tplDateHost] { ctxTemplateRow.addSubview(v) }
         rc.addSubview(ctxTemplateRow)
 
@@ -334,6 +386,7 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         ctxCaseRow.autoresizingMask = [.width]
         let cLbl = makeLbl(GotooL10n.text("batchRename.label.caseStyle", defaultValue: "Style"), x: 10, y: 8, w: labelColW)
         casePopUp.frame = NSRect(x: fieldX, y: 4, width: 176, height: 26)
+        GotooAccessibilityHelpers.associateLabel(cLbl, with: casePopUp)
         for v: NSView in [cLbl, casePopUp] { ctxCaseRow.addSubview(v) }
         rc.addSubview(ctxCaseRow)
 
@@ -344,6 +397,7 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         dateFormatField.frame = NSRect(x: fieldX, y: 3, width: 170, height: 28)
         datePosHost.frame = NSRect(x: dateFormatField.frame.maxX + 8, y: 4, width: 126, height: 26)
         seqFieldsHost.frame = NSRect(x: datePosHost.frame.maxX + 8, y: 4, width: 146, height: 26)
+        GotooAccessibilityHelpers.associateLabel(dfLbl, with: dateFormatField)
         for v: NSView in [dfLbl, dateFormatField, datePosHost, seqFieldsHost] { ctxDateRow.addSubview(v) }
         rc.addSubview(ctxDateRow)
 
@@ -364,10 +418,14 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         // 实时双向预览表
         previewTable.headerView = GotooTableHeaderView()
         previewTable.backgroundColor = .clear
-        previewTable.rowHeight = 25
+        previewTable.rowHeight = DesignTokens.scaledRowHeight(25)
         previewTable.intercellSpacing = NSSize(width: 0, height: 1)
         previewTable.dataSource = self
         previewTable.delegate = self
+        GotooAccessibilityHelpers.labelTable(
+            previewTable,
+            label: GotooL10n.text("batchRename.accessibility.previewTable", defaultValue: "Rename Preview List")
+        )
 
         let oldColTitle = GotooL10n.text("batchRename.table.originalName", defaultValue: "Original Name")
         let c1 = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("old"))
@@ -436,11 +494,15 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         case .template:
             dateSourcePopUp.frame = tplDateHost.bounds
             tplDateHost.addSubview(dateSourcePopUp)
-            templateField.frame = NSRect(x: fieldX, y: 3, width: max(180, ctxTemplateRow.bounds.width - fieldX - 150), height: 28)
+            let fieldH = DesignTokens.scaledDimension(28)
+            let fieldY = floor((ctxTemplateRow.bounds.height - fieldH) / 2)
+            templateField.frame = NSRect(x: fieldX, y: fieldY, width: max(180, ctxTemplateRow.bounds.width - fieldX - 150), height: fieldH)
             ctxTemplateRow.addSubview(templateField)
         case .aiSemantic:
             let aiBtnW = aiAnalyzeButton.frame.width
-            templateField.frame = NSRect(x: fieldX, y: 3, width: max(180, ctxAIRow.bounds.width - fieldX - aiBtnW - 24), height: 28)
+            let fieldH = DesignTokens.scaledDimension(28)
+            let fieldY = floor((ctxAIRow.bounds.height - fieldH) / 2)
+            templateField.frame = NSRect(x: fieldX, y: fieldY, width: max(180, ctxAIRow.bounds.width - fieldX - aiBtnW - 24), height: fieldH)
             ctxAIRow.addSubview(templateField)
         default:
             break
@@ -458,6 +520,7 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
             (mode == .remove)
             ? GotooL10n.text("batchRename.label.remove", defaultValue: "Remove")
             : GotooL10n.text("batchRename.label.find", defaultValue: "Find")
+        GotooAccessibilityHelpers.associateLabel(findLbl, with: findField)
         let isReplaceMode = (mode == .addReplace)
         ctxFindReplaceRow.viewWithTag(201)?.isHidden = !isReplaceMode
         replaceField.isHidden = !isReplaceMode
@@ -472,6 +535,31 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
 
         layoutCards()
         attachSharedControlsForMode()
+        rebuildKeyViewLoop()
+    }
+
+    private func scaleRowSubviews(in row: NSView, rowHeight: CGFloat) {
+        let fieldH = DesignTokens.scaledDimension(28)
+        let popH = DesignTokens.scaledDimension(26)
+        let lblH = DesignTokens.scaledDimension(16)
+        for sub in row.subviews {
+            let targetH: CGFloat
+            if sub is GotooCapsuleTextField {
+                targetH = fieldH
+            } else if let check = sub as? GotooCheckBox {
+                targetH = DesignTokens.activeTextScale <= 1.0 ? 20 : max(DesignTokens.minPointerTarget, check.intrinsicContentSize.height)
+            } else if sub is GotooPopUpButton || sub is GotooPillButton {
+                targetH = popH
+            } else if sub is NSTextField {
+                targetH = lblH
+            } else {
+                targetH = popH
+            }
+            var f = sub.frame
+            f.size.height = targetH
+            f.origin.y = floor((rowHeight - targetH) / 2)
+            sub.frame = f
+        }
     }
 
     private func layoutCards() {
@@ -480,24 +568,61 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         let H = content.bounds.height
         let cardW = W - 32
         let extraRows: CGFloat = (rule.mode == .addReplace) ? 2 : 1
-        let rulesH: CGFloat = 86 + extraRows * 36
+        let topBarH = DesignTokens.scaledDimension(74)
+        let ctxRowH = DesignTokens.scaledDimension(34)
+        let ctxRowStep = DesignTokens.scaledDimension(36)
+        let rulesContentH = DesignTokens.scaledDimension(86) + extraRows * ctxRowStep
+        let maxRulesH = max(158, H - 220)
+        let rulesH = DesignTokens.activeTextScale <= 1.0 ? rulesContentH : min(rulesContentH, maxRulesH)
 
         rulesCard.frame = NSRect(x: 16, y: H - rulesH - 12, width: cardW, height: rulesH)
         rulesCard.autoresizingMask = [.width, .minYMargin]
+        rulesCard.layoutSubtreeIfNeeded()
+        rulesScroll.frame = rulesCard.contentContainer.bounds
+        let docW = max(cardW, rulesScroll.contentSize.width)
+        let docH = max(rulesContentH, rulesScroll.contentSize.height)
+        rulesDocView.frame = NSRect(x: 0, y: 0, width: docW, height: docH)
 
-        topBar.frame = NSRect(x: 0, y: rulesH - 76, width: cardW, height: 74)
-        let row1Y = rulesH - 114
-        let row2Y = rulesH - 150
-        ctxFindReplaceRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
-        ctxAddPosRow.frame = NSRect(x: 0, y: row2Y, width: cardW, height: 34)
-        ctxRangeRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
-        ctxSeqRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
-        ctxTemplateRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
-        ctxCaseRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
-        ctxDateRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
-        ctxAIRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
+        topBar.frame = NSRect(x: 0, y: docH - topBarH - 2, width: docW, height: topBarH)
+        let popH = DesignTokens.scaledDimension(26)
+        let lblH = DesignTokens.scaledDimension(16)
+        let checkH: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? 20
+            : max(DesignTokens.minPointerTarget, extCheck.intrinsicContentSize.height)
+        let topRow1Y: CGFloat = DesignTokens.activeTextScale <= 1.0 ? 40 : (topBarH - popH - 6)
+        let topRow2Y: CGFloat = 6
+        for (views, baseY) in [(topBarRow1Views, topRow1Y), (topBarRow2Views, topRow2Y)] {
+            for sub in views {
+                var f = sub.frame
+                if sub is GotooCheckBox {
+                    f.size.height = checkH
+                    f.origin.y = baseY + floor((popH - checkH) / 2)
+                } else if sub is NSTextField {
+                    f.size.height = lblH
+                    f.origin.y = baseY + floor((popH - lblH) / 2)
+                } else {
+                    f.size.height = popH
+                    f.origin.y = baseY
+                }
+                sub.frame = f
+            }
+        }
 
-        let previewBottom: CGFloat = 60
+        let row1Y = docH - topBarH - ctxRowStep - 4
+        let row2Y = row1Y - ctxRowStep
+        let ctxRows = [ctxFindReplaceRow, ctxAddPosRow, ctxRangeRow, ctxSeqRow, ctxTemplateRow, ctxCaseRow, ctxDateRow, ctxAIRow]
+        for row in ctxRows {
+            let y = (row === ctxAddPosRow) ? row2Y : row1Y
+            row.frame = NSRect(x: 0, y: y, width: docW, height: ctxRowH)
+            scaleRowSubviews(in: row, rowHeight: ctxRowH)
+        }
+
+        let btnH = DesignTokens.scaledDimension(28)
+        let footerH = DesignTokens.activeTextScale <= 1.0 ? 50 : btnH + 22
+        footerDivider.frame = NSRect(x: 0, y: footerH, width: W, height: 0.5)
+
+        let previewBottom = footerH + 10
         let previewTop = rulesCard.frame.minY - 10
         previewCard.frame = NSRect(x: 16, y: previewBottom, width: cardW, height: max(120, previewTop - previewBottom))
         previewCard.autoresizingMask = [.width, .height]
@@ -511,15 +636,23 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
 
         let applyW = max(92, ceil(applyButton.intrinsicContentSize.width) + 8)
         let cancelW = max(76, ceil(cancelBtn.intrinsicContentSize.width) + 8)
-        applyButton.frame = NSRect(x: W - applyW - 16, y: 14, width: applyW, height: 28)
+        let btnY: CGFloat = DesignTokens.activeTextScale <= 1.0 ? 14 : floor((footerH - btnH) / 2)
+        applyButton.frame = NSRect(x: W - applyW - 16, y: btnY, width: applyW, height: btnH)
         applyButton.autoresizingMask = [.minXMargin, .maxYMargin]
-        cancelBtn.frame = NSRect(x: applyButton.frame.minX - cancelW - 8, y: 14, width: cancelW, height: 28)
+        cancelBtn.frame = NSRect(x: applyButton.frame.minX - cancelW - 8, y: btnY, width: cancelW, height: btnH)
         cancelBtn.autoresizingMask = [.minXMargin, .maxYMargin]
-        summaryLabel.frame = NSRect(x: 16, y: 20, width: max(120, cancelBtn.frame.minX - 28), height: 16)
+        let sumH = DesignTokens.scaledDimension(16)
+        let sumY: CGFloat = DesignTokens.activeTextScale <= 1.0 ? 20 : floor((footerH - sumH) / 2)
+        summaryLabel.frame = NSRect(x: 16, y: sumY, width: max(120, cancelBtn.frame.minX - 28), height: sumH)
         summaryLabel.autoresizingMask = [.width, .maxYMargin]
     }
 
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .batchRename)
+    }
+
     public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .batchRename)
         close()
     }
 
@@ -582,9 +715,16 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
             if RenamePresetStore.save(name: name, rule: self.rule) {
                 self.reloadPresets()
                 self.presetPopUp.selectItem(withTitle: name)
-                self.summaryLabel.stringValue = String(
+                let savedStatus = String(
                     format: GotooL10n.text("batchRename.status.presetSaved", defaultValue: "Saved preset \"%@\""),
                     name
+                )
+                self.summaryLabel.setAccessibleStatus(
+                    savedStatus,
+                    priority: .medium,
+                    channel: .batchRename,
+                    service: self.announcementService,
+                    element: self.window
                 )
                 self.summaryLabel.textColor = AppState.shared.resolvedTheme.success
             }
@@ -657,7 +797,14 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         aiAnalyzeButton.isEnabled = false
         aiLastRenameResult = nil
         summaryLabel.textColor = state.resolvedTheme.inkSecondary
-        summaryLabel.stringValue = GotooL10n.text("batchRename.status.aiAnalyzing", defaultValue: "Analyzing file contents with OCR and model…")
+        let analyzingStatus = GotooL10n.text("batchRename.status.aiAnalyzing", defaultValue: "Analyzing file contents with OCR and model…")
+        summaryLabel.setAccessibleStatus(
+            analyzingStatus,
+            priority: .low,
+            channel: .batchRename,
+            service: announcementService,
+            element: window
+        )
         Task { [weak self] in
             let result = await state.aiCoordinator.suggestSemanticRenames(
                 urls: urls,
@@ -676,7 +823,13 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         }
     }
 
-    private func refreshPreview() {
+    internal func setFindReplaceForTesting(find: String, replace: String) {
+        findField.stringValue = find
+        replaceField.stringValue = replace
+        ruleChanged()
+    }
+
+    private func refreshPreview(announce: Bool = true) {
         let theme = AppState.shared.resolvedTheme
         previews = entries.enumerated().map { idx, e in
             if rule.mode == .aiSemantic, let overrideName = aiSuggestedByPath[e.url.standardizedFileURL.path] {
@@ -698,9 +851,17 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
 
         if !dups.isEmpty {
             let sep = GotooL10n.text("common.listSeparator", defaultValue: ", ")
-            summaryLabel.stringValue = String(
+            let duplicateMessage = String(
                 format: GotooL10n.text("batchRename.status.duplicates", defaultValue: "Duplicate target names: %@"),
                 dups.prefix(3).joined(separator: sep)
+            )
+            summaryLabel.setAccessibleStatus(
+                duplicateMessage,
+                priority: .high,
+                channel: .batchRename,
+                service: announcementService,
+                element: window,
+                announce: announce
             )
             summaryLabel.textColor = theme.danger
             applyButton.isEnabled = false
@@ -710,12 +871,20 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
                 ? GotooL10n.text("batchRename.engine.cloud", defaultValue: "Cloud Engine")
                 : GotooL10n.text("batchRename.engine.local", defaultValue: "Local Engine")
             if let fallback = result.fallbackReason, !fallback.isEmpty {
-                summaryLabel.stringValue = String(
+                let fallbackMessage = String(
                     format: GotooL10n.text("batchRename.status.aiSummaryWithFallback", defaultValue: "Will rename %lld items · %@ %@ (%@)"),
                     changed,
                     engineKind,
                     result.providerName,
                     fallback
+                )
+                summaryLabel.setAccessibleStatus(
+                    fallbackMessage,
+                    priority: .low,
+                    channel: .batchRename,
+                    service: announcementService,
+                    element: window,
+                    announce: announce
                 )
                 summaryLabel.textColor = theme.warning.blendedToEnsureContrast(
                     over: theme.windowBackground,
@@ -723,28 +892,47 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
                     target: theme.inkPrimary
                 )
             } else {
-                summaryLabel.stringValue = String(
+                let aiSummaryMessage = String(
                     format: GotooL10n.text("batchRename.status.aiSummary", defaultValue: "Will rename %lld of %lld items · %@ %@"),
                     changed,
                     entries.count,
                     engineKind,
                     result.providerName
                 )
+                summaryLabel.setAccessibleStatus(
+                    aiSummaryMessage,
+                    priority: .low,
+                    channel: .batchRename,
+                    service: announcementService,
+                    element: window,
+                    announce: announce
+                )
                 summaryLabel.textColor = theme.inkSecondary
             }
             applyButton.isEnabled = changed > 0
         } else {
-            summaryLabel.stringValue = String(
+            let summaryMessage = String(
                 format: GotooL10n.text("batchRename.status.summary", defaultValue: "Will rename %lld of %lld items"),
                 changed,
                 entries.count
+            )
+            summaryLabel.setAccessibleStatus(
+                summaryMessage,
+                priority: .low,
+                channel: .batchRename,
+                service: announcementService,
+                element: window,
+                announce: announce
             )
             summaryLabel.textColor = theme.inkSecondary
             applyButton.isEnabled = changed > 0
         }
     }
 
-    @objc private func cancel() { window?.close() }
+    @objc private func cancel() {
+        announcementService.cancelPending(for: .batchRename)
+        window?.close()
+    }
 
     @objc private func performRename() {
         let mappings = entries.enumerated().map { idx, e in
@@ -757,7 +945,14 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
             return (source: e.url, newName: newName)
         }
         applyButton.isEnabled = false
-        summaryLabel.stringValue = GotooL10n.text("batchRename.status.renaming", defaultValue: "Renaming files…")
+        let renamingStatus = GotooL10n.text("batchRename.status.renaming", defaultValue: "Renaming files…")
+        summaryLabel.setAccessibleStatus(
+            renamingStatus,
+            priority: .low,
+            channel: .batchRename,
+            service: announcementService,
+            element: window
+        )
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let res = FileService.batchRename(mappings: mappings)
             DispatchQueue.main.async {
@@ -770,11 +965,18 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
                     self.onComplete?(done)
                     self.window?.close()
                 case .failure(let err):
-                    self.refreshPreview()
+                    self.refreshPreview(announce: false)
                     let failTitle = GotooL10n.text("batchRename.alert.failed", defaultValue: "Batch Rename Failed")
-                    self.summaryLabel.stringValue = String(
+                    let failStatus = String(
                         format: GotooL10n.text("batchRename.status.failedInline", defaultValue: "Batch rename failed: %@"),
                         err.inlineSummary
+                    )
+                    self.summaryLabel.setAccessibleStatus(
+                        failStatus,
+                        priority: .high,
+                        channel: .batchRename,
+                        service: self.announcementService,
+                        element: self.window
                     )
                     self.summaryLabel.textColor = AppState.shared.resolvedTheme.danger
                     UserFacingErrorMapper.presentAlert(title: failTitle, error: err, for: self.window)

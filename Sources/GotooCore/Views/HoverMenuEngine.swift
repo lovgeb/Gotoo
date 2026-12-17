@@ -595,7 +595,7 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
     private let onItemTriggered: ((HoverMenuActionItem) -> Void)?
 
     private let scrollView = NSScrollView(frame: .zero)
-    private let documentView = FlippedHoverMenuDocView(frame: .zero)
+    private let documentView = FlippedView(frame: .zero)
     private var rowViews: [HoverActionRowView] = []
     private var sectionHeaders: [HoverActionSectionHeaderView] = []
     private var separatorViews: [HairlineView] = []
@@ -639,7 +639,7 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
 
     public override func loadView() {
         let totalH = computeTotalHeight(for: sections)
-        let root = FlippedHoverMenuDocView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: totalH))
+        let root = FlippedView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: totalH))
         self.view = root
         self.preferredContentSize = NSSize(width: panelWidth, height: totalH)
 
@@ -945,9 +945,9 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
             }
             openTask?.cancel()
             pendingOpenTrigger = trigger
-            let delayNs = UInt64(max(0.01, effectiveDelay) * 1_000_000_000)
+            let delay = Duration.seconds(max(0.01, effectiveDelay))
             openTask = Task { @MainActor [weak self, weak anchor] in
-                try? await Task.sleep(nanoseconds: delayNs)
+                try? await Task.sleep(for: delay)
                 guard !Task.isCancelled, let self, let anchor else { return }
                 guard self.hoveredTriggers.contains(trigger), self.pendingOpenTrigger == trigger else { return }
                 guard self.canAutoOpenHover(for: anchor) else { return }
@@ -1192,9 +1192,9 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
     private func scheduleCloseIfNeeded() {
         guard activeTrigger != nil, !isPinned else { return }
         closeTask?.cancel()
-        let delayNs = UInt64(max(0.02, closeDelay) * 1_000_000_000)
+        let delay = Duration.seconds(max(0.02, closeDelay))
         closeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: delayNs)
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
             self.evaluateCloseAfterGraceDelay()
         }
@@ -1508,8 +1508,4 @@ private final class HoverMenuRimOverlayView: NSView {
             innerPath.stroke()
         }
     }
-}
-
-private final class FlippedHoverMenuDocView: NSView {
-    override var isFlipped: Bool { true }
 }

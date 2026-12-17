@@ -29,10 +29,14 @@ struct RecoveryParityTests {
             hasOtherPane: false
         )
         let titles = menu.items.map(\.title)
-        #expect(titles.contains("放回原处"))
-        #expect(titles.contains("立即删除…"))
-        #expect(titles.contains("清倒废纸篓…"))
-        #expect(!titles.contains("移到废纸篓"))
+        let putBackTitle = GotooL10n.text("contextMenu.putBack", defaultValue: "Put Back")
+        let deleteImmediatelyTitle = GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…")
+        let emptyTrashTitle = GotooL10n.text("contextMenu.emptyTrash", defaultValue: "Empty Trash…")
+        let moveToTrashTitle = GotooL10n.text("contextMenu.moveToTrash", defaultValue: "Move to Trash")
+        #expect(titles.contains(putBackTitle))
+        #expect(titles.contains(deleteImmediatelyTitle))
+        #expect(titles.contains(emptyTrashTitle))
+        #expect(!titles.contains(moveToTrashTitle))
 
         let normalDir = FileManager.default.temporaryDirectory
         let normalEntry = FileEntry(url: normalDir.appendingPathComponent("normal.txt"), isDirectory: false)
@@ -43,9 +47,9 @@ struct RecoveryParityTests {
             hasOtherPane: false
         )
         let normalTitles = normalMenu.items.map(\.title)
-        #expect(normalTitles.contains("移到废纸篓"))
-        #expect(normalTitles.contains("立即删除…"))
-        #expect(!normalTitles.contains("放回原处"))
+        #expect(normalTitles.contains(moveToTrashTitle))
+        #expect(normalTitles.contains(deleteImmediatelyTitle))
+        #expect(!normalTitles.contains(putBackTitle))
     }
 
     @MainActor
@@ -569,6 +573,13 @@ struct RecoveryParityTests {
         try Data("x".utf8).write(to: existingEvil)
         let putBackRes = FileService.putBackTrashItems([existingEvil], journal: nil)
         #expect(putBackRes.failures.count == 1)
-        #expect(putBackRes.failures[0].contains("控制字符"))
+        #expect(
+            putBackRes.failures[0].contains(
+                GotooL10n.text(
+                    "fileOp.error.putBackControlChars",
+                    defaultValue: "Path contains unsupported control characters and cannot be put back via Finder"
+                )
+            )
+        )
     }
 }

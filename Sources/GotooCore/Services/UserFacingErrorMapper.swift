@@ -17,8 +17,14 @@ public enum UserFacingErrorMapper {
                 )
             }
             return UserFacingError(
-                message: action.map { "\($0)失败" } ?? "操作未能完成",
-                recoverySuggestion: fileOp.recoverySuggestion ?? "请稍后重试，或展开技术详情查看具体原因。",
+                message: action.map {
+                    String(format: GotooL10n.text("errorMapper.format.actionFailed", defaultValue: "%@ failed"), $0)
+                } ?? GotooL10n.text("errorMapper.fallback.operationIncomplete", defaultValue: "The operation could not be completed"),
+                recoverySuggestion: fileOp.recoverySuggestion
+                    ?? GotooL10n.text(
+                        "errorMapper.fallback.retryOrInspectDetails",
+                        defaultValue: "Please try again later, or expand Technical Details to see the cause."
+                    ),
                 technicalDetail: fileOp.technicalDetail ?? fileOp.message
             )
         }
@@ -31,31 +37,43 @@ public enum UserFacingErrorMapper {
             case .commandFailed(let rawDetail) = ejectError
         {
             let trimmed = rawDetail.trimmingCharacters(in: .whitespacesAndNewlines)
+            let ejectRecovery = GotooL10n.text(
+                "errorMapper.diskImage.recovery",
+                defaultValue: "Make sure the disk image is not in use by Finder or another app, then try again."
+            )
             if !trimmed.isEmpty, !UserFacingErrorCore.looksLikeRawSystemError(trimmed) {
                 return UserFacingError(
                     message: applyActionPrefix(trimmed, action: action),
-                    recoverySuggestion: "请确认磁盘映像未被访达或其他应用占用后重试。",
+                    recoverySuggestion: ejectRecovery,
                     technicalDetail: trimmed
                 )
             }
             return UserFacingError(
-                message: action.map { "\($0)失败" } ?? "未能执行磁盘操作",
-                recoverySuggestion: "请确认磁盘映像未被访达或其他应用占用后重试。",
+                message: action.map {
+                    String(format: GotooL10n.text("errorMapper.format.actionFailed", defaultValue: "%@ failed"), $0)
+                } ?? GotooL10n.text("errorMapper.diskImage.failed", defaultValue: "Could not complete the disk operation"),
+                recoverySuggestion: ejectRecovery,
                 technicalDetail: trimmed.isEmpty ? nil : trimmed
             )
         }
 
         if let journalError = error as? TransactionJournal.JournalError {
+            let journalRecovery = GotooL10n.text(
+                "errorMapper.journal.recovery",
+                defaultValue: "Check that the related files still exist and are not in use."
+            )
             if !UserFacingErrorCore.looksLikeRawSystemError(journalError.message) {
                 return UserFacingError(
                     message: applyActionPrefix(journalError.message, action: action),
-                    recoverySuggestion: "请检查相关文件是否仍存在且未被占用。",
+                    recoverySuggestion: journalRecovery,
                     technicalDetail: nil
                 )
             }
             return UserFacingError(
-                message: action.map { "\($0)失败" } ?? "撤回操作未能完成",
-                recoverySuggestion: "请检查相关文件是否仍存在且未被占用。",
+                message: action.map {
+                    String(format: GotooL10n.text("errorMapper.format.actionFailed", defaultValue: "%@ failed"), $0)
+                } ?? GotooL10n.text("errorMapper.journal.undoFailed", defaultValue: "The undo operation could not be completed"),
+                recoverySuggestion: journalRecovery,
                 technicalDetail: journalError.message
             )
         }
@@ -120,7 +138,7 @@ public enum UserFacingErrorMapper {
         alert.alertStyle = style
         alert.messageText = title
         alert.informativeText = mapped.alertInformativeText
-        alert.addButton(withTitle: "好")
+        alert.addButton(withTitle: GotooL10n.text("common.ok", defaultValue: "OK"))
         if let detail = mapped.technicalDetail?.trimmingCharacters(in: .whitespacesAndNewlines),
             !detail.isEmpty
         {
@@ -140,53 +158,93 @@ public enum UserFacingErrorMapper {
             let lower = trimmed.lowercased()
             if lower.contains("resource busy") || lower.contains("busy") {
                 return UserFacingError(
-                    message: applyActionPrefix("磁盘镜像或应用正在被其他程序占用", action: action),
-                    recoverySuggestion: "请关闭相关窗口或正在运行的应用后重试。",
+                    message: applyActionPrefix(
+                        GotooL10n.text("errorMapper.installer.busy.message", defaultValue: "The disk image or app is currently in use by another program"),
+                        action: action
+                    ),
+                    recoverySuggestion: GotooL10n.text(
+                        "errorMapper.installer.busy.recovery",
+                        defaultValue: "Close related windows or running apps and try again."
+                    ),
                     technicalDetail: technical
                 )
             }
             if lower.contains("permission denied") || lower.contains("operation not permitted") {
                 return UserFacingError(
-                    message: applyActionPrefix("没有足够的权限完成安装步骤", action: action),
-                    recoverySuggestion: "请确认当前账号对「应用程序」目录有写入权限后重试。",
+                    message: applyActionPrefix(
+                        GotooL10n.text("errorMapper.installer.permission.message", defaultValue: "Insufficient permissions to complete installation"),
+                        action: action
+                    ),
+                    recoverySuggestion: GotooL10n.text(
+                        "errorMapper.installer.permission.recovery",
+                        defaultValue: "Verify that your account has write permission to the Applications folder and try again."
+                    ),
                     technicalDetail: technical
                 )
             }
             if lower.contains("no space left") {
                 return UserFacingError(
-                    message: applyActionPrefix("磁盘可用空间不足", action: action),
-                    recoverySuggestion: "请释放部分存储空间后再重试安装。",
+                    message: applyActionPrefix(
+                        GotooL10n.text("errorMapper.installer.noSpace.message", defaultValue: "Not enough free disk space"),
+                        action: action
+                    ),
+                    recoverySuggestion: GotooL10n.text(
+                        "errorMapper.installer.noSpace.recovery",
+                        defaultValue: "Free up some storage space and retry the installation."
+                    ),
                     technicalDetail: technical
                 )
             }
             return UserFacingError(
-                message: applyActionPrefix("安装过程中的系统步骤未能完成", action: action),
-                recoverySuggestion: "请确认安装包完整无损并重试，或展开技术详情查看原因。",
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.installer.commandFailed.message", defaultValue: "A system step during installation could not be completed"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.installer.commandFailed.recovery",
+                    defaultValue: "Verify that the installer package is intact and retry, or expand Technical Details to see the cause."
+                ),
                 technicalDetail: technical
             )
         case .invalidMountPlist(let detail):
             return UserFacingError(
-                message: applyActionPrefix("未能读取磁盘镜像内容", action: action),
-                recoverySuggestion: "该安装包可能已损坏或格式不受支持，请重新下载后再试。",
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.installer.invalidMount.message", defaultValue: "Could not read disk image contents"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.installer.invalidMount.recovery",
+                    defaultValue: "The installer package may be damaged or in an unsupported format. Download it again and retry."
+                ),
                 technicalDetail: detail
             )
         case .unsafeArchive(let detail):
             return UserFacingError(
                 message: applyActionPrefix(detail, action: action),
-                recoverySuggestion: "为保护系统安全，已阻止此次解压，请确认安装包来源可信。",
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.installer.unsafeArchive.recovery",
+                    defaultValue: "Extraction was blocked to protect your system. Verify that the package comes from a trusted source."
+                ),
                 technicalDetail: detail
             )
         case .fileSystemError(let detail):
+            let fsRecovery = GotooL10n.text(
+                "errorMapper.installer.fileSystem.recovery",
+                defaultValue: "Check destination folder permissions and available disk space, then try again."
+            )
             if UserFacingErrorCore.looksLikeRawSystemError(detail) {
                 return UserFacingError(
-                    message: applyActionPrefix("写入或访问目标目录失败", action: action),
-                    recoverySuggestion: "请检查目标文件夹权限与可用空间后重试。",
+                    message: applyActionPrefix(
+                        GotooL10n.text("errorMapper.installer.fileSystem.message", defaultValue: "Failed to write to or access the destination folder"),
+                        action: action
+                    ),
+                    recoverySuggestion: fsRecovery,
                     technicalDetail: detail
                 )
             }
             return UserFacingError(
                 message: applyActionPrefix(detail, action: action),
-                recoverySuggestion: "请检查目标文件夹权限与可用空间后重试。",
+                recoverySuggestion: fsRecovery,
                 technicalDetail: nil
             )
         }
@@ -199,7 +257,11 @@ public enum UserFacingErrorMapper {
         if message.hasPrefix(action) {
             return message
         }
-        return "\(action)失败：\(message)"
+        return String(
+            format: GotooL10n.text("errorMapper.format.actionFailedReason", defaultValue: "%@ failed: %@"),
+            action,
+            message
+        )
     }
 }
 
@@ -217,7 +279,11 @@ private final class TechnicalDetailDisclosureView: NSView {
 
     init(detailText: String, alert: NSAlert) {
         self.alert = alert
-        self.toggleButton = NSButton(title: "查看技术详情", target: nil, action: nil)
+        self.toggleButton = NSButton(
+            title: GotooL10n.text("errorMapper.button.showTechnicalDetails", defaultValue: "Show Technical Details"),
+            target: nil,
+            action: nil
+        )
         self.scrollView = NSScrollView(frame: .zero)
         super.init(frame: NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.collapsedHeight))
 
@@ -228,7 +294,7 @@ private final class TechnicalDetailDisclosureView: NSView {
         toggleButton.alignment = .left
         toggleButton.target = self
         toggleButton.action = #selector(toggleExpanded)
-        toggleButton.frame = NSRect(x: 0, y: 2, width: 140, height: 20)
+        toggleButton.frame = NSRect(x: 0, y: 2, width: Self.panelWidth, height: 20)
         addSubview(toggleButton)
 
         let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: Self.panelWidth - 16, height: 88))
@@ -256,11 +322,14 @@ private final class TechnicalDetailDisclosureView: NSView {
 
     @objc private func toggleExpanded() {
         isExpanded.toggle()
-        toggleButton.title = isExpanded ? "隐藏技术详情" : "查看技术详情"
+        toggleButton.title =
+            isExpanded
+            ? GotooL10n.text("errorMapper.button.hideTechnicalDetails", defaultValue: "Hide Technical Details")
+            : GotooL10n.text("errorMapper.button.showTechnicalDetails", defaultValue: "Show Technical Details")
         scrollView.isHidden = !isExpanded
         let newHeight = isExpanded ? Self.expandedHeight : Self.collapsedHeight
         frame = NSRect(x: 0, y: 0, width: Self.panelWidth, height: newHeight)
-        toggleButton.frame = NSRect(x: 0, y: newHeight - 22, width: 140, height: 20)
+        toggleButton.frame = NSRect(x: 0, y: newHeight - 22, width: Self.panelWidth, height: 20)
         scrollView.frame = NSRect(x: 0, y: 0, width: Self.panelWidth, height: 92)
         alert?.layout()
     }

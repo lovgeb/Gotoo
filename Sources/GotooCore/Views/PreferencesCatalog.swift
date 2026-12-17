@@ -41,74 +41,110 @@ public struct PreferencesPageDescriptor: Sendable {
     public static let all: [PreferencesPageID: PreferencesPageDescriptor] = [
         .serviceHub: PreferencesPageDescriptor(
             id: .serviceHub,
-            title: "服务中枢",
-            subtitle: "总览本地 AI 语义索引、内置 Tailscale、Gotoo MCP、插件运行时与本地数据诊断",
+            title: GotooL10n.text("prefs.page.serviceHub.title", defaultValue: "Service Hub"),
+            subtitle: GotooL10n.text(
+                "prefs.page.serviceHub.subtitle",
+                defaultValue: "Overview of local AI semantic indexing, built-in Tailscale, Gotoo MCP, plugin runtime, and local data diagnostics"
+            ),
             symbolName: "server.rack"
         ),
         .general: PreferencesPageDescriptor(
             id: .general,
-            title: "通用",
-            subtitle: "配置默认文件管理应用、文件操作策略、自动安装、暂存架与默认编辑器",
+            title: GotooL10n.text("prefs.page.general.title", defaultValue: "General"),
+            subtitle: GotooL10n.text(
+                "prefs.page.general.subtitle",
+                defaultValue: "Configure default file manager, file operation policies, auto-install, stash shelf, and default editor"
+            ),
             symbolName: "gearshape"
         ),
         .locations: PreferencesPageDescriptor(
             id: .locations,
-            title: "位置与工作区",
-            subtitle: "管理云盘与远程入口、工作区历史、隐藏规则、新建模板、快捷启动项与配置备份",
+            title: GotooL10n.text("prefs.page.locations.title", defaultValue: "Locations & Workspaces"),
+            subtitle: GotooL10n.text(
+                "prefs.page.locations.subtitle",
+                defaultValue: "Manage cloud and remote entries, workspace history, hide rules, new file templates, quick launches, and backups"
+            ),
             symbolName: "square.stack.3d.up"
         ),
         .remoteHosts: PreferencesPageDescriptor(
             id: .remoteHosts,
-            title: "远程主机",
-            subtitle: "配置内置 Tailscale 节点、Headscale 控制服务器、本机识别与 SSH/SFTP 参数",
+            title: GotooL10n.text("prefs.page.remoteHosts.title", defaultValue: "Remote Hosts"),
+            subtitle: GotooL10n.text(
+                "prefs.page.remoteHosts.subtitle",
+                defaultValue: "Configure built-in Tailscale node, Headscale control server, local host filtering, and SSH/SFTP options"
+            ),
             symbolName: "globe"
         ),
         .interface: PreferencesPageDescriptor(
             id: .interface,
-            title: "界面与浏览",
-            subtitle: "设置默认视图、行高密度、动效节奏、排序分组、窗格栏与位置高亮",
+            title: GotooL10n.text("prefs.page.interface.title", defaultValue: "Interface & Browsing"),
+            subtitle: GotooL10n.text(
+                "prefs.page.interface.subtitle",
+                defaultValue: "Configure default view, row density, motion speed, sorting and grouping, pane columns, and location highlights"
+            ),
             symbolName: "macwindow"
         ),
         .themes: PreferencesPageDescriptor(
             id: .themes,
-            title: "主题与字体",
-            subtitle: "定制 5 套主题配色预设、明暗材质、界面与终端自定义字体及文件规则着色",
+            title: GotooL10n.text("prefs.page.themes.title", defaultValue: "Themes & Fonts"),
+            subtitle: GotooL10n.text(
+                "prefs.page.themes.subtitle",
+                defaultValue: "Customize 5 theme presets, light/dark materials, custom UI and terminal fonts, and file color rules"
+            ),
             symbolName: "paintpalette"
         ),
         .terminal: PreferencesPageDescriptor(
             id: .terminal,
-            title: "终端",
-            subtitle: "配置内置与外部终端呈现方式、登录 Shell、字体字号、命令补全记忆与历史导入",
+            title: GotooL10n.text("prefs.page.terminal.title", defaultValue: "Terminal"),
+            subtitle: GotooL10n.text(
+                "prefs.page.terminal.subtitle",
+                defaultValue: "Configure built-in and external terminal behavior, login shell, font size, command completion memory, and history import"
+            ),
             symbolName: "terminal"
         ),
         .shortcuts: PreferencesPageDescriptor(
             id: .shortcuts,
-            title: "快捷键",
-            subtitle: "搜索命令、点击右侧键帽录制自定义快捷键并管理冲突",
+            title: GotooL10n.text("prefs.page.shortcuts.title", defaultValue: "Shortcuts"),
+            subtitle: GotooL10n.text(
+                "prefs.page.shortcuts.subtitle",
+                defaultValue: "Search commands, click a keycap to record custom shortcuts, and resolve conflicts"
+            ),
             symbolName: "command"
         ),
         .ai: PreferencesPageDescriptor(
             id: .ai,
-            title: "AI 与智能",
-            subtitle: "控制隐私边界、本机或云端智能引擎、文件语义索引与外部助手接入",
+            title: GotooL10n.text("prefs.page.ai.title", defaultValue: "AI & Intelligence"),
+            subtitle: GotooL10n.text(
+                "prefs.page.ai.subtitle",
+                defaultValue: "Control privacy boundaries, local or cloud engines, file semantic indexing, and external assistant access"
+            ),
             symbolName: "sparkles"
         ),
         .plugins: PreferencesPageDescriptor(
             id: .plugins,
-            title: "插件与社区",
-            subtitle: "管理内置与本地安装插件、启停策略、权限声明与 GitHub 开放社区注册表",
+            title: GotooL10n.text("prefs.page.plugins.title", defaultValue: "Plugins & Community"),
+            subtitle: GotooL10n.text(
+                "prefs.page.plugins.subtitle",
+                defaultValue: "Manage built-in and locally installed plugins, activation policies, permissions, and the GitHub community registry"
+            ),
             symbolName: "puzzlepiece.extension"
         ),
         .notifications: PreferencesPageDescriptor(
             id: .notifications,
-            title: "通知与提醒",
-            subtitle: "配置任务完成提示、安装包自动安装、插件智能提醒呈现方式与免打扰时段",
+            title: GotooL10n.text("prefs.page.notifications.title", defaultValue: "Notifications & Reminders"),
+            subtitle: GotooL10n.text(
+                "prefs.page.notifications.subtitle",
+                defaultValue: "Configure task completion alerts, auto-install notices, plugin smart reminder delivery, and quiet hours"
+            ),
             symbolName: "bell"
         ),
         .developer: PreferencesPageDescriptor(
             id: .developer,
-            title: "开发者",
-            subtitle: "启用插件热重载开发模式、本地未打包目录调试、WebView 审查器与 MCP 诊断",
+            title: GotooL10n.text("prefs.page.developer.title", defaultValue: "Developer"),
+            subtitle: GotooL10n.text(
+                "prefs.page.developer.subtitle",
+                defaultValue: "Enable plugin hot-reload dev mode, unpacked local folder debugging, WebView inspector, and MCP diagnostics"
+            ),
             symbolName: "hammer"
         ),
     ]
@@ -139,351 +175,724 @@ public struct PreferenceSearchEntry: Sendable, Equatable {
 }
 
 public enum PreferenceSearchIndex {
+    private static func splitKeywords(_ raw: String) -> [String] {
+        raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
     public static let entries: [PreferenceSearchEntry] = [
         // 服务中枢
         PreferenceSearchEntry(
             pageID: .serviceHub,
-            sectionTitle: "运行总览",
-            itemTitle: "本地核心服务状态总览",
-            subtitle: "实时查看 AI 语义索引、内置 Tailscale、Gotoo MCP 与插件运行时状态",
-            keywords: ["server", "service", "status", "服务", "中枢", "运行状态", "诊断", "插件状态"]
+            sectionTitle: GotooL10n.text("prefs.section.serviceHub.overview", defaultValue: "Runtime Overview"),
+            itemTitle: GotooL10n.text("prefs.search.serviceHub.overview.title", defaultValue: "Local Core Services Status Overview"),
+            subtitle: GotooL10n.text(
+                "prefs.search.serviceHub.overview.subtitle",
+                defaultValue: "Monitor AI semantic indexing, built-in Tailscale, Gotoo MCP, and plugin runtime status in real time"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.serviceHub.overview.keywords",
+                    defaultValue: "server,service,status,hub,diagnostics,plugin status"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .serviceHub,
-            sectionTitle: "数据目录与 MCP 诊断",
-            itemTitle: "配置与索引数据目录",
-            subtitle: "一键在访达打开 Application Support 配置目录与本地语义索引目录",
-            keywords: ["application support", "data", "index", "数据目录", "配置目录", "语义索引", "诊断"]
+            sectionTitle: GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics"),
+            itemTitle: GotooL10n.text("prefs.search.serviceHub.dataDir.title", defaultValue: "Configuration & Index Data Folders"),
+            subtitle: GotooL10n.text(
+                "prefs.search.serviceHub.dataDir.subtitle",
+                defaultValue: "Open the Application Support settings folder and local semantic index folder in Finder"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.serviceHub.dataDir.keywords",
+                    defaultValue: "application support,data,index,config,semantic index,diagnostics"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .serviceHub,
-            sectionTitle: "数据目录与 MCP 诊断",
-            itemTitle: "MCP 待审队列与命令行诊断",
-            subtitle: "在访达中检查 Ghost-Diff 待审 JSON 并复制 Gotoo MCP stdio 配置",
-            keywords: ["mcp", "stdio", "ghost-diff", "pending", "待审", "诊断", "命令行"]
+            sectionTitle: GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics"),
+            itemTitle: GotooL10n.text("prefs.search.serviceHub.mcp.title", defaultValue: "MCP Pending Queue & CLI Diagnostics"),
+            subtitle: GotooL10n.text(
+                "prefs.search.serviceHub.mcp.subtitle",
+                defaultValue: "Inspect pending Ghost-Diff JSON files in Finder and copy Gotoo MCP stdio configuration"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.serviceHub.mcp.keywords",
+                    defaultValue: "mcp,stdio,ghost-diff,pending,diagnostics,cli"
+                )
+            )
         ),
 
         // 分区 1：通用
         PreferenceSearchEntry(
             pageID: .general,
-            sectionTitle: "系统集成与默认文件管理",
-            itemTitle: "设为默认文件管理 App",
-            subtitle: "同步配置全局 NSFileViewer 与文件夹默认打开方式，或恢复访达",
-            keywords: ["general", "finder", "default", "访达", "默认文件管理器"]
+            sectionTitle: GotooL10n.text("prefs.section.general.defaultFileManager", defaultValue: "System Integration & Default File Manager"),
+            itemTitle: GotooL10n.text("prefs.search.general.defaultFileManager.title", defaultValue: "Set as Default File Manager"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.defaultFileManager.subtitle",
+                defaultValue: "Sync global NSFileViewer and default folder handler settings, or restore Finder"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.defaultFileManager.keywords",
+                    defaultValue: "general,finder,default,file manager"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .general,
-            sectionTitle: "操作与冲突策略",
-            itemTitle: "悬停工具栏与底栏按钮自动展开菜单",
-            subtitle: "控制工作区、排序、布局、主题、终端与任务队列按钮是否支持悬停自动弹出功能菜单",
-            keywords: ["hover", "menu", "toolbar", "statusbar", "悬停", "菜单", "工具栏", "状态栏", "底栏"]
+            sectionTitle: GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"),
+            itemTitle: GotooL10n.text("prefs.search.general.hoverMenus.title", defaultValue: "Auto-Expand Toolbar & Status Bar Menus on Hover"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.hoverMenus.subtitle",
+                defaultValue: "Control whether workspace, sort, layout, theme, terminal, and task queue buttons open on hover"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.hoverMenus.keywords",
+                    defaultValue: "hover,menu,toolbar,statusbar,bottom bar"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .general,
-            sectionTitle: "操作与冲突策略",
-            itemTitle: "删除确认、拖拽移动与冲突处理",
-            subtitle: "配置移到废纸篓弹窗确认、同磁盘移动、同名冲突策略",
-            keywords: ["delete", "trash", "conflict", "删除", "废纸篓", "冲突", "拖拽"]
+            sectionTitle: GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"),
+            itemTitle: GotooL10n.text("prefs.search.general.deleteConflict.title", defaultValue: "Delete Confirmation, Drag Move & Conflict Handling"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.deleteConflict.subtitle",
+                defaultValue: "Configure Trash confirmation dialogs, same-volume drag move, and duplicate name conflict policy"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.deleteConflict.keywords",
+                    defaultValue: "delete,trash,conflict,drag"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .general,
-            sectionTitle: "操作与冲突策略",
-            itemTitle: "双击压缩包时在当前窗格内联浏览",
-            subtitle: "控制双击 .zip / .tar / .7z / .rar 归档时是在窗格内以只读虚拟目录打开，还是交由系统归档工具",
-            keywords: ["archive", "zip", "tar", "7z", "rar", "inline", "压缩包", "归档", "内联", "解压"]
+            sectionTitle: GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"),
+            itemTitle: GotooL10n.text("prefs.search.general.inlineArchive.title", defaultValue: "Browse Archives Inline on Double-Click"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.inlineArchive.subtitle",
+                defaultValue: "Choose whether double-clicking .zip / .tar / .7z / .rar opens as a read-only virtual folder or uses the system archiver"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.inlineArchive.keywords",
+                    defaultValue: "archive,zip,tar,7z,rar,inline,extract"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .general,
-            sectionTitle: "安装包自动安装（DMG / ZIP / App）",
-            itemTitle: "自动打开安装包并复制到「应用程序」",
-            subtitle: "自动挂载 .dmg 复制 .app 并在完成后自动推出磁盘镜像",
-            keywords: ["dmg", "zip", "app", "installer", "安装包", "自动安装", "推出"]
+            sectionTitle: GotooL10n.text("prefs.section.general.installer", defaultValue: "Auto-Install Packages (DMG / ZIP / App)"),
+            itemTitle: GotooL10n.text("prefs.search.general.installer.title", defaultValue: "Automatically Open Installers & Copy to Applications"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.installer.subtitle",
+                defaultValue: "Automatically mount .dmg images, copy .app bundles, and eject disk images when done"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.installer.keywords",
+                    defaultValue: "dmg,zip,app,installer,auto install,eject"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .general,
-            sectionTitle: "暂存架自动化",
-            itemTitle: "下载目录新内容自动进入暂存架",
-            subtitle: "配置隐藏倒计时、超时移出时长、智能归类策略与监控目录",
-            keywords: ["stash", "downloads", "暂存架", "下载", "自动归类"]
+            sectionTitle: GotooL10n.text("prefs.section.general.stash", defaultValue: "Stash Shelf Automation"),
+            itemTitle: GotooL10n.text("prefs.search.general.stash.title", defaultValue: "Auto-Stash New Downloads"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.stash.subtitle",
+                defaultValue: "Configure hide countdown, expiration duration, smart classification scope, and watched folders"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.stash.keywords",
+                    defaultValue: "stash,downloads,auto classify"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .general,
-            sectionTitle: "任务队列与编辑器集成",
-            itemTitle: "并发任务上限与默认编辑器应用",
-            subtitle: "设置同时传输/压缩任务数及「在编辑器中打开」目标 .app",
-            keywords: ["task", "queue", "editor", "vscode", "并发", "编辑器"]
+            sectionTitle: GotooL10n.text("prefs.section.general.tasksAndEditor", defaultValue: "Task Queue & Editor Integration"),
+            itemTitle: GotooL10n.text("prefs.search.general.tasksAndEditor.title", defaultValue: "Concurrent Task Limit & Default Editor App"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.tasksAndEditor.subtitle",
+                defaultValue: "Set maximum simultaneous transfer/archive tasks and the target .app for Open in Editor"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.tasksAndEditor.keywords",
+                    defaultValue: "task,queue,editor,vscode,concurrency"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .general,
-            sectionTitle: "无障碍语音播报",
-            itemTitle: "播报非必要后台状态更新（VoiceOver）",
-            subtitle: "控制是否静音目录简报、任务中间进度与后台低优先级语音播报",
-            keywords: ["accessibility", "voiceover", "无障碍", "语音", "播报"]
+            sectionTitle: GotooL10n.text("prefs.section.general.accessibility", defaultValue: "Accessibility Announcements"),
+            itemTitle: GotooL10n.text("prefs.search.general.accessibility.title", defaultValue: "Announce Non-Essential Background Status (VoiceOver)"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.accessibility.subtitle",
+                defaultValue: "Control whether folder briefs, intermediate task progress, and low-priority announcements are muted"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.accessibility.keywords",
+                    defaultValue: "accessibility,voiceover,speech,announcements"
+                )
+            )
         ),
 
         // 分区 1：位置与工作区
         PreferenceSearchEntry(
             pageID: .locations,
-            sectionTitle: "侧栏分组显示与隐藏",
-            itemTitle: "隐藏或显示侧栏「远程服务器」「Tailscale」分组",
-            subtitle: "控制左侧边栏远程服务器、Tailscale、云端存储与磁盘卷分组的显示与隐藏",
-            keywords: ["隐藏", "显示", "侧栏", "侧边栏", "远程服务器", "tailscale", "云端存储", "磁盘卷", "sidebar", "hide", "remote"]
+            sectionTitle: GotooL10n.text("prefs.section.locations.sidebarVisibility", defaultValue: "Sidebar Section Visibility"),
+            itemTitle: GotooL10n.text(
+                "prefs.search.locations.sidebarVisibility.title", defaultValue: "Show or Hide Sidebar Remote Servers & Tailscale Sections"),
+            subtitle: GotooL10n.text(
+                "prefs.search.locations.sidebarVisibility.subtitle",
+                defaultValue: "Control visibility of Remote Servers, Tailscale, Cloud Storage, and Volumes sections in the sidebar"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.locations.sidebarVisibility.keywords",
+                    defaultValue: "sidebar,hide,show,remote,tailscale,cloud,volumes"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .locations,
-            sectionTitle: "云端存储与远程连接",
-            itemTitle: "云端网盘账号与远程文件服务器",
-            subtitle: "管理 Google Drive / 123云盘账号及 SFTP / WebDAV 服务器",
-            keywords: ["cloud", "google drive", "123", "sftp", "webdav", "云盘", "服务器"]
+            sectionTitle: GotooL10n.text("prefs.section.locations.cloudAndRemote", defaultValue: "Cloud Storage & Remote Connections"),
+            itemTitle: GotooL10n.text("prefs.search.locations.cloudAndRemote.title", defaultValue: "Cloud Drive Accounts & Remote File Servers"),
+            subtitle: GotooL10n.text(
+                "prefs.search.locations.cloudAndRemote.subtitle",
+                defaultValue: "Manage Google Drive / 123 Cloud Drive accounts and SFTP / WebDAV servers"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.locations.cloudAndRemote.keywords",
+                    defaultValue: "cloud,google drive,123,sftp,webdav,server"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .locations,
-            sectionTitle: "工作区、书签与历史",
-            itemTitle: "工作区、标签页组与最近访问历史",
-            subtitle: "查看工作区/书签统计或清空最近访问路径记录",
-            keywords: ["workspace", "bookmark", "recent", "工作区", "书签", "最近访问"]
+            sectionTitle: GotooL10n.text("prefs.section.locations.workspaces", defaultValue: "Workspaces, Bookmarks & History"),
+            itemTitle: GotooL10n.text("prefs.search.locations.workspaces.title", defaultValue: "Workspaces, Tab Groups & Recent Path History"),
+            subtitle: GotooL10n.text(
+                "prefs.search.locations.workspaces.subtitle",
+                defaultValue: "View workspace and bookmark counts or clear recent visited path history"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.locations.workspaces.keywords",
+                    defaultValue: "workspace,bookmark,recent,history"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .locations,
-            sectionTitle: "文件列表隐藏规则",
-            itemTitle: "自定义隐藏通配符",
-            subtitle: "支持 * 与 ? 通配符屏蔽临时文件或构建产物",
-            keywords: ["hidden", "ignore", "pattern", "隐藏", "通配符"]
+            sectionTitle: GotooL10n.text("prefs.section.locations.hiddenPatterns", defaultValue: "File List Hide Rules"),
+            itemTitle: GotooL10n.text("prefs.search.locations.hiddenPatterns.title", defaultValue: "Custom Hidden Wildcard Patterns"),
+            subtitle: GotooL10n.text(
+                "prefs.search.locations.hiddenPatterns.subtitle",
+                defaultValue: "Hide temporary files or build artifacts using * and ? wildcards"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.locations.hiddenPatterns.keywords",
+                    defaultValue: "hidden,ignore,pattern,wildcard"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .locations,
-            sectionTitle: "新建文件模板（支持 $date(yyyy-MM-dd) 变量）",
-            itemTitle: "管理新建文件模板",
-            subtitle: "自定义右键新建文件名模板与脚本可执行权限",
-            keywords: ["template", "new file", "新建", "模板"]
+            sectionTitle: GotooL10n.text("prefs.section.locations.templates", defaultValue: "New File Templates (Supports $date(yyyy-MM-dd))"),
+            itemTitle: GotooL10n.text("prefs.search.locations.templates.title", defaultValue: "Manage New File Templates"),
+            subtitle: GotooL10n.text(
+                "prefs.search.locations.templates.subtitle",
+                defaultValue: "Customize context-menu new file name templates and executable script permissions"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.locations.templates.keywords",
+                    defaultValue: "template,new file"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .locations,
-            sectionTitle: "快捷启动项（支持 $folder / $file / $stash_items 变量）",
-            itemTitle: "自定义快捷启动命令与外部工具",
-            subtitle: "绑定 Shell 命令或外部应用快速处理选中文件与目录",
-            keywords: ["quick launch", "script", "快捷启动", "脚本"]
+            sectionTitle: GotooL10n.text("prefs.section.locations.quickLaunch", defaultValue: "Quick Launch (Supports $folder / $file / $stash_items)"),
+            itemTitle: GotooL10n.text("prefs.search.locations.quickLaunch.title", defaultValue: "Custom Quick Launch Commands & External Tools"),
+            subtitle: GotooL10n.text(
+                "prefs.search.locations.quickLaunch.subtitle",
+                defaultValue: "Bind shell commands or external apps to process selected files and folders"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.locations.quickLaunch.keywords",
+                    defaultValue: "quick launch,script,command"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .locations,
-            sectionTitle: "配置备份与迁移",
-            itemTitle: "JSON 配置档案导出与恢复",
-            subtitle: "导出或导入外观、快捷键与工作区设置备份",
-            keywords: ["backup", "export", "import", "json", "备份", "导出", "导入", "迁移"]
+            sectionTitle: GotooL10n.text("prefs.section.locations.backup", defaultValue: "Configuration Backup & Migration"),
+            itemTitle: GotooL10n.text("prefs.search.locations.backup.title", defaultValue: "Export & Restore JSON Settings Profile"),
+            subtitle: GotooL10n.text(
+                "prefs.search.locations.backup.subtitle",
+                defaultValue: "Export or import backups of appearance, shortcuts, and workspace settings"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.locations.backup.keywords",
+                    defaultValue: "backup,export,import,json,migration"
+                )
+            )
         ),
 
         // 分区 1：远程主机
         PreferenceSearchEntry(
             pageID: .remoteHosts,
-            sectionTitle: "Tailscale 状态与连接模式",
-            itemTitle: "Tailscale 运行状态与连接模式",
-            subtitle: "切换自动、内置或系统 Tailscale 连接模式并查看当前运行状态",
-            keywords: ["remote", "tailscale", "tsnet", "vpn", "远程主机", "组网"]
+            sectionTitle: GotooL10n.text("prefs.section.remoteHosts.tailscaleStatus", defaultValue: "Tailscale Status & Connection Mode"),
+            itemTitle: GotooL10n.text("prefs.search.remoteHosts.tailscaleStatus.title", defaultValue: "Tailscale Runtime Status & Connection Mode"),
+            subtitle: GotooL10n.text(
+                "prefs.search.remoteHosts.tailscaleStatus.subtitle",
+                defaultValue: "Switch between Auto, Built-in, or System Tailscale mode and check runtime status"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.remoteHosts.tailscaleStatus.keywords",
+                    defaultValue: "remote,tailscale,tsnet,vpn,hosts"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .remoteHosts,
-            sectionTitle: "内置 Tailscale 服务（不依赖独立 Tailscale.app）",
-            itemTitle: "节点主机名、Headscale URL 与 Auth Key 注册",
-            subtitle: "启用内置 Tailnet 节点、出站隧道、ACL 标签与免密注册",
-            keywords: ["headscale", "hostname", "auth key", "acl", "内置服务", "节点"]
+            sectionTitle: GotooL10n.text("prefs.section.remoteHosts.embeddedTailscale", defaultValue: "Built-in Tailscale Service (No Tailscale.app Required)"),
+            itemTitle: GotooL10n.text("prefs.search.remoteHosts.embeddedTailscale.title", defaultValue: "Node Hostname, Headscale URL & Auth Key Registration"),
+            subtitle: GotooL10n.text(
+                "prefs.search.remoteHosts.embeddedTailscale.subtitle",
+                defaultValue: "Enable built-in Tailnet node, outbound tunnel, ACL tags, and passwordless registration"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.remoteHosts.embeddedTailscale.keywords",
+                    defaultValue: "headscale,hostname,auth key,acl,node"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .remoteHosts,
-            sectionTitle: "本机与远程识别、系统客户端与 SSH",
-            itemTitle: "本机过滤与 SSH 参数",
-            subtitle: "自动过滤本机与 Colima/Lima 本地 VM、配置默认 SSH 用户名与 ~/.ssh/config 读取",
-            keywords: ["ssh", "sftp", "ssh config", "username", "主机", "用户名", "本机"]
+            sectionTitle: GotooL10n.text("prefs.section.remoteHosts.localAndSSH", defaultValue: "Local Host Filtering, System Client & SSH"),
+            itemTitle: GotooL10n.text("prefs.search.remoteHosts.localAndSSH.title", defaultValue: "Local Host Filtering & SSH Options"),
+            subtitle: GotooL10n.text(
+                "prefs.search.remoteHosts.localAndSSH.subtitle",
+                defaultValue: "Filter local machine and Colima/Lima VMs, configure default SSH username and ~/.ssh/config loading"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.remoteHosts.localAndSSH.keywords",
+                    defaultValue: "ssh,sftp,ssh config,username,host,local"
+                )
+            )
         ),
 
         // 分区 2：界面与浏览
         PreferenceSearchEntry(
             pageID: .interface,
-            sectionTitle: "默认视图与节奏",
-            itemTitle: "默认视图模式、列表密度与界面动效",
-            subtitle: "控制新建窗格初始视图、紧凑/舒适/宽松密度与动效档位",
-            keywords: ["interface", "view", "density", "motion", "视图", "密度", "动效"]
+            sectionTitle: GotooL10n.text("prefs.section.interface.viewAndMotion", defaultValue: "Default View & Motion"),
+            itemTitle: GotooL10n.text("prefs.search.interface.viewAndMotion.title", defaultValue: "Default View Mode, List Density & UI Motion"),
+            subtitle: GotooL10n.text(
+                "prefs.search.interface.viewAndMotion.subtitle",
+                defaultValue: "Configure initial pane view, Compact/Comfortable/Spacious density, and animation speed"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.interface.viewAndMotion.keywords",
+                    defaultValue: "interface,view,density,motion,animation"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .interface,
-            sectionTitle: "排序与分组",
-            itemTitle: "全局默认排序、分组与目录独立记忆",
-            subtitle: "配置名称/修改时间/大小排序、文件夹置顶与按文件夹记住排序",
-            keywords: ["sort", "group", "folder", "排序", "分组", "文件夹置顶"]
+            sectionTitle: GotooL10n.text("prefs.section.interface.sortAndGroup", defaultValue: "Sorting & Grouping"),
+            itemTitle: GotooL10n.text("prefs.search.interface.sortAndGroup.title", defaultValue: "Default Sort, Grouping & Per-Folder Memory"),
+            subtitle: GotooL10n.text(
+                "prefs.search.interface.sortAndGroup.subtitle",
+                defaultValue: "Configure Name/Date/Size sorting, folders on top, and per-folder sort memory"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.interface.sortAndGroup.keywords",
+                    defaultValue: "sort,group,folder,folders on top"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .interface,
-            sectionTitle: "文件列表与窗格栏",
-            itemTitle: "隐藏文件、扩展名与自动列宽",
-            subtitle: "控制点文件显示、扩展名展示与窄窗格自动隐藏次要列",
-            keywords: ["extension", "column", "扩展名", "列头"]
+            sectionTitle: GotooL10n.text("prefs.section.interface.listAndColumns", defaultValue: "File List & Pane Columns"),
+            itemTitle: GotooL10n.text("prefs.search.interface.listAndColumns.title", defaultValue: "Hidden Files, Extensions & Auto Column Width"),
+            subtitle: GotooL10n.text(
+                "prefs.search.interface.listAndColumns.subtitle",
+                defaultValue: "Control dotfile visibility, filename extensions, and hiding secondary columns in narrow panes"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.interface.listAndColumns.keywords",
+                    defaultValue: "extension,column,hidden files"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .interface,
-            sectionTitle: "位置高亮与容量展示",
-            itemTitle: "位置高亮样式与磁盘容量条",
-            subtitle: "控制外接与云端窗格高亮边框样式及磁盘容量可视化风格",
-            keywords: ["volumes", "space", "磁盘", "空间", "高亮", "容量"]
+            sectionTitle: GotooL10n.text("prefs.section.interface.locationAndSpace", defaultValue: "Location Highlight & Capacity Display"),
+            itemTitle: GotooL10n.text("prefs.search.interface.locationAndSpace.title", defaultValue: "Location Highlight Style & Volume Space Bar"),
+            subtitle: GotooL10n.text(
+                "prefs.search.interface.locationAndSpace.subtitle",
+                defaultValue: "Configure external/cloud pane highlight borders and disk space visualization style"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.interface.locationAndSpace.keywords",
+                    defaultValue: "volumes,space,disk,highlight,capacity"
+                )
+            )
         ),
 
         // 分区 2：主题与字体
         PreferenceSearchEntry(
             pageID: .themes,
-            sectionTitle: "主题预设",
-            itemTitle: "5 套主题配色预设",
-            subtitle: "在北欧冷灰、经典纸面、深海极夜等主题间切换",
-            keywords: ["theme", "preset", "color", "主题", "配色", "色卡"]
+            sectionTitle: GotooL10n.text("prefs.section.themes.presets", defaultValue: "Theme Presets"),
+            itemTitle: GotooL10n.text("prefs.search.themes.presets.title", defaultValue: "5 Theme Color Presets"),
+            subtitle: GotooL10n.text(
+                "prefs.search.themes.presets.subtitle",
+                defaultValue: "Switch between Nordic Slate, Classic Paper, Abyssal Teal, and other curated themes"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.themes.presets.keywords",
+                    defaultValue: "theme,preset,color,swatch"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .themes,
-            sectionTitle: "外观与材质",
-            itemTitle: "浅色 / 深色 / 跟随系统与毛玻璃质感",
-            subtitle: "配置系统外观同步及命令面板/审批浮层 Liquid Glass 效果",
-            keywords: ["dark", "light", "appearance", "liquid glass", "暗色", "浅色", "毛玻璃"]
+            sectionTitle: GotooL10n.text("prefs.section.themes.appearance", defaultValue: "Appearance & Material"),
+            itemTitle: GotooL10n.text("prefs.search.themes.appearance.title", defaultValue: "Light / Dark / System & Translucent Glass"),
+            subtitle: GotooL10n.text(
+                "prefs.search.themes.appearance.subtitle",
+                defaultValue: "Sync with system appearance and toggle Liquid Glass materials for overlays"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.themes.appearance.keywords",
+                    defaultValue: "dark,light,appearance,liquid glass"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .themes,
-            sectionTitle: "字体自定义",
-            itemTitle: "界面字体与终端字体选择（含实时预览）",
-            subtitle: "自由选择系统已安装字体作为界面字体或等宽终端字体",
-            keywords: ["font", "typography", "monospace", "字体", "界面字体", "终端字体", "等宽"]
+            sectionTitle: GotooL10n.text("prefs.section.themes.fonts", defaultValue: "Custom Fonts"),
+            itemTitle: GotooL10n.text("prefs.search.themes.fonts.title", defaultValue: "Interface & Terminal Font Selection (Live Preview)"),
+            subtitle: GotooL10n.text(
+                "prefs.search.themes.fonts.subtitle",
+                defaultValue: "Choose any installed system font for the interface or monospace terminal"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.themes.fonts.keywords",
+                    defaultValue: "font,typography,monospace,terminal font"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .themes,
-            sectionTitle: "文件规则着色（仅列表视图）",
-            itemTitle: "按扩展名或修改时间着色文件和文件夹",
-            subtitle: "管理并新增文件列表颜色高亮规则",
-            keywords: ["coloring", "rule", "highlight", "着色", "颜色规则"]
+            sectionTitle: GotooL10n.text("prefs.section.themes.colorRules", defaultValue: "File Color Rules (List View Only)"),
+            itemTitle: GotooL10n.text("prefs.search.themes.colorRules.title", defaultValue: "Color Files & Folders by Extension or Date"),
+            subtitle: GotooL10n.text(
+                "prefs.search.themes.colorRules.subtitle",
+                defaultValue: "Manage and add color highlight rules for the file list"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.themes.colorRules.keywords",
+                    defaultValue: "coloring,rule,highlight"
+                )
+            )
         ),
 
         // 分区 3：终端
         PreferenceSearchEntry(
             pageID: .terminal,
-            sectionTitle: "终端集成与自定义",
-            itemTitle: "终端呈现方式、Shell、跟随目录、字体大小与光标闪烁",
-            subtitle: "选择内置右栏终端、外部终端应用或自定义启动命令，控制光标闪烁与字体",
-            keywords: ["terminal", "shell", "zsh", "bash", "iterm", "ghostty", "cursor", "blink", "终端", "字号", "光标", "闪烁"]
+            sectionTitle: GotooL10n.text("prefs.section.terminal.integration", defaultValue: "Terminal Integration & Customization"),
+            itemTitle: GotooL10n.text("prefs.search.terminal.integration.title", defaultValue: "Terminal Mode, Shell, Follow Folder, Font Size & Cursor Blink"),
+            subtitle: GotooL10n.text(
+                "prefs.search.terminal.integration.subtitle",
+                defaultValue: "Choose built-in right terminal, external terminal app, or custom command, plus cursor blink and font"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.terminal.integration.keywords",
+                    defaultValue: "terminal,shell,zsh,bash,iterm,ghostty,cursor,blink"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .terminal,
-            sectionTitle: "命令记忆与自动补全",
-            itemTitle: "终端幽灵补全、候选浮层与 Shell 历史导入",
-            subtitle: "开启命令记忆补全、读取 ~/.zsh_history 或清空本地记忆库",
-            keywords: ["autocomplete", "history", "memory", "自动补全", "命令记忆", "历史"]
+            sectionTitle: GotooL10n.text("prefs.section.terminal.autocomplete", defaultValue: "Command Memory & Autocomplete"),
+            itemTitle: GotooL10n.text("prefs.search.terminal.autocomplete.title", defaultValue: "Ghost Completion, Suggestion Popover & Shell History Import"),
+            subtitle: GotooL10n.text(
+                "prefs.search.terminal.autocomplete.subtitle",
+                defaultValue: "Enable command memory completion, import ~/.zsh_history, or clear local memory"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.terminal.autocomplete.keywords",
+                    defaultValue: "autocomplete,history,memory"
+                )
+            )
         ),
 
         // 分区 3：快捷键
         PreferenceSearchEntry(
             pageID: .shortcuts,
-            sectionTitle: "快捷键编辑器",
-            itemTitle: "自定义命令快捷键与冲突管理",
-            subtitle: "搜索并点击录制任意动作的快捷键，支持一键全部恢复默认",
-            keywords: ["shortcut", "keybinding", "hotkey", "快捷键", "按键", "冲突"]
+            sectionTitle: GotooL10n.text("prefs.section.shortcuts.editor", defaultValue: "Shortcut Editor"),
+            itemTitle: GotooL10n.text("prefs.search.shortcuts.editor.title", defaultValue: "Custom Command Shortcuts & Conflict Management"),
+            subtitle: GotooL10n.text(
+                "prefs.search.shortcuts.editor.subtitle",
+                defaultValue: "Search and record custom shortcuts for any command, or reset all to defaults"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.shortcuts.editor.keywords",
+                    defaultValue: "shortcut,keybinding,hotkey,conflict"
+                )
+            )
         ),
 
         // 分区 3：AI 与智能
         PreferenceSearchEntry(
             pageID: .ai,
-            sectionTitle: "隐私边界与推理路由",
-            itemTitle: "隐私路由边界与规划推理引擎",
-            subtitle: "切换严格本地或授权云端，探测 Apple 端侧智能与本地模型",
-            keywords: ["ai", "privacy", "apple intelligence", "本地推理", "隐私"]
+            sectionTitle: GotooL10n.text("prefs.section.ai.privacyAndRouting", defaultValue: "Privacy Boundary & Inference Routing"),
+            itemTitle: GotooL10n.text("prefs.search.ai.privacyAndRouting.title", defaultValue: "Privacy Boundary & Planning Engine"),
+            subtitle: GotooL10n.text(
+                "prefs.search.ai.privacyAndRouting.subtitle",
+                defaultValue: "Switch between strict local or authorized cloud, and probe Apple on-device and local models"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.ai.privacyAndRouting.keywords",
+                    defaultValue: "ai,privacy,apple intelligence,local inference"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .ai,
-            sectionTitle: "本地模型服务",
-            itemTitle: "本地模型服务地址与模型名称",
-            subtitle: "配置本机运行的 Ollama / MLX 模型服务地址与模型名",
-            keywords: ["ollama", "mlx", "lm studio", "local llm", "openai", "本地模型"]
+            sectionTitle: GotooL10n.text("prefs.section.ai.localModel", defaultValue: "Local Model Service"),
+            itemTitle: GotooL10n.text("prefs.search.ai.localModel.title", defaultValue: "Local Model Service URL & Model Name"),
+            subtitle: GotooL10n.text(
+                "prefs.search.ai.localModel.subtitle",
+                defaultValue: "Configure local Ollama / MLX model endpoint URL and model name"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.ai.localModel.keywords",
+                    defaultValue: "ollama,mlx,lm studio,local llm,openai"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .ai,
-            sectionTitle: "自定义云端模型",
-            itemTitle: "自带密钥的云端模型配置（系统钥匙串）",
-            subtitle: "配置自定义云端服务地址、模型名与安全托管的访问密钥",
-            keywords: ["byok", "openai", "api key", "keychain", "云端模型", "密钥"]
+            sectionTitle: GotooL10n.text("prefs.section.ai.cloudModel", defaultValue: "Custom Cloud Model"),
+            itemTitle: GotooL10n.text("prefs.search.ai.cloudModel.title", defaultValue: "Bring-Your-Own-Key Cloud Model Configuration (Keychain)"),
+            subtitle: GotooL10n.text(
+                "prefs.search.ai.cloudModel.subtitle",
+                defaultValue: "Configure a custom cloud endpoint URL, model name, and securely stored API key"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.ai.cloudModel.keywords",
+                    defaultValue: "byok,openai,api key,keychain,cloud model"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .ai,
-            sectionTitle: "目录智能摘要与本地索引",
-            itemTitle: "目录智能摘要条、后台本地索引与屏蔽规则",
-            subtitle: "管理本机全文与图片内容索引库，以及不参与分析的隐私路径",
-            keywords: ["semantic", "index", "fts5", "sqlite", "vision", "ocr", "brief", "语义索引", "摘要", "屏蔽"]
+            sectionTitle: GotooL10n.text("prefs.section.ai.briefAndIndex", defaultValue: "Folder Smart Brief & Local Index"),
+            itemTitle: GotooL10n.text("prefs.search.ai.briefAndIndex.title", defaultValue: "Folder Smart Brief Bar, Background Indexing & Ignore Rules"),
+            subtitle: GotooL10n.text(
+                "prefs.search.ai.briefAndIndex.subtitle",
+                defaultValue: "Manage the local text and image content index and private paths excluded from analysis"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.ai.briefAndIndex.keywords",
+                    defaultValue: "semantic,index,fts5,sqlite,vision,ocr,brief,ignore"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .ai,
-            sectionTitle: "外部 AI 助手接入",
-            itemTitle: "复制外部 AI 助手连接配置",
-            subtitle: "生成适用于 Claude、Codex 等外部助手的安全连接配置",
-            keywords: ["mcp", "stdio", "agent", "claude", "codex", "antigravity", "json", "oauth"]
+            sectionTitle: GotooL10n.text("prefs.section.ai.externalAssistant", defaultValue: "External AI Assistant Access"),
+            itemTitle: GotooL10n.text("prefs.search.ai.externalAssistant.title", defaultValue: "Copy External AI Assistant Connection Config"),
+            subtitle: GotooL10n.text(
+                "prefs.search.ai.externalAssistant.subtitle",
+                defaultValue: "Generate secure connection settings for external assistants such as Claude and Codex"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.ai.externalAssistant.keywords",
+                    defaultValue: "mcp,stdio,agent,claude,codex,antigravity,json,oauth"
+                )
+            )
         ),
 
         // 分区 3：插件与社区
         PreferenceSearchEntry(
             pageID: .plugins,
-            sectionTitle: "插件系统与本地目录",
-            itemTitle: "启用 Gotoo 插件系统与安装本地插件",
-            subtitle: "管理插件总开关、社区源策略、本地插件安装与已加载插件启停",
-            keywords: ["plugin", "extension", "calculator", "soulver", "插件", "扩展", "计算器", "灵算", "社区", "安装"]
+            sectionTitle: GotooL10n.text("prefs.section.plugins.system", defaultValue: "Plugin System & Local Folder"),
+            itemTitle: GotooL10n.text("prefs.search.plugins.system.title", defaultValue: "Enable Gotoo Plugin System & Install Local Plugins"),
+            subtitle: GotooL10n.text(
+                "prefs.search.plugins.system.subtitle",
+                defaultValue: "Manage the master plugin switch, community registry policy, local installs, and loaded plugins"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.plugins.system.keywords",
+                    defaultValue: "plugin,extension,calculator,soulver,community,install"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .plugins,
-            sectionTitle: "已加载插件",
-            itemTitle: "已加载插件列表与权限管理",
-            subtitle: "查看内置、已安装与本地开发插件的版本、槽位与权限声明，并控制启停或卸载",
-            keywords: ["plugin", "installed", "builtin", "permission", "calculator", "插件列表", "内置", "权限", "卸载", "计算器"]
+            sectionTitle: GotooL10n.text("prefs.section.plugins.loaded", defaultValue: "Loaded Plugins"),
+            itemTitle: GotooL10n.text("prefs.search.plugins.loaded.title", defaultValue: "Loaded Plugin List & Permissions"),
+            subtitle: GotooL10n.text(
+                "prefs.search.plugins.loaded.subtitle",
+                defaultValue: "Inspect versions, slots, and permissions of built-in, installed, and dev plugins, and toggle or uninstall"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.plugins.loaded.keywords",
+                    defaultValue: "plugin,installed,builtin,permission,calculator,uninstall"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .plugins,
-            sectionTitle: "GitHub 开放社区源",
-            itemTitle: "社区注册表 URL (registry.json)",
-            subtitle: "配置社区插件索引来源，支持一键恢复 Gotoo 官方开放社区源",
-            keywords: ["github", "registry", "community", "store", "市场", "注册表", "社区源"]
+            sectionTitle: GotooL10n.text("prefs.section.plugins.registry", defaultValue: "GitHub Open Community Registry"),
+            itemTitle: GotooL10n.text("prefs.search.plugins.registry.title", defaultValue: "Community Registry URL (registry.json)"),
+            subtitle: GotooL10n.text(
+                "prefs.search.plugins.registry.subtitle",
+                defaultValue: "Configure the community plugin index source or restore the official Gotoo registry"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.plugins.registry.keywords",
+                    defaultValue: "github,registry,community,store"
+                )
+            )
         ),
 
         // 分区 3：通知与提醒
         PreferenceSearchEntry(
             pageID: .notifications,
-            sectionTitle: "文件与任务通知",
-            itemTitle: "文件任务完成与自动安装通知",
-            subtitle: "控制批量传输完成与安装包自动安装结束后的系统通知提示",
-            keywords: ["notification", "alert", "任务通知", "提醒"]
+            sectionTitle: GotooL10n.text("prefs.section.notifications.tasks", defaultValue: "File & Task Notifications"),
+            itemTitle: GotooL10n.text("prefs.search.notifications.tasks.title", defaultValue: "Task Completion & Auto-Install Notifications"),
+            subtitle: GotooL10n.text(
+                "prefs.search.notifications.tasks.subtitle",
+                defaultValue: "Control system notifications when batch transfers or auto-installs finish"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.notifications.tasks.keywords",
+                    defaultValue: "notification,alert,reminder"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .notifications,
-            sectionTitle: "插件智能提醒路由",
-            itemTitle: "允许插件发送定时与智能提醒及呈现方式",
-            subtitle: "控制插件提醒通道（角色气泡、系统通知中心或静默角标）",
-            keywords: ["reminder", "plugin", "bubble", "water", "stand", "todo", "插件提醒", "气泡", "喝水", "起身", "待办"]
+            sectionTitle: GotooL10n.text("prefs.section.notifications.pluginReminders", defaultValue: "Plugin Smart Reminder Routing"),
+            itemTitle: GotooL10n.text("prefs.search.notifications.pluginReminders.title", defaultValue: "Allow Plugin Scheduled & Smart Reminders"),
+            subtitle: GotooL10n.text(
+                "prefs.search.notifications.pluginReminders.subtitle",
+                defaultValue: "Choose how plugin reminders appear (character bubble, Notification Center, or silent badge)"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.notifications.pluginReminders.keywords",
+                    defaultValue: "reminder,plugin,bubble,water,stand,todo"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .notifications,
-            sectionTitle: "免打扰时段",
-            itemTitle: "免打扰开启与起止时间",
-            subtitle: "在指定夜间或专注时段自动静音非紧急提醒",
-            keywords: ["quiet", "dnd", "focus", "免打扰", "静音"]
+            sectionTitle: GotooL10n.text("prefs.section.notifications.quietHours", defaultValue: "Quiet Hours"),
+            itemTitle: GotooL10n.text("prefs.search.notifications.quietHours.title", defaultValue: "Enable Quiet Hours & Schedule"),
+            subtitle: GotooL10n.text(
+                "prefs.search.notifications.quietHours.subtitle",
+                defaultValue: "Automatically silence non-urgent reminders during nighttime or focus hours"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.notifications.quietHours.keywords",
+                    defaultValue: "quiet,dnd,focus,mute"
+                )
+            )
         ),
 
         // 分区 4：开发者
         PreferenceSearchEntry(
             pageID: .developer,
-            sectionTitle: "插件开发与调试",
-            itemTitle: "开发者模式、WebView 审查器与详细日志",
-            subtitle: "启用本地未打包插件热重载、Inspect Element 与运行时日志诊断",
-            keywords: ["developer", "debug", "webview", "inspect", "hot reload", "开发者", "调试", "热重载", "审查器"]
+            sectionTitle: GotooL10n.text("prefs.section.developer.debugging", defaultValue: "Plugin Development & Debugging"),
+            itemTitle: GotooL10n.text("prefs.search.developer.debugging.title", defaultValue: "Developer Mode, WebView Inspector & Verbose Logs"),
+            subtitle: GotooL10n.text(
+                "prefs.search.developer.debugging.subtitle",
+                defaultValue: "Enable hot reload for unpacked local plugins, Inspect Element, and runtime log diagnostics"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.developer.debugging.keywords",
+                    defaultValue: "developer,debug,webview,inspect,hot reload"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .developer,
-            sectionTitle: "本地开发插件目录（热重载调试）",
-            itemTitle: "挂载本地插件工程目录与立即重载",
-            subtitle: "添加或移除本地未打包插件目录并在文件变更时热重载",
-            keywords: ["dev plugin", "local plugin", "开发目录", "本地插件", "热重载"]
+            sectionTitle: GotooL10n.text("prefs.section.developer.localDirs", defaultValue: "Local Dev Plugin Folders (Hot Reload)"),
+            itemTitle: GotooL10n.text("prefs.search.developer.localDirs.title", defaultValue: "Mount Local Plugin Project Folders & Reload"),
+            subtitle: GotooL10n.text(
+                "prefs.search.developer.localDirs.subtitle",
+                defaultValue: "Add or remove unpacked local plugin folders and hot-reload on file changes"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.developer.localDirs.keywords",
+                    defaultValue: "dev plugin,local plugin,hot reload"
+                )
+            )
         ),
         PreferenceSearchEntry(
             pageID: .developer,
-            sectionTitle: "数据目录与 MCP 诊断",
-            itemTitle: "配置、插件数据、索引与 MCP 诊断",
-            subtitle: "一键在访达打开配置/插件/插件数据/索引/MCP 待审目录并复制 MCP stdio 配置",
-            keywords: ["application support", "mcp", "stdio", "data", "插件目录", "插件数据", "数据目录", "诊断"]
+            sectionTitle: GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics"),
+            itemTitle: GotooL10n.text("prefs.search.developer.dataAndMcp.title", defaultValue: "Config, Plugin Data, Index & MCP Diagnostics"),
+            subtitle: GotooL10n.text(
+                "prefs.search.developer.dataAndMcp.subtitle",
+                defaultValue: "Open config/plugin/data/index/MCP pending folders in Finder and copy MCP stdio configuration"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.developer.dataAndMcp.keywords",
+                    defaultValue: "application support,mcp,stdio,data,plugin folder,diagnostics"
+                )
+            )
         ),
     ]
 
@@ -532,10 +941,16 @@ public final class PrefsServiceStatusCard: GotooFocusableView {
     public var onClick: (() -> Void)?
     public var isSelected: Bool = false { didSet { refreshColors() } }
     public var isServiceHealthy: Bool = true { didSet { refreshColors() } }
-    public var statusSummaryText: String = "本地服务就绪" {
+    public var statusSummaryText: String = GotooL10n.text("prefs.serviceHub.statusReady", defaultValue: "Local services ready") {
         didSet {
             statusLabel.stringValue = statusSummaryText
-            toolTip = "服务中枢 · \(statusSummaryText)\n点击查看 AI 索引、Tailscale、MCP、插件运行时与本地数据诊断"
+            toolTip = String(
+                format: GotooL10n.text(
+                    "prefs.serviceHub.cardTooltip",
+                    defaultValue: "Service Hub · %@\nClick to view AI Index, Tailscale, MCP, plugin runtime, and local data diagnostics"
+                ),
+                statusSummaryText
+            )
             if statusSummaryText != oldValue {
                 NSAccessibility.post(element: self, notification: .valueChanged)
             }
@@ -546,16 +961,23 @@ public final class PrefsServiceStatusCard: GotooFocusableView {
         symbol: PreferencesPageID.serviceHub.symbolName,
         pointSize: 16.0,
         weight: .medium,
-        accessibilityLabel: "服务中枢"
+        accessibilityLabel: GotooL10n.text("prefs.page.serviceHub.title", defaultValue: "Service Hub")
     )
     public let statusIndicatorView = GotooCenteredSymbolView(
         symbol: "circle.fill",
         pointSize: 5.5,
         weight: .regular,
-        accessibilityLabel: "服务状态"
+        accessibilityLabel: GotooL10n.text("prefs.serviceHub.accessibility.status", defaultValue: "Service Status")
     )
-    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("服务中枢", font: DesignTokens.fontMedium(13))
-    private let statusLabel = NSTextField.gotooOpticallyCenteredLabel("本地服务就绪", font: DesignTokens.fontSmall(11))
+    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("prefs.page.serviceHub.title", defaultValue: "Service Hub"),
+        font: DesignTokens.fontMedium(13)
+    )
+    private let statusLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("prefs.serviceHub.statusReady", defaultValue: "Local services ready"),
+        font: DesignTokens.fontSmall(11),
+        centerByInkContent: true
+    )
     private var isHovered = false
 
     public override init(frame frameRect: NSRect) {
@@ -567,10 +989,16 @@ public final class PrefsServiceStatusCard: GotooFocusableView {
         addSubview(titleLabel)
         addSubview(statusIndicatorView)
         addSubview(statusLabel)
-        toolTip = "服务中枢 · \(statusSummaryText)\n点击查看 AI 索引、Tailscale、MCP 与本地数据诊断"
+        toolTip = String(
+            format: GotooL10n.text(
+                "prefs.serviceHub.cardTooltip",
+                defaultValue: "Service Hub · %@\nClick to view AI Index, Tailscale, MCP, plugin runtime, and local data diagnostics"
+            ),
+            statusSummaryText
+        )
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("服务中枢")
+        setAccessibilityLabel(GotooL10n.text("prefs.page.serviceHub.title", defaultValue: "Service Hub"))
         refreshColors()
     }
 
@@ -657,7 +1085,10 @@ public final class PrefsServiceStatusCard: GotooFocusableView {
         statusIndicatorView.pointSize = isServiceHealthy ? 5.5 : 9.5
         statusIndicatorView.weight = isServiceHealthy ? .regular : .medium
         statusIndicatorView.tintColor = isServiceHealthy ? theme.success : theme.warning
-        statusIndicatorView.accessibilityLabel = isServiceHealthy ? "服务正常" : "服务异常"
+        statusIndicatorView.accessibilityLabel =
+            isServiceHealthy
+            ? GotooL10n.text("prefs.serviceHub.accessibility.healthy", defaultValue: "Services Healthy")
+            : GotooL10n.text("prefs.serviceHub.accessibility.unhealthy", defaultValue: "Service Attention Needed")
 
         titleLabel.textColor = theme.inkPrimary
         statusLabel.textColor = isSelected ? theme.inkPrimary.withAlphaComponent(0.78) : theme.inkSecondary

@@ -275,6 +275,28 @@ struct SearchAndSmartFoldersTests {
         #expect(bar.currentChipLabelsForTesting[0] == "类型: PDF")
         #expect(bar.currentChipLabelsForTesting[1] == "修改: 7天内")
         #expect(bar.frame.height == 32)
+        #expect(bar.saveButtonForTesting.title == "保存")
+        #expect(bar.saveButtonForTesting.accessibilityLabel() == "保存为智能文件夹")
+
+        bar.update(
+            queryText: "ext:pdf modified:7d",
+            scope: .currentFolder,
+            matchContent: false,
+            isRemotePane: false,
+            isReadOnlySmartFolder: true
+        )
+        #expect(bar.saveButtonForTesting.title == "另存为")
+        #expect(bar.saveButtonForTesting.accessibilityLabel() == "另存为智能文件夹")
+
+        bar.update(
+            queryText: "ext:pdf modified:7d",
+            scope: .currentFolder,
+            matchContent: false,
+            isRemotePane: false,
+            isReadOnlySmartFolder: false
+        )
+        #expect(bar.saveButtonForTesting.title == "保存")
+        #expect(bar.saveButtonForTesting.accessibilityLabel() == "保存为智能文件夹")
     }
 
     @MainActor

@@ -17,7 +17,7 @@ private final class DedupeAccessoryBarView: NSView {
 
 /// 双层智能去重工作室：支持字节完全一致（SHA-256）+ Apple Vision 视觉近似度聚类与推荐保留，一键送入 Ghost-Diff 安全清理。
 @MainActor
-public final class DedupeStudioWindowController: NSWindowController, GotooThemeable {
+public final class DedupeStudioWindowController: NSWindowController, GotooThemeable, TextScaleResponsive {
 
     public private(set) var targetDirectory: URL
     public let isEmbedded: Bool
@@ -28,12 +28,15 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     public var onRevealURL: ((URL) -> Void)?
     public var onSwitchToActiveDirectory: ((URL) -> Void)?
     public var onRequestClose: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
     private var groups: [DuplicateGroup] = []
     private var rows: [DisplayRow] = []
     private var isScanning = false
     private var hasCompletedScan = false
     private var isParamsDirty = false
     private var pendingDirectoryHint: URL?
+
+    private var announcementElement: Any { window ?? rootView.window ?? rootView }
 
     public var isEdgeToEdgeEmbedded: Bool { isEmbedded }
     public var hasPendingDirectoryHint: Bool { pendingDirectoryHint != nil }
@@ -48,7 +51,13 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     private let thresholdSlider = NSSlider(value: 86, minValue: 75, maxValue: 99, target: nil, action: nil)
     private let rescanIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重新扫描当前目录")
     private let recursiveToggleBtn = GotooPillButton(
-        title: "", symbol: "folder.badge.gearshape", style: .ghost, compactIconOnly: true, tooltip: "包含子目录递归扫描：已关闭")
+        title: "",
+        symbol: "folder.badge.gearshape",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "包含子目录递归扫描：已关闭",
+        isToggleable: true
+    )
 
     private lazy var scrollView = DualHostWindowChrome.makeBorderlessScrollView(documentView: table)
     private let table = NSTableView(frame: .zero)
@@ -124,6 +133,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         table.delegate = self
         table.target = self
         table.doubleAction = #selector(tableDoubleClicked)
+        GotooAccessibilityHelpers.labelTable(table, label: "重复文件与相似图片列表")
 
         emptyStateBox.isHidden = true
 
@@ -313,6 +323,13 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         recursiveToggleBtn.needsDisplay = true
         rescanIconBtn.needsDisplay = true
         sendToDiffBtn.needsDisplay = true
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        if table.numberOfRows > 0 {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+        }
         table.reloadData()
     }
 
@@ -330,8 +347,22 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         guard hasCompletedScan && !isScanning else { return }
         isParamsDirty = true
         rescanIconBtn.isToggledOn = true
-        statusLabel.stringValue = "参数已变"
+        statusLabel.setAccessibleStatus(
+            "参数已变",
+            priority: .low,
+            channel: .dedupeStudio,
+            service: announcementService,
+            element: announcementElement
+        )
         statusLabel.isHidden = false
+    }
+
+    internal func triggerParamsDirtyForTesting() {
+        markParamsDirty()
+    }
+
+    internal func applyScanResultsForTesting(_ found: [DuplicateGroup]) {
+        applyScanResults(found)
     }
 
     @objc private func dirPillClicked() {
@@ -383,7 +414,13 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         rescanIconBtn.isToggledOn = false
         rescanIconBtn.isEnabled = false
         sendToDiffBtn.isEnabled = false
-        statusLabel.stringValue = "扫描中…"
+        statusLabel.setAccessibleStatus(
+            "扫描中…",
+            priority: .low,
+            channel: .dedupeStudio,
+            service: announcementService,
+            element: announcementElement
+        )
         statusLabel.isHidden = false
         scanSpinner.startAnimation(nil)
 
@@ -395,17 +432,21 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
             )
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.isScanning = false
-                self.hasCompletedScan = true
-                self.scanSpinner.stopAnimation(nil)
-                self.rescanIconBtn.isEnabled = true
-                self.groups = found
-                self.rebuildDisplayRows()
+                self.applyScanResults(found)
             }
         }
     }
 
-    private func rebuildDisplayRows(reloadAll: Bool = true) {
+    private func applyScanResults(_ found: [DuplicateGroup]) {
+        isScanning = false
+        hasCompletedScan = true
+        scanSpinner.stopAnimation(nil)
+        rescanIconBtn.isEnabled = true
+        groups = found
+        rebuildDisplayRows(announce: true)
+    }
+
+    private func rebuildDisplayRows(reloadAll: Bool = true, announce: Bool = false) {
         if reloadAll {
             rows.removeAll()
             for (gi, g) in groups.enumerated() {
@@ -420,7 +461,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         emptyStateBox.isHidden = isScanning || !groups.isEmpty
         let trashCount = groups.flatMap(\.items).filter(\.selectedForTrash).count
         let trashBytes = groups.flatMap(\.items).filter(\.selectedForTrash).reduce(0) { $0 + $1.sizeBytes }
-        let sizeStr = ByteCountFormatter.string(fromByteCount: trashBytes, countStyle: .file)
+        let sizeStr = FileSizeFormatter.formatSystem(trashBytes)
 
         sendToDiffBtn.isHidden = groups.isEmpty
         sendToDiffBtn.title = trashCount > 0 ? "清理 \(trashCount)" : "清理"
@@ -428,13 +469,34 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         if groups.isEmpty {
             statusLabel.stringValue = ""
             statusLabel.isHidden = true
+            if announce {
+                announcementService.announce(
+                    "未发现重复文件",
+                    priority: .medium,
+                    channel: .dedupeStudio,
+                    element: announcementElement
+                )
+            }
         } else {
-            statusLabel.stringValue = trashCount > 0 ? "\(groups.count) 组 · \(sizeStr)" : "\(groups.count) 组"
+            let summaryText = trashCount > 0 ? "\(groups.count) 组 · \(sizeStr)" : "\(groups.count) 组"
+            statusLabel.setAccessibleStatus(
+                summaryText,
+                priority: .medium,
+                channel: .dedupeStudio,
+                service: announcementService,
+                element: announcementElement,
+                announce: announce
+            )
             statusLabel.isHidden = false
         }
     }
 
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .dedupeStudio)
+    }
+
     public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .dedupeStudio)
         DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }
 
@@ -450,6 +512,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     }
 
     @objc private func closeWindow() {
+        announcementService.cancelPending(for: .dedupeStudio)
         DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }
 
@@ -465,8 +528,8 @@ extension DedupeStudioWindowController: NSTableViewDataSource, NSTableViewDelega
 
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         switch rows[safe: row] {
-        case .header: return 24
-        case .item, .none: return 44
+        case .header: return DesignTokens.scaledRowHeight(24)
+        case .item, .none: return DesignTokens.scaledRowHeight(44)
         }
     }
 
@@ -501,7 +564,8 @@ private final class DedupeHeaderCell: NSTableCellView {
 
     override func layout() {
         super.layout()
-        titleLbl.frame = NSRect(x: 12, y: 3, width: max(80, bounds.width - 24), height: 17)
+        let lblH = DesignTokens.scaledDimension(17)
+        titleLbl.frame = NSRect(x: 12, y: floor((bounds.height - lblH) / 2), width: max(80, bounds.width - 24), height: lblH)
     }
 
     func configure(group: DuplicateGroup, theme: ResolvedTheme) {
@@ -546,12 +610,16 @@ private final class DedupeItemCell: NSTableCellView {
         let checkSize = DesignTokens.minPointerTarget
         check.frame = NSRect(x: 9, y: floor((h - checkSize) / 2), width: checkSize, height: checkSize)
         thumbView.frame = NSRect(x: 38, y: floor((h - thumbSz) / 2), width: thumbSz, height: thumbSz)
-        let badgeW = max(84, badge.intrinsicContentSize.width)
-        badge.frame = NSRect(x: w - 12 - badgeW, y: floor((h - 18) / 2), width: badgeW, height: 18)
+        let badgeSize = badge.intrinsicContentSize
+        let badgeW = max(84, badgeSize.width)
+        let badgeH = badgeSize.height
+        badge.frame = NSRect(x: w - 12 - badgeW, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
         let textX: CGFloat = 38 + thumbSz + 10
         let textW = max(100, badge.frame.minX - textX - 10)
-        nameLbl.frame = NSRect(x: textX, y: floor(h * 0.5), width: textW, height: 16)
-        metaLbl.frame = NSRect(x: textX, y: 4, width: textW, height: 14)
+        let nameH = DesignTokens.scaledDimension(16)
+        let metaH = DesignTokens.scaledDimension(14)
+        nameLbl.frame = NSRect(x: textX, y: floor(h * 0.5), width: textW, height: nameH)
+        metaLbl.frame = NSRect(x: textX, y: 4, width: textW, height: metaH)
         divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 12), height: 0.5)
     }
 
@@ -593,10 +661,7 @@ private final class DedupeItemCell: NSTableCellView {
             nameLbl.alphaValue = 1.0
         }
 
-        let sizeStr =
-            item.sizeBytes < 1000
-            ? "\(item.sizeBytes) B"
-            : ByteCountFormatter.string(fromByteCount: item.sizeBytes, countStyle: .file)
+        let sizeStr = FileSizeFormatter.formatCompact(item.sizeBytes)
         let dims = item.pixelWidth > 0 ? " · \(item.pixelWidth)×\(item.pixelHeight)" : ""
         metaLbl.stringValue = "\(sizeStr)\(dims) · \(url.deletingLastPathComponent().lastPathComponent)/"
         metaLbl.textColor = theme.inkTertiary

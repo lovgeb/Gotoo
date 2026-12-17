@@ -768,6 +768,7 @@ public final class PaneView: GotooFocusableView {
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?
     public var onEndPaneDrag: ((NSPoint) -> Void)?
     public var onCancelPaneDrag: (() -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
     public let header = PaneHeaderBar(frame: .zero)
     public let browserView = FileBrowserView(frame: .zero)
@@ -1010,6 +1011,9 @@ public final class PaneView: GotooFocusableView {
         browserView.onLoadStateAction = { [weak self] action in
             guard let self else { return }
             self.onLoadStateAction?(self.paneID, action)
+        }
+        browserView.onKeyViewLoopNeedsRebuild = { [weak self] in
+            self?.onKeyViewLoopNeedsRebuild?()
         }
 
         watcher.onChange = { [weak self] in
@@ -2902,6 +2906,13 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onCancelPaneDrag = { [weak self] in
             self?.paneActionProxy?.onCancelPaneDrag?()
         }
+        pv.onKeyViewLoopNeedsRebuild = { [weak self] in
+            if let handler = self?.paneActionProxy?.onKeyViewLoopNeedsRebuild {
+                handler()
+            } else {
+                self?.onLayoutTreeDidRebuild?()
+            }
+        }
         pv.setTypographyTier(typographyTier)
         return pv
     }
@@ -2954,6 +2965,7 @@ public final class PaneViewActionProxy {
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?
     public var onEndPaneDrag: ((NSPoint) -> Void)?
     public var onCancelPaneDrag: (() -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
     public init() {}
 }

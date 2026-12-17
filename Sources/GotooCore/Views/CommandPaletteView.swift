@@ -4,7 +4,7 @@ import GotooAI
 /// 统一意图万能栏（⌘K Intent Omnibar）：瞬时命令 + 语义混合检索命中 + 自然语言目录规划。
 /// 采用 `FloatingSurfaceView`（macOS 26+ 支持选择性 Liquid Glass 浮层，遵循无障碍降级）。
 @MainActor
-public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDelegate, NSWindowDelegate {
+public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDelegate, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public struct Command: Identifiable {
         public let id = UUID()
@@ -55,7 +55,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     private let container = FloatingSurfaceView(frame: .zero)
     let searchContainer = BackgroundView(frame: .zero)
     private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 13.5, weight: .medium, accessibilityLabel: "搜索")
-    let searchField = NSTextField(frame: .zero)
+    let searchField = GotooFocusAwareTextField(frame: .zero)
     private let semanticSpinner = NSProgressIndicator(frame: .zero)
     private var isSearchFocused = false
     private let divider = HairlineView(frame: .zero)
@@ -103,13 +103,15 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         container.isInteractiveGlass = true
         container.autoresizingMask = [.width, .height]
 
-        searchField.cell = VerticallyCenteredTextFieldCell(textCell: "")
-        searchField.isBordered = false
-        searchField.drawsBackground = false
-        searchField.focusRingType = .none
         searchField.font = DesignTokens.fontBody(15)
         searchField.placeholderString = "输入命令、文件名、语义搜索，或「> 整理需求」…"
+        searchField.setAccessibilityLabel("命令与文件搜索")
         searchField.delegate = self
+        searchField.onFocusChanged = { [weak self] focused in
+            guard let self else { return }
+            self.isSearchFocused = focused
+            self.updateSearchContainerAppearance()
+        }
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("cmd"))
         col.width = 520
@@ -122,12 +124,13 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         table.selectionHighlightStyle = .none
         table.allowsEmptySelection = false
         table.allowsMultipleSelection = false
-        table.rowHeight = 36
+        table.rowHeight = DesignTokens.scaledRowHeight(36)
         table.intercellSpacing = NSSize(width: 0, height: 2)
         table.dataSource = self
         table.delegate = self
         table.target = self
         table.action = #selector(rowClicked)
+        GotooAccessibilityHelpers.labelTable(table, label: "命令面板结果列表")
 
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
@@ -164,6 +167,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             container.innerContentView.addSubview(v)
         }
         contentView = container
+        registerForThemeUpdates()
         layoutSubtree()
         applyTheme()
     }
@@ -174,21 +178,30 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         let host = container.innerContentView
         let w = host.bounds.width > 0 ? host.bounds.width : 520
         let h = host.bounds.height > 0 ? host.bounds.height : 420
-        searchContainer.frame = NSRect(x: 10, y: h - 42, width: max(120, w - 20), height: 32)
+        let searchFieldH = DesignTokens.scaledDimension(26)
+        let searchContainerH = searchFieldH + 6
+        let searchContainerY = h - 10 - searchContainerH
+        searchContainer.frame = NSRect(x: 10, y: searchContainerY, width: max(120, w - 20), height: searchContainerH)
         let cw = searchContainer.frame.width
         let spinnerReserved: CGFloat = isSemanticSearching ? 24 : 0
-        searchIcon.frame = NSRect(x: 8, y: 3, width: 16, height: 26)
-        searchField.frame = NSRect(x: 30, y: 3, width: max(80, cw - 38 - spinnerReserved), height: 26)
-        semanticSpinner.frame = NSRect(x: cw - 24, y: 8, width: 16, height: 16)
-        divider.frame = NSRect(x: 0, y: h - 50, width: w, height: 0.5)
-        scrollView.frame = NSRect(x: 0, y: 30, width: w, height: max(40, h - 80))
-        bottomFade.frame = NSRect(x: 1, y: 30, width: max(0, w - 2), height: 18)
+        searchIcon.frame = NSRect(x: 8, y: 3, width: 16, height: searchFieldH)
+        searchField.frame = NSRect(x: 30, y: 3, width: max(80, cw - 38 - spinnerReserved), height: searchFieldH)
+        semanticSpinner.frame = NSRect(x: cw - 24, y: floor((searchContainerH - 16) / 2), width: 16, height: 16)
+        let dividerY = searchContainerY - 8
+        divider.frame = NSRect(x: 0, y: dividerY, width: w, height: 0.5)
+        let footerH = DesignTokens.scaledDimension(29)
+        let footerDividerY = footerH - 1
+        let scrollBottom = footerH + 1
+        let scrollH = max(40, dividerY - scrollBottom)
+        scrollView.frame = NSRect(x: 0, y: scrollBottom, width: w, height: scrollH)
+        bottomFade.frame = NSRect(x: 1, y: scrollBottom, width: max(0, w - 2), height: 18)
         let contentW = scrollView.contentSize.width > 0 ? scrollView.contentSize.width : w
         table.tableColumns.first?.width = contentW
         table.frame = NSRect(x: 0, y: 0, width: contentW, height: max(table.frame.height, scrollView.contentSize.height))
-        emptyLabel.frame = NSRect(x: 20, y: 30 + max(0, h - 80) / 2, width: w - 40, height: 20)
-        footerDivider.frame = NSRect(x: 0, y: 28, width: w, height: 0.5)
-        footerHintLabel.frame = NSRect(x: 14, y: -1, width: max(60, w - 28), height: 29)
+        let emptyH = DesignTokens.scaledDimension(20)
+        emptyLabel.frame = NSRect(x: 20, y: scrollBottom + max(0, scrollH - emptyH) / 2, width: w - 40, height: emptyH)
+        footerDivider.frame = NSRect(x: 0, y: footerDividerY, width: w, height: 0.5)
+        footerHintLabel.frame = NSRect(x: 14, y: -1, width: max(60, w - 28), height: footerH)
         bottomFade.refreshVisibility()
     }
 
@@ -202,6 +215,18 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             searchContainer.borderColor = theme.hairline
             searchContainer.borderWidth = theme.isIncreasedContrast ? 1.0 : 0.5
         }
+    }
+
+    public func applyTextScale() {
+        searchField.font = DesignTokens.fontBody(15)
+        emptyLabel.font = DesignTokens.fontBody(13)
+        footerHintLabel.font = DesignTokens.fontMicro(10.5)
+        table.rowHeight = DesignTokens.scaledRowHeight(36)
+        if table.numberOfRows > 0 {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+        }
+        layoutSubtree()
+        table.reloadData()
     }
 
     public func applyTheme() {
@@ -218,7 +243,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         emptyLabel.textColor = theme.inkTertiary
         bottomFade.baseColor = theme.surfaceRaised
         scrollView.applyThemeToScrollers()
-        table.reloadData()
+        applyTextScale()
         bottomFade.refreshVisibility()
     }
 
@@ -679,7 +704,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             if let onAsyncSemanticSearch, q.count >= 2 && !q.hasPrefix(">") {
                 setSemanticLoading(true)
                 semanticTask = Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: 85_000_000)
+                    try? await Task.sleep(for: .milliseconds(85))
                     guard !Task.isCancelled else { return }
                     let hits = await onAsyncSemanticSearch(q)
                     guard !Task.isCancelled else { return }
@@ -867,6 +892,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
 
     public func controlTextDidEndEditing(_ obj: Notification) {
         if obj.object as? NSTextField === searchField {
+            if searchField.isUpdatingPlaceholder { return }
             isSearchFocused = false
             updateSearchContainerAppearance()
         }
@@ -1031,11 +1057,17 @@ private final class PaletteCellView: NSTableCellView {
         super.layout()
         let h = bounds.height
         iconView.frame = NSRect(x: 16, y: (h - 16) / 2, width: 16, height: 16)
-        let badgeW: CGFloat = badge.isHidden ? 0 : badge.intrinsicContentSize.width
-        badge.frame = NSRect(x: bounds.width - badgeW - 16, y: (h - 18) / 2, width: badgeW, height: 18)
+        let badgeSize = badge.intrinsicContentSize
+        let badgeW: CGFloat = badge.isHidden ? 0 : badgeSize.width
+        let badgeH: CGFloat = badge.isHidden ? 0 : badgeSize.height
+        badge.frame = NSRect(x: bounds.width - badgeW - 16, y: (h - badgeH) / 2, width: badgeW, height: badgeH)
         let maxTextW = max(80, bounds.width - 44 - badgeW - 24)
-        titleLabel.frame = NSRect(x: 40, y: 17, width: maxTextW, height: 16)
-        subLabel.frame = NSRect(x: 40, y: 3, width: maxTextW, height: 13)
+        let titleH = DesignTokens.scaledDimension(16)
+        let subH = DesignTokens.scaledDimension(13)
+        let subY: CGFloat = 3
+        let titleY: CGFloat = DesignTokens.activeTextScale <= 1.0 ? 17 : subY + subH + 2
+        titleLabel.frame = NSRect(x: 40, y: titleY, width: maxTextW, height: titleH)
+        subLabel.frame = NSRect(x: 40, y: subY, width: maxTextW, height: subH)
     }
 
     func configure(command: CommandPaletteView.Command, isSelected: Bool) {
@@ -1049,12 +1081,15 @@ private final class PaletteCellView: NSTableCellView {
             styled.isTemplate = true
             iconView.image = styled
         }
+        titleLabel.font = DesignTokens.fontBody(13)
+        subLabel.font = DesignTokens.fontSmall(10.5)
         iconView.contentTintColor = isSelected ? theme.accent : theme.inkSecondary
         titleLabel.stringValue = command.title
         titleLabel.textColor = theme.inkPrimary
         subLabel.stringValue = command.subtitle
         subLabel.textColor = isSelected ? theme.inkSecondary : theme.inkTertiary
         badge.text = command.shortcut
+        badge.applyTextScale()
         badge.isHighlighted = isSelected
         needsLayout = true
     }

@@ -16,11 +16,20 @@ public final class PaneLoadStateOverlayView: NSView {
 
     public var onAction: ((PaneLoadAction) -> Void)?
     public var onFocused: (() -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
     public private(set) var loadState: PaneLoadState = .idle
     public private(set) var hasEntries: Bool = false
     public private(set) var presentationStyle: PresentationStyle = .hidden
     public private(set) var typographyTier: TypographyTier = .standard
+
+    public var isFullPaneOverlay: Bool {
+        presentationStyle == .fullPaneLoading || presentationStyle == .fullPaneError
+    }
+
+    private var hasFocusableActionButton: Bool {
+        actionButtons.contains(where: { !$0.isHidden && $0.isEnabled })
+    }
 
     private let backdropView = BackgroundView(frame: .zero)
     private let cardView = BackgroundView(frame: .zero)
@@ -64,7 +73,26 @@ public final class PaneLoadStateOverlayView: NSView {
         actionItems
     }
 
+    public var visibleActionButtons: [GotooPillButton] {
+        actionButtons.filter { !$0.isHidden }
+    }
+
+    public func actionButton(for action: PaneLoadAction) -> GotooPillButton? {
+        guard let idx = actionItems.firstIndex(of: action), actionButtons.indices.contains(idx) else {
+            return nil
+        }
+        return actionButtons[idx]
+    }
+
     public override var isFlipped: Bool { true }
+
+    public override var acceptsFirstResponder: Bool {
+        isFullPaneOverlay && !isHiddenOrHasHiddenAncestor && !hasFocusableActionButton
+    }
+
+    public override var canBecomeKeyView: Bool {
+        isFullPaneOverlay && !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 && !hasFocusableActionButton
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -135,6 +163,7 @@ public final class PaneLoadStateOverlayView: NSView {
     }
 
     public func update(state: PaneLoadState, hasEntries: Bool) {
+        let wasFullPaneOverlay = isFullPaneOverlay
         let nextStyle = Self.resolvePresentationStyle(state: state, hasEntries: hasEntries)
         let actionsChanged: Bool
         let nextActions: [PaneLoadAction]
@@ -226,8 +255,13 @@ public final class PaneLoadStateOverlayView: NSView {
             setAccessibilityLabel(summary)
         }
 
+        updateKeyViewChain()
         applyTheme()
         needsLayout = true
+
+        if wasFullPaneOverlay != isFullPaneOverlay || actionsChanged {
+            onKeyViewLoopNeedsRebuild?()
+        }
     }
 
     public static func resolvePresentationStyle(state: PaneLoadState, hasEntries: Bool) -> PresentationStyle {
@@ -254,9 +288,10 @@ public final class PaneLoadStateOverlayView: NSView {
         cardView.backgroundColor = theme.surfaceRaised
         switch presentationStyle {
         case .fullPaneError, .topErrorBanner:
-            cardView.borderColor = theme.danger.withAlphaComponent(0.35)
+            let accentColor = errorTintColor(for: loadState, theme: theme)
+            cardView.borderColor = accentColor.withAlphaComponent(0.35)
             cardView.borderWidth = DesignTokens.strokeRegular
-            statusIcon.tintColor = theme.danger
+            statusIcon.tintColor = accentColor
         default:
             cardView.borderColor = theme.hairline
             cardView.borderWidth = DesignTokens.strokeHairline
@@ -282,10 +317,29 @@ public final class PaneLoadStateOverlayView: NSView {
             return "exclamationmark.triangle.fill"
         }
         switch source {
+        case .localDirectory(let error):
+            return error.symbolName
         case .cloudDirectory, .cloudSearch:
             return "icloud.slash"
-        case .webdav, .sftp:
+        case .webdav, .sftp, .ftp:
             return "externaldrive.badge.exclamationmark"
+        }
+    }
+
+    private func errorTintColor(for state: PaneLoadState, theme: ResolvedTheme) -> NSColor {
+        guard case .failed(let source, _, _, _) = state else {
+            return theme.danger
+        }
+        switch source {
+        case .localDirectory(let error):
+            switch error {
+            case .permissionDenied, .volumeUnavailable:
+                return theme.warning
+            case .notFound, .notADirectory, .readFailed:
+                return theme.danger
+            }
+        case .cloudDirectory, .cloudSearch, .webdav, .sftp, .ftp:
+            return theme.danger
         }
     }
 
@@ -299,8 +353,21 @@ public final class PaneLoadStateOverlayView: NSView {
         }
     }
 
+    @discardableResult
+    public func focusPrimaryAction() -> Bool {
+        guard !isHiddenOrHasHiddenAncestor else { return false }
+        if let primaryButton = actionButtons.first(where: { !$0.isHidden && $0.isEnabled }) {
+            return window?.makeFirstResponder(primaryButton) ?? false
+        }
+        if isFullPaneOverlay {
+            return window?.makeFirstResponder(self) ?? false
+        }
+        return false
+    }
+
     private func rebuildActionButtons(_ actions: [PaneLoadAction]) {
         for btn in actionButtons {
+            btn.nextKeyView = nil
             btn.removeFromSuperview()
         }
         actionButtons.removeAll()
@@ -312,7 +379,7 @@ public final class PaneLoadStateOverlayView: NSView {
                 title: action.defaultTitle,
                 symbol: action.symbolName,
                 style: idx == 0 ? .accent : .neutral,
-                tooltip: action.defaultTitle
+                tooltip: action.defaultTooltip
             )
             btn.font = scale.controlMediumFont
             btn.horizontalPadding = 10
@@ -320,9 +387,25 @@ public final class PaneLoadStateOverlayView: NSView {
             btn.tag = idx
             btn.target = self
             btn.action = #selector(handleActionButtonClicked(_:))
-            btn.setAccessibilityLabel(action.defaultTitle)
+            btn.setAccessibilityRole(.button)
+            btn.setAccessibilityLabel(action.accessibilityLabel)
             cardView.addSubview(btn)
             actionButtons.append(btn)
+        }
+        updateKeyViewChain()
+    }
+
+    private func updateKeyViewChain() {
+        for btn in actionButtons {
+            btn.nextKeyView = nil
+        }
+        guard !isHidden, presentationStyle == .fullPaneError || presentationStyle == .topErrorBanner else {
+            return
+        }
+        let buttons = visibleActionButtons
+        for idx in buttons.indices {
+            let next = idx + 1 < buttons.count ? buttons[idx + 1] : buttons.first
+            buttons[idx].nextKeyView = next
         }
     }
 

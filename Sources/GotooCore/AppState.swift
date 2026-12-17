@@ -239,6 +239,11 @@ public final class AppState {
     private var cachedCloudProviderRoots: [(name: String, url: URL, isICloud: Bool)] = []
     private var lastVolumesRefresh: Date?
     private var cachedPathExists: [String: Bool] = [:]
+    private var isProbingPathAvailability = false
+    private var pendingPathAvailabilityProbe = false
+    private var pendingForcePathAvailabilityProbe = false
+    internal var pathExistsProbeForTesting: (@Sendable (String) -> Bool)?
+    internal var cachedPathExistsForTesting: [String: Bool] { cachedPathExists }
     private var isRefreshingVolumes = false
     private var isRefreshingFinderFavorites = false
     private var lastFinderFavoritesModDate: Date?
@@ -249,12 +254,7 @@ public final class AppState {
     nonisolated(unsafe) private var parentObserverID: UUID?
     nonisolated(unsafe) private var workspaceObservers: [any NSObjectProtocol] = []
     nonisolated(unsafe) private var appActiveObserver: (any NSObjectProtocol)?
-
-    private static let compactByteFormatter: ByteCountFormatter = {
-        let f = ByteCountFormatter()
-        f.countStyle = .file
-        return f
-    }()
+    nonisolated(unsafe) private var localHostIdentityObserver: (any NSObjectProtocol)?
 
     public init(
         settingsURL: URL = SettingsStore.defaultFileURL,
@@ -296,6 +296,7 @@ public final class AppState {
         // 同步填充轻量默认根目录，并异步刷新挂载卷与云盘容量避免主线程阻塞
         let startupURL = URL(fileURLWithPath: "/")
         self.cachedVolumes = [("Macintosh HD", startupURL, nil)]
+        self.cachedPathExists[startupURL.path] = true
         self.cachedVolumeInfos = [
             VolumeInfo(
                 id: "volume-session:/",
@@ -317,6 +318,14 @@ public final class AppState {
         if FileManager.default.fileExists(atPath: icloud.path) {
             self.cachedCloudFolders = [("iCloud Drive", icloud)]
             self.cachedCloudProviderRoots = [("iCloud Drive", icloud, true)]
+            self.cachedPathExists[icloud.path] = true
+        }
+        localHostIdentityObserver = NotificationCenter.default.addObserver(
+            forName: LocalHostIdentity.didUpdateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.rebuildSidebarNodes() }
         }
         rebuildSidebarNodes()
         let a11yToken = NSWorkspace.shared.notificationCenter.addObserver(
@@ -340,6 +349,7 @@ public final class AppState {
                     Task { @MainActor in
                         self?.refreshFinderFavoritesAsync(force: false)
                         self?.refreshTagCatalogAsync(force: false)
+                        self?.refreshPathAvailabilityAsync(force: true)
                     }
                 }
             }
@@ -359,7 +369,10 @@ public final class AppState {
             ]
             for name in names {
                 let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                    Task { @MainActor in self?.refreshVolumesAndCloudsAsync(force: true) }
+                    Task { @MainActor in
+                        self?.refreshVolumesAndCloudsAsync(force: true)
+                        self?.refreshPathAvailabilityAsync(force: true)
+                    }
                 }
                 workspaceObservers.append(token)
             }
@@ -395,6 +408,9 @@ public final class AppState {
         }
         if let appActiveObserver {
             NotificationCenter.default.removeObserver(appActiveObserver)
+        }
+        if let localHostIdentityObserver {
+            NotificationCenter.default.removeObserver(localHostIdentityObserver)
         }
     }
 
@@ -626,6 +642,10 @@ public final class AppState {
                     || self.cachedFinderSmartFolders != sidebarItems.smartFolders
                 self.cachedFinderFavorites = sidebarItems.favorites
                 self.cachedFinderSmartFolders = sidebarItems.smartFolders
+                for fav in sidebarItems.favorites {
+                    let stdPath = URL(fileURLWithPath: fav.path).standardizedFileURL.path
+                    self.cachedPathExists[stdPath] = true
+                }
                 self.lastFinderFavoritesModDate = currentModDate
                 self.lastFinderFavoritesRefresh = Date()
                 self.isRefreshingFinderFavorites = false
@@ -794,10 +814,108 @@ public final class AppState {
                 self.cachedVolumes = vols
                 self.cachedCloudProviderRoots = roots
                 self.cachedCloudFolders = clouds
+                for vol in volumeInfos {
+                    self.cachedPathExists[vol.url.path] = true
+                }
+                for root in roots {
+                    self.cachedPathExists[root.url.path] = true
+                }
                 self.lastVolumesRefresh = Date()
                 self.isRefreshingVolumes = false
                 self.rebuildSidebarNodes()
                 self.emit(.tabs)
+            }
+        }
+    }
+
+    private func activeSidebarProbePaths() -> Set<String> {
+        var paths = Set<String>()
+        for fav in cachedFinderFavorites {
+            paths.insert(URL(fileURLWithPath: fav.path).standardizedFileURL.path)
+        }
+        for bm in settings.bookmarks {
+            paths.insert(bm.path)
+        }
+        for root in cachedCloudProviderRoots {
+            paths.insert(root.url.path)
+        }
+        for vol in cachedVolumeInfos {
+            paths.insert(vol.url.path)
+        }
+        for path in settings.recentLocations.prefix(5) {
+            paths.insert(path)
+        }
+        return paths
+    }
+
+    private func pruneCachedPathExists(keeping activePaths: Set<String>? = nil) {
+        let active = activePaths ?? activeSidebarProbePaths()
+        cachedPathExists = cachedPathExists.filter { active.contains($0.key) }
+    }
+
+    public func refreshPathAvailabilityAsync(force: Bool = false) {
+        let activePaths = activeSidebarProbePaths()
+        if activePaths.isEmpty {
+            cachedPathExists.removeAll(keepingCapacity: true)
+            return
+        }
+        let pathsToProbe: [String] =
+            force
+            ? Array(activePaths)
+            : activePaths.filter { cachedPathExists[$0] == nil }
+        if pathsToProbe.isEmpty {
+            pruneCachedPathExists(keeping: activePaths)
+            return
+        }
+        if isProbingPathAvailability {
+            pendingPathAvailabilityProbe = true
+            if force {
+                pendingForcePathAvailabilityProbe = true
+            }
+            return
+        }
+        isProbingPathAvailability = true
+        let customProbe = pathExistsProbeForTesting
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var results: [String: Bool] = [:]
+            results.reserveCapacity(pathsToProbe.count)
+            if let customProbe {
+                for path in pathsToProbe {
+                    results[path] = customProbe(path)
+                }
+            } else {
+                let fm = FileManager.default
+                for path in pathsToProbe {
+                    results[path] = fm.fileExists(atPath: path)
+                }
+            }
+            let probed = results
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let currentActive = self.activeSidebarProbePaths()
+                    self.pruneCachedPathExists(keeping: currentActive)
+                    var didChange = false
+                    for (path, exists) in probed where currentActive.contains(path) {
+                        let previousEffective = self.cachedPathExists[path] ?? true
+                        self.cachedPathExists[path] = exists
+                        if previousEffective != exists {
+                            didChange = true
+                        }
+                    }
+                    self.isProbingPathAvailability = false
+                    let needsFollowUp = self.pendingPathAvailabilityProbe
+                    let followUpForce = self.pendingForcePathAvailabilityProbe
+                    self.pendingPathAvailabilityProbe = false
+                    self.pendingForcePathAvailabilityProbe = false
+                    if didChange {
+                        self.rebuildSidebarNodes()
+                    }
+                    if needsFollowUp {
+                        self.refreshPathAvailabilityAsync(force: followUpForce)
+                    }
+                }
             }
         }
     }
@@ -891,7 +1009,11 @@ public final class AppState {
     }
 
     private func applyTailscaleSnapshot(_ snapshot: TailscaleStatusSnapshot, sshHosts: [SSHConfigHostEntry]? = nil) {
+        let previousRoute = self.tailscaleStatus.activeDialRoute
         self.tailscaleStatus = snapshot
+        if previousRoute != snapshot.activeDialRoute {
+            NetworkService.invalidateWebDAVProxySessions()
+        }
         if let sshHosts {
             self.sshConfigHosts = sshHosts
         }
@@ -914,7 +1036,7 @@ public final class AppState {
             guard tailscalePollTask == nil else { return }
             tailscalePollTask = Task { [weak self] in
                 for _ in 0..<90 {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    try? await Task.sleep(for: .seconds(2))
                     guard !Task.isCancelled, let self else { return }
                     let snap = await TailscaleEmbeddedManager.shared.fetchStatus()
                     self.applyTailscaleSnapshot(snap)
@@ -1008,8 +1130,13 @@ public final class AppState {
             let snap = await TailscaleEmbeddedManager.shared.requestLogin()
             guard let self else { return }
             self.applyTailscaleSnapshot(snap)
-            if let authURL = snap.authURL, let url = URL(string: authURL) {
-                NSWorkspace.shared.open(url)
+            if let rawAuthURL = snap.authURL {
+                let allowedControlURL = snap.controlURL ?? self.settings.tailscaleEmbeddedControlURL
+                if let url = TailscaleService.validatedAuthURL(rawAuthURL, allowedControlURL: allowedControlURL) {
+                    NSWorkspace.shared.open(url)
+                } else {
+                    self.setStatus("已拦截不安全的 Tailscale 登录链接", severity: .error)
+                }
             }
         }
     }
@@ -1172,7 +1299,6 @@ public final class AppState {
         }
         emit(.automationSettings)
     }
-
     private func syncThemeAndAppAppearance() {
         if settings.appearanceMode == .system {
             NSApp?.appearance = nil
@@ -1254,8 +1380,6 @@ public final class AppState {
         SettingsStore.save(settings, to: settingsURL)
         emit(.theme)
     }
-
-    public static let textScaleStep: Double = 0.1
 
     public func applyTextScale(_ scale: Double) {
         if let sharedParent {
@@ -1415,12 +1539,18 @@ public final class AppState {
         emit(.layout)
     }
 
-    public func setStatus(_ message: String, severity: StatusSeverity = .info, action: StatusAction? = nil) {
+    public func setStatus(
+        _ message: String,
+        severity: StatusSeverity = .info,
+        action: StatusAction? = nil,
+        announce: Bool = true
+    ) {
         statusMessage = message
         statusSeverity = severity
         statusAction = action
         emit(.status)
 
+        guard announce else { return }
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let activeSummary = activePane.map {
@@ -1524,7 +1654,6 @@ public final class AppState {
                         tab.panes[pIdx].activeCloudAccountID = nil
                         tab.panes[pIdx].cloudFolderID = nil
                         tab.panes[pIdx].cloudBreadcrumbs = []
-                        tab.panes[pIdx].localLoadError = nil
                         tab.panes[pIdx].loadState = .idle
                         tab.panes[pIdx].sortKey = pref.sortKey
                         tab.panes[pIdx].sortAscending = pref.sortAscending
@@ -1785,7 +1914,6 @@ public final class AppState {
         swap(&a.activeCloudAccountID, &b.activeCloudAccountID)
         swap(&a.cloudFolderID, &b.cloudFolderID)
         swap(&a.cloudBreadcrumbs, &b.cloudBreadcrumbs)
-        swap(&a.localLoadError, &b.localLoadError)
         swap(&a.loadState, &b.loadState)
         tabs[tIdx].panes[firstIdx] = a
         tabs[tIdx].panes[secondIdx] = b
@@ -2174,6 +2302,7 @@ public final class AppState {
         let bm = SavedBookmark(title: url.lastPathComponent.isEmpty ? path : url.lastPathComponent, path: path)
         updateSettings { $0.bookmarks.append(bm) }
         rebuildSidebarNodes()
+        refreshPathAvailabilityAsync(force: true)
         setStatus("已添加书签：\(bm.title)", severity: .success)
     }
 
@@ -2183,6 +2312,7 @@ public final class AppState {
             return
         }
         updateSettings { $0.bookmarks.removeAll { $0.id == id } }
+        pruneCachedPathExists()
         rebuildSidebarNodes()
     }
 
@@ -2876,9 +3006,16 @@ public final class AppState {
             sharedParent.saveServer(config, password: password)
             return
         }
+        let previous = settings.savedServers.first(where: { $0.id == config.id })
         updateSettings { s in
             s.savedServers.removeAll { $0.id == config.id }
             s.savedServers.append(config)
+        }
+        if let previous, previous.kind == .webdav {
+            NetworkService.invalidateWebDAVSessions(for: previous)
+        }
+        if config.kind == .webdav {
+            NetworkService.invalidateWebDAVSessions(for: config)
         }
         if let password, !password.isEmpty {
             KeychainHelper.savePassword(password, account: config.id.uuidString)
@@ -2891,13 +3028,18 @@ public final class AppState {
             sharedParent.deleteServer(id: id)
             return
         }
+        let removed = settings.savedServers.first(where: { $0.id == id })
         let colorKey = "server:\(id.uuidString)"
         updateSettings {
             $0.savedServers.removeAll { $0.id == id }
             $0.locationColors.removeValue(forKey: colorKey)
         }
+        if let removed, removed.kind == .webdav {
+            NetworkService.invalidateWebDAVSessions(for: removed)
+        }
         sessionLocationColors.removeValue(forKey: colorKey)
         KeychainHelper.deletePassword(account: id.uuidString)
+        NetworkService.disconnectSFTP(serverID: id)
         rebuildSidebarNodes()
         emit(.tabs)
     }
@@ -2938,15 +3080,13 @@ public final class AppState {
     // MARK: - 侧栏树构建
 
     public func rebuildSidebarNodes() {
-        let fm = FileManager.default
-        cachedPathExists.removeAll(keepingCapacity: true)
+        var missingCachedPaths = false
         func pathExists(_ path: String) -> Bool {
             if let cached = cachedPathExists[path] { return cached }
-            let exists = fm.fileExists(atPath: path)
-            cachedPathExists[path] = exists
-            return exists
+            missingCachedPaths = true
+            return true
         }
-        let home = fm.homeDirectoryForCurrentUser
+        let home = FileManager.default.homeDirectoryForCurrentUser
         let filter = sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines)
 
         func matches(_ text: String) -> Bool {
@@ -3061,14 +3201,14 @@ public final class AppState {
                 let quota = cloudQuotas[acc.id] ?? acc.lastQuota
                 let baseSub: String
                 if let quota {
-                    let usedStr = Self.compactByteFormatter.string(fromByteCount: quota.usedBytes)
+                    let usedStr = FileSizeFormatter.formatSystem(quota.usedBytes)
                         .replacingOccurrences(of: " GB", with: "")
                         .replacingOccurrences(of: " MB", with: "")
                     if let total = quota.totalBytes, total > 0 {
-                        let totalStr = Self.compactByteFormatter.string(fromByteCount: total)
+                        let totalStr = FileSizeFormatter.formatSystem(total)
                         baseSub = "已用 \(usedStr)/\(totalStr)"
                     } else {
-                        baseSub = "已用 " + Self.compactByteFormatter.string(fromByteCount: quota.usedBytes)
+                        baseSub = "已用 " + FileSizeFormatter.formatSystem(quota.usedBytes)
                     }
                 } else {
                     baseSub = acc.provider.rawValue
@@ -3128,7 +3268,7 @@ public final class AppState {
                 let colorHex: String? = locKey.flatMap { locationColorHex(forLocationKey: $0) }
                 let baseFreeText: String?
                 if let avail = vol.availableBytes, avail > 0 {
-                    baseFreeText = "可用 " + Self.compactByteFormatter.string(fromByteCount: avail)
+                    baseFreeText = "可用 " + FileSizeFormatter.formatSystem(avail)
                 } else if vol.isReadOnly {
                     baseFreeText = "只读"
                 } else {
@@ -3403,5 +3543,8 @@ public final class AppState {
 
         sidebarNodes = sections
         emit(.sidebar)
+        if missingCachedPaths {
+            refreshPathAvailabilityAsync(force: false)
+        }
     }
 }

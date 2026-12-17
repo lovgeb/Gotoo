@@ -12,6 +12,8 @@ BUILD_NUMBER="${GOTOO_BUILD_NUMBER:-${GOTOO_BUILD_VERSION:-}}"
 REQUIRE_TSNET="${GOTOO_REQUIRE_TSNET:-0}"
 HARDENED_RUNTIME="${GOTOO_HARDENED_RUNTIME:-0}"
 KEYCHAIN_PATH="${GOTOO_KEYCHAIN_PATH:-}"
+GOOGLE_OAUTH_CLIENT_ID="${GOTOO_GOOGLE_OAUTH_CLIENT_ID:-}"
+GOOGLE_OAUTH_CLIENT_SECRET="${GOTOO_GOOGLE_OAUTH_CLIENT_SECRET:-}"
 TMP_ICONGEN=""
 TMP_ACTOOL=""
 
@@ -239,6 +241,13 @@ PLIST
 
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
+
+if [ -n "$GOOGLE_OAUTH_CLIENT_ID" ]; then
+  /usr/bin/plutil -replace GotooGoogleOAuthClientID -string "$GOOGLE_OAUTH_CLIENT_ID" "$APP/Contents/Info.plist"
+fi
+if [ -n "$GOOGLE_OAUTH_CLIENT_SECRET" ]; then
+  /usr/bin/plutil -replace GotooGoogleOAuthClientSecret -string "$GOOGLE_OAUTH_CLIENT_SECRET" "$APP/Contents/Info.plist"
+fi
 
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 

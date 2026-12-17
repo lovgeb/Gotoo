@@ -41,6 +41,12 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     public var onSaveCurrentSortAsDefault: (() -> Void)?
     public var onResetFolderSortToDefault: (() -> Void)?
     public var onLayoutSelected: ((PaneLayout) -> Void)?
+    public var onStepSidebarWidth: ((CGFloat) -> Void)?
+    public var onSetSidebarRatio: ((CGFloat) -> Void)?
+    public var onEqualizeMainSplit: (() -> Void)?
+    public var onStepInspectorWidth: ((CGFloat) -> Void)?
+    public var onSetInspectorRatio: ((CGFloat) -> Void)?
+    public var onEqualizeContentSplit: (() -> Void)?
     public var onToggleSyncBrowsing: (() -> Void)?
     public var onToggleStash: (() -> Void)?
     public var onTogglePreview: (() -> Void)?
@@ -91,7 +97,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     private let searchContainer = BackgroundView(frame: .zero)
     private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 10.5, weight: .medium, accessibilityLabel: "搜索")
     private let searchScopeBtn = GotooPillButton(title: "当前", style: .neutral, tooltip: "搜索范围：当前")
-    private let searchField = NSTextField(frame: .zero)
+    private let searchField = GotooFocusAwareTextField(frame: .zero)
     private let searchClearBtn = IconToolButton(symbol: "xmark.circle.fill", tooltip: "清除")
     private let neuralPulse = NeuralHairlinePulseView(frame: .zero)
     private var currentScope: SearchScope = .currentFolder
@@ -365,17 +371,20 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         searchScopeBtn.action = #selector(toggleSearchScope)
         searchScopeBtn.setAccessibilityLabel("切换搜索范围")
 
-        searchField.cell = VerticallyCenteredTextFieldCell(textCell: "")
-        searchField.isEditable = true
-        searchField.isSelectable = true
-        searchField.isBordered = false
-        searchField.drawsBackground = false
-        searchField.focusRingType = .none
         searchField.cell?.lineBreakMode = .byTruncatingTail
         searchField.font = DesignTokens.fontSmall(12)
         searchField.placeholderString = "搜索…"
         searchField.toolTip = "支持 ext: kind: -排除"
         searchField.delegate = self
+        searchField.onFocusChanged = { [weak self] focused in
+            guard let self else { return }
+            let changed = self.isSearchFocused != focused
+            self.isSearchFocused = focused
+            self.updateSearchContainerAppearance()
+            if changed {
+                self.onSearchFocusChanged?(focused)
+            }
+        }
         searchField.setAccessibilityLabel("搜索文件")
 
         searchClearBtn.isHidden = true
@@ -885,6 +894,9 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     internal var searchClearButtonFrameForTesting: NSRect { searchClearBtn.frame }
     internal var searchScopeButtonFrameForTesting: NSRect { searchScopeBtn.frame }
     internal var searchFieldFrameForTesting: NSRect { searchField.frame }
+    internal var searchFieldForTesting: GotooFocusAwareTextField { searchField }
+    internal var searchContainerForTesting: BackgroundView { searchContainer }
+    internal var navGroupBgForTesting: BackgroundView { navGroupBg }
     internal var navButtonFramesForTesting: [NSRect] { [backBtn.frame, forwardBtn.frame, upBtn.frame] }
     internal var pluginButtonForTesting: IconToolButton { pluginBtn }
 
@@ -1014,17 +1026,24 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
     public func controlTextDidBeginEditing(_ obj: Notification) {
         if obj.object as? NSTextField === searchField {
+            let changed = !isSearchFocused
             isSearchFocused = true
             updateSearchContainerAppearance()
-            onSearchFocusChanged?(true)
+            if changed {
+                onSearchFocusChanged?(true)
+            }
         }
     }
 
     public func controlTextDidEndEditing(_ obj: Notification) {
         if obj.object as? NSTextField === searchField {
+            if searchField.isUpdatingPlaceholder { return }
+            let changed = isSearchFocused
             isSearchFocused = false
             updateSearchContainerAppearance()
-            onSearchFocusChanged?(false)
+            if changed {
+                onSearchFocusChanged?(false)
+            }
         }
     }
 
@@ -1229,11 +1248,98 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
                 self?.layoutCycleClicked()
             }
         ]
+        let ratioPresets: [(String, String, CGFloat)] = [
+            ("25", "25% / 75%", 0.25),
+            ("33", "33% / 67%", 1.0 / 3.0),
+            ("50", "50% / 50%", 0.5),
+            ("67", "67% / 33%", 2.0 / 3.0),
+            ("75", "75% / 25%", 0.75),
+        ]
+        var sidebarWidthItems: [HoverMenuActionItem] = [
+            HoverMenuActionItem(
+                id: "sidebar-width-narrow",
+                title: "收窄侧栏 (-40pt)",
+                symbol: "sidebar.left"
+            ) { [weak self] in
+                self?.onStepSidebarWidth?(-40)
+            },
+            HoverMenuActionItem(
+                id: "sidebar-width-widen",
+                title: "加宽侧栏 (+40pt)",
+                symbol: "sidebar.left"
+            ) { [weak self] in
+                self?.onStepSidebarWidth?(40)
+            },
+        ]
+        for (code, label, ratio) in ratioPresets {
+            sidebarWidthItems.append(
+                HoverMenuActionItem(
+                    id: "sidebar-ratio-\(code)",
+                    title: "侧栏比例 \(label)",
+                    symbol: ""
+                ) { [weak self] in
+                    self?.onSetSidebarRatio?(ratio)
+                }
+            )
+        }
+        sidebarWidthItems.append(
+            HoverMenuActionItem(
+                id: "sidebar-equalize",
+                title: "重置主分栏均分",
+                symbol: "rectangle.split.2x1"
+            ) { [weak self] in
+                self?.onEqualizeMainSplit?()
+            }
+        )
+
+        var inspectorWidthItems: [HoverMenuActionItem] = [
+            HoverMenuActionItem(
+                id: "inspector-width-narrow",
+                title: "收窄右栏 (-40pt)",
+                symbol: "sidebar.right",
+                isEnabled: currentPreviewVisible
+            ) { [weak self] in
+                self?.onStepInspectorWidth?(-40)
+            },
+            HoverMenuActionItem(
+                id: "inspector-width-widen",
+                title: "加宽右栏 (+40pt)",
+                symbol: "sidebar.right",
+                isEnabled: currentPreviewVisible
+            ) { [weak self] in
+                self?.onStepInspectorWidth?(40)
+            },
+        ]
+        for (code, label, ratio) in ratioPresets {
+            inspectorWidthItems.append(
+                HoverMenuActionItem(
+                    id: "inspector-ratio-\(code)",
+                    title: "右栏比例 \(label)",
+                    symbol: "",
+                    isEnabled: currentPreviewVisible
+                ) { [weak self] in
+                    self?.onSetInspectorRatio?(ratio)
+                }
+            )
+        }
+        inspectorWidthItems.append(
+            HoverMenuActionItem(
+                id: "inspector-equalize",
+                title: "重置右栏均分",
+                symbol: "rectangle.split.2x1",
+                isEnabled: currentPreviewVisible
+            ) { [weak self] in
+                self?.onEqualizeContentSplit?()
+            }
+        )
+
         return HoverActionMenuController(
             sections: [
                 HoverMenuActionSection(title: "窗格布局", items: primaryLayouts),
                 HoverMenuActionSection(items: asymmetricLayouts),
                 HoverMenuActionSection(items: cycleSection),
+                HoverMenuActionSection(title: "侧栏宽度", items: sidebarWidthItems),
+                HoverMenuActionSection(title: "右栏宽度", items: inspectorWidthItems),
             ],
             width: 256,
             onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }

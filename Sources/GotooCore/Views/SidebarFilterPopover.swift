@@ -314,6 +314,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
     var onPopoverClosed: (() -> Void)?
 
     var isShown: Bool { panelHost.isShown }
+    var panelForTesting: NSPanel? { panelHost.panel }
     var recentlyDismissed: Bool {
         panelHost.recentlyDismissed(within: 0.22)
     }
@@ -361,7 +362,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
     private let headerDivider = HairlineView(frame: .zero)
 
     private let scrollView = GotooScrollView(frame: .zero)
-    private let documentView = FlippedCompactFilterListView(frame: .zero)
+    private let documentView = FlippedView(frame: .zero)
     private var rowViews: [CompactFilterResultRowView] = []
     private let emptyLabel = NSTextField.gotooOpticallyCenteredLabel(
         "无匹配项",
@@ -460,16 +461,19 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         rebuildFilteredItems()
 
         let p = ensurePanel()
-        p.captureHostFocus(from: hostWin)
         p.appearance = AppState.shared.resolvedTheme.appearance
         applyTheme()
-        positionPanel(p, hostWindow: hostWin, anchorView: anchorView, sidebarFrameInWindow: sidebarFrameInWindow)
+        panelHost.positionBesideAnchor(
+            anchorView,
+            referenceFrameInWindow: sidebarFrameInWindow,
+            width: panelWidth,
+            preferredHeight: preferredPanelHeight()
+        )
         panelHost.attachParentWindowObservers(to: hostWin) { [weak self] in
-            self?.closePopover()
+            self?.closePopover(reason: .hostWindowEvent)
         }
 
-        p.makeKeyAndOrderFront(nil)
-        p.makeFirstResponder(filterField)
+        panelHost.present(from: hostWin, stealFocus: true, initialFirstResponder: filterField)
         if !query.isEmpty, let editor = filterField.currentEditor() as? NSTextView {
             editor.selectedRange = NSRange(location: editor.string.utf16.count, length: 0)
         }
@@ -493,11 +497,14 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         layoutContent()
     }
 
-    func closePopover(recordOutsideDismiss: Bool = false, restoreFocus: Bool = false) {
+    func closePopover(
+        reason: FloatingPopoverPanelHost.DismissReason = .hostWindowEvent,
+        recordOutsideDismiss: Bool = false
+    ) {
         let hadPanel = panelHost.panel != nil
         let wasVisible = panelHost.dismiss(
-            recordDismissal: recordOutsideDismiss,
-            restoreFocus: restoreFocus
+            reason: reason,
+            recordDismissal: recordOutsideDismiss
         )
         guard hadPanel else { return }
         isFieldFocused = false
@@ -508,7 +515,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        closePopover(recordOutsideDismiss: true, restoreFocus: false)
+        closePopover(reason: .outsideClick, recordOutsideDismiss: true)
     }
 
     func setTypographyTier(_ tier: TypographyTier) {
@@ -676,30 +683,6 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         return min(274, headerHeight + 0.5 + listH + 0.5 + footerHeight)
     }
 
-    private func positionPanel(
-        _ panel: NSPanel,
-        hostWindow: NSWindow,
-        anchorView: NSView,
-        sidebarFrameInWindow: NSRect
-    ) {
-        let refInWin =
-            sidebarFrameInWindow.isEmpty
-            ? anchorView.convert(anchorView.bounds, to: nil)
-            : sidebarFrameInWindow
-        let sidebarOnScreen = hostWindow.convertToScreen(refInWin)
-        let visible =
-            (hostWindow.screen ?? NSScreen.main)?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-
-        let frame = FloatingPopoverPlacement.frameBesideAnchor(
-            anchorOnScreen: sidebarOnScreen,
-            width: panelWidth,
-            preferredHeight: preferredPanelHeight(),
-            visibleFrame: visible
-        )
-        panel.setFrame(frame, display: true)
-    }
-
     private func resizePanelPreservingTopEdge() {
         guard let panel = panelHost.panel, panel.isVisible else { return }
         let visible =
@@ -790,7 +773,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
             panelHost.panel?.makeFirstResponder(filterField)
             filterField.recenterEditorIfNeeded()
         } else {
-            closePopover(restoreFocus: true)
+            closePopover(reason: .userKeyboard)
         }
     }
 
@@ -798,13 +781,13 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         currentQuery = ""
         filterField.stringValue = ""
         onClearFilter?()
-        closePopover(restoreFocus: true)
+        closePopover(reason: .userKeyboard)
     }
 
     private func activateItem(at index: Int) {
         guard let item = filteredItems[safe: index] else { return }
         onSelectNode?(item.node)
-        closePopover()
+        closePopover(reason: .selectionMovedFocus)
     }
 
     private func moveHighlight(delta: Int) {
@@ -877,11 +860,6 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
 }
 
 // MARK: - 紧凑筛选弹出面板辅助视图
-
-@MainActor
-private final class FlippedCompactFilterListView: NSView {
-    override var isFlipped: Bool { true }
-}
 
 @MainActor
 private final class CompactFilterResultRowView: NSView {

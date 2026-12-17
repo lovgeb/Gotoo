@@ -277,10 +277,16 @@ public final class TaskQueue {
         public var errorEntries: [TaskErrorEntry] = []
         public let pauseGate = TransferPauseGate()
 
+        public enum SubprocessPauseMode: Sendable {
+            case signal
+            case cancelAndResume
+        }
+
         private let lock = NSLock()
         private var _isCancelled: Bool = false
         private var _isPaused: Bool = false
         private var _activeProcess: Process?
+        private var _subprocessPauseMode: SubprocessPauseMode = .signal
         private var _cancelHook: (() -> Void)?
         private var _pauseHook: (() -> Void)?
         private var _resumeHook: (() -> Void)?
@@ -306,6 +312,11 @@ public final class TaskQueue {
         public var activeProcess: Process? {
             get { lock.withLock { _activeProcess } }
             set { lock.withLock { _activeProcess = newValue } }
+        }
+
+        public var subprocessPauseMode: SubprocessPauseMode {
+            get { lock.withLock { _subprocessPauseMode } }
+            set { lock.withLock { _subprocessPauseMode = newValue } }
         }
 
         public var cancelHook: (() -> Void)? {
@@ -389,13 +400,19 @@ public final class TaskQueue {
             }
         }
 
-        /// 将外部子进程（如 sftp / zip）绑定到当前任务项，自动同步已取消或已暂停状态。
-        public func bindSubprocess(_ process: Process) {
+        /// 将外部子进程（如 sftp / curl / zip）绑定到当前任务项，自动同步已取消或已暂停状态。
+        public func bindSubprocess(_ process: Process, pauseMode: SubprocessPauseMode = .signal) {
             activeProcess = process
+            subprocessPauseMode = pauseMode
             if isCancelled {
                 process.terminate()
             } else if isPaused && process.isRunning && process.processIdentifier > 0 {
-                _ = kill(process.processIdentifier, SIGSTOP)
+                switch pauseMode {
+                case .signal:
+                    _ = kill(process.processIdentifier, SIGSTOP)
+                case .cancelAndResume:
+                    process.terminate()
+                }
             }
         }
 
@@ -432,10 +449,10 @@ public final class TaskQueue {
 
         public var transferSummary: String {
             guard bytesTotal > 0 else { return detailText }
-            let doneStr = ByteCountFormatter.string(fromByteCount: bytesCompleted, countStyle: .file)
-            let totalStr = ByteCountFormatter.string(fromByteCount: bytesTotal, countStyle: .file)
+            let doneStr = FileSizeFormatter.formatSystem(bytesCompleted)
+            let totalStr = FileSizeFormatter.formatSystem(bytesTotal)
             if bytesPerSecond > 1024 {
-                let speedStr = ByteCountFormatter.string(fromByteCount: Int64(bytesPerSecond), countStyle: .file)
+                let speedStr = FileSizeFormatter.formatSystem(Int64(bytesPerSecond))
                 if let etaSeconds {
                     let eta = TransferAccumulator.formatETA(etaSeconds)
                     return "\(doneStr) / \(totalStr) · \(speedStr)/s · 剩余 \(eta)"
@@ -1019,6 +1036,7 @@ public final class TaskQueue {
         task.workClosure = nil
         task.asyncWorkClosure = nil
         task.activeProcess = nil
+        task.subprocessPauseMode = .signal
         task.cancelHook = nil
         task.pauseHook = nil
         task.resumeHook = nil
@@ -1112,7 +1130,12 @@ public final class TaskQueue {
             task.detailText = "已暂停"
             task.pauseHook?()
             if let proc = task.activeProcess, proc.isRunning, proc.processIdentifier > 0 {
-                _ = kill(proc.processIdentifier, SIGSTOP)
+                switch task.subprocessPauseMode {
+                case .signal:
+                    _ = kill(proc.processIdentifier, SIGSTOP)
+                case .cancelAndResume:
+                    proc.terminate()
+                }
             }
             emitChange()
         case .waiting:
@@ -1134,7 +1157,7 @@ public final class TaskQueue {
             task.accumulator?.endPause()
             task.state = .running
             task.detailText = "执行中…"
-            if let proc = task.activeProcess, proc.isRunning, proc.processIdentifier > 0 {
+            if let proc = task.activeProcess, proc.isRunning, proc.processIdentifier > 0, task.subprocessPauseMode == .signal {
                 _ = kill(proc.processIdentifier, SIGCONT)
             }
             task.resumeHook?()
@@ -1206,7 +1229,9 @@ public final class TaskQueue {
         case .paused:
             if task.hasRunningSlot {
                 if let proc = task.activeProcess, proc.isRunning, proc.processIdentifier > 0 {
-                    _ = kill(proc.processIdentifier, SIGCONT)
+                    if task.subprocessPauseMode == .signal {
+                        _ = kill(proc.processIdentifier, SIGCONT)
+                    }
                     proc.terminate()
                 }
                 task.cancelHook?()
@@ -1221,7 +1246,9 @@ public final class TaskQueue {
             }
         case .running:
             if let proc = task.activeProcess, proc.isRunning, proc.processIdentifier > 0 {
-                _ = kill(proc.processIdentifier, SIGCONT)
+                if task.subprocessPauseMode == .signal {
+                    _ = kill(proc.processIdentifier, SIGCONT)
+                }
                 proc.terminate()
             }
             task.cancelHook?()
@@ -1249,7 +1276,7 @@ public final class TaskQueue {
 
 /// 任务列表窗口（带进度条、ETA、暂停/继续/重试/取消操作与可折叠错误详情抽屉）。
 @MainActor
-public final class TaskListWindowController: NSWindowController, GotooThemeable {
+public final class TaskListWindowController: GotooAccessibleWindowController, GotooThemeable {
 
     private let queue = TaskQueue.shared
     private let listCard = GotooCardView(frame: .zero)
@@ -1285,6 +1312,7 @@ public final class TaskListWindowController: NSWindowController, GotooThemeable 
         super.init(window: window)
         buildUI()
         registerForThemeUpdates()
+        rebuildKeyViewLoop()
         listenerID = queue.addChangeListener { [weak self] in
             self?.refresh()
         }
@@ -1333,6 +1361,7 @@ public final class TaskListWindowController: NSWindowController, GotooThemeable 
         table.allowsEmptySelection = true
         table.dataSource = self
         table.delegate = self
+        GotooAccessibilityHelpers.labelTable(table, label: "任务队列列表")
 
         let cols: [(String, String, CGFloat)] = [
             ("kind", "类型", 52),
@@ -1455,6 +1484,7 @@ public final class TaskListWindowController: NSWindowController, GotooThemeable 
                 isErrorDrawerVisible = false
                 errorTextView.string = ""
                 layoutPanels()
+                rebuildKeyViewLoop()
             }
             return
         }
@@ -1465,6 +1495,7 @@ public final class TaskListWindowController: NSWindowController, GotooThemeable 
         if !isErrorDrawerVisible {
             isErrorDrawerVisible = true
             layoutPanels()
+            rebuildKeyViewLoop()
         }
     }
 
@@ -1519,6 +1550,7 @@ public final class TaskListWindowController: NSWindowController, GotooThemeable 
     @objc private func closeErrorDrawer() {
         isErrorDrawerVisible = false
         layoutPanels()
+        rebuildKeyViewLoop()
     }
 
     @objc private func togglePauseAll() {

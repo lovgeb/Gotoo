@@ -17,7 +17,7 @@ public final class SearchFilterBarView: NSView {
     private var scopeButtons: [(scope: SearchScope, button: GotooPillButton)] = []
 
     private let chipsScrollView = NSScrollView(frame: .zero)
-    private let chipsDocumentView = FlippedChipsContainerView(frame: .zero)
+    private let chipsDocumentView = FlippedView(frame: .zero)
     private var chipButtons: [SearchFilterChipButton] = []
 
     public var currentChipLabelsForTesting: [String] {
@@ -134,6 +134,7 @@ public final class SearchFilterBarView: NSView {
 
         saveButton.title = isReadOnlySmartFolder ? "另存为" : "保存"
         saveButton.toolTip = isReadOnlySmartFolder ? "复制为可编辑的 Gotoo 智能文件夹" : "保存为智能文件夹"
+        saveButton.setAccessibilityLabel(isReadOnlySmartFolder ? "另存为智能文件夹" : "保存为智能文件夹")
         needsLayout = true
     }
 
@@ -226,7 +227,8 @@ public final class SearchFilterBarView: NSView {
             let btn = GotooPillButton(
                 title: scopeDisplayTitle(scope),
                 style: .ghost,
-                tooltip: "搜索范围：\(scope.rawValue)"
+                tooltip: "搜索范围：\(scope.rawValue)",
+                isToggleable: true
             )
             btn.font = font
             btn.cornerRadius = 5
@@ -261,6 +263,10 @@ public final class SearchFilterBarView: NSView {
     // MARK: - Filter Chips
 
     private func rebuildChipViews() {
+        let previouslyFocusedIndex = chipButtons.firstIndex { chip in
+            chip.window?.firstResponder === chip && chip.showsKeyboardFocusRing
+        }
+
         for chip in chipButtons {
             chip.removeFromSuperview()
         }
@@ -279,7 +285,7 @@ public final class SearchFilterBarView: NSView {
                 self.needsLayout = true
                 self.onQueryChanged?(updated.serializedQueryString())
             }
-            chipsDocumentView.addSubview(btn)
+            chipsDocumentView.addSubview(btn, positioned: .below, relativeTo: addChipButton)
             chipButtons.append(btn)
         }
 
@@ -293,9 +299,32 @@ public final class SearchFilterBarView: NSView {
                 self.needsLayout = true
                 self.onMatchContentChanged?(false)
             }
-            chipsDocumentView.addSubview(contentBtn)
+            chipsDocumentView.addSubview(contentBtn, positioned: .below, relativeTo: addChipButton)
             chipButtons.append(contentBtn)
         }
+
+        updateKeyViewChain()
+
+        if let previouslyFocusedIndex {
+            focusChipOrAddButton(preferredIndex: previouslyFocusedIndex)
+        }
+    }
+
+    private func updateKeyViewChain() {
+        let controls: [NSView] = scopeButtons.map(\.button) + chipButtons + [addChipButton, saveButton]
+        GotooKeyViewLoop.chain(controls)
+    }
+
+    private func focusChipOrAddButton(preferredIndex: Int) {
+        guard let window, !isHiddenOrHasHiddenAncestor else { return }
+        let target: NSView
+        if !chipButtons.isEmpty {
+            let clampedIndex = min(max(0, preferredIndex), chipButtons.count - 1)
+            target = chipButtons[clampedIndex]
+        } else {
+            target = addChipButton
+        }
+        window.makeFirstResponder(target)
     }
 
     @objc private func showAddFilterMenu() {
@@ -429,17 +458,14 @@ public final class SearchFilterBarView: NSView {
 
     // MARK: - Testing Accessors
     internal var chipLabelsForTesting: [String] { chipButtons.map(\.label) }
+    internal var chipButtonsForTesting: [SearchFilterChipButton] { chipButtons }
     internal var saveButtonForTesting: GotooPillButton { saveButton }
     internal var addChipButtonForTesting: GotooPillButton { addChipButton }
 }
 
-private final class FlippedChipsContainerView: NSView {
-    override var isFlipped: Bool { true }
-}
-
 /// 单个可移除筛选条件胶囊（遵循光学水平居中规范：`GotooTextMetrics.drawOpticallyCenteredText` + `GotooSymbolMetrics.drawCenteredSymbol`）。
 @MainActor
-internal final class SearchFilterChipButton: NSView {
+internal final class SearchFilterChipButton: GotooFocusableView {
     let label: String
     var font: NSFont {
         didSet { needsDisplay = true }
@@ -496,7 +522,25 @@ internal final class SearchFilterChipButton: NSView {
         needsDisplay = true
     }
 
+    override var focusRingCornerRadius: CGFloat { bounds.height / 2 }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.isEmpty && (event.keyCode == 51 || event.keyCode == 117) {
+            if handleKeyboardPrimaryAction() {
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onRemove?()
+        return true
+    }
+
     override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
         onRemove?()
     }
 
@@ -538,5 +582,7 @@ internal final class SearchFilterChipButton: NSView {
             backingScale: scale,
             isFlipped: isFlipped
         )
+
+        drawKeyboardFocusRingIfNeeded(in: pillRect, cornerRadius: pillRect.height / 2)
     }
 }

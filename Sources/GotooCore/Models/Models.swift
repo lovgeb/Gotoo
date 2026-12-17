@@ -1092,6 +1092,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public let isExecutable: Bool
     public let isRemote: Bool
     public let remoteID: String?
+    public let remoteParentIDs: [String]?
     public let mimeType: String?
     public let cloudSyncState: CloudSyncState?
     public let sizeOnDisk: Int64?
@@ -1112,6 +1113,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         isExecutable: Bool = false,
         isRemote: Bool = false,
         remoteID: String? = nil,
+        remoteParentIDs: [String]? = nil,
         mimeType: String? = nil,
         cloudSyncState: CloudSyncState? = nil,
         sizeOnDisk: Int64? = nil
@@ -1139,6 +1141,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         self.isExecutable = isExecutable
         self.isRemote = isRemote
         self.remoteID = remoteID
+        self.remoteParentIDs = remoteParentIDs
         self.mimeType = mimeType
         self.cloudSyncState = cloudSyncState
         self.sizeOnDisk = sizeOnDisk
@@ -1192,7 +1195,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         if isDirectory && !isPackage { return "—" }
         if let sizeOnDisk {
             if sizeOnDisk <= 0 { return "0 字节" }
-            return ByteCountFormatter.string(fromByteCount: sizeOnDisk, countStyle: .file)
+            return FileSizeFormatter.formatSystem(sizeOnDisk)
         }
         if case .cloudOnly = cloudSyncState { return "0 字节" }
         if isRemote { return "0 字节" }
@@ -1231,8 +1234,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public var formattedSize: String {
         if isDirectory && !isPackage { return "—" }
         guard let fileSize else { return "—" }
-        if fileSize < 1000 { return "\(fileSize) B" }
-        return ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file)
+        return FileSizeFormatter.formatCompact(fileSize)
     }
 
     public var formattedDate: String {
@@ -1273,16 +1275,6 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
             return "~" + String(parentPath.dropFirst(homePath.count))
         }
         return parentPath.isEmpty ? "/" : parentPath
-    }
-
-    public var secondaryText: String {
-        if isDirectory && !isPackage {
-            return modificationDate != nil ? "文件夹 · \(formattedDate)" : "文件夹"
-        }
-        if modificationDate != nil {
-            return "\(formattedSize) · \(formattedDate)"
-        }
-        return formattedSize
     }
 
     public func hasSameDisplayMetadata(as other: FileEntry) -> Bool {
@@ -1740,7 +1732,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         case .smb:
             return "smb://\(host)\(basePath)"
         case .ftp:
-            return "ftp://\(host):\(port)\(basePath)"
+            let scheme = useTLS ? "ftps" : "ftp"
+            return "\(scheme)://\(host):\(port)\(basePath)"
         }
     }
 }
@@ -1938,10 +1931,12 @@ public final class SidebarNode: Identifiable {
 // MARK: - 窗格与标签页状态
 
 public enum PaneLoadSource: Equatable, Sendable {
+    case localDirectory(DirectoryLoadError)
     case cloudDirectory(accountID: UUID, folderID: String)
     case cloudSearch(accountID: UUID, query: String)
     case webdav(serverID: UUID, path: String)
     case sftp(serverID: UUID, path: String)
+    case ftp(serverID: UUID, path: String)
 }
 
 public enum PaneLoadAction: Equatable, Sendable {
@@ -1950,6 +1945,8 @@ public enum PaneLoadAction: Equatable, Sendable {
     case reconnectCloud(accountID: UUID)
     case editServer(serverID: UUID)
     case goBack
+    case openSystemSettings
+    case goUp
 
     public var defaultTitle: String {
         switch self {
@@ -1963,6 +1960,10 @@ public enum PaneLoadAction: Equatable, Sendable {
             return "编辑服务器连接"
         case .goBack:
             return "返回上一页"
+        case .openSystemSettings:
+            return "打开系统设置"
+        case .goUp:
+            return "返回上一级"
         }
     }
 
@@ -1978,6 +1979,36 @@ public enum PaneLoadAction: Equatable, Sendable {
             return "server.rack"
         case .goBack:
             return "chevron.left"
+        case .openSystemSettings:
+            return "gearshape.fill"
+        case .goUp:
+            return "arrow.up"
+        }
+    }
+
+    public var defaultTooltip: String {
+        switch self {
+        case .retry:
+            return "重新读取此文件夹 (⌘R)"
+        case .openSystemSettings:
+            return "打开 macOS 隐私与安全性中的完全磁盘访问权限"
+        case .goUp:
+            return "返回上一级文件夹 (⌘↑)"
+        case .clearSearch, .reconnectCloud, .editServer, .goBack:
+            return defaultTitle
+        }
+    }
+
+    public var accessibilityLabel: String {
+        switch self {
+        case .retry:
+            return "重试读取此文件夹"
+        case .openSystemSettings:
+            return "打开系统设置中的隐私与安全性"
+        case .goUp:
+            return "返回上一级文件夹"
+        case .clearSearch, .reconnectCloud, .editServer, .goBack:
+            return defaultTitle
         }
     }
 }
@@ -2034,24 +2065,61 @@ public struct PaneState: Identifiable, Sendable {
     public var activeCloudAccountID: UUID? = nil
     public var cloudFolderID: String? = nil
     public var cloudBreadcrumbs: [CloudBreadcrumb] = []
-    public var localLoadError: DirectoryLoadError? = nil
     public var activeArchiveURL: URL? = nil
     public var archiveInternalPath: String = ""
     public var archiveAllEntries: [ArchiveEntry] = []
     public var archiveErrorMessage: String? = nil
     public var loadState: PaneLoadState = .idle
 
+    public static func makeLocalLoadErrorState(error: DirectoryLoadError, canGoUp: Bool) -> PaneLoadState {
+        var actions: [PaneLoadAction] = []
+        if error.showsPrivacySettingsAction {
+            actions.append(.openSystemSettings)
+        }
+        actions.append(.retry)
+        if canGoUp {
+            actions.append(.goUp)
+        }
+        return .failed(
+            source: .localDirectory(error),
+            title: error.title,
+            message: error.detailMessage,
+            actions: actions
+        )
+    }
+
     public var isBrowsingArchive: Bool {
         activeArchiveURL != nil || ArchiveLocationURL.isArchiveURL(currentURL)
+    }
+
+    public var localLoadError: DirectoryLoadError? {
+        get {
+            guard case .failed(let source, _, _, _) = loadState,
+                case .localDirectory(let error) = source
+            else { return nil }
+            return error
+        }
+        set {
+            if let error = newValue {
+                let canGoUp = currentURL.isFileURL && currentURL.deletingLastPathComponent().path != currentURL.path
+                loadState = Self.makeLocalLoadErrorState(error: error, canGoUp: canGoUp)
+            } else if case .failed(let source, _, _, _) = loadState,
+                case .localDirectory = source
+            {
+                loadState = .idle
+            }
+        }
     }
 
     public var cloudErrorMessage: String? {
         get {
             guard case .failed(let source, _, let message, _) = loadState else { return nil }
             switch source {
+            case .localDirectory:
+                return nil
             case .cloudDirectory, .cloudSearch:
                 return message
-            case .webdav, .sftp:
+            case .webdav, .sftp, .ftp:
                 return activeCloudAccountID != nil ? message : nil
             }
         }
@@ -2075,9 +2143,9 @@ public struct PaneState: Identifiable, Sendable {
         get {
             guard case .failed(let source, _, let message, _) = loadState else { return nil }
             switch source {
-            case .webdav, .sftp:
+            case .webdav, .sftp, .ftp:
                 return message
-            case .cloudDirectory, .cloudSearch:
+            case .localDirectory, .cloudDirectory, .cloudSearch:
                 return nil
             }
         }
@@ -2092,7 +2160,13 @@ public struct PaneState: Identifiable, Sendable {
                     actions: [.retry, .editServer(serverID: serverID)]
                 )
             } else if case .failed(let source, _, _, _) = loadState {
-                if case .webdav = source { loadState = .idle } else if case .sftp = source { loadState = .idle }
+                if case .webdav = source {
+                    loadState = .idle
+                } else if case .sftp = source {
+                    loadState = .idle
+                } else if case .ftp = source {
+                    loadState = .idle
+                }
             }
         }
     }
@@ -2129,13 +2203,15 @@ public struct PaneState: Identifiable, Sendable {
         self.activeCloudAccountID = activeCloudAccountID
         self.cloudFolderID = cloudFolderID
         self.cloudBreadcrumbs = cloudBreadcrumbs
-        self.localLoadError = localLoadError
         self.activeArchiveURL = activeArchiveURL
         self.archiveInternalPath = archiveInternalPath
         self.archiveAllEntries = archiveAllEntries
         self.archiveErrorMessage = archiveErrorMessage
         if loadState != .idle {
             self.loadState = loadState
+        } else if let localLoadError {
+            let canGoUp = currentURL.isFileURL && currentURL.deletingLastPathComponent().path != currentURL.path
+            self.loadState = Self.makeLocalLoadErrorState(error: localLoadError, canGoUp: canGoUp)
         } else if let cloudErrorMessage, !cloudErrorMessage.isEmpty {
             let accID = activeCloudAccountID ?? UUID()
             self.loadState = .failed(

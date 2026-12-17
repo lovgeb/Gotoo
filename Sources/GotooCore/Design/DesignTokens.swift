@@ -347,10 +347,32 @@ public enum DesignTokens {
     public static let statusBarHeight: CGFloat = 26
     public static let paneCornerRadius: CGFloat = 10
     public static let paneGutter: CGFloat = 8
+    public static let minPointerTargetSize: CGFloat = 24
+    public static let compactControlGap: CGFloat = 4
 
     public static func clampedTextScale(_ scale: CGFloat) -> CGFloat {
         guard scale.isFinite else { return 1.0 }
         return min(2.0, max(1.0, scale))
+    }
+
+    public static func scaledDimension(_ base: CGFloat, for textScale: CGFloat) -> CGFloat {
+        let s = clampedTextScale(textScale)
+        return s <= 1.0 ? base : ceil(base * s)
+    }
+
+    @MainActor
+    public static func scaledDimension(_ base: CGFloat) -> CGFloat {
+        scaledDimension(base, for: activeTextScale)
+    }
+
+    public static func scaledRowHeight(_ base: CGFloat, for textScale: CGFloat) -> CGFloat {
+        let s = clampedTextScale(textScale)
+        return s <= 1.0 ? base : ceil(base * s)
+    }
+
+    @MainActor
+    public static func scaledRowHeight(_ base: CGFloat) -> CGFloat {
+        scaledRowHeight(base, for: activeTextScale)
     }
 
     public static func scaledTitleToolbarHeight(for textScale: CGFloat) -> CGFloat {
@@ -444,12 +466,19 @@ public enum DesignTokens {
 
     public static func terminalStateCue(isRunning: Bool, isRemote: Bool = false) -> TerminalStateCue {
         if isRunning {
-            let desc = isRemote ? "远程终端会话运行中" : "终端会话运行中"
+            if isRemote {
+                return TerminalStateCue(
+                    symbolName: "network",
+                    shortLabel: "远程运行中",
+                    tooltip: "远程终端会话运行中",
+                    accessibilityLabel: "远程终端会话运行中"
+                )
+            }
             return TerminalStateCue(
                 symbolName: "play.circle.fill",
                 shortLabel: "运行中",
-                tooltip: desc,
-                accessibilityLabel: desc
+                tooltip: "终端会话运行中",
+                accessibilityLabel: "终端会话运行中"
             )
         }
         return TerminalStateCue(
@@ -487,6 +516,9 @@ public enum DesignTokens {
     public static let radiusPill: CGFloat = 999
 
     // MARK: - 描边与阴影
+    /// 默认模式下常规控件/胶囊/导航分组/分段选中态统一使用 `strokeHairline` (0.5pt) 细线，保持与浅底无框工具栏按钮的视觉一体性；
+    /// `strokeRegular` (1.0pt) 仅用于系统「增强对比度」模式 (`isIncreasedContrast == true`)、焦点高亮环或错误警示卡片。
+    /// 严禁在默认模式下将一般按钮、搜索框或分段控件描边提升至 >= 1.0pt。
     public static let strokeHairline: CGFloat = 0.5
     public static let strokeRegular: CGFloat = 1.0
 
@@ -734,12 +766,22 @@ public enum DesignTokens {
             }
         } else if let table = rootView as? NSTableView {
             table.headerView?.needsDisplay = true
+            let rowCount = table.numberOfRows
+            if rowCount > 0 {
+                table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rowCount))
+            }
+            table.needsLayout = true
+        }
+
+        if let responsive = rootView as? any TextScaleResponsive {
+            responsive.applyTextScale()
         }
 
         for sub in rootView.subviews {
             refreshFonts(in: sub)
         }
         if didChangeFont {
+            rootView.invalidateIntrinsicContentSize()
             rootView.needsLayout = true
         }
         rootView.needsDisplay = true
@@ -776,23 +818,23 @@ public struct ColumnBarSplitMetrics: Equatable, Sendable {
 /// 窗格右下角与冗余状态过滤共享的项目计数格式化器。
 @MainActor
 public enum PaneItemCountFormatter {
-    private static let sizeFormatter: ByteCountFormatter = {
-        let f = ByteCountFormatter()
-        f.countStyle = .file
-        return f
-    }()
-
     public static func format(totalCount: Int, selectedEntries: [FileEntry]) -> String {
         if selectedEntries.isEmpty {
             return "\(totalCount) 项"
         }
         let bytes = selectedEntries.compactMap(\.fileSize).reduce(0, +)
         if bytes > 0 {
-            let sizeStr = bytes < 1000 ? "\(bytes) B" : sizeFormatter.string(fromByteCount: bytes)
+            let sizeStr = FileSizeFormatter.formatCompact(bytes)
             return "\(totalCount) 项 · 已选 \(selectedEntries.count) 项 · \(sizeStr)"
         }
         return "\(totalCount) 项 · 已选 \(selectedEntries.count) 项"
     }
+}
+
+/// 所有响应文本缩放实时切换的视图、面板与窗口控制器统一协议。
+@MainActor
+public protocol TextScaleResponsive: AnyObject {
+    func applyTextScale()
 }
 
 /// 所有响应主题实时切换的窗口控制器与组件统一协议。
@@ -839,11 +881,20 @@ public final class GotooThemeRegistry {
         let targets = activeTargets
         for target in targets {
             target.applyTheme()
-            if refreshFonts,
-                let wc = target as? NSWindowController,
-                let rootView = wc.window?.contentView
-            {
-                DesignTokens.refreshFonts(in: rootView)
+            if refreshFonts {
+                if let wc = target as? NSWindowController,
+                    let rootView = wc.window?.contentView
+                {
+                    DesignTokens.refreshFonts(in: rootView)
+                } else if let win = target as? NSWindow,
+                    let rootView = win.contentView
+                {
+                    DesignTokens.refreshFonts(in: rootView)
+                } else if let vc = target as? NSViewController,
+                    let rootView = vc.viewIfLoaded
+                {
+                    DesignTokens.refreshFonts(in: rootView)
+                }
             }
         }
     }
@@ -880,6 +931,8 @@ public struct ResolvedTheme: Sendable {
     public let paneInnerRim: NSColor
     public let paneShadowOpacity: Float
     public let tabTrackBackground: NSColor
+    /// 默认模式下 (`isIncreasedContrast == false`) 与 `controlBorder` 一样保持低透明度细腻边缘，
+    /// 严禁强制套用 WCAG >= 3:1 深色外框；高对比度 (>= 3:1) 边框仅限系统「增强对比度」模式与 `accent` 焦点环。
     public let tabActiveBorder: NSColor
 
     public let inkPrimary: NSColor
@@ -891,7 +944,9 @@ public struct ResolvedTheme: Sendable {
     public let accentSoft: NSColor
     public let accentForeground: NSColor
 
-    // 交互控件状态均由前景色 + 低 alpha 派生
+    /// 交互控件状态均由前景色 + 低 alpha 派生（macOS 原生浅色扁平填充 + `strokeHairline` 细腻低透明描边）。
+    /// 设计契约：默认模式下禁止对 `controlBorder` / `controlBorderHover` / `tabActiveBorder` 强制混合 >= 3:1 深色边框，
+    /// 以免与工具栏浅底无框按钮产生割裂感；仅在 `isIncreasedContrast == true` 时启用强对比边框。
     public let controlBg: NSColor
     public let controlHover: NSColor
     public let controlPressed: NSColor
@@ -1550,11 +1605,21 @@ public struct ResolvedTheme: Sendable {
                 controlBg: controlBg,
                 controlHover: controlHover,
                 controlPressed: controlPressed,
+                controlBorder: controlBorder,
+                controlBorderHover: controlBorderHover,
+                controlBorderDisabled: controlBorderDisabled,
+                sliderTrack: sliderTrack,
+                sliderTrackDisabled: sliderTrackDisabled,
+                sliderKnobFill: sliderKnobFill,
+                sliderKnobFillDisabled: sliderKnobFillDisabled,
+                sliderKnobStroke: sliderKnobStroke,
+                shadowColor: shadowColor,
                 rowHover: rowHover,
                 rowSelected: rowSelected,
                 rowSelectedUnfocused: rowSelectedUnfocused,
                 sidebarSelected: sidebarSelected,
                 danger: danger,
+                dangerForeground: dangerForeground,
                 success: success,
                 warning: warning,
                 searchHit: searchHit
