@@ -371,18 +371,31 @@ struct DragAndDropTests {
         #expect(acceptedPromiseArchive == false)
         #expect(urlHandlerCalled == false)
 
+        // AppKit's NSFilePromiseReceiver.receivePromisedFiles throws NSInternalInconsistencyException
+        // if invoked outside a live -prepareForDragOperation:/-performDragOperation:/-concludeDragOperation:.
+        // Verify guard rejections directly and verify promise routing through onDropPromises.
+        #expect(FileDragDrop.receiveFilePromises([], to: hoveredFolderURL) == false)
+        #expect(FileDragDrop.receiveFilePromises(FileDragDrop.filePromiseReceivers(from: promiseInfo), to: archiveFolderURL) == false)
+
+        var promisedDrop: (count: Int, destination: URL)?
         let acceptedPromise = FileDragDrop.acceptDrop(
             info: promiseInfo,
             hoveredEntry: localFolderEntry,
             fallbackDirectory: fallbackDir,
             allowPromises: true,
             modifierFlags: [],
-            sameVolumeMove: true
+            sameVolumeMove: true,
+            onDropPromises: { receivers, destination in
+                promisedDrop = (receivers.count, destination)
+                return !receivers.isEmpty
+            }
         ) { _, _, _ in
             urlHandlerCalled = true
         }
         #expect(acceptedPromise == true)
         #expect(urlHandlerCalled == false)
+        #expect(promisedDrop?.count == 1)
+        #expect(promisedDrop?.destination.standardizedFileURL.path == hoveredFolderURL.standardizedFileURL.path)
     }
 
     @Test("EmptyFolderView passes hit-testing through for drops into empty folders")

@@ -673,7 +673,7 @@ public enum FileDragDrop {
         )
     }
 
-    /// 执行拖放接收：重新校验载荷与目标目录，本地 URL 交由 `onDropURLs` 回调处理，FilePromise 交由 `receiveFilePromises(_:to:)` 处理。
+    /// 执行拖放接收：重新校验载荷与目标目录，本地 URL 交由 `onDropURLs` 回调处理，FilePromise 交由 `onDropPromises`（默认 `receiveFilePromises(_:to:)`）处理。
     @MainActor
     public static func acceptDrop(
         info: NSDraggingInfo,
@@ -682,6 +682,7 @@ public enum FileDragDrop {
         allowPromises: Bool = true,
         modifierFlags: NSEvent.ModifierFlags = NSEvent.modifierFlags,
         sameVolumeMove: Bool = AppState.shared.settings.sameVolumeMove,
+        onDropPromises: (([NSFilePromiseReceiver], URL) -> Bool)? = nil,
         onDropURLs: (([URL], URL, Bool) -> Void)?
     ) -> Bool {
         let urls = fileURLs(from: info)
@@ -706,6 +707,6 @@ public enum FileDragDrop {
             onDropURLs?(urls, destination, isCopy)
             return true
         }
-        return receiveFilePromises(promises, to: destination)
+        return onDropPromises?(promises, destination) ?? receiveFilePromises(promises, to: destination)
     }
 }
