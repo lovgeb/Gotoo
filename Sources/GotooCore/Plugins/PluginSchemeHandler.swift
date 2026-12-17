@@ -58,7 +58,7 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
     public static let scheme = "gotoo-plugin"
     public static let maxAssetByteSize = 32 * 1024 * 1024
 
-    public private(set) var plugin: LoadedPlugin
+    public let plugin: LoadedPlugin
     private let fileManager: FileManager
     private var stoppedTasks: Set<ObjectIdentifier> = []
 
@@ -66,10 +66,6 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
         self.plugin = plugin
         self.fileManager = fileManager
         super.init()
-    }
-
-    public func updatePlugin(_ updated: LoadedPlugin) {
-        plugin = updated
     }
 
     /// 构造插件微件入口 URL：`gotoo-plugin://<plugin-id>/<entry>`。
