@@ -561,7 +561,14 @@ public final class PluginManager {
             DiagnosticsService.pluginLogger.error(
                 "Failed to create installed plugins directory: \(error.localizedDescription, privacy: .public)"
             )
-            return .failure(.ioError(UserFacingErrorMapper.map(error, action: "创建插件目录").inlineSummary))
+            return .failure(
+                .ioError(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("plugin.manager.action.createPluginDir", defaultValue: "Create plugins folder")
+                    ).inlineSummary
+                )
+            )
         }
 
         let stagingRoot: URL
@@ -571,7 +578,14 @@ public final class PluginManager {
             DiagnosticsService.pluginLogger.error(
                 "Failed to create plugin staging directory: \(error.localizedDescription, privacy: .public)"
             )
-            return .failure(.ioError(UserFacingErrorMapper.map(error, action: "创建临时安装目录").inlineSummary))
+            return .failure(
+                .ioError(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("plugin.manager.action.createStagingDir", defaultValue: "Create temporary install folder")
+                    ).inlineSummary
+                )
+            )
         }
         defer { try? fileManager.removeItem(at: stagingRoot) }
 
@@ -599,7 +613,14 @@ public final class PluginManager {
                 DiagnosticsService.pluginLogger.error(
                     "Failed to copy plugin directory from \(canonicalSource.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
                 )
-                return .failure(.installFailed(UserFacingErrorMapper.map(error, action: "复制插件目录").inlineSummary))
+                return .failure(
+                    .installFailed(
+                        UserFacingErrorMapper.map(
+                            error,
+                            action: GotooL10n.text("plugin.manager.action.copyPluginDir", defaultValue: "Copy plugin folder")
+                        ).inlineSummary
+                    )
+                )
             }
             if case .failure(let containmentError) = Self.verifyDirectoryContainment(rootURL: copiedDir, fileManager: fileManager) {
                 return .failure(containmentError)
@@ -625,7 +646,14 @@ public final class PluginManager {
                 DiagnosticsService.pluginLogger.error(
                     "Failed to compute plugin archive SHA-256: \(error.localizedDescription, privacy: .public)"
                 )
-                return .failure(.ioError(UserFacingErrorMapper.map(error, action: "校验插件包").inlineSummary))
+                return .failure(
+                    .ioError(
+                        UserFacingErrorMapper.map(
+                            error,
+                            action: GotooL10n.text("plugin.manager.action.verifyPackage", defaultValue: "Verify plugin package")
+                        ).inlineSummary
+                    )
+                )
             }
             computedSHA256 = actualSHA
 
@@ -642,7 +670,14 @@ public final class PluginManager {
                 DiagnosticsService.pluginLogger.error(
                     "Failed to create plugin extraction directory: \(error.localizedDescription, privacy: .public)"
                 )
-                return .failure(.ioError(UserFacingErrorMapper.map(error, action: "准备解压目录").inlineSummary))
+                return .failure(
+                    .ioError(
+                        UserFacingErrorMapper.map(
+                            error,
+                            action: GotooL10n.text("plugin.manager.action.prepareExtractDir", defaultValue: "Prepare extraction folder")
+                        ).inlineSummary
+                    )
+                )
             }
 
             if case .failure(let safetyErr) = ArchiveBrowseService.validateSafeExtraction(of: sourceURL, to: extractDir) {
@@ -695,7 +730,14 @@ public final class PluginManager {
             DiagnosticsService.pluginLogger.error(
                 "Failed to install plugin \(manifest.id, privacy: .public): \(error.localizedDescription, privacy: .public)"
             )
-            return .failure(.installFailed(UserFacingErrorMapper.map(error, action: "安装插件").inlineSummary))
+            return .failure(
+                .installFailed(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("prefs.plugins.action.install", defaultValue: "Install plugin")
+                    ).inlineSummary
+                )
+            )
         }
 
         reloadAll()
@@ -742,7 +784,14 @@ public final class PluginManager {
             DiagnosticsService.pluginLogger.error(
                 "Failed to uninstall plugin \(id, privacy: .public): \(error.localizedDescription, privacy: .public)"
             )
-            return .failure(.ioError(UserFacingErrorMapper.map(error, action: "卸载插件").inlineSummary))
+            return .failure(
+                .ioError(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("prefs.plugins.action.uninstall", defaultValue: "Uninstall plugin")
+                    ).inlineSummary
+                )
+            )
         }
 
         reloadAll()
@@ -842,7 +891,14 @@ public final class PluginManager {
             DiagnosticsService.pluginLogger.error(
                 "Failed to launch unzip for plugin archive: \(error.localizedDescription, privacy: .public)"
             )
-            return .failure(.installFailed(UserFacingErrorMapper.map(error, action: "解压插件归档").inlineSummary))
+            return .failure(
+                .installFailed(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("plugin.manager.action.extractArchive", defaultValue: "Extract plugin archive")
+                    ).inlineSummary
+                )
+            )
         }
 
         let errData = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()

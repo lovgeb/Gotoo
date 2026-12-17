@@ -621,18 +621,18 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
             folderScopeBtn.isHidden = true
             spotlightScopeBtn.isHidden = true
             contentToggleBtn.isHidden = true
-            remoteScopeBtn.title = "远程目录"
-            remoteScopeBtn.toolTip = "搜索远程服务器当前目录"
-            remoteScopeBtn.setAccessibilityLabel("搜索范围 远程目录")
+            remoteScopeBtn.title = GotooL10n.text("search.scope.remoteDir.title", defaultValue: "Remote Folder")
+            remoteScopeBtn.toolTip = GotooL10n.text("search.scope.remoteDir.tooltip", defaultValue: "Search current remote server folder")
+            remoteScopeBtn.setAccessibilityLabel(GotooL10n.text("search.scope.remoteDir.accessibility", defaultValue: "Search scope Remote Folder"))
             remoteScopeBtn.isHidden = false
             remoteScopeBtn.isToggledOn = true
         case .cloud:
             folderScopeBtn.isHidden = true
             spotlightScopeBtn.isHidden = true
             contentToggleBtn.isHidden = true
-            remoteScopeBtn.title = "云盘"
-            remoteScopeBtn.toolTip = "搜索当前云盘"
-            remoteScopeBtn.setAccessibilityLabel("搜索范围 云盘")
+            remoteScopeBtn.title = GotooL10n.text("search.scope.cloud.title", defaultValue: "Cloud")
+            remoteScopeBtn.toolTip = GotooL10n.text("search.scope.cloud.tooltip", defaultValue: "Search current cloud drive")
+            remoteScopeBtn.setAccessibilityLabel(GotooL10n.text("search.scope.cloud.accessibility", defaultValue: "Search scope Cloud"))
             remoteScopeBtn.isHidden = false
             remoteScopeBtn.isToggledOn = true
         case .local:

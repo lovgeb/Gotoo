@@ -922,9 +922,11 @@ struct SearchAndSmartFoldersTests {
         #expect(emittedScopes.isEmpty)
 
         // Cloud pane exposes only the cloud scope indicator and hides all local scopes
+        let cloudScopeTitle = GotooL10n.text("search.scope.cloud.title", defaultValue: "Cloud")
+        let remoteDirScopeTitle = GotooL10n.text("search.scope.remoteDir.title", defaultValue: "Remote Folder")
         bar.update(queryText: "report", scope: .semantic, matchContent: false, searchBackend: .cloud)
         #expect(bar.displayedScopesForTesting == [.remote])
-        #expect(bar.scopeButtonTitlesForTesting == ["云盘"])
+        #expect(bar.scopeButtonTitlesForTesting == [cloudScopeTitle])
         #expect(bar.currentScope == .remote)
         bar.scopeButtonsForTesting.first?.performClick(nil)
         #expect(emittedScopes.isEmpty)
@@ -942,11 +944,11 @@ struct SearchAndSmartFoldersTests {
         #expect(popover.isContentToggleHiddenForTesting == false)
 
         popover.updateState(query: "", scope: .spotlight, matchContent: true, searchBackend: .remote)
-        #expect(popover.visibleScopeTitlesForTesting == ["远程目录"])
+        #expect(popover.visibleScopeTitlesForTesting == [remoteDirScopeTitle])
         #expect(popover.isContentToggleHiddenForTesting == true)
 
         popover.updateState(query: "", scope: .semantic, matchContent: true, searchBackend: .cloud)
-        #expect(popover.visibleScopeTitlesForTesting == ["云盘"])
+        #expect(popover.visibleScopeTitlesForTesting == [cloudScopeTitle])
         #expect(popover.isContentToggleHiddenForTesting == true)
     }
 }

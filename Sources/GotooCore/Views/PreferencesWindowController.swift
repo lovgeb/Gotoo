@@ -4060,11 +4060,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         openPendingDirBtn.target = self
         openPendingDirBtn.action = #selector(openSupportSubdirClicked(_:))
 
-        let copyMCPBtn = GotooPillButton(
-            title: GotooL10n.text("prefs.serviceHub.btn.copyMcp", defaultValue: "Copy MCP Config"), symbol: "doc.on.doc", style: .neutral)
-        copyMCPBtn.controlSize = .small
-        copyMCPBtn.target = self
-        copyMCPBtn.action = #selector(copyMCPConfig)
+        let openAIBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.openAI", defaultValue: "AI & Intelligence…"), symbol: "sparkles", style: .neutral)
+        openAIBtn.controlSize = .small
+        openAIBtn.target = self
+        openAIBtn.action = #selector(openAIPageFromHubClicked)
 
         let exportDiagBtn = GotooPillButton(
             title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…"), symbol: "square.and.arrow.up", style: .neutral)
@@ -4093,7 +4093,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         "prefs.developer.row.mcpCmdSub",
                         defaultValue: "Copy the ready-to-use local command configuration for external AI clients"
                     ),
-                    buttons: [copyMCPBtn]
+                    buttons: [openAIBtn]
                 ),
                 .action(
                     title: GotooL10n.text("prefs.serviceHub.row.diagBundle", defaultValue: "System & Log Diagnostic Bundle"),

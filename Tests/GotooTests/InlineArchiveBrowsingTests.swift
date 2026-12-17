@@ -485,32 +485,51 @@ struct InlineArchiveBrowsingTests {
         #expect(controller.archiveListReloadCountForTesting == reloadCountAfterInitialLoad)
 
         // Structured search scoped to "docs" with showHiddenFiles == false excludes ".secret.pdf" and "assets/logo.png".
+        let expectedPdfStatus = String(
+            format: GotooL10n.text("archive.search.status.resultsFormat", defaultValue: "Archive search \"%@\" matched %lld items"),
+            "ext:pdf",
+            Int64(1)
+        )
         controller.performSearch(query: "ext:pdf", scope: .currentFolder, paneID: paneID)
         for _ in 0..<150 {
-            if isolatedState.statusMessage.contains("归档搜索「ext:pdf」") {
+            if isolatedState.statusMessage == expectedPdfStatus {
                 break
             }
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(isolatedState.activePane?.entries.map(\.name) == ["release-notes.pdf"])
-        #expect(isolatedState.statusMessage.contains("命中 1 项"))
+        #expect(isolatedState.statusMessage == expectedPdfStatus)
 
         // Semantic + content search falls back to metadata/path search with an informative status notice.
+        let expectedFallbackNotice = GotooL10n.text(
+            "archive.search.fallback.semanticAndContent",
+            defaultValue: "Semantic and full-text content search are not supported inside archives yet; matched by path and metadata"
+        )
+        let expectedReleaseStatus = String(
+            format: GotooL10n.text(
+                "archive.search.status.resultsWithNoticeFormat",
+                defaultValue: "Archive search \"%@\" matched %lld items (%@)"
+            ),
+            "release",
+            Int64(1),
+            expectedFallbackNotice
+        )
         controller.performSearch(query: "release", scope: .semantic, matchContent: true, paneID: paneID)
         for _ in 0..<150 {
-            if isolatedState.statusMessage.contains("归档搜索「release」") {
+            if isolatedState.statusMessage == expectedReleaseStatus {
                 break
             }
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(isolatedState.activePane?.entries.map(\.name) == ["release-notes.pdf"])
-        #expect(isolatedState.statusMessage.contains("暂不支持"))
+        #expect(isolatedState.statusMessage.contains(expectedFallbackNotice))
 
         // Clearing search restores the cached "docs" directory without spawning a redundant archive reload.
         controller.exitSearch(paneID: paneID)
         #expect(isolatedState.activePane?.isSearching == false)
         #expect(isolatedState.activePane?.archiveInternalPath == "docs")
-        #expect(Set(isolatedState.activePane?.entries.map(\.name) ?? []).contains("readme.txt"))
+        let restoredNames = Set(isolatedState.activePane?.entries.map(\.name) ?? [])
+        #expect(restoredNames.contains("readme.txt"))
         #expect(controller.archiveListReloadCountForTesting == reloadCountAfterInitialLoad)
 
         // Searching when archiveAllEntries is empty asynchronously loads entries before filtering.
@@ -520,9 +539,14 @@ struct InlineArchiveBrowsingTests {
             p.archiveAllEntries = []
             p.entries = []
         }
+        let expectedLogoStatus = String(
+            format: GotooL10n.text("archive.search.status.resultsFormat", defaultValue: "Archive search \"%@\" matched %lld items"),
+            "logo",
+            Int64(1)
+        )
         controller.performSearch(query: "logo", scope: .currentFolder, paneID: paneID)
         for _ in 0..<150 {
-            if isolatedState.statusMessage.contains("归档搜索「logo」") {
+            if isolatedState.statusMessage == expectedLogoStatus {
                 break
             }
             try await Task.sleep(for: .milliseconds(20))

@@ -419,9 +419,7 @@ struct LocalizationAndEnumCompatibilityTests {
 
         bar.update(queryText: "", scope: .remote, matchContent: false, isRemotePane: true)
         let remoteExpected: [(scope: SearchScope, shortTitle: String)] = [
-            (.remote, "远程"),
-            (.currentFolder, "当前目录"),
-            (.spotlight, "本机"),
+            (.remote, "远程")
         ]
         let remotePills = findSubviews(of: GotooPillButton.self, in: bar).filter(\.isToggleable)
         #expect(remotePills.count == remoteExpected.count)

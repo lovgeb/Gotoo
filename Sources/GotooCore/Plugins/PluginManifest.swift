@@ -779,7 +779,14 @@ public struct PluginManifest: Codable, Hashable, Sendable {
             DiagnosticsService.pluginLogger.error(
                 "Failed to read plugin manifest at \(manifestURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
             )
-            return .failure(.ioError(UserFacingErrorMapper.map(error, action: "读取插件清单").inlineSummary))
+            return .failure(
+                .ioError(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("plugin.manifest.action.readManifest", defaultValue: "Read plugin manifest")
+                    ).inlineSummary
+                )
+            )
         }
 
         let manifest: PluginManifest
@@ -789,7 +796,14 @@ public struct PluginManifest: Codable, Hashable, Sendable {
             DiagnosticsService.pluginLogger.error(
                 "Failed to decode plugin manifest at \(manifestURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
             )
-            return .failure(.manifestDecodeFailed(UserFacingErrorMapper.map(error, action: "解析插件清单").inlineSummary))
+            return .failure(
+                .manifestDecodeFailed(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("plugin.manifest.action.parseManifest", defaultValue: "Parse plugin manifest")
+                    ).inlineSummary
+                )
+            )
         }
 
         guard manifest.schemaVersion == supportedSchemaVersion else {

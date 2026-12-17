@@ -34,6 +34,38 @@
         }
       }
     },
+    "archive.browse.status.selectLocalArchive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please select a local archive first (ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ / 7Z / RAR)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先选择本地压缩包（ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ / 7Z / RAR）"
+          }
+        }
+      }
+    },
+    "archive.browse.status.unsupportedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Browsing this archive format is not supported yet; use \"Extract Here\" to unpack"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂不支持浏览该压缩格式，可使用「解压到此处」解包"
+          }
+        }
+      }
+    },
     "archive.password.emptyError": {
       "extractionState": "manual",
       "localizations": {
@@ -149,6 +181,118 @@
           "stringUnit": {
             "state": "translated",
             "value": "解锁"
+          }
+        }
+      }
+    },
+    "archive.search.fallback.content": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full-text content search is not supported inside archives yet; matched by path and metadata"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档内暂不支持全文内容搜索，已按路径与元数据匹配"
+          }
+        }
+      }
+    },
+    "archive.search.fallback.semantic": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Semantic search is not supported inside archives yet; matched by path and metadata"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档内暂不支持语义搜索，已按路径与元数据匹配"
+          }
+        }
+      }
+    },
+    "archive.search.fallback.semanticAndContent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Semantic and full-text content search are not supported inside archives yet; matched by path and metadata"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档内暂不支持语义与全文内容搜索，已按路径与元数据匹配"
+          }
+        }
+      }
+    },
+    "archive.search.status.failedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive search failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档搜索失败：%@"
+          }
+        }
+      }
+    },
+    "archive.search.status.loadingFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading and searching archive: %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取并搜索压缩包：%@…"
+          }
+        }
+      }
+    },
+    "archive.search.status.resultsFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive search \"%@\" matched %lld items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档搜索「%@」命中 %lld 项"
+          }
+        }
+      }
+    },
+    "archive.search.status.resultsWithNoticeFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive search \"%@\" matched %lld items (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档搜索「%@」命中 %lld 项（%@）"
           }
         }
       }
@@ -904,6 +1048,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "批量重命名（%lld 项）"
+          }
+        }
+      }
+    },
+    "cloud.action.copyRemoteFile": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy cloud file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制云端文件"
+          }
+        }
+      }
+    },
+    "cloud.action.createTempDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create temporary folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建临时目录"
+          }
+        }
+      }
+    },
+    "cloud.action.readLocalDirFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read local folder %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取本地目录 %@"
+          }
+        }
+      }
+    },
+    "cloud.action.signInPan123": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in to 123Pan"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录 123云盘"
           }
         }
       }
@@ -10867,6 +11075,70 @@
         }
       }
     },
+    "plugin.bridge.action.prepareStorageDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prepare plugin storage folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "准备插件存储目录"
+          }
+        }
+      }
+    },
+    "plugin.bridge.action.readStorage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read plugin storage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取插件存储"
+          }
+        }
+      }
+    },
+    "plugin.bridge.action.saveFile": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存文件"
+          }
+        }
+      }
+    },
+    "plugin.bridge.action.writeStorage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write plugin storage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入插件存储"
+          }
+        }
+      }
+    },
     "plugin.bridge.error.blockedSaveDir": {
       "extractionState": "manual",
       "localizations": {
@@ -11792,6 +12064,102 @@
         }
       }
     },
+    "plugin.manager.action.copyPluginDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy plugin folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制插件目录"
+          }
+        }
+      }
+    },
+    "plugin.manager.action.createPluginDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create plugins folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建插件目录"
+          }
+        }
+      }
+    },
+    "plugin.manager.action.createStagingDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create temporary install folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建临时安装目录"
+          }
+        }
+      }
+    },
+    "plugin.manager.action.extractArchive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extract plugin archive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解压插件归档"
+          }
+        }
+      }
+    },
+    "plugin.manager.action.prepareExtractDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prepare extraction folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "准备解压目录"
+          }
+        }
+      }
+    },
+    "plugin.manager.action.verifyPackage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify plugin package"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校验插件包"
+          }
+        }
+      }
+    },
     "plugin.manager.error.archiveMissingManifest": {
       "extractionState": "manual",
       "localizations": {
@@ -11975,6 +12343,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法启动 unzip：%@"
+          }
+        }
+      }
+    },
+    "plugin.manifest.action.parseManifest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parse plugin manifest"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解析插件清单"
+          }
+        }
+      }
+    },
+    "plugin.manifest.action.readManifest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read plugin manifest"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取插件清单"
           }
         }
       }
@@ -24332,6 +24732,102 @@
         }
       }
     },
+    "search.scope.cloud.accessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search scope Cloud"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索范围 云盘"
+          }
+        }
+      }
+    },
+    "search.scope.cloud.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云盘"
+          }
+        }
+      }
+    },
+    "search.scope.cloud.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search current cloud drive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索当前云盘"
+          }
+        }
+      }
+    },
+    "search.scope.remoteDir.accessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search scope Remote Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索范围 远程目录"
+          }
+        }
+      }
+    },
+    "search.scope.remoteDir.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程目录"
+          }
+        }
+      }
+    },
+    "search.scope.remoteDir.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search current remote server folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索远程服务器当前目录"
+          }
+        }
+      }
+    },
     "settings.recovery.alert.messageNoBackup": {
       "localizations": {
         "en": {
@@ -27373,6 +27869,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "操作进度"
+          }
+        }
+      }
+    },
+    "transfer.action.createDownloadDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create download folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建下载目录"
+          }
+        }
+      }
+    },
+    "transfer.action.createLocalDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create local folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建本地目录"
           }
         }
       }

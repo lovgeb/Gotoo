@@ -1044,7 +1044,10 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             DiagnosticsService.pluginLogger.error(
                 "Plugin \(self.plugin.id, privacy: .public) storage directory error: \(error.localizedDescription, privacy: .public)"
             )
-            let mapped = UserFacingErrorMapper.map(error, action: "准备插件存储目录")
+            let mapped = UserFacingErrorMapper.map(
+                error,
+                action: GotooL10n.text("plugin.bridge.action.prepareStorageDir", defaultValue: "Prepare plugin storage folder")
+            )
             return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
         }
         guard let canonicalDir = PrivacyGuard.canonicalFileURL(pluginDataDirectory) else {
@@ -1085,7 +1088,10 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             DiagnosticsService.pluginLogger.error(
                 "Plugin \(self.plugin.id, privacy: .public) storage read error: \(error.localizedDescription, privacy: .public)"
             )
-            let mapped = UserFacingErrorMapper.map(error, action: "读取插件存储")
+            let mapped = UserFacingErrorMapper.map(
+                error,
+                action: GotooL10n.text("plugin.bridge.action.readStorage", defaultValue: "Read plugin storage")
+            )
             return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
         }
     }
@@ -1115,7 +1121,10 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             DiagnosticsService.pluginLogger.error(
                 "Plugin \(self.plugin.id, privacy: .public) storage write error: \(error.localizedDescription, privacy: .public)"
             )
-            let mapped = UserFacingErrorMapper.map(error, action: "写入插件存储")
+            let mapped = UserFacingErrorMapper.map(
+                error,
+                action: GotooL10n.text("plugin.bridge.action.writeStorage", defaultValue: "Write plugin storage")
+            )
             return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
         }
     }
@@ -1584,7 +1593,10 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             DiagnosticsService.pluginLogger.error(
                 "Plugin \(self.plugin.id, privacy: .public) file save error: \(error.localizedDescription, privacy: .public)"
             )
-            let mapped = UserFacingErrorMapper.map(error, action: "保存文件")
+            let mapped = UserFacingErrorMapper.map(
+                error,
+                action: GotooL10n.text("plugin.bridge.action.saveFile", defaultValue: "Save file")
+            )
             return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
         }
 

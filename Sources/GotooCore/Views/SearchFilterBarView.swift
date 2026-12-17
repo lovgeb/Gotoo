@@ -224,7 +224,7 @@ public final class SearchFilterBarView: NSView {
 
     private func scopeDisplayTitle(_ scope: SearchScope) -> String {
         if searchBackend == .cloud {
-            return "云盘"
+            return GotooL10n.text("search.scope.cloud.title", defaultValue: "Cloud")
         }
         switch scope {
         case .currentFolder: return "当前目录"

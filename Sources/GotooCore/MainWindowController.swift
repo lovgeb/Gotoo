@@ -5383,17 +5383,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let showHidden = state.settings.showHiddenFiles
             let fallbackNotice: String?
             if effectiveMatchContent && effectiveScope == .semantic {
-                fallbackNotice = "归档内暂不支持语义与全文内容搜索，已按路径与元数据匹配"
+                fallbackNotice = GotooL10n.text(
+                    "archive.search.fallback.semanticAndContent",
+                    defaultValue: "Semantic and full-text content search are not supported inside archives yet; matched by path and metadata"
+                )
             } else if effectiveMatchContent {
-                fallbackNotice = "归档内暂不支持全文内容搜索，已按路径与元数据匹配"
+                fallbackNotice = GotooL10n.text(
+                    "archive.search.fallback.content",
+                    defaultValue: "Full-text content search is not supported inside archives yet; matched by path and metadata"
+                )
             } else if effectiveScope == .semantic {
-                fallbackNotice = "归档内暂不支持语义搜索，已按路径与元数据匹配"
+                fallbackNotice = GotooL10n.text(
+                    "archive.search.fallback.semantic",
+                    defaultValue: "Semantic search is not supported inside archives yet; matched by path and metadata"
+                )
             } else {
                 fallbackNotice = nil
             }
 
             if cachedEntries.isEmpty {
-                state.setStatus("正在读取并搜索压缩包：\(archiveURL.lastPathComponent)…", severity: .info)
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text("archive.search.status.loadingFormat", defaultValue: "Reading and searching archive: %@…"),
+                        archiveURL.lastPathComponent
+                    ),
+                    severity: .info
+                )
             }
 
             Task { [weak self] in
@@ -5416,7 +5431,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             }
                             self.syncWorkspace()
                             self.syncToolbarAndStatus()
-                            self.state.setStatus("归档搜索失败：\(err.message)", severity: .error)
+                            self.state.setStatus(
+                                String(
+                                    format: GotooL10n.text("archive.search.status.failedFormat", defaultValue: "Archive search failed: %@"),
+                                    err.message
+                                ),
+                                severity: .error
+                            )
                         }
                         return
                     }
@@ -5457,9 +5478,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.syncWorkspace()
                     self.syncToolbarAndStatus()
                     if let fallbackNotice {
-                        self.state.setStatus("归档搜索「\(trimmed)」命中 \(sorted.count) 项（\(fallbackNotice)）", severity: .info)
+                        self.state.setStatus(
+                            String(
+                                format: GotooL10n.text(
+                                    "archive.search.status.resultsWithNoticeFormat",
+                                    defaultValue: "Archive search \"%@\" matched %lld items (%@)"
+                                ),
+                                trimmed,
+                                Int64(sorted.count),
+                                fallbackNotice
+                            ),
+                            severity: .info
+                        )
                     } else {
-                        self.state.setStatus("归档搜索「\(trimmed)」命中 \(sorted.count) 项", severity: .info)
+                        self.state.setStatus(
+                            String(
+                                format: GotooL10n.text(
+                                    "archive.search.status.resultsFormat",
+                                    defaultValue: "Archive search \"%@\" matched %lld items"
+                                ),
+                                trimmed,
+                                Int64(sorted.count)
+                            ),
+                            severity: .info
+                        )
                     }
                 }
             }
@@ -7939,11 +7981,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             target = nil
         }
         guard let target else {
-            state.setStatus("请先选择本地压缩包（ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ / 7Z / RAR）", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "archive.browse.status.selectLocalArchive",
+                    defaultValue: "Please select a local archive first (ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ / 7Z / RAR)"
+                ),
+                severity: .info
+            )
             return
         }
         guard ArchiveBrowseService.isSupportedArchive(target) else {
-            state.setStatus("暂不支持浏览该压缩格式，可使用「解压到此处」解包", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "archive.browse.status.unsupportedFormat",
+                    defaultValue: "Browsing this archive format is not supported yet; use \"Extract Here\" to unpack"
+                ),
+                severity: .info
+            )
             return
         }
         if state.settings.openArchivesInline,
@@ -7965,11 +8019,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             target = nil
         }
         guard let target else {
-            state.setStatus("请先选择本地压缩包（ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ / 7Z / RAR）", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "archive.browse.status.selectLocalArchive",
+                    defaultValue: "Please select a local archive first (ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ / 7Z / RAR)"
+                ),
+                severity: .info
+            )
             return
         }
         guard ArchiveBrowseService.isSupportedArchive(target) else {
-            state.setStatus("暂不支持浏览该压缩格式，可使用「解压到此处」解包", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "archive.browse.status.unsupportedFormat",
+                    defaultValue: "Browsing this archive format is not supported yet; use \"Extract Here\" to unpack"
+                ),
+                severity: .info
+            )
             return
         }
         let ctrl = ArchiveInspectorWindowController(archiveURL: target)
@@ -9927,7 +9993,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             do {
                 try fm.createDirectory(at: destinationDir, withIntermediateDirectories: true)
             } catch {
-                return .failure(UserFacingErrorMapper.fileOpError(from: error, action: "创建下载目录"))
+                return .failure(
+                    UserFacingErrorMapper.fileOpError(
+                        from: error,
+                        action: GotooL10n.text("transfer.action.createDownloadDir", defaultValue: "Create download folder")
+                    )
+                )
             }
             var visitedPaths: Set<String> = []
             func walk(remoteDir: String, relativeSegments: [String]) async -> FileOpError? {
@@ -9964,7 +10035,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         do {
                             try fm.createDirectory(at: localTarget, withIntermediateDirectories: true)
                         } catch {
-                            return UserFacingErrorMapper.fileOpError(from: error, action: "创建本地目录")
+                            return UserFacingErrorMapper.fileOpError(
+                                from: error,
+                                action: GotooL10n.text("transfer.action.createLocalDir", defaultValue: "Create local folder")
+                            )
                         }
                         if let err = await walk(remoteDir: childRemotePath, relativeSegments: nextSegments) {
                             return err
