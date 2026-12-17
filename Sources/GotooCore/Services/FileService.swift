@@ -109,7 +109,7 @@ public enum DirectoryLoadError: Error, Equatable, Sendable {
                 format: GotooL10n.text(
                     "dirLoad.error.permissionDenied.detail",
                     defaultValue:
-                        "macOS privacy protection or folder permissions prevented Gotoo from reading \"%@\". Grant Full Disk Access in System Settings › Privacy & Security and try again."
+                        "macOS privacy protection or folder permissions prevented Gotoo from reading \"%@\". Grant Full Disk Access in System Settings › Privacy & Security, then return to Gotoo to refresh automatically."
                 ),
                 displayName
             )
@@ -368,16 +368,26 @@ public enum FileService {
     }
 
     public static let fullDiskAccessSettingsURLString = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+    public static let privacySettingsFallbackURLString = "x-apple.systempreferences:com.apple.preference.security?Privacy"
 
     public static var fullDiskAccessSettingsURL: URL? {
         URL(string: fullDiskAccessSettingsURLString)
     }
 
+    public static var privacySettingsFallbackURL: URL? {
+        URL(string: privacySettingsFallbackURLString)
+    }
+
     @MainActor
     @discardableResult
     public static func openFullDiskAccessSettings() -> Bool {
-        guard let url = fullDiskAccessSettingsURL else { return false }
-        return NSWorkspace.shared.open(url)
+        if let url = fullDiskAccessSettingsURL, NSWorkspace.shared.open(url) {
+            return true
+        }
+        if let fallbackURL = privacySettingsFallbackURL {
+            return NSWorkspace.shared.open(fallbackURL)
+        }
+        return false
     }
 
     /// 检测应用是否具备 macOS 完全磁盘访问权限（仅探测 TCC 受保护路径，不触发桌面/文稿/下载弹窗）。

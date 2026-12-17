@@ -8,7 +8,6 @@ Sources/GotooCore/Views/BatchRenameWindow.swift
 # Wave 2 migrated files: errors, onboarding, shortcuts, preferences, context menu, sidebar, and file service.
 Sources/GotooAI/Support/UserFacingErrorCore.swift
 Sources/GotooCore/Services/UserFacingErrorMapper.swift
-Sources/GotooCore/Views/PermissionOnboardingSheet.swift
 Sources/GotooCore/Services/ShortcutRegistry.swift
 Sources/GotooCore/Views/PreferencesCatalog.swift
 Sources/GotooCore/Views/FileContextMenu.swift

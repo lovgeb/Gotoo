@@ -85,22 +85,32 @@ struct DirectoryErrorAndPermissionTests {
         #expect(FileService.classifyDirectoryError(generic, path: path) == .readFailed(path: path, message: "I/O failure"))
     }
 
-    @Test("Full Disk Access System Settings URL matches macOS Privacy_AllFiles scheme")
+    @Test("Full Disk Access System Settings URLs match macOS Privacy_AllFiles and fallback Privacy schemes")
     func fullDiskAccessURLScheme() {
         #expect(
             FileService.fullDiskAccessSettingsURL?.absoluteString
                 == "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
         )
+        #expect(
+            FileService.privacySettingsFallbackURL?.absoluteString
+                == "x-apple.systempreferences:com.apple.preference.security?Privacy"
+        )
     }
 
-    @Test("UserSettings.hasCompletedPermissionOnboarding defaults to false and round-trips via JSON")
+    @Test("UserSettings decodes settings.json with or without legacy hasCompletedPermissionOnboarding cleanly")
     func userSettingsOnboardingFlagPersistence() throws {
         let fresh = UserSettings()
         #expect(fresh.hasCompletedPermissionOnboarding == false)
 
-        let legacyJSON = Data("{}".utf8)
-        let decodedLegacy = try JSONDecoder().decode(UserSettings.self, from: legacyJSON)
-        #expect(decodedLegacy.hasCompletedPermissionOnboarding == false)
+        let legacyOmittedJSON = Data(#"{"showHiddenFiles": true}"#.utf8)
+        let decodedOmitted = try JSONDecoder().decode(UserSettings.self, from: legacyOmittedJSON)
+        #expect(decodedOmitted.hasCompletedPermissionOnboarding == false)
+        #expect(decodedOmitted.showHiddenFiles == true)
+
+        let legacyPresentJSON = Data(#"{"showHiddenFiles": true, "hasCompletedPermissionOnboarding": true}"#.utf8)
+        let decodedPresent = try JSONDecoder().decode(UserSettings.self, from: legacyPresentJSON)
+        #expect(decodedPresent.hasCompletedPermissionOnboarding == true)
+        #expect(decodedPresent.showHiddenFiles == true)
 
         var updated = UserSettings()
         updated.hasCompletedPermissionOnboarding = true
@@ -109,43 +119,78 @@ struct DirectoryErrorAndPermissionTests {
         #expect(decoded.hasCompletedPermissionOnboarding == true)
     }
 
-    @Test("AppDelegate.shouldPresentPermissionOnboarding respects snapshot/test env, completion flag, and FDA state")
+    @Test("First launch opens Home directory directly with no modal permission sheet attached")
     @MainActor
-    func onboardingPresentationGuard() {
+    func firstLaunchOpensHomeWithoutModalSheet() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let settingsURL = tempDir.appendingPathComponent("settings.json")
+        let state = AppState(settingsURL: settingsURL, monitorVolumes: false)
+        #expect(state.settings.hasCompletedPermissionOnboarding == false)
+
+        let controller = MainWindowController(state: state)
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+
+        controller.bootstrap()
+        await controller.waitForPendingDirectoryLoads()
+
+        let expectedHome = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let activePath = try #require(state.activePane?.currentURL.standardizedFileURL.path)
+        #expect(activePath == expectedHome)
+        #expect(controller.window?.attachedSheet == nil)
+    }
+
+    @Test("DirectoryLoadError.permissionDenied detail message uses plain language without signing jargon")
+    func permissionDeniedDetailMessageUsesPlainLanguage() {
+        let error = DirectoryLoadError.permissionDenied(path: "/tmp/Documents")
+        let detail = error.detailMessage
+        #expect(detail.contains("Documents"))
+
+        let enDetail = GotooL10n.text("dirLoad.error.permissionDenied.detail", localeIdentifier: "en")
+        let zhDetail = GotooL10n.text("dirLoad.error.permissionDenied.detail", localeIdentifier: "zh-Hans")
+        #expect(enDetail.contains("automatically"))
+        #expect(zhDetail.contains("自动刷新"))
+
+        for copy in [detail, enDetail, zhDetail] {
+            let lower = copy.lowercased()
+            #expect(!lower.contains("ad-hoc"))
+            #expect(!lower.contains("signature"))
+            #expect(!copy.contains("签名"))
+        }
+    }
+
+    @Test("MainWindowController.openPrivacyAndSecuritySettings falls back to Privacy URL when Privacy_AllFiles fails")
+    @MainActor
+    func openPrivacyAndSecuritySettingsFallsBackToPrivacyURL() throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let settingsURL = tempDir.appendingPathComponent("settings.json")
+        let state = AppState(settingsURL: settingsURL, monitorVolumes: false)
+        let controller = MainWindowController(state: state)
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+
+        var attemptedURLs: [String] = []
+        controller.onOpenSystemSettingsURLForTesting = { url in
+            attemptedURLs.append(url.absoluteString)
+            return url.absoluteString.hasSuffix("?Privacy")
+        }
+
+        controller.openPrivacyAndSecuritySettings()
         #expect(
-            AppDelegate.shouldPresentPermissionOnboarding(
-                hasCompletedOnboarding: false,
-                hasFullDiskAccess: false,
-                environment: [:]
-            ) == true
-        )
-        #expect(
-            AppDelegate.shouldPresentPermissionOnboarding(
-                hasCompletedOnboarding: true,
-                hasFullDiskAccess: false,
-                environment: [:]
-            ) == false
-        )
-        #expect(
-            AppDelegate.shouldPresentPermissionOnboarding(
-                hasCompletedOnboarding: false,
-                hasFullDiskAccess: true,
-                environment: [:]
-            ) == false
-        )
-        #expect(
-            AppDelegate.shouldPresentPermissionOnboarding(
-                hasCompletedOnboarding: false,
-                hasFullDiskAccess: false,
-                environment: ["GOTOO_SNAPSHOT": "test"]
-            ) == false
-        )
-        #expect(
-            AppDelegate.shouldPresentPermissionOnboarding(
-                hasCompletedOnboarding: false,
-                hasFullDiskAccess: false,
-                environment: ["XCTestConfigurationFilePath": "/tmp/test.xctestconfiguration"]
-            ) == false
+            attemptedURLs == [
+                FileService.fullDiskAccessSettingsURLString,
+                FileService.privacySettingsFallbackURLString,
+            ]
         )
     }
 
