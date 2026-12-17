@@ -4810,18 +4810,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.folder, .zip]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        switch PluginManager.shared.installPlugin(from: url) {
-        case .success(let res):
-            AppState.shared.notifyPluginSettingsChanged()
-            refreshServiceStatusCard()
-            AppState.shared.setStatus(
-                String(format: GotooL10n.text("prefs.status.pluginInstalled", defaultValue: "Installed plugin %@ v%@"), res.pluginID, res.version),
-                severity: .success)
-            showPage(.plugins, preserveScroll: true)
-        case .failure(let err):
-            AppState.shared.setStatus(err.localizedDescription, severity: .error)
-            showPage(.plugins, preserveScroll: true)
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            switch PluginManager.shared.installPlugin(from: url) {
+            case .success(let res):
+                AppState.shared.notifyPluginSettingsChanged()
+                self.refreshServiceStatusCard()
+                AppState.shared.setStatus(
+                    String(format: GotooL10n.text("prefs.status.pluginInstalled", defaultValue: "Installed plugin %@ v%@"), res.pluginID, res.version),
+                    severity: .success)
+                self.showPage(.plugins, preserveScroll: true)
+            case .failure(let err):
+                AppState.shared.setStatus(err.localizedDescription, severity: .error)
+                self.showPage(.plugins, preserveScroll: true)
+            }
         }
     }
 
@@ -4881,14 +4885,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
-        guard panel.runModal() == .OK else { return }
-        let paths = panel.urls.map(\.path)
-        guard !paths.isEmpty else { return }
-        AppState.shared.updateSettings { $0.pluginSystem.addLocalDevPluginPaths(paths) }
-        PluginManager.shared.reloadAll()
-        AppState.shared.notifyPluginSettingsChanged()
-        refreshServiceStatusCard()
-        showPage(.developer, preserveScroll: true)
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let urls = await WindowSheetCoordinator.presentOpenPanel(panel, in: hostWindow) else { return }
+            let paths = urls.map(\.path)
+            guard !paths.isEmpty, let self else { return }
+            AppState.shared.updateSettings { $0.pluginSystem.addLocalDevPluginPaths(paths) }
+            PluginManager.shared.reloadAll()
+            AppState.shared.notifyPluginSettingsChanged()
+            self.refreshServiceStatusCard()
+            self.showPage(.developer, preserveScroll: true)
+        }
     }
 
     @objc private func removeLocalDevPluginDirClicked(_ sender: NSButton) {
@@ -4933,24 +4940,29 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.nameFieldStringValue = DiagnosticsService.defaultExportFilename()
         panel.allowedContentTypes = [.json]
         panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
-        do {
-            try DiagnosticsService.exportDiagnosticsBundle(
-                settings: AppState.shared.settings,
-                to: destinationURL
-            )
-            NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
-            AppState.shared.setStatus(
-                String(format: GotooL10n.text("prefs.status.diagnosticsExported", defaultValue: "Exported diagnostics: %@"), destinationURL.lastPathComponent),
-                severity: .success)
-        } catch {
-            DiagnosticsService.diagnosticsLogger.error(
-                "Preferences diagnostics export failed: \(error.localizedDescription, privacy: .public)"
-            )
-            AppState.shared.setStatus(
-                String(
-                    format: GotooL10n.text("prefs.status.diagnosticsExportFailed", defaultValue: "Failed to export diagnostics: %@"), error.localizedDescription
-                ), severity: .error)
+        let hostWindow = window
+        Task { @MainActor in
+            guard let destinationURL = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow) else { return }
+            do {
+                try DiagnosticsService.exportDiagnosticsBundle(
+                    settings: AppState.shared.settings,
+                    to: destinationURL
+                )
+                NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
+                AppState.shared.setStatus(
+                    String(
+                        format: GotooL10n.text("prefs.status.diagnosticsExported", defaultValue: "Exported diagnostics: %@"), destinationURL.lastPathComponent),
+                    severity: .success)
+            } catch {
+                DiagnosticsService.diagnosticsLogger.error(
+                    "Preferences diagnostics export failed: \(error.localizedDescription, privacy: .public)"
+                )
+                AppState.shared.setStatus(
+                    String(
+                        format: GotooL10n.text("prefs.status.diagnosticsExportFailed", defaultValue: "Failed to export diagnostics: %@"),
+                        error.localizedDescription
+                    ), severity: .error)
+            }
         }
     }
 
@@ -5236,16 +5248,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.treatsFilePackagesAsDirectories = false
         panel.allowedContentTypes = [.applicationBundle]
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        if panel.runModal() == .OK, let url = panel.url {
-            AppState.shared.updateSettings { $0.customEditorApp = url.path }
-            AppState.shared.setStatus(
-                String(
-                    format: GotooL10n.text("prefs.status.defaultEditorSet", defaultValue: "Default editor set to \"%@\""),
-                    QuickLaunchService.displayNameForApp(at: url.path)),
-                severity: .success
-            )
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            if let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) {
+                AppState.shared.updateSettings { $0.customEditorApp = url.path }
+                AppState.shared.setStatus(
+                    String(
+                        format: GotooL10n.text("prefs.status.defaultEditorSet", defaultValue: "Default editor set to \"%@\""),
+                        QuickLaunchService.displayNameForApp(at: url.path)),
+                    severity: .success
+                )
+            }
+            self?.showPage(.general, preserveScroll: true)
         }
-        showPage(.general, preserveScroll: true)
     }
 
     @objc private func browseCustomTerminalClicked() {
@@ -5257,10 +5272,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.treatsFilePackagesAsDirectories = false
         panel.allowedContentTypes = [.applicationBundle]
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        AppState.shared.updateSettings { $0.customTerminalApp = url.path }
-        AppState.shared.notifyTerminalSettingsChanged()
-        showPage(.terminal, preserveScroll: true)
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            AppState.shared.updateSettings { $0.customTerminalApp = url.path }
+            AppState.shared.notifyTerminalSettingsChanged()
+            self?.showPage(.terminal, preserveScroll: true)
+        }
     }
 
     @objc private func addAutoStashDirectoryClicked() {
@@ -5270,10 +5288,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         panel.directoryURL = AutoStashService.defaultWatchDirectory
-        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        let paths = panel.urls.map { $0.standardizedFileURL.path }
-        AppState.shared.updateSettings { $0.addAutoStashDirectories(paths) }
-        showPage(.general, preserveScroll: true)
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let urls = await WindowSheetCoordinator.presentOpenPanel(panel, in: hostWindow) else { return }
+            let paths = urls.map { $0.standardizedFileURL.path }
+            AppState.shared.updateSettings { $0.addAutoStashDirectories(paths) }
+            self?.showPage(.general, preserveScroll: true)
+        }
     }
 
     @objc private func resetAutoStashDirectoriesClicked() {
@@ -5299,18 +5320,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
-        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        AppState.shared.updateSettings { s in
-            for url in panel.urls {
-                s.ai.setPathPermission(permission, forPath: url.standardizedFileURL.path)
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let urls = await WindowSheetCoordinator.presentOpenPanel(panel, in: hostWindow) else { return }
+            AppState.shared.updateSettings { s in
+                for url in urls {
+                    s.ai.setPathPermission(permission, forPath: url.standardizedFileURL.path)
+                }
+                s.ai.providerPreference = Self.sanitizedAIProviderPreference(
+                    s.ai.providerPreference,
+                    for: s.ai.privacyMode,
+                    hasCloudPathRules: s.ai.hasAllowCloudPathRules
+                )
             }
-            s.ai.providerPreference = Self.sanitizedAIProviderPreference(
-                s.ai.providerPreference,
-                for: s.ai.privacyMode,
-                hasCloudPathRules: s.ai.hasAllowCloudPathRules
-            )
+            self?.showPage(.ai, preserveScroll: true)
         }
-        showPage(.ai, preserveScroll: true)
     }
 
     private func scheduleCommitAIIgnorePatterns() {
@@ -5534,13 +5558,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     @objc private func exportSettings() {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Gotoo-Settings-Backup.json"
-        guard panel.runModal() == .OK, let dest = panel.url else { return }
-        switch SettingsStore.exportJSON(AppState.shared.settings, to: dest) {
-        case .success:
-            AppState.shared.setStatus(
-                String(format: GotooL10n.text("prefs.status.settingsExported", defaultValue: "Exported settings backup: %@"), dest.lastPathComponent),
-                severity: .success)
-        case .failure(let err): AppState.shared.setStatus(err.message, severity: .error)
+        let hostWindow = window
+        Task { @MainActor in
+            guard let dest = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow) else { return }
+            switch SettingsStore.exportJSON(AppState.shared.settings, to: dest) {
+            case .success:
+                AppState.shared.setStatus(
+                    String(format: GotooL10n.text("prefs.status.settingsExported", defaultValue: "Exported settings backup: %@"), dest.lastPathComponent),
+                    severity: .success)
+            case .failure(let err): AppState.shared.setStatus(err.message, severity: .error)
+            }
         }
     }
 
@@ -5548,7 +5575,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
-        guard panel.runModal() == .OK, let src = panel.url else { return }
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let src = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            await self.handleImportedSettingsFile(at: src)
+        }
+    }
+
+    private func handleImportedSettingsFile(at src: URL) async {
         switch SettingsStore.importJSONWithReport(from: src) {
         case .success(let report):
             let restored = report.settings
@@ -5570,22 +5605,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         )
                         + strippedFields.joined(separator: "\n• ")
                 }
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    let confirmed = await WindowSheetCoordinator.confirm(
-                        in: self.window,
-                        title: GotooL10n.text("prefs.backup.confirmTitle", defaultValue: "Import Settings Containing Network Endpoints or Commands?"),
-                        message: message,
-                        confirmTitle: GotooL10n.text("prefs.backup.confirmBtn", defaultValue: "Import"),
-                        cancelTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"),
-                        style: .warning
-                    )
-                    guard confirmed else {
-                        AppState.shared.setStatus(GotooL10n.text("prefs.status.importCancelled", defaultValue: "Settings import cancelled"), severity: .info)
-                        return
-                    }
-                    self.applyRestoredSettings(restored, strippedFields: strippedFields)
+                let confirmed = await WindowSheetCoordinator.confirm(
+                    in: window,
+                    title: GotooL10n.text("prefs.backup.confirmTitle", defaultValue: "Import Settings Containing Network Endpoints or Commands?"),
+                    message: message,
+                    confirmTitle: GotooL10n.text("prefs.backup.confirmBtn", defaultValue: "Import"),
+                    cancelTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"),
+                    style: .warning
+                )
+                guard confirmed else {
+                    AppState.shared.setStatus(GotooL10n.text("prefs.status.importCancelled", defaultValue: "Settings import cancelled"), severity: .info)
+                    return
                 }
+                applyRestoredSettings(restored, strippedFields: strippedFields)
                 return
             }
             applyRestoredSettings(restored, strippedFields: strippedFields)

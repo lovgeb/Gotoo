@@ -157,7 +157,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var observerIDs: [UUID] = []
     private var taskListenerID: UUID?
     private var pluginManagerObserverID: UUID?
-    internal var chooseFolderOverrideForTesting: ((URL?, String?) -> URL?)?
+    internal var chooseFolderOverrideForTesting: ((URL?, String?) async -> URL?)?
     private var lastForegroundResyncAt: Date = .distantPast
     private var folderBriefGenerationByPane: [UUID: UInt64] = [:]
     nonisolated(unsafe) private var spatialClusterTasks: [UUID: Task<Void, Never>] = [:]
@@ -4494,9 +4494,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         activeSelection
     }
 
-    public func chooseFolder(defaultDirectory: URL?, title: String?) -> URL? {
+    public func chooseFolder(defaultDirectory: URL?, title: String?) async -> URL? {
         if let override = chooseFolderOverrideForTesting {
-            return override(defaultDirectory, title)
+            return await override(defaultDirectory, title)
         }
         let panel = NSOpenPanel()
         panel.title = title ?? "选择保存文件夹"
@@ -4509,8 +4509,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             defaultDirectory
             ?? activeLocalDirectory()
             ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-        guard panel.runModal() == .OK else { return nil }
-        return panel.url?.standardizedFileURL
+        guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: window) else { return nil }
+        return url.standardizedFileURL
     }
 
     public func revealFileInMiddlePane(at fileURL: URL) {
@@ -7248,9 +7248,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         panel.canCreateDirectories = true
         panel.message = "选择解压目标文件夹"
         panel.prompt = "解压到此处"
-        guard panel.runModal() == .OK, let dest = panel.url else { return }
-        TaskQueue.shared.enqueue([first], kind: .extract, destination: dest)
-        state.setStatus("已加入解压任务队列 → \(dest.lastPathComponent)", severity: .info)
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let dest = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            TaskQueue.shared.enqueue([first], kind: .extract, destination: dest)
+            self.state.setStatus("已加入解压任务队列 → \(dest.lastPathComponent)", severity: .info)
+        }
     }
 
     public var currentArchiveInspectorWindow: ArchiveInspectorWindowController? { archiveInspectorWindow }
@@ -8028,8 +8032,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             panel.canCreateDirectories = true
             panel.message = "选择解压目标文件夹"
             panel.prompt = "解压到此处"
-            guard panel.runModal() == .OK, let picked = panel.url else { return }
-            destination = picked
+            let allEntries = pane.archiveAllEntries
+            let hostWindow = window
+            Task { @MainActor [weak self] in
+                guard let picked = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+                guard let self else { return }
+                self.extractArchiveEntries(entries, from: archiveURL, allEntries: allEntries, to: picked)
+            }
+            return
         }
 
         extractArchiveEntries(entries, from: archiveURL, allEntries: pane.archiveAllEntries, to: destination)
@@ -8748,9 +8758,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if targets.count == 1, let entry = targets.first, !entry.isDirectory {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = entry.name
-            guard panel.runModal() == .OK, let rawDestURL = panel.url else { return }
             let policyOption = state.settings.defaultConflictPolicy
+            let hostWindow = window
             Task { @MainActor [weak self] in
+                guard let rawDestURL = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow) else { return }
                 guard let self else { return }
                 let destDir = rawDestURL.deletingLastPathComponent()
                 let existingByName = self.localExistingEntriesByName(in: destDir)
@@ -8797,44 +8808,48 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "选择下载位置"
-        guard panel.runModal() == .OK, let destDir = panel.url else { return }
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let destDir = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
 
-        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
-        var enqueuedCount = 0
-        for entry in targets {
-            let remotePath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
-            let safeName = sanitizedLocalDownloadFilename(entry.name)
-            let localTarget = FileService.uniqueTarget(destDir, safeName)
-            guard localTarget.deletingLastPathComponent().standardizedFileURL == destDir.standardizedFileURL else {
-                continue
-            }
-            if entry.isDirectory && cfg.kind == .webdav {
-                enqueueWebDAVDirectoryDownload(
-                    config: cfg,
-                    remotePath: remotePath,
-                    password: pwd,
-                    tailscaleRoute: tailscaleRoute,
-                    destinationDir: localTarget,
-                    title: "下载目录 \(entry.name)"
-                )
-            } else {
-                enqueueRemoteDownload(
-                    config: cfg,
-                    remotePath: remotePath,
-                    isDirectory: entry.isDirectory,
-                    password: pwd,
-                    destination: localTarget,
-                    title: "下载 \(entry.name)"
-                ) { [weak self] res in
-                    guard let self else { return }
-                    if case .failure(let err) = res {
-                        self.state.setStatus("下载 \(entry.name) 失败：\(err.message)", severity: .error)
+            let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: self.state.tailscaleStatus)
+            var enqueuedCount = 0
+            for entry in targets {
+                let remotePath = entry.url.path.isEmpty ? self.joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
+                let safeName = self.sanitizedLocalDownloadFilename(entry.name)
+                let localTarget = FileService.uniqueTarget(destDir, safeName)
+                guard localTarget.deletingLastPathComponent().standardizedFileURL == destDir.standardizedFileURL else {
+                    continue
+                }
+                if entry.isDirectory && cfg.kind == .webdav {
+                    self.enqueueWebDAVDirectoryDownload(
+                        config: cfg,
+                        remotePath: remotePath,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute,
+                        destinationDir: localTarget,
+                        title: "下载目录 \(entry.name)"
+                    )
+                } else {
+                    self.enqueueRemoteDownload(
+                        config: cfg,
+                        remotePath: remotePath,
+                        isDirectory: entry.isDirectory,
+                        password: pwd,
+                        destination: localTarget,
+                        title: "下载 \(entry.name)"
+                    ) { [weak self] res in
+                        guard let self else { return }
+                        if case .failure(let err) = res {
+                            self.state.setStatus("下载 \(entry.name) 失败：\(err.message)", severity: .error)
+                        }
                     }
                 }
+                enqueuedCount += 1
             }
-            enqueuedCount += 1
+            self.state.setStatus("已加入任务队列下载 \(enqueuedCount) 个远程项目 → \(destDir.lastPathComponent)", severity: .info)
         }
-        state.setStatus("已加入任务队列下载 \(enqueuedCount) 个远程项目 → \(destDir.lastPathComponent)", severity: .info)
     }
 
     private func enqueueWebDAVDirectoryDownload(
@@ -9012,16 +9027,39 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         panel.canChooseDirectories = (cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp)
         panel.allowsMultipleSelection = true
         panel.prompt = "上传"
-        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
 
         let parentPath = pane.remotePath ?? "/"
         let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
-        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let pid = pane.id
-        let urls = panel.urls
-        let policyOption = state.settings.defaultConflictPolicy
-        state.setStatus("正在检查远程目录冲突…", severity: .info)
+        let hostWindow = window
 
+        Task { @MainActor [weak self] in
+            guard let urls = await WindowSheetCoordinator.presentOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: self.state.tailscaleStatus)
+            let policyOption = self.state.settings.defaultConflictPolicy
+            self.state.setStatus("正在检查远程目录冲突…", severity: .info)
+            self.startRemoteUploadWithConflictCheck(
+                urls: urls,
+                config: cfg,
+                parentPath: parentPath,
+                password: pwd,
+                tailscaleRoute: tailscaleRoute,
+                paneID: pid,
+                policyOption: policyOption
+            )
+        }
+    }
+
+    private func startRemoteUploadWithConflictCheck(
+        urls: [URL],
+        config cfg: ServerConnectionConfig,
+        parentPath: String,
+        password pwd: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        paneID pid: UUID,
+        policyOption: ConflictPolicyOption
+    ) {
         Task { [weak self] in
             let existingEntries: [FileEntry]
             if cfg.kind == .webdav {
@@ -10170,13 +10208,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.applicationBundle]
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        state.updateSettings {
-            $0.customTerminalApp = url.path
-            $0.terminalLaunchMode = .externalApp
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            self.state.updateSettings {
+                $0.customTerminalApp = url.path
+                $0.terminalLaunchMode = .externalApp
+            }
+            self.state.notifyTerminalSettingsChanged()
+            self.state.setStatus("已将默认终端设为：\(TerminalService.displayNameForApp(at: url.path))", severity: .success)
         }
-        state.notifyTerminalSettingsChanged()
-        state.setStatus("已将默认终端设为：\(TerminalService.displayNameForApp(at: url.path))", severity: .success)
     }
 
     private func openInTerminal(_ url: URL) {
@@ -10247,9 +10289,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.applicationBundle]
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        guard panel.runModal() == .OK, let appURL = panel.url else { return }
-        let cfg = NSWorkspace.OpenConfiguration()
-        NSWorkspace.shared.open(localFiles, withApplicationAt: appURL, configuration: cfg)
+        let hostWindow = window
+        Task { @MainActor in
+            guard let appURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            let cfg = NSWorkspace.OpenConfiguration()
+            NSWorkspace.shared.open(localFiles, withApplicationAt: appURL, configuration: cfg)
+        }
     }
 
     private func copySelectedWithPanel() {
@@ -10260,8 +10305,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         panel.canChooseDirectories = true
         panel.message = "选择复制目标文件夹"
         panel.prompt = "复制到此处"
-        guard panel.runModal() == .OK, let dest = panel.url else { return }
-        enqueueTransferWithConflictCheck(entries: sel, isMove: false, destination: dest)
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let dest = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            self.enqueueTransferWithConflictCheck(entries: sel, isMove: false, destination: dest)
+        }
     }
 
     public func shareSelected(from anchorView: NSView? = nil) {
@@ -10288,8 +10337,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         panel.canChooseDirectories = true
         panel.message = "选择目标文件夹"
         panel.prompt = "移动到此处"
-        guard panel.runModal() == .OK, let dest = panel.url else { return }
-        enqueueTransferWithConflictCheck(entries: sel, isMove: true, destination: dest)
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let dest = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            self.enqueueTransferWithConflictCheck(entries: sel, isMove: true, destination: dest)
+        }
     }
 
     public func showInfoDialog(for overrideEntry: FileEntry? = nil) {
@@ -12549,9 +12602,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         panel.prompt = "上传到云盘"
-        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
         let folderID = pane.cloudFolderID ?? account.rootFolderID
-        uploadLocalURLsToCloud(panel.urls, account: account, folderID: folderID, paneID: paneID)
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let urls = await WindowSheetCoordinator.presentOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            guard self.state.activeTab?.panes.contains(where: { $0.id == paneID && $0.activeCloudAccountID == cloudID }) == true else { return }
+            self.uploadLocalURLsToCloud(urls, account: account, folderID: folderID, paneID: paneID)
+        }
     }
 
     private func uploadLocalURLsToCloud(_ urls: [URL], account: CloudDriveAccount, folderID: String, paneID: UUID?) {

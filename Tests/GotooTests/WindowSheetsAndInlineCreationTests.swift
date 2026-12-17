@@ -180,4 +180,121 @@ struct WindowSheetsAndInlineCreationTests {
         )
         #expect(text == "我的预置")
     }
+
+    @MainActor
+    private final class SerializationProbe {
+        var events: [String] = []
+        var firstEnteredContinuation: CheckedContinuation<Void, Never>?
+        var releaseFirstContinuation: CheckedContinuation<Void, Never>?
+    }
+
+    @Test("WindowSheetCoordinator open/save panel hooks support confirm, cancel, theme appearance, and hidden-window fallback")
+    @MainActor
+    func windowSheetCoordinatorFilePanelHooks() async {
+        defer {
+            WindowSheetCoordinator.openPanelHandlerForTesting = nil
+            WindowSheetCoordinator.savePanelHandlerForTesting = nil
+        }
+
+        let hiddenWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        hiddenWindow.isReleasedWhenClosed = false
+        let expectedDir = URL(fileURLWithPath: "/tmp/gotoo-open-panel-test", isDirectory: true)
+        let expectedSave = URL(fileURLWithPath: "/tmp/gotoo-save-panel-test.json")
+
+        WindowSheetCoordinator.openPanelHandlerForTesting = { panel, hostWindow in
+            #expect(panel.title == "选择目标目录")
+            #expect(panel.canChooseDirectories == true)
+            #expect(panel.canChooseFiles == false)
+            #expect(panel.appearance == AppState.shared.resolvedTheme.appearance)
+            #expect(hostWindow !== hiddenWindow)
+            return [expectedDir]
+        }
+
+        let openPanel = NSOpenPanel()
+        openPanel.title = "选择目标目录"
+        openPanel.canChooseFiles = false
+        openPanel.canChooseDirectories = true
+        let picked = await WindowSheetCoordinator.presentSingleOpenPanel(openPanel, in: hiddenWindow)
+        #expect(picked == expectedDir)
+
+        WindowSheetCoordinator.openPanelHandlerForTesting = { _, _ in nil }
+        let cancelledOpen = await WindowSheetCoordinator.presentOpenPanel(NSOpenPanel(), in: nil)
+        #expect(cancelledOpen == nil)
+
+        WindowSheetCoordinator.openPanelHandlerForTesting = { _, _ in [] }
+        let emptyOpen = await WindowSheetCoordinator.presentOpenPanel(NSOpenPanel(), in: nil)
+        #expect(emptyOpen == nil)
+
+        WindowSheetCoordinator.savePanelHandlerForTesting = { panel, hostWindow in
+            #expect(panel.nameFieldStringValue == "diagnostics.json")
+            #expect(panel.appearance == AppState.shared.resolvedTheme.appearance)
+            #expect(hostWindow !== hiddenWindow)
+            return expectedSave
+        }
+
+        let savePanel = NSSavePanel()
+        savePanel.nameFieldStringValue = "diagnostics.json"
+        let saved = await WindowSheetCoordinator.presentSavePanel(savePanel, in: hiddenWindow)
+        #expect(saved == expectedSave)
+
+        WindowSheetCoordinator.savePanelHandlerForTesting = { _, _ in nil }
+        let cancelledSave = await WindowSheetCoordinator.presentSavePanel(NSSavePanel(), in: nil)
+        #expect(cancelledSave == nil)
+    }
+
+    @Test("WindowSheetCoordinator serializes concurrent sheet presentations per host window")
+    @MainActor
+    func windowSheetCoordinatorSerializesPerWindow() async {
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.isReleasedWhenClosed = false
+
+        let probe = SerializationProbe()
+
+        let firstTask = Task { @MainActor in
+            await WindowSheetCoordinator.withSerializedSheetPresentation(for: hostWindow) {
+                probe.events.append("first-start")
+                probe.firstEnteredContinuation?.resume()
+                probe.firstEnteredContinuation = nil
+                await withCheckedContinuation { continuation in
+                    probe.releaseFirstContinuation = continuation
+                }
+                probe.events.append("first-end")
+            }
+        }
+
+        await withCheckedContinuation { continuation in
+            if probe.events.contains("first-start") {
+                continuation.resume()
+            } else {
+                probe.firstEnteredContinuation = continuation
+            }
+        }
+
+        let secondTask = Task { @MainActor in
+            await WindowSheetCoordinator.withSerializedSheetPresentation(for: hostWindow) {
+                probe.events.append("second-start")
+                probe.events.append("second-end")
+            }
+        }
+
+        await Task.yield()
+        #expect(probe.events == ["first-start"])
+
+        probe.releaseFirstContinuation?.resume()
+        probe.releaseFirstContinuation = nil
+
+        await firstTask.value
+        await secondTask.value
+        #expect(probe.events == ["first-start", "first-end", "second-start", "second-end"])
+    }
 }

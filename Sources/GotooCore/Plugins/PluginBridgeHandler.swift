@@ -9,7 +9,7 @@ import WebKit
 public protocol PluginHostContext: AnyObject {
     func activeLocalDirectory() -> URL?
     func activeSelectedEntries() -> [FileEntry]
-    func chooseFolder(defaultDirectory: URL?, title: String?) -> URL?
+    func chooseFolder(defaultDirectory: URL?, title: String?) async -> URL?
     func revealFileInMiddlePane(at fileURL: URL)
     func showStatus(message: String, severity: StatusSeverity)
     func writeClipboardText(_ text: String)
@@ -755,7 +755,12 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             return .success(handleGetOpenedFile())
 
         case "workspace.chooseFolder":
-            return requirePermission(.workspaceChooseFolder).flatMap { handleChooseFolder(params: params) }
+            switch requirePermission(.workspaceChooseFolder) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleChooseFolder(params: params)
+            }
 
         case "workspace.saveFile":
             return requirePermission(.workspaceSaveFile).flatMap { handleSaveFile(params: params) }
@@ -937,7 +942,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         ["file": openedFilePayload ?? NSNull()]
     }
 
-    private func handleChooseFolder(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
+    private func handleChooseFolder(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
         guard let hostContext else {
             return .failure(PluginBridgeError(code: "host_unavailable", message: "宿主窗口不可用"))
         }
@@ -959,7 +964,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         }
 
         let title = (params["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let chosen = hostContext.chooseFolder(defaultDirectory: defaultURL, title: title?.isEmpty == true ? nil : title) else {
+        guard let chosen = await hostContext.chooseFolder(defaultDirectory: defaultURL, title: title?.isEmpty == true ? nil : title) else {
             return .success([
                 "path": NSNull(),
                 "cancelled": true,

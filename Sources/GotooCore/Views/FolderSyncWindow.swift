@@ -611,28 +611,35 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
     @objc private func pickLeftFolder() {
         let initial = leftEndpoint.localRootURL ?? FileManager.default.homeDirectoryForCurrentUser
-        if let picked = pickDirectory(title: "选择左侧同步目录", initial: initial) {
-            leftEndpoint = LocalSyncEndpoint(rootURL: picked)
-            rescan()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let picked = await self.pickDirectory(title: "选择左侧同步目录", initial: initial) {
+                self.leftEndpoint = LocalSyncEndpoint(rootURL: picked)
+                self.rescan()
+            }
         }
     }
 
     @objc private func pickRightFolder() {
         let initial = rightEndpoint.localRootURL ?? FileManager.default.homeDirectoryForCurrentUser
-        if let picked = pickDirectory(title: "选择右侧同步目录", initial: initial) {
-            rightEndpoint = LocalSyncEndpoint(rootURL: picked)
-            rescan()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let picked = await self.pickDirectory(title: "选择右侧同步目录", initial: initial) {
+                self.rightEndpoint = LocalSyncEndpoint(rootURL: picked)
+                self.rescan()
+            }
         }
     }
 
-    private func pickDirectory(title: String, initial: URL) -> URL? {
+    private func pickDirectory(title: String, initial: URL) async -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.directoryURL = initial
         panel.prompt = "选择"
         panel.message = title
-        return panel.runModal() == .OK ? panel.url?.standardizedFileURL : nil
+        guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: window) else { return nil }
+        return url.standardizedFileURL
     }
 
     @objc private func swapFolders() {

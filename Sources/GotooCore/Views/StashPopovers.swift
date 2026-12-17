@@ -888,20 +888,27 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         onInteractionPin?()
         let idx = sender.tag
         guard suggestions.indices.contains(idx) else { return }
+        let entryName = suggestions[idx].entry.name
+        let initialDir = suggestions[idx].effectiveDestinationDirectory
+        let hostWindow = view.window?.parent ?? view.window
         onModalPickerStateChanged?(true)
-        defer { onModalPickerStateChanged?(false) }
 
         let panel = NSOpenPanel()
-        panel.title = "为「\(suggestions[idx].entry.name)」选择目标文件夹"
+        panel.title = "为「\(entryName)」选择目标文件夹"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.directoryURL = suggestions[idx].effectiveDestinationDirectory
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        suggestions[idx].customDestinationDirectory = url.standardizedFileURL
-        suggestions[idx].isSelected = true
-        rebuildRows(width: view.bounds.width)
-        updateFooterButtonStates()
+        panel.directoryURL = initialDir
+
+        Task { @MainActor [weak self] in
+            defer { self?.onModalPickerStateChanged?(false) }
+            guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self, self.suggestions.indices.contains(idx) else { return }
+            self.suggestions[idx].customDestinationDirectory = url.standardizedFileURL
+            self.suggestions[idx].isSelected = true
+            self.rebuildRows(width: self.view.bounds.width)
+            self.updateFooterButtonStates()
+        }
     }
 
     @objc private func confirmClicked() {
