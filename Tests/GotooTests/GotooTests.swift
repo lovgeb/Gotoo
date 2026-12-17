@@ -270,6 +270,129 @@ struct GotooTests {
         }
     }
 
+    @Test("Encrypted ZIP passes password over PTY without exposing it in process arguments")
+    func compressEncryptedZipUsesPTYWithoutExposingPasswordInArgv() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let payload = "top-secret-payload"
+        guard case .success(let secretFile) = FileService.createNewFile(at: dir, name: "secret.txt", content: Data(payload.utf8)) else {
+            Issue.record("setup failed")
+            return
+        }
+
+        final class CapturedArgsBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _arguments: [String]?
+
+            var arguments: [String]? {
+                lock.withLock { _arguments }
+            }
+
+            func set(_ arguments: [String]?) {
+                lock.withLock { _arguments = arguments }
+            }
+        }
+
+        let password = "inert-test-pass!@#"
+        let zipURL = dir.appendingPathComponent("encrypted.zip")
+        let captured = CapturedArgsBox()
+
+        let result = FileService.compress(
+            [FileService.makeEntry(for: secretFile)],
+            to: zipURL,
+            format: .zip,
+            password: password,
+            processHandler: { proc in
+                captured.set(proc.arguments)
+            }
+        )
+
+        if case .failure(let err) = result {
+            Issue.record("encrypted zip failed: \(err.message)")
+            return
+        }
+
+        #expect(FileManager.default.fileExists(atPath: zipURL.path))
+
+        let spawnedArgs = try #require(captured.arguments)
+        #expect(spawnedArgs.contains("-e"))
+        #expect(!spawnedArgs.contains("-P"))
+        #expect(!spawnedArgs.contains(where: { $0.contains(password) }))
+
+        // Verify the archive can be decrypted with the expected password
+        let unzip = Process()
+        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        unzip.arguments = ["-p", "-P", password, zipURL.path, "secret.txt"]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        unzip.standardOutput = outPipe
+        unzip.standardError = errPipe
+        try unzip.run()
+        unzip.waitUntilExit()
+        let decryptedData = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
+        #expect(unzip.terminationStatus == 0)
+        #expect(String(data: decryptedData, encoding: .utf8) == payload)
+
+        // Verify decryption fails with a wrong password
+        let wrongUnzip = Process()
+        wrongUnzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        wrongUnzip.arguments = ["-p", "-P", "wrong-password", zipURL.path, "secret.txt"]
+        wrongUnzip.standardOutput = Pipe()
+        wrongUnzip.standardError = Pipe()
+        try wrongUnzip.run()
+        wrongUnzip.waitUntilExit()
+        #expect(wrongUnzip.terminationStatus != 0)
+    }
+
+    @Test("Encrypted ZIP rejects control characters in password and sanitizes PTY prompt output")
+    func compressEncryptedZipRejectsControlCharactersAndSanitizesPrompts() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        guard case .success(let noteFile) = FileService.createNewFile(at: dir, name: "note.txt", content: Data("hello".utf8)) else {
+            Issue.record("setup failed")
+            return
+        }
+
+        final class InvokedBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _invoked = false
+
+            var invoked: Bool {
+                lock.withLock { _invoked }
+            }
+
+            func mark() {
+                lock.withLock { _invoked = true }
+            }
+        }
+
+        let entry = FileService.makeEntry(for: noteFile)
+        for (index, badPassword) in ["line1\nline2", "line1\rline2", "line1\r\nline2", "null\0byte"].enumerated() {
+            let zipURL = dir.appendingPathComponent("bad-pass-\(index).zip")
+            let invoked = InvokedBox()
+            let res = FileService.compress(
+                [entry],
+                to: zipURL,
+                format: .zip,
+                password: badPassword,
+                processHandler: { _ in invoked.mark() }
+            )
+            if case .success = res {
+                Issue.record("Expected compress to reject invalid ZIP password at index \(index)")
+            }
+            #expect(!invoked.invoked)
+            #expect(!FileManager.default.fileExists(atPath: zipURL.path))
+        }
+
+        #expect(FileService.sanitizeZipPTYErrorOutput("Enter password: \r\nVerify password: \r\n") == "")
+        #expect(
+            FileService.sanitizeZipPTYErrorOutput("Enter password: \r\nVerify password: \r\nzip error: Could not create output file\r\n")
+                == "zip error: Could not create output file"
+        )
+    }
+
     // MARK: - 3. BatchRenameRule & RenamePresetStore
 
     @Test("BatchRenameRule templates, regex, and preset store persistence")
@@ -1647,12 +1770,25 @@ struct GotooTests {
             #expect(!containsLegacyControl(in: prefsWin.window?.contentView))
         }
 
-        // Strict local hides BYOK API key field; hybridOptIn reveals it
-        AppState.shared.updateSettings { $0.ai.privacyMode = .strictLocal }
+        // Strict local hides BYOK API key field; per-path .allowCloud or hybridOptIn reveals it
+        AppState.shared.updateSettings {
+            $0.ai.privacyMode = .strictLocal
+            $0.ai.pathPermissionRules = []
+        }
         prefsWin.showPage(.ai)
         #expect(countSecureFields(in: prefsWin.window?.contentView) == 0)
 
-        AppState.shared.updateSettings { $0.ai.privacyMode = .hybridOptIn }
+        AppState.shared.updateSettings {
+            $0.ai.privacyMode = .strictLocal
+            $0.ai.setPathPermission(.allowCloud, forPath: "/tmp/gotoo-cloud-allowed-test")
+        }
+        prefsWin.showPage(.ai)
+        #expect(countSecureFields(in: prefsWin.window?.contentView) == 1)
+
+        AppState.shared.updateSettings {
+            $0.ai.pathPermissionRules = []
+            $0.ai.privacyMode = .hybridOptIn
+        }
         prefsWin.showPage(.ai)
         #expect(countSecureFields(in: prefsWin.window?.contentView) == 1)
 
@@ -1966,7 +2102,7 @@ struct GotooTests {
     }
 
     @MainActor
-    @Test("Toolbar removes sidebar toggle button and positions preview button to the right of search")
+    @Test("Toolbar removes sidebar toggle button and search box while right-aligning preview beside terminal")
     func toolbarButtonOrderAndNoSidebarToggle() {
         let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 1000, height: 44))
         toolbar.setSidebarVisible(false)
@@ -1974,15 +2110,14 @@ struct GotooTests {
 
         let buttons = toolbar.subviews.compactMap { $0 as? IconToolButton }
         #expect(!buttons.contains(where: { $0.symbolName == "sidebar.left" }))
+        #expect(!toolbar.subviews.contains(where: { $0 is NSTextField }))
 
+        let terminalBtn = buttons.first { $0.symbolName == "terminal" }
         let previewBtn = buttons.first { $0.symbolName == "sidebar.right" }
-        let searchContainer = toolbar.subviews
-            .compactMap { $0 as? BackgroundView }
-            .first { bg in bg.subviews.contains(where: { $0 is NSTextField }) }
+        #expect(terminalBtn != nil)
         #expect(previewBtn != nil)
-        #expect(searchContainer != nil)
-        if let previewBtn, let searchContainer {
-            #expect(previewBtn.frame.minX > searchContainer.frame.maxX)
+        if let previewBtn, let terminalBtn {
+            #expect(previewBtn.frame.minX > terminalBtn.frame.maxX)
         }
     }
 
@@ -2050,10 +2185,6 @@ struct GotooTests {
         let stashBtn = try #require(buttons.first { $0.symbolName == "tray.and.arrow.down" })
         let appearanceBtn = try #require(buttons.first { $0.symbolName == "moon" || $0.symbolName == "sun.max" })
         let overflowBtn = try #require(buttons.first { $0.symbolName == "ellipsis" })
-        let searchContainer = try #require(
-            toolbar.subviews.compactMap { $0 as? BackgroundView }.first { bg in
-                bg.subviews.contains { $0 is NSTextField }
-            })
         let terminalBtn = try #require(buttons.first { $0.symbolName == "terminal" })
         let previewBtn = try #require(buttons.first { $0.symbolName == "sidebar.right" })
 
@@ -2063,18 +2194,19 @@ struct GotooTests {
         #expect(syncBtn.isHidden == true)
 
         #expect(!toolbar.subviews.contains(where: { $0 is PathBarView }))
+        #expect(!toolbar.subviews.contains(where: { $0 is NSTextField }))
 
         let orderedViews: [NSView] = [
             backBtn, forwardBtn, upBtn,
             viewModeSeg, sortBtn, layoutBtn, stashBtn, appearanceBtn,
-            searchContainer, terminalBtn, previewBtn,
+            terminalBtn, previewBtn,
         ]
         for pair in zip(orderedViews, orderedViews.dropFirst()) {
             #expect(pair.0.frame.maxX <= pair.1.frame.minX)
         }
         #expect(upBtn.frame.maxX < viewModeSeg.frame.minX)
-        #expect(terminalBtn.frame.minX > searchContainer.frame.maxX)
-        #expect(previewBtn.frame.minX > searchContainer.frame.maxX)
+        #expect(terminalBtn.frame.minX > appearanceBtn.frame.maxX)
+        #expect(previewBtn.frame.minX > terminalBtn.frame.maxX)
     }
 
     @MainActor
@@ -2111,8 +2243,8 @@ struct GotooTests {
             #expect(pair.0.frame.maxX <= pair.1.frame.minX)
         }
 
-        // Tier 2: 500pt multi-pane -> 视图模式折叠为单按钮，工作区完整保留
-        let toolbar2 = ToolbarView(frame: NSRect(x: 0, y: 0, width: 500, height: DesignTokens.titleToolbarHeight))
+        // Tier 2: 400pt multi-pane -> 视图模式折叠为单按钮，工作区完整保留
+        let toolbar2 = ToolbarView(frame: NSRect(x: 0, y: 0, width: 400, height: DesignTokens.titleToolbarHeight))
         toolbar2.sync(pane: panes[0], tab: tab, sidebarVisible: true, previewVisible: true, stashVisible: false, stashCount: 2)
         toolbar2.layoutSubtreeIfNeeded()
 
@@ -2131,8 +2263,8 @@ struct GotooTests {
             #expect(pair.0.frame.maxX <= pair.1.frame.minX)
         }
 
-        // Tier 3: 430pt multi-pane -> 次要工具折叠入更多按钮并同步徽章数量
-        let toolbar3 = ToolbarView(frame: NSRect(x: 0, y: 0, width: 430, height: DesignTokens.titleToolbarHeight))
+        // Tier 3: 330pt multi-pane -> 次要工具折叠入更多按钮并同步徽章数量
+        let toolbar3 = ToolbarView(frame: NSRect(x: 0, y: 0, width: 330, height: DesignTokens.titleToolbarHeight))
         toolbar3.sync(pane: panes[0], tab: tab, sidebarVisible: true, previewVisible: true, stashVisible: false, stashCount: 3)
         toolbar3.layoutSubtreeIfNeeded()
 
@@ -2841,25 +2973,39 @@ struct GotooTests {
 
         let all = [small, oldNoExt, huge, dir]
 
+        let folderGroupTitle = GotooL10n.text("fileService.group.folder", defaultValue: "Folders")
         let byKindTop = FileService.groupEntries(all, by: .kind, sortKey: .name, ascending: true, folderPlacement: .top, referenceDate: refDate)
-        #expect(byKindTop.first?.title == "文件夹")
+        #expect(byKindTop.first?.title == folderGroupTitle)
         #expect(byKindTop.map(\.title).contains("影片"))
 
         let byKindBottom = FileService.groupEntries(all, by: .kind, sortKey: .name, ascending: true, folderPlacement: .bottom, referenceDate: refDate)
-        #expect(byKindBottom.last?.title == "文件夹")
+        #expect(byKindBottom.last?.title == folderGroupTitle)
 
         let byExt = FileService.groupEntries(all, by: .fileExtension, sortKey: .name, ascending: true, folderPlacement: .top, referenceDate: refDate)
-        #expect(byExt.map(\.title) == ["文件夹", ".MOV", ".TXT", "无扩展名"])
+        #expect(byExt.map(\.title) == [folderGroupTitle, ".MOV", ".TXT", GotooL10n.text("fileService.group.noExtension", defaultValue: "No Extension")])
 
         let byDate = FileService.groupEntries(all, by: .date, sortKey: .date, ascending: false, folderPlacement: .top, referenceDate: refDate)
-        #expect(byDate.map(\.title) == ["今天", "昨天", "去年"])
+        #expect(
+            byDate.map(\.title) == [
+                GotooL10n.text("fileService.group.date.today", defaultValue: "Today"),
+                GotooL10n.text("fileService.group.date.yesterday", defaultValue: "Yesterday"),
+                GotooL10n.text("fileService.group.date.lastYear", defaultValue: "Last Year"),
+            ]
+        )
         #expect(byDate.first?.entries.map(\.name) == ["Docs", "video.mov"])
 
         let bySize = FileService.groupEntries(all, by: .size, sortKey: .size, ascending: false, folderPlacement: .top, referenceDate: refDate)
-        #expect(bySize.map(\.title) == ["文件夹", "超大 (> 1 GB)", "小文件 (< 1 MB)", "空文件 (0 字节)"])
+        #expect(
+            bySize.map(\.title) == [
+                folderGroupTitle,
+                GotooL10n.text("fileService.group.size.huge", defaultValue: "Huge (> 1 GB)"),
+                GotooL10n.text("fileService.group.size.small", defaultValue: "Small (< 1 MB)"),
+                GotooL10n.text("fileService.group.size.empty", defaultValue: "Empty (0 bytes)"),
+            ]
+        )
 
         let byTag = FileService.groupEntries(all, by: .tag, sortKey: .name, ascending: true, folderPlacement: .top, referenceDate: refDate)
-        #expect(byTag.last?.title == "无标签")
+        #expect(byTag.last?.title == GotooL10n.text("fileService.group.noTag", defaultValue: "No Tag"))
         #expect(byTag.count == 3)
     }
 
@@ -2925,10 +3071,11 @@ struct GotooTests {
 
         let entries = FileService.loadEntries(at: dir)
 
+        let folderGroupTitle = GotooL10n.text("fileService.group.folder", defaultValue: "Folders")
         // 1. FileListView 分组与选择跳过分组头
         let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
         listView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .kind, folderPlacement: .top)
-        #expect(listView.visibleGroupTitles.contains("文件夹"))
+        #expect(listView.visibleGroupTitles.contains(folderGroupTitle))
         listView.selectAllEntries()
         #expect(listView.selectedEntries.count == entries.count)
         listView.deselectAllEntries()
@@ -2940,7 +3087,7 @@ struct GotooTests {
         // 2. FileIconsView 分组
         let iconsView = FileIconsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
         iconsView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .fileExtension, folderPlacement: .top)
-        #expect(iconsView.visibleGroupTitles == ["文件夹", ".MD"])
+        #expect(iconsView.visibleGroupTitles == [folderGroupTitle, ".MD"])
         iconsView.selectAllEntries()
         #expect(iconsView.selectedEntries.count == entries.count)
 
@@ -3090,7 +3237,7 @@ struct GotooTests {
         colView.setEntries(resortedRoot, sortKey: .size, ascending: false, groupBy: .kind, folderPlacement: .bottom)
         colView.layoutSubtreeIfNeeded()
 
-        #expect(colView.columnGroupTitles.first?.last == "文件夹")
+        #expect(colView.columnGroupTitles.first?.last == GotooL10n.text("fileService.group.folder", defaultValue: "Folders"))
         #expect(!(colView.columnGroupTitles[safe: 1] ?? []).isEmpty)
         #expect(colView.columnEntryNames[safe: 1] == [longChildName, midChildName, smallChildName])
     }
@@ -4170,8 +4317,9 @@ struct GotooTests {
         grid.toggleMaximize(paneID: tab2T1B.panes[2].id)
         grid.sync(tab: tab2T1B, alwaysShowHeaders: false, hasSidebar: true, hasPreview: true)
         grid.layoutSubtreeIfNeeded()
-        #expect(grid.subviews.count == 1)
-        #expect((grid.subviews.first as? PaneView)?.paneID == tab2T1B.panes[2].id)
+        let maximizedContentSubviews = grid.subviews.filter { $0 !== grid.dockOverlayViewForTesting }
+        #expect(maximizedContentSubviews.count == 1)
+        #expect((maximizedContentSubviews.first as? PaneView)?.paneID == tab2T1B.panes[2].id)
 
         grid.toggleMaximize(paneID: tab2T1B.panes[2].id)
         grid.sync(tab: tab2T1B, alwaysShowHeaders: false, hasSidebar: true, hasPreview: true)
@@ -4284,6 +4432,7 @@ struct GotooTests {
         }
 
         let controller = MainWindowController()
+        controller.screenVisibleWidthOverrideForTesting = 1728
         let window = try #require(controller.window)
         #expect(window.minSize.width <= 720)
         #expect(window.minSize.height <= 450)
@@ -4317,9 +4466,46 @@ struct GotooTests {
         #expect(preview.isActionBarCompactIconOnly == true)
         #expect(preview.tagBarFittingMaxX <= preview.cardContainerWidth - 10)
 
-        // 4. 窄版底部状态栏 (580×26)：AI 三按钮左顶格，右侧显示简化目录简报与 AI 整理，各区块互不重叠
+        // 4. 窄版底部状态栏 (580×26)：路径栏左顶格，AI 三按钮右对齐于任务按钮左侧，各区块互不重叠；窗格底栏左侧显示目录简报，右侧显示 AI 整理
+        let activePane = state.activePane ?? PaneState(currentURL: URL(fileURLWithPath: "/tmp"), viewMode: .list)
         let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 580, height: 26))
-        statusBar.updateFolderBrief(
+        statusBar.update(pane: activePane, statusText: "已保存工作区「1/4」", activeTasks: 0, totalTasks: 0, showHidden: false)
+        statusBar.layoutSubtreeIfNeeded()
+        #expect(statusBar.visibleSummaryFrame == .zero)
+        let pathF = statusBar.visiblePathBarFrame
+        let aiClusterF = statusBar.visibleAIClusterFrame
+        let msgF = statusBar.visibleMessageFrame
+        let taskF = statusBar.visibleTaskButtonFrame
+        let spaceF = statusBar.visibleFreeSpaceFrame
+        #expect(pathF.width > 0)
+        #expect(pathF.minX <= 10)
+        #expect(statusBar.visibleAIInboxButtonFrame.maxX < statusBar.visibleAIDedupeButtonFrame.minX)
+        #expect(statusBar.visibleAIDedupeButtonFrame.maxX < statusBar.visibleAITimelineButtonFrame.minX)
+        if msgF.width > 0 {
+            #expect(pathF.maxX < msgF.minX)
+            #expect(msgF.maxX < aiClusterF.minX)
+        } else {
+            #expect(pathF.maxX < aiClusterF.minX)
+        }
+        #expect(aiClusterF.maxX < taskF.minX)
+        if spaceF.width > 0 {
+            #expect(taskF.maxX < spaceF.minX)
+        }
+
+        let paneHeader = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 580, height: DesignTokens.paneHeaderHeight))
+        paneHeader.configure(
+            url: URL(fileURLWithPath: "/tmp"),
+            canBack: false,
+            canForward: false,
+            isActive: true,
+            isMultiPane: false,
+            isMaximized: false,
+            syncOn: false,
+            hasSelection: false,
+            itemSummary: "5 项",
+            canShowAIOrganize: true
+        )
+        paneHeader.updateFolderBrief(
             FolderBrief(
                 directoryURL: URL(fileURLWithPath: "/tmp"),
                 summaryText: "含 5 个文件 · 近 7 天更新 2 项",
@@ -4328,33 +4514,9 @@ struct GotooTests {
                 visualDuplicateHintCount: 0,
                 topCategories: [("文档", 5)]
             ))
-        statusBar.update(pane: state.activePane, statusText: "已保存工作区「1/4」", activeTasks: 0, totalTasks: 0, showHidden: false)
-        statusBar.layoutSubtreeIfNeeded()
-        #expect(statusBar.visibleSummaryFrame == .zero)
-        let aiClusterF = statusBar.visibleAIClusterFrame
-        let msgF = statusBar.visibleMessageFrame
-        let briefF = statusBar.visibleAIBriefLabelFrame
-        let orgF = statusBar.visibleAIOrganizeButtonFrame
-        let taskF = statusBar.visibleTaskButtonFrame
-        let spaceF = statusBar.visibleFreeSpaceFrame
-        #expect(aiClusterF.minX <= 10)
-        #expect(statusBar.visibleAIInboxButtonFrame.maxX < statusBar.visibleAIDedupeButtonFrame.minX)
-        #expect(statusBar.visibleAIDedupeButtonFrame.maxX < statusBar.visibleAITimelineButtonFrame.minX)
-        if msgF.width > 0 {
-            #expect(aiClusterF.maxX < msgF.minX)
-            if briefF.width > 0 {
-                #expect(msgF.maxX < briefF.minX)
-            } else {
-                #expect(msgF.maxX < orgF.minX)
-            }
-        }
-        if briefF.width > 0 {
-            #expect(briefF.maxX < orgF.minX)
-        }
-        #expect(orgF.maxX < taskF.minX)
-        if spaceF.width > 0 {
-            #expect(taskF.maxX < spaceF.minX)
-        }
+        paneHeader.layoutSubtreeIfNeeded()
+        #expect(paneHeader.visibleStatsTextForTesting == "5 项 · 近 7 天 2 项")
+        #expect(paneHeader.visibleStatsLabelFrame.maxX < paneHeader.visibleAIOrganizeButtonFrame.minX)
     }
 
     @MainActor
@@ -4751,6 +4913,7 @@ struct GotooTests {
         }
 
         let controller = MainWindowController()
+        controller.screenVisibleWidthOverrideForTesting = 1728
         let window = try #require(controller.window)
         window.layoutIfNeeded()
         controller.layoutWindowSubtree()
@@ -4786,13 +4949,10 @@ struct GotooTests {
         #expect(abs(controller.sidebarView.frame.width - DesignTokens.sidebarCompactRailWidth) <= 2)
         #expect(controller.sidebarZoomButton.toolTip == "展开侧栏 (⌥⌘S)")
 
-        // 3. 桌面 1240×780 下先拖窄至 150pt（提示“最佳宽度”），点按自动缩放至最佳宽度（提示“收起侧栏”），再点按收起并持久化
+        // 3. 桌面 1240×780 下自动还原展开态（不覆盖桌面偏好）；先拖窄至 150pt（提示“最佳宽度”），点按自动缩放至最佳宽度（提示“收起侧栏”），再点按收起并持久化
         window.setContentSize(NSSize(width: 1240, height: 780))
         window.layoutIfNeeded()
         controller.layoutWindowSubtree()
-        // 小屏点击收起已持久化，放大回桌面仍保持紧凑图标栏，先点击展开至最佳宽度
-        #expect(controller.sidebarView.isCompactRail == true)
-        controller.sidebarZoomButton.onClick?()
         #expect(controller.sidebarView.isCompactRail == false)
         #expect(controller.sidebarZoomButton.toolTip == "收起侧栏 (⌥⌘S)")
 
@@ -4887,6 +5047,7 @@ struct GotooTests {
         }
 
         let controller = MainWindowController()
+        controller.screenVisibleWidthOverrideForTesting = 1728
         let window = try #require(controller.window)
         window.layoutIfNeeded()
         controller.layoutWindowSubtree()
@@ -5199,7 +5360,14 @@ struct GotooTests {
         let tagIcon = try #require(tagVisibleIcons.first)
         #expect(tagIcon.frame.minX >= 0 && tagIcon.frame.maxX <= DesignTokens.sidebarCompactRailWidth)
         #expect(tagIcon.frame.maxY <= 28)
-        #expect(tagCell.compactSectionTooltip == "标签 · 3 项")
+        #expect(
+            tagCell.compactSectionTooltip
+                == String(
+                    format: GotooL10n.text("sidebar.section.compactTooltip", defaultValue: "%@ · %lld items"),
+                    secTag.title,
+                    Int64(3)
+                )
+        )
 
         // 5. 悬浮到折叠分组后自动展开其子项，且分组行转为分割线
         sidebar.handleCompactHoverRow(tagRow, immediate: true)
@@ -5512,7 +5680,7 @@ struct GotooTests {
         prefsWC.selectPage(.locations)
         prefsWC.selectPage(.ai)
         let aiPopups: [GotooPopUpButton] = findViews(in: prefsWC.window?.contentView)
-        #expect(aiPopups.contains { $0.items.contains("自动路由（Apple → 本地 → 规则）") })
+        #expect(aiPopups.contains { $0.items.contains(GotooL10n.text("prefs.ai.engineOption.auto", defaultValue: "Auto Route (Apple → Local → Rules)")) })
         prefsWC.selectPage(.shortcuts)
 
         let serverWC = ConnectServerWindowController()
@@ -5758,6 +5926,294 @@ struct GotooTests {
     }
 
     @MainActor
+    @Test("TypeAheadMatcher.extractCharacter filters modifiers and non-printable keys")
+    func typeAheadMatcherExtractCharacterFiltering() throws {
+        func makeKeyEvent(
+            _ characters: String,
+            modifiers: NSEvent.ModifierFlags = [],
+            keyCode: UInt16 = 0
+        ) throws -> NSEvent {
+            try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: modifiers,
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    characters: characters,
+                    charactersIgnoringModifiers: characters,
+                    isARepeat: false,
+                    keyCode: keyCode
+                )
+            )
+        }
+
+        // Accepted single printable characters (no modifiers, Shift, CapsLock)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("a")) == "a")
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("A", modifiers: [.shift])) == "A")
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("z", modifiers: [.capsLock])) == "z")
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("M", modifiers: [.shift, .capsLock])) == "M")
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("7")) == "7")
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent(".")) == ".")
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("_")) == "_")
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("-")) == "-")
+
+        // Rejected modifier combinations
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("a", modifiers: [.command])) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("a", modifiers: [.option])) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("a", modifiers: [.control])) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("a", modifiers: [.command, .shift])) == nil)
+
+        // Rejected non-printable, navigation, multi-character, and disallowed symbol events
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("\u{F701}", keyCode: 125)) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("\u{F701}", modifiers: [.shift], keyCode: 125)) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("", keyCode: 126)) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent(" ", keyCode: 49)) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("\r", keyCode: 36)) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("\u{1B}", keyCode: 53)) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("ab")) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("/", keyCode: 44)) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("!")) == nil)
+
+        // feed(event:entries:currentIndex:) delegates to extractCharacter(from:)
+        let entries = ["alpha.txt", "beta.txt"].map { itemName in
+            FileEntry(url: URL(fileURLWithPath: "/tmp/\(itemName)"), name: itemName, isDirectory: false)
+        }
+        let matcher = TypeAheadMatcher(resetInterval: 0.9)
+        #expect(try matcher.feed(event: makeKeyEvent("\u{F701}", keyCode: 125), entries: entries, currentIndex: nil) == nil)
+        #expect(try matcher.feed(event: makeKeyEvent("B", modifiers: [.shift]), entries: entries, currentIndex: nil) == 1)
+    }
+
+    @MainActor
+    @Test("FileListView, FileColumnsView, and FileIconsView handle grouped and ungrouped type-ahead and gate non-printable keys")
+    func typeAheadSelectionAcrossViewsGroupedAndUngrouped() throws {
+        _ = NSApplication.shared
+
+        func makeKeyEvent(
+            _ characters: String,
+            modifiers: NSEvent.ModifierFlags = [],
+            keyCode: UInt16 = 0
+        ) throws -> NSEvent {
+            try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: modifiers,
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    characters: characters,
+                    charactersIgnoringModifiers: characters,
+                    isARepeat: false,
+                    keyCode: keyCode
+                )
+            )
+        }
+
+        let entries: [FileEntry] = [
+            FileEntry(url: URL(fileURLWithPath: "/tmp/Docs"), name: "Docs", isDirectory: true),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/alpha.txt"), name: "alpha.txt", isDirectory: false),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/beta.md"), name: "beta.md", isDirectory: false),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/bravo.md"), name: "bravo.md", isDirectory: false),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/zeta.txt"), name: "zeta.txt", isDirectory: false),
+        ]
+
+        let downArrow = try makeKeyEvent("\u{F701}", keyCode: 125)
+        let shiftDownArrow = try makeKeyEvent("\u{F701}", modifiers: [.shift], keyCode: 125)
+        let keyB = try makeKeyEvent("b", keyCode: 11)
+        let keyZ = try makeKeyEvent("z", keyCode: 6)
+        let keyA = try makeKeyEvent("a", keyCode: 0)
+
+        // 1. FileListView (ungrouped, grouped, and empty)
+        let listUngrouped = FileListView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        listUngrouped.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        #expect(listUngrouped.handleKeyEventForTesting(downArrow) == false)
+        #expect(listUngrouped.handleKeyEventForTesting(shiftDownArrow) == false)
+        #expect(listUngrouped.selectedEntries.isEmpty)
+        #expect(listUngrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(listUngrouped.selectedEntries.map(\.name) == ["beta.md"])
+        #expect(listUngrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(listUngrouped.selectedEntries.map(\.name) == ["bravo.md"])
+
+        let listGrouped = FileListView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        listGrouped.setEntries(entries, sortKey: .name, ascending: true, groupBy: .fileExtension, folderPlacement: .top)
+        #expect(listGrouped.visibleGroupTitles.count == 3)
+        #expect(listGrouped.handleKeyEventForTesting(downArrow) == false)
+        #expect(listGrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(listGrouped.selectedEntries.map(\.name) == ["beta.md"])
+        #expect(listGrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(listGrouped.selectedEntries.map(\.name) == ["bravo.md"])
+
+        let listGroupedLast = FileListView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        listGroupedLast.setEntries(entries, sortKey: .name, ascending: true, groupBy: .fileExtension, folderPlacement: .top)
+        #expect(listGroupedLast.handleKeyEventForTesting(keyZ) == true)
+        #expect(listGroupedLast.selectedEntries.map(\.name) == ["zeta.txt"])
+
+        let listEmpty = FileListView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        listEmpty.setEntries([], sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        #expect(listEmpty.handleKeyEventForTesting(keyA) == false)
+        #expect(listEmpty.selectedEntries.isEmpty)
+
+        // 2. FileColumnsView (ungrouped, grouped, and empty)
+        let colsUngrouped = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        colsUngrouped.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        #expect(colsUngrouped.handleKeyEventForTesting(downArrow) == false)
+        #expect(colsUngrouped.handleKeyEventForTesting(shiftDownArrow) == false)
+        #expect(colsUngrouped.selectedEntries.isEmpty)
+        #expect(colsUngrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(colsUngrouped.selectedEntries.map(\.name) == ["beta.md"])
+        #expect(colsUngrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(colsUngrouped.selectedEntries.map(\.name) == ["bravo.md"])
+
+        let colsGrouped = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        colsGrouped.setEntries(entries, sortKey: .name, ascending: true, groupBy: .fileExtension, folderPlacement: .top)
+        #expect(colsGrouped.columnGroupTitles.first?.count == 3)
+        #expect(colsGrouped.handleKeyEventForTesting(downArrow) == false)
+        #expect(colsGrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(colsGrouped.selectedEntries.map(\.name) == ["beta.md"])
+        #expect(colsGrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(colsGrouped.selectedEntries.map(\.name) == ["bravo.md"])
+
+        let colsGroupedLast = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        colsGroupedLast.setEntries(entries, sortKey: .name, ascending: true, groupBy: .fileExtension, folderPlacement: .top)
+        #expect(colsGroupedLast.handleKeyEventForTesting(keyZ) == true)
+        #expect(colsGroupedLast.selectedEntries.map(\.name) == ["zeta.txt"])
+
+        let colsEmpty = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        colsEmpty.setEntries([], sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        #expect(colsEmpty.handleKeyEventForTesting(keyA) == false)
+        #expect(colsEmpty.selectedEntries.isEmpty)
+
+        // 3. FileIconsView (ungrouped, grouped, and empty)
+        let iconsUngrouped = FileIconsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        iconsUngrouped.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        #expect(iconsUngrouped.handleKeyEventForTesting(downArrow) == false)
+        #expect(iconsUngrouped.handleKeyEventForTesting(shiftDownArrow) == false)
+        #expect(iconsUngrouped.selectedEntries.isEmpty)
+        #expect(iconsUngrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(iconsUngrouped.selectedEntries.map(\.name) == ["beta.md"])
+        #expect(iconsUngrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(iconsUngrouped.selectedEntries.map(\.name) == ["bravo.md"])
+
+        let iconsGrouped = FileIconsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        iconsGrouped.setEntries(entries, sortKey: .name, ascending: true, groupBy: .fileExtension, folderPlacement: .top)
+        #expect(iconsGrouped.visibleGroupTitles.count == 3)
+        #expect(iconsGrouped.handleKeyEventForTesting(downArrow) == false)
+        #expect(iconsGrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(iconsGrouped.selectedEntries.map(\.name) == ["beta.md"])
+        #expect(iconsGrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(iconsGrouped.selectedEntries.map(\.name) == ["bravo.md"])
+
+        let iconsGroupedLast = FileIconsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        iconsGroupedLast.setEntries(entries, sortKey: .name, ascending: true, groupBy: .fileExtension, folderPlacement: .top)
+        #expect(iconsGroupedLast.handleKeyEventForTesting(keyZ) == true)
+        #expect(iconsGroupedLast.selectedEntries.map(\.name) == ["zeta.txt"])
+
+        let iconsEmpty = FileIconsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        iconsEmpty.setEntries([], sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        #expect(iconsEmpty.handleKeyEventForTesting(keyA) == false)
+        #expect(iconsEmpty.selectedEntries.isEmpty)
+    }
+
+    @MainActor
+    @Test("Type-ahead early gating benchmark over 500 arrow keypresses on 5,000 entries")
+    func typeAheadEarlyGatingBenchmark500ArrowsOn5000Entries() throws {
+        _ = NSApplication.shared
+
+        var entries: [FileEntry] = []
+        entries.reserveCapacity(5_000)
+        for idx in 0..<5_000 {
+            let name = String(format: "item_%04d.txt", idx)
+            entries.append(FileEntry(url: URL(fileURLWithPath: "/tmp/\(name)"), name: name, isDirectory: false))
+        }
+
+        let downArrow = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{F701}",
+                charactersIgnoringModifiers: "\u{F701}",
+                isARepeat: false,
+                keyCode: 125
+            )
+        )
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        listView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        listView.selectURLs([entries[2_500].url])
+
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        colView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        colView.selectURLs([entries[2_500].url])
+
+        let iconsView = FileIconsView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        iconsView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        iconsView.selectURLs([entries[2_500].url])
+
+        let iterations = 500
+        let clock = ContinuousClock()
+
+        // Legacy baseline: rebuild temporary entry array and scan for current row on every arrow keypress
+        let legacyMatcher = TypeAheadMatcher()
+        let selectedRow = 2_500
+        var baselineMatches = 0
+        let baselineElapsed = clock.measure {
+            for _ in 0..<iterations {
+                let rowToEntry: [(rowIndex: Int, entry: FileEntry)] = entries.enumerated().compactMap { idx, entry in
+                    (idx, entry)
+                }
+                let currentEntryIdx = rowToEntry.firstIndex(where: { $0.rowIndex == selectedRow })
+                if legacyMatcher.feed(event: downArrow, entries: rowToEntry.map(\.entry), currentIndex: currentEntryIdx) != nil {
+                    baselineMatches += 1
+                }
+            }
+        }
+        #expect(baselineMatches == 0)
+
+        var listHandled = 0
+        let listElapsed = clock.measure {
+            for _ in 0..<iterations {
+                if listView.handleKeyEventForTesting(downArrow) {
+                    listHandled += 1
+                }
+            }
+        }
+        #expect(listHandled == 0)
+
+        var colsHandled = 0
+        let colsElapsed = clock.measure {
+            for _ in 0..<iterations {
+                if colView.handleKeyEventForTesting(downArrow) {
+                    colsHandled += 1
+                }
+            }
+        }
+        #expect(colsHandled == 0)
+
+        var iconsHandled = 0
+        let iconsElapsed = clock.measure {
+            for _ in 0..<iterations {
+                if iconsView.handleKeyEventForTesting(downArrow) {
+                    iconsHandled += 1
+                }
+            }
+        }
+        #expect(iconsHandled == 0)
+
+        #expect(listElapsed < baselineElapsed, "FileListView (\(listElapsed)) should be faster than baseline (\(baselineElapsed))")
+        #expect(colsElapsed < baselineElapsed, "FileColumnsView (\(colsElapsed)) should be faster than baseline (\(baselineElapsed))")
+        #expect(iconsElapsed < baselineElapsed, "FileIconsView (\(iconsElapsed)) should be faster than baseline (\(baselineElapsed))")
+        #expect(listElapsed < .seconds(1))
+        #expect(colsElapsed < .seconds(1))
+        #expect(iconsElapsed < .seconds(1))
+    }
+
+    @MainActor
     @Test("AppState records closed tabs for reopenLastClosedTab and cycles next/previous tabs")
     func tabsReopenClosedAndCycleNavigation() throws {
         let dir = try makeTempDir()
@@ -5870,34 +6326,36 @@ struct GotooTests {
         let pkgEntry = FileEntry(url: pkgApp, name: "Demo.app", isDirectory: true, isPackage: true)
         let symEntry = FileService.makeEntry(for: sym)
 
+        let openWithTitle = GotooL10n.text("contextMenu.openWith", defaultValue: "Open With")
+        let moreActionsTitle = GotooL10n.text("contextMenu.moreActions", defaultValue: "More Actions")
         let menuBuilder = FileContextMenu()
         let multiMenu = menuBuilder.buildMenu(for: [e1, e2], directory: dir, hasClipboard: false, hasOtherPane: false)
         let multiTitles = multiMenu.items.map(\.title)
-        #expect(multiTitles.contains("打开 2 个项目"))
-        #expect(multiTitles.contains("打开方式"))
-        #expect(multiTitles.contains("批量重命名…"))
-        #expect(multiTitles.contains("显示多项简介 (2)"))
-        if let moreSub = multiMenu.items.first(where: { $0.title == "更多操作" })?.submenu {
+        #expect(multiTitles.contains(String(format: GotooL10n.text("contextMenu.openMultiple", defaultValue: "Open %lld Items"), Int64(2))))
+        #expect(multiTitles.contains(openWithTitle))
+        #expect(multiTitles.contains(GotooL10n.text("contextMenu.batchRename", defaultValue: "Batch Rename…")))
+        #expect(multiTitles.contains(String(format: GotooL10n.text("contextMenu.showMultipleInfo", defaultValue: "Get Info (%lld Items)"), Int64(2))))
+        if let moreSub = multiMenu.items.first(where: { $0.title == moreActionsTitle })?.submenu {
             let moreTitles = moreSub.items.map(\.title)
-            #expect(moreTitles.contains("复制到…"))
-            #expect(moreTitles.contains("共享…"))
+            #expect(moreTitles.contains(GotooL10n.text("contextMenu.copyTo", defaultValue: "Copy To…")))
+            #expect(moreTitles.contains(GotooL10n.text("contextMenu.share", defaultValue: "Share…")))
         } else {
-            Issue.record("Expected 更多操作 submenu for multi-file selection")
+            Issue.record("Expected More Actions submenu for multi-file selection")
         }
-        if let openWithSub = multiMenu.items.first(where: { $0.title == "打开方式" })?.submenu {
-            #expect(openWithSub.items.contains { $0.title == "其他应用…" })
+        if let openWithSub = multiMenu.items.first(where: { $0.title == openWithTitle })?.submenu {
+            #expect(openWithSub.items.contains { $0.title == GotooL10n.text("contextMenu.otherAppEllipsis", defaultValue: "Other…") })
         } else {
-            Issue.record("Expected 打开方式 submenu for multi-file selection")
+            Issue.record("Expected Open With submenu for multi-file selection")
         }
 
         let pkgMenu = menuBuilder.buildMenu(for: [pkgEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
-        #expect(pkgMenu.items.contains { $0.title == "显示包内容" })
+        #expect(pkgMenu.items.contains { $0.title == GotooL10n.text("contextMenu.showPackageContents", defaultValue: "Show Package Contents") })
 
         let symMenu = menuBuilder.buildMenu(for: [symEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
-        #expect(symMenu.items.contains { $0.title == "显示原身" })
+        #expect(symMenu.items.contains { $0.title == GotooL10n.text("contextMenu.showOriginal", defaultValue: "Show Original") })
 
         let trashDirMenu = menuBuilder.buildMenu(for: [], directory: FileService.defaultTrashURL(), hasClipboard: false, hasOtherPane: false)
-        #expect(trashDirMenu.items.contains { $0.title == "清倒废纸篓…" })
+        #expect(trashDirMenu.items.contains { $0.title == GotooL10n.text("contextMenu.emptyTrash", defaultValue: "Empty Trash…") })
 
         let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 220, height: 300))
         sidebar.setNodes([
@@ -6048,12 +6506,12 @@ struct GotooTests {
         #expect(GotooTooltipController.tooltipText("打开", action: .openSelected) == "打开 (⌘O)")
 
         let contextMenu = FileContextMenu().buildMenu(for: [entry], directory: dir, hasClipboard: false, hasOtherPane: false)
-        let openItem = contextMenu.items.first { $0.title == "打开" }
-        let renameItem = contextMenu.items.first { $0.title == "重命名" }
-        let copyItem = contextMenu.items.first { $0.title == "拷贝" }
-        let cutItem = contextMenu.items.first { $0.title == "剪切" }
-        let infoItem = contextMenu.items.first { $0.title == "显示简介" }
-        let trashItem = contextMenu.items.first { $0.title == "移到废纸篓" }
+        let openItem = contextMenu.items.first { $0.title == GotooL10n.text("contextMenu.open", defaultValue: "Open") }
+        let renameItem = contextMenu.items.first { $0.title == GotooL10n.text("contextMenu.rename", defaultValue: "Rename") }
+        let copyItem = contextMenu.items.first { $0.title == GotooL10n.text("contextMenu.copy", defaultValue: "Copy") }
+        let cutItem = contextMenu.items.first { $0.title == GotooL10n.text("contextMenu.cut", defaultValue: "Cut") }
+        let infoItem = contextMenu.items.first { $0.title == GotooL10n.text("contextMenu.showInfo", defaultValue: "Get Info") }
+        let trashItem = contextMenu.items.first { $0.title == GotooL10n.text("contextMenu.moveToTrash", defaultValue: "Move to Trash") }
 
         #expect(openItem?.keyEquivalent == "o" && openItem?.keyEquivalentModifierMask.contains(.command) == true)
         #expect(renameItem?.keyEquivalent == "\r")
@@ -6063,7 +6521,7 @@ struct GotooTests {
         #expect(trashItem?.keyEquivalent == "\u{8}" && trashItem?.keyEquivalentModifierMask.contains(.command) == true)
 
         let emptyTrashMenu = FileContextMenu().buildMenu(for: [], directory: FileService.defaultTrashURL(), hasClipboard: false, hasOtherPane: false)
-        let emptyItem = emptyTrashMenu.items.first { $0.title == "清倒废纸篓…" }
+        let emptyItem = emptyTrashMenu.items.first { $0.title == GotooL10n.text("contextMenu.emptyTrash", defaultValue: "Empty Trash…") }
         #expect(emptyItem?.keyEquivalent == "\u{8}" && emptyItem?.keyEquivalentModifierMask == [.command, .shift])
 
         let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 1200, height: 40))
@@ -6121,20 +6579,34 @@ struct GotooTests {
         let singleNonSep = singleMenu.items.filter { !$0.isSeparatorItem }
         #expect(singleNonSep.count <= 14)
 
+        let openTitle = GotooL10n.text("contextMenu.open", defaultValue: "Open")
+        let quickLookTitle = GotooL10n.text("contextMenu.quickLook", defaultValue: "Quick Look")
+        let openWithTitle = GotooL10n.text("contextMenu.openWith", defaultValue: "Open With")
+        let renameTitle = GotooL10n.text("contextMenu.rename", defaultValue: "Rename")
+        let copyTitle = GotooL10n.text("contextMenu.copy", defaultValue: "Copy")
+        let cutTitle = GotooL10n.text("contextMenu.cut", defaultValue: "Cut")
+        let duplicateTitle = GotooL10n.text("contextMenu.duplicate", defaultValue: "Duplicate")
+        let showInfoTitle = GotooL10n.text("contextMenu.showInfo", defaultValue: "Get Info")
+        let moveToTrashTitle = GotooL10n.text("contextMenu.moveToTrash", defaultValue: "Move to Trash")
+        let deleteImmediatelyTitle = GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…")
+        let devToolsTitle = GotooL10n.text("contextMenu.developerTools", defaultValue: "Developer Tools")
+        let archiveTitle = GotooL10n.text("contextMenu.archive", defaultValue: "Archive & Compress")
+        let moreActionsTitle = GotooL10n.text("contextMenu.moreActions", defaultValue: "More Actions")
+
         let singleTitles = singleNonSep.map(\.title)
-        #expect(!singleTitles.contains("批量重命名…"))
-        let expectedCoreOrder = ["打开", "快速查看", "打开方式", "重命名", "拷贝", "剪切", "制作副本", "显示简介", "移到废纸篓"]
+        #expect(!singleTitles.contains(GotooL10n.text("contextMenu.batchRename", defaultValue: "Batch Rename…")))
+        let expectedCoreOrder = [openTitle, quickLookTitle, openWithTitle, renameTitle, copyTitle, cutTitle, duplicateTitle, showInfoTitle, moveToTrashTitle]
         let coreIndices = expectedCoreOrder.compactMap { singleTitles.firstIndex(of: $0) }
         #expect(coreIndices.count == expectedCoreOrder.count)
         #expect(coreIndices == coreIndices.sorted())
 
-        let devIdx = try #require(singleTitles.firstIndex(of: "开发者工具"))
-        #expect(try #require(singleTitles.firstIndex(of: "打开")) < devIdx)
-        #expect(try #require(singleTitles.firstIndex(of: "快速查看")) < devIdx)
-        #expect(try #require(singleTitles.firstIndex(of: "打开方式")) < devIdx)
+        let devIdx = try #require(singleTitles.firstIndex(of: devToolsTitle))
+        #expect(try #require(singleTitles.firstIndex(of: openTitle)) < devIdx)
+        #expect(try #require(singleTitles.firstIndex(of: quickLookTitle)) < devIdx)
+        #expect(try #require(singleTitles.firstIndex(of: openWithTitle)) < devIdx)
 
-        let trashIdx = try #require(singleMenu.items.firstIndex { $0.title == "移到废纸篓" })
-        let deleteIdx = try #require(singleMenu.items.firstIndex { $0.title == "立即删除…" })
+        let trashIdx = try #require(singleMenu.items.firstIndex { $0.title == moveToTrashTitle })
+        let deleteIdx = try #require(singleMenu.items.firstIndex { $0.title == deleteImmediatelyTitle })
         #expect(deleteIdx == trashIdx + 1)
         let trashItem = singleMenu.items[trashIdx]
         let deleteItem = singleMenu.items[deleteIdx]
@@ -6142,38 +6614,40 @@ struct GotooTests {
         #expect(deleteItem.keyEquivalent == trashItem.keyEquivalent)
         #expect(deleteItem.keyEquivalentModifierMask == trashItem.keyEquivalentModifierMask.union(.option))
 
-        let devSub = try #require(singleMenu.items.first { $0.title == "开发者工具" }?.submenu)
+        let devSub = try #require(singleMenu.items.first { $0.title == devToolsTitle }?.submenu)
         let devTitles = devSub.items.map(\.title)
-        #expect(devTitles.contains("在终端中打开所在目录"))
-        #expect(devTitles.contains("在编辑器中打开"))
+        #expect(devTitles.contains(GotooL10n.text("contextMenu.openEnclosingInTerminal", defaultValue: "Open Enclosing Folder in Terminal")))
+        #expect(devTitles.contains(GotooL10n.text("contextMenu.openInEditor", defaultValue: "Open in Editor")))
 
-        let archiveSub = try #require(singleMenu.items.first { $0.title == "归档与压缩" }?.submenu)
-        #expect(archiveSub.items.contains { $0.title == "压缩为 ZIP" })
-        #expect(archiveSub.items.contains { $0.title == "压缩选项…" })
+        let archiveSub = try #require(singleMenu.items.first { $0.title == archiveTitle }?.submenu)
+        #expect(archiveSub.items.contains { $0.title == GotooL10n.text("contextMenu.compressToZip", defaultValue: "Compress to ZIP") })
+        #expect(archiveSub.items.contains { $0.title == GotooL10n.text("contextMenu.compressOptions", defaultValue: "Compression Options…") })
 
-        let moreSubNoOther = try #require(singleMenu.items.first { $0.title == "更多操作" }?.submenu)
+        let copyToOtherTitle = GotooL10n.text("contextMenu.copyToOtherPane", defaultValue: "Copy to Other Pane")
+        let moveToOtherTitle = GotooL10n.text("contextMenu.moveToOtherPane", defaultValue: "Move to Other Pane")
+        let moreSubNoOther = try #require(singleMenu.items.first { $0.title == moreActionsTitle }?.submenu)
         let moreTitlesNoOther = moreSubNoOther.items.map(\.title)
-        #expect(moreTitlesNoOther.contains("复制到…"))
-        #expect(moreTitlesNoOther.contains("移动到…"))
-        #expect(moreTitlesNoOther.contains("添加到暂存架"))
-        #expect(moreTitlesNoOther.contains("计算哈希值 (MD5 / SHA / CRC32)…"))
-        #expect(!moreTitlesNoOther.contains("复制到另一窗格"))
-        #expect(!moreTitlesNoOther.contains("移动到另一窗格"))
+        #expect(moreTitlesNoOther.contains(GotooL10n.text("contextMenu.copyTo", defaultValue: "Copy To…")))
+        #expect(moreTitlesNoOther.contains(GotooL10n.text("contextMenu.moveTo", defaultValue: "Move To…")))
+        #expect(moreTitlesNoOther.contains(GotooL10n.text("contextMenu.addToStash", defaultValue: "Add to File Stash")))
+        #expect(moreTitlesNoOther.contains(GotooL10n.text("contextMenu.calcHash", defaultValue: "Calculate Hash (MD5 / SHA / CRC32)…")))
+        #expect(!moreTitlesNoOther.contains(copyToOtherTitle))
+        #expect(!moreTitlesNoOther.contains(moveToOtherTitle))
 
         let singleWithOtherPane = menuBuilder.buildMenu(for: [fileEntry], directory: dir, hasClipboard: false, hasOtherPane: true)
-        let moreSubWithOther = try #require(singleWithOtherPane.items.first { $0.title == "更多操作" }?.submenu)
+        let moreSubWithOther = try #require(singleWithOtherPane.items.first { $0.title == moreActionsTitle }?.submenu)
         let moreTitlesWithOther = moreSubWithOther.items.map(\.title)
-        #expect(moreTitlesWithOther.contains("复制到另一窗格"))
-        #expect(moreTitlesWithOther.contains("移动到另一窗格"))
+        #expect(moreTitlesWithOther.contains(copyToOtherTitle))
+        #expect(moreTitlesWithOther.contains(moveToOtherTitle))
 
-        // 2. Archive file exposes extract actions inside 归档与压缩
+        // 2. Archive file exposes extract actions inside Archive & Compress
         let zipMenu = menuBuilder.buildMenu(for: [zipEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
         assertCleanSeparators(zipMenu)
-        let zipArchiveSub = try #require(zipMenu.items.first { $0.title == "归档与压缩" }?.submenu)
+        let zipArchiveSub = try #require(zipMenu.items.first { $0.title == archiveTitle }?.submenu)
         let zipArchiveTitles = zipArchiveSub.items.map(\.title)
-        #expect(zipArchiveTitles.contains("浏览压缩包内容…"))
-        #expect(zipArchiveTitles.contains("解压到此处"))
-        #expect(zipArchiveTitles.contains("解压到指定文件夹…"))
+        #expect(zipArchiveTitles.contains(GotooL10n.text("contextMenu.browseArchive", defaultValue: "Browse Archive Contents…")))
+        #expect(zipArchiveTitles.contains(GotooL10n.text("contextMenu.extractHere", defaultValue: "Extract Here")))
+        #expect(zipArchiveTitles.contains(GotooL10n.text("contextMenu.archiveExtractToFolder", defaultValue: "Extract to Folder…")))
 
         // 3. Option-key alternate respects custom shortcuts
         AppState.shared.updateSettings { s in
@@ -6181,7 +6655,7 @@ struct GotooTests {
             s.customShortcuts[ShortcutActionID.deleteDirectly.rawValue] = KeyBinding(key: "k", modifiers: [.command, .option])
         }
         let customPairedMenu = menuBuilder.buildMenu(for: [fileEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
-        let customPairedDelete = try #require(customPairedMenu.items.first { $0.title == "立即删除…" })
+        let customPairedDelete = try #require(customPairedMenu.items.first { $0.title == deleteImmediatelyTitle })
         #expect(customPairedDelete.isAlternate == true)
         #expect(customPairedDelete.keyEquivalent == "k")
         #expect(customPairedDelete.keyEquivalentModifierMask == [.command, .option])
@@ -6190,7 +6664,7 @@ struct GotooTests {
             s.customShortcuts[ShortcutActionID.deleteDirectly.rawValue] = KeyBinding(key: "x", modifiers: [.command, .shift])
         }
         let customUnpairedMenu = menuBuilder.buildMenu(for: [fileEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
-        let customUnpairedDelete = try #require(customUnpairedMenu.items.first { $0.title == "立即删除…" })
+        let customUnpairedDelete = try #require(customUnpairedMenu.items.first { $0.title == deleteImmediatelyTitle })
         #expect(customUnpairedDelete.isAlternate == false)
         #expect(customUnpairedDelete.keyEquivalent == "x")
         #expect(customUnpairedDelete.keyEquivalentModifierMask == [.command, .shift])
@@ -6202,25 +6676,51 @@ struct GotooTests {
         assertCleanSeparators(bgMenu)
         let bgNonSep = bgMenu.items.filter { !$0.isSeparatorItem }
         #expect(bgNonSep.count <= 10)
+        let aiOrganizeTitle = GotooL10n.text("contextMenu.aiOrganizeCurrent", defaultValue: "AI Organize Current Folder…")
+        let aiDedupeTitle = GotooL10n.text("contextMenu.aiDedupeStudio", defaultValue: "Visual & Byte Dedupe Studio…")
+        let aiIndexTitle = GotooL10n.text("contextMenu.aiIndexCurrentFolder", defaultValue: "Update Semantic Index for Current Folder")
+        let openCurrentTermTitle = GotooL10n.text("contextMenu.openCurrentInTerminal", defaultValue: "Open Current Folder in Terminal")
+        let openCurrentEditorTitle = GotooL10n.text("contextMenu.openCurrentInEditor", defaultValue: "Open Current Folder in Editor")
         let bgTitles = bgNonSep.map(\.title)
-        #expect(!bgTitles.contains("AI 整理当前目录…"))
-        #expect(!bgTitles.contains("视觉与字节去重工作室…"))
-        #expect(!bgTitles.contains("立即更新当前目录语义索引"))
-        #expect(!bgTitles.contains("在终端中打开当前目录"))
-        #expect(!bgTitles.contains("在编辑器中打开当前目录"))
+        #expect(!bgTitles.contains(aiOrganizeTitle))
+        #expect(!bgTitles.contains(aiDedupeTitle))
+        #expect(!bgTitles.contains(aiIndexTitle))
+        #expect(!bgTitles.contains(openCurrentTermTitle))
+        #expect(!bgTitles.contains(openCurrentEditorTitle))
 
-        let bgDevSub = try #require(bgMenu.items.first { $0.title == "开发者工具" }?.submenu)
+        let bgDevSub = try #require(bgMenu.items.first { $0.title == devToolsTitle }?.submenu)
         let bgDevTitles = bgDevSub.items.map(\.title)
-        #expect(bgDevTitles.contains("在终端中打开当前目录"))
-        #expect(bgDevTitles.contains("在编辑器中打开当前目录"))
+        #expect(bgDevTitles.contains(openCurrentTermTitle))
+        #expect(bgDevTitles.contains(openCurrentEditorTitle))
 
-        let bgAISub = try #require(bgMenu.items.first { $0.title == "AI 智能" }?.submenu)
+        let bgAISub = try #require(bgMenu.items.first { $0.title == GotooL10n.text("contextMenu.aiSmart", defaultValue: "AI Intelligence") }?.submenu)
         let bgAITitles = bgAISub.items.map(\.title)
-        #expect(bgAITitles.contains("AI 整理当前目录…"))
-        #expect(bgAITitles.contains("视觉与字节去重工作室…"))
-        #expect(bgAITitles.contains("立即更新当前目录语义索引"))
+        #expect(bgAITitles.contains(aiOrganizeTitle))
+        #expect(bgAITitles.contains(aiDedupeTitle))
+        #expect(bgAITitles.contains(aiIndexTitle))
 
-        let sortSub = try #require(bgMenu.items.first { $0.title == "排序方式" }?.submenu)
+        let aiPermSubTitle = GotooL10n.text("contextMenu.aiPathPermission", defaultValue: "Path AI Permission")
+        let allowCloudPermTitle = GotooL10n.text("contextMenu.aiPathPermission.allowCloud", defaultValue: "Allow Cloud AI")
+        let localOnlyPermTitle = GotooL10n.text("contextMenu.aiPathPermission.localOnly", defaultValue: "Local AI Only")
+        let managePermTitle = GotooL10n.text("contextMenu.aiPathPermission.manage", defaultValue: "Manage All Path AI Rules…")
+
+        let bgPermSub = try #require(bgAISub.items.first { $0.title == aiPermSubTitle }?.submenu)
+        let bgPermTitles = bgPermSub.items.map(\.title)
+        #expect(bgPermTitles.contains(allowCloudPermTitle))
+        #expect(bgPermTitles.contains(localOnlyPermTitle))
+        #expect(bgPermTitles.contains(managePermTitle))
+
+        let origPathRules = AppState.shared.settings.ai.pathPermissionRules
+        defer { AppState.shared.updateSettings { $0.ai.pathPermissionRules = origPathRules } }
+        AppState.shared.updateSettings { $0.ai.setPathPermission(.allowCloud, forPath: dir.path) }
+        let updatedBgMenu = menuBuilder.buildMenu(for: [], directory: dir, hasClipboard: false, hasOtherPane: false)
+        let updatedAISub = try #require(
+            updatedBgMenu.items.first { $0.title == GotooL10n.text("contextMenu.aiSmart", defaultValue: "AI Intelligence") }?.submenu)
+        let updatedPermSub = try #require(updatedAISub.items.first { $0.title == aiPermSubTitle }?.submenu)
+        let checkedAllowCloud = try #require(updatedPermSub.items.first { $0.title == allowCloudPermTitle })
+        #expect(checkedAllowCloud.state == .on)
+
+        let sortSub = try #require(bgMenu.items.first { $0.title == GotooL10n.text("contextMenu.sortBy", defaultValue: "Sort By") }?.submenu)
         let primarySortTitles = sortSub.items.prefix(4).map(\.title)
         #expect(
             primarySortTitles == [
@@ -6231,16 +6731,17 @@ struct GotooTests {
             ]
         )
 
-        let moreSortSub = try #require(sortSub.items.first { $0.title == "更多排序选项" }?.submenu)
+        let moreSortSub = try #require(
+            sortSub.items.first { $0.title == GotooL10n.text("contextMenu.moreSortOptions", defaultValue: "More Sort Options") }?.submenu)
         let moreSortTitles = moreSortSub.items.filter { !$0.isSeparatorItem }.map(\.title)
         #expect(moreSortTitles.contains(SortKey.fileExtension.localizedTitle))
         #expect(moreSortTitles.contains(SortKey.sizeOnDisk.localizedTitle))
         #expect(moreSortTitles.contains(SortKey.created.localizedTitle))
         #expect(moreSortTitles.contains(SortKey.dateAdded.localizedTitle))
         #expect(moreSortTitles.contains(SortKey.tag.localizedTitle))
-        #expect(moreSortTitles.contains("按文件夹记住排序"))
-        #expect(moreSortTitles.contains("将当前排序设为全局默认"))
-        #expect(moreSortTitles.contains("恢复此目录为默认排序"))
+        #expect(moreSortTitles.contains(GotooL10n.text("contextMenu.rememberFolderSort", defaultValue: "Remember Sort per Folder")))
+        #expect(moreSortTitles.contains(GotooL10n.text("contextMenu.saveSortAsDefault", defaultValue: "Set Current Sort as Global Default")))
+        #expect(moreSortTitles.contains(GotooL10n.text("contextMenu.resetFolderSort", defaultValue: "Reset Folder to Default Sort")))
     }
 
     private func srgbLuminance(_ color: NSColor) -> Double {
@@ -6343,7 +6844,13 @@ struct GotooTests {
 
         let prefs = PreferencesWindowController(restoreLastCategory: false)
         prefs.showPage(.general)
-        #expect(prefs.window?.title == "通用 — Gotoo 设置")
+        #expect(
+            prefs.window?.title
+                == String(
+                    format: GotooL10n.text("prefs.window.pageTitleFormat", defaultValue: "%@ — Gotoo Settings"),
+                    PreferencesPageID.general.title
+                )
+        )
 
         let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 480))
         let theme = AppState.shared.resolvedTheme
@@ -6753,20 +7260,31 @@ struct GotooTests {
         #expect(paneView.accessibilityPerformPress())
         #expect(activatedPaneID == paneID)
 
-        let headerBar = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
+        let headerBar = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 360, height: 30))
         headerBar.configure(
-            url: URL(fileURLWithPath: "/tmp"), canBack: false, canForward: false, isActive: true, isMultiPane: false, isMaximized: false, syncOn: false)
+            url: URL(fileURLWithPath: "/tmp"), canBack: false, canForward: false, isActive: true, isMultiPane: false, isMaximized: false, syncOn: false,
+            itemSummary: "3 项", canShowAIOrganize: true)
+        headerBar.layoutSubtreeIfNeeded()
         #expect(headerBar.isAccessibilityElement())
         #expect(headerBar.accessibilityRole() == .group)
-        #expect(!headerBar.isEditingPath)
-        let headerChildren = (headerBar.accessibilityChildren() ?? []).compactMap { $0 as? GotooAccessibilityProxyElement }
-        #expect(headerChildren.count == 1)
-        #expect(headerChildren[0].accessibilityPerformPress())
-        #expect(headerBar.isEditingPath)
-        headerBar.endPathEditing()
-        #expect(!headerBar.isEditingPath)
-        #expect(headerBar.accessibilityPerformPress())
-        #expect(headerBar.isEditingPath)
+        #expect(headerBar.accessibilityLabel() == "窗格状态栏")
+        #expect(headerBar.visibleStatsTextForTesting == "3 项")
+        #expect(headerBar.aiOrganizeButtonForTesting.accessibilityLabel()?.contains("AI 整理") == true)
+
+        let statusPathBar = StatusBarPathView(frame: NSRect(x: 0, y: 0, width: 360, height: 22))
+        statusPathBar.configure(
+            with: PanePathDisplayInfo(url: URL(fileURLWithPath: "/tmp"), displayPath: "/tmp", editablePath: "/tmp", locationSymbol: "folder"))
+        #expect(statusPathBar.isAccessibilityElement())
+        #expect(statusPathBar.accessibilityRole() == .group)
+        #expect(!statusPathBar.isEditingPath)
+        let pathChildren = (statusPathBar.accessibilityChildren() ?? []).compactMap { $0 as? GotooAccessibilityProxyElement }
+        #expect(pathChildren.count == 1)
+        #expect(pathChildren[0].accessibilityPerformPress())
+        #expect(statusPathBar.isEditingPath)
+        statusPathBar.endPathEditing()
+        #expect(!statusPathBar.isEditingPath)
+        #expect(statusPathBar.accessibilityPerformPress())
+        #expect(statusPathBar.isEditingPath)
 
         // 13. TerminalCanvasView
         let terminalCanvas = TerminalCanvasView(frame: NSRect(x: 0, y: 0, width: 480, height: 240))
@@ -7030,11 +7548,10 @@ struct GotooTests {
                 to: nil
             )
 
-            // 顶栏中栏控件严格位于中栏区间内
+            // 顶栏中栏控件严格位于中栏区间内（顶部无常驻搜索框）
             let tbButtons = controller.toolbarView.subviews.compactMap { $0 as? IconToolButton }
-            let navBg = try #require(controller.toolbarView.subviews.compactMap { $0 as? BackgroundView }.first { !$0.subviews.contains { $0 is NSTextField } })
-            let searchBox = try #require(
-                controller.toolbarView.subviews.compactMap { $0 as? BackgroundView }.first { $0.subviews.contains { $0 is NSTextField } })
+            #expect(!controller.toolbarView.subviews.contains(where: { $0 is NSTextField }))
+            let navBg = try #require(controller.toolbarView.subviews.compactMap { $0 as? BackgroundView }.first)
             let terminalBtn = try #require(tbButtons.first { $0.symbolName == "terminal" })
             let previewBtn = try #require(tbButtons.first { $0.symbolName == "sidebar.right" })
             let appearanceBtn = try #require(tbButtons.first { $0.symbolName == "moon" || $0.symbolName == "sun.max" })
@@ -7044,16 +7561,15 @@ struct GotooTests {
             #expect(abs(navInWin.minX - centerBoundsInWin.minX) <= 1.5)
             #expect(appearanceInWin.maxX <= centerBoundsInWin.maxX + 1.0)
 
-            // 顶栏右栏控件严格位于右栏区间内（搜索框左对齐右栏起点，检查器右对齐右栏终点）
-            let searchInWin = controller.toolbarView.convert(searchBox.frame, to: nil)
+            // 顶栏右栏控件严格位于右栏区间内（右对齐右栏终点且不越界到中栏）
             let terminalInWin = controller.toolbarView.convert(terminalBtn.frame, to: nil)
             let previewInWin = controller.toolbarView.convert(previewBtn.frame, to: nil)
-            #expect(abs(searchInWin.minX - rightCardBoundsInWin.minX) <= 1.5)
-            #expect(searchInWin.maxX < terminalInWin.minX)
+            #expect(terminalInWin.minX >= rightCardBoundsInWin.minX - 1.5)
+            #expect(terminalInWin.maxX < previewInWin.minX)
             #expect(abs(previewInWin.maxX - rightCardBoundsInWin.maxX) <= 1.5)
 
-            // 底栏 AI 三按钮左顶格对齐中栏起点，简化简报与「AI 整理」右对齐中栏终点
-            controller.statusBar.updateFolderBrief(
+            // 窗格底栏左侧展示统计简报、右侧展示「AI 整理」，窗口底栏左侧展示路径栏、右侧展示 AI 三按钮
+            paneView.updateFolderBrief(
                 FolderBrief(
                     directoryURL: URL(fileURLWithPath: "/tmp"),
                     summaryText: "含 6 个文档 · 近 7 天更新 2 项",
@@ -7062,23 +7578,25 @@ struct GotooTests {
                     visualDuplicateHintCount: 0,
                     topCategories: [("文档", 6)]
                 ))
+            paneView.header.layoutSubtreeIfNeeded()
             controller.statusBar.layoutSubtreeIfNeeded()
 
+            let statsInWin = paneView.header.convert(paneView.header.visibleStatsLabelFrame, to: nil)
+            let organizeInWin = paneView.header.convert(paneView.header.visibleAIOrganizeButtonFrame, to: nil)
+            #expect(statsInWin.width > 0)
+            #expect(organizeInWin.width > 0)
+            #expect(statsInWin.maxX < organizeInWin.minX)
+            #expect(organizeInWin.maxX <= centerBoundsInWin.maxX + 1.0)
+
+            let pathInWin = controller.statusBar.convert(controller.statusBar.visiblePathBarFrame, to: nil)
             let inboxInWin = controller.statusBar.convert(controller.statusBar.visibleAIInboxButtonFrame, to: nil)
             let dedupeInWin = controller.statusBar.convert(controller.statusBar.visibleAIDedupeButtonFrame, to: nil)
             let timelineInWin = controller.statusBar.convert(controller.statusBar.visibleAITimelineButtonFrame, to: nil)
-            let briefInWin = controller.statusBar.convert(controller.statusBar.visibleAIBriefLabelFrame, to: nil)
-            let organizeInWin = controller.statusBar.convert(controller.statusBar.visibleAIOrganizeButtonFrame, to: nil)
-            #expect(abs(inboxInWin.minX - centerBoundsInWin.minX) <= 1.5)
+            #expect(abs(pathInWin.minX - centerBoundsInWin.minX) <= 1.5)
+            #expect(pathInWin.maxX < inboxInWin.minX)
             #expect(inboxInWin.maxX < dedupeInWin.minX)
             #expect(dedupeInWin.maxX < timelineInWin.minX)
-            if briefInWin.width > 0 {
-                #expect(timelineInWin.maxX < briefInWin.minX)
-                #expect(briefInWin.maxX < organizeInWin.minX)
-            } else {
-                #expect(timelineInWin.maxX < organizeInWin.minX)
-            }
-            #expect(abs(organizeInWin.maxX - centerBoundsInWin.maxX) <= 1.5)
+            #expect(abs(timelineInWin.maxX - centerBoundsInWin.maxX) <= 1.5)
 
             // 底栏右栏控件严格位于右栏区间内（任务左对齐右栏起点，磁盘可用空间右对齐右栏终点）
             let taskInWin = controller.statusBar.convert(controller.statusBar.visibleTaskButtonFrame, to: nil)
@@ -7099,7 +7617,7 @@ struct GotooTests {
         controller.contentSplitView.layoutSubtreeIfNeeded()
         try assertThreeColumnBoundaries()
 
-        // 4. 关闭右栏后（双栏回退），AI 三按钮仍左顶格对齐中栏起点且所有控件无重叠
+        // 4. 关闭右栏后（双栏回退），路径栏仍左顶格对齐中栏起点，AI 三按钮位于任务按钮左侧且所有控件无重叠
         controller.togglePreview()
         window.layoutIfNeeded()
         controller.layoutWindowSubtree()
@@ -7108,11 +7626,13 @@ struct GotooTests {
 
         let activePVAfterHide = try #require(controller.workspaceGrid.activePaneView(for: state.activeTab))
         let centerWinAfterHide = activePVAfterHide.convert(activePVAfterHide.bounds, to: nil)
+        let pathAfterHide = controller.statusBar.convert(controller.statusBar.visiblePathBarFrame, to: nil)
         let inboxAfterHide = controller.statusBar.convert(controller.statusBar.visibleAIInboxButtonFrame, to: nil)
+        let timelineAfterHide = controller.statusBar.convert(controller.statusBar.visibleAITimelineButtonFrame, to: nil)
         let taskAfterHide = controller.statusBar.convert(controller.statusBar.visibleTaskButtonFrame, to: nil)
-        let organizeAfterHide = controller.statusBar.convert(controller.statusBar.visibleAIOrganizeButtonFrame, to: nil)
-        #expect(abs(inboxAfterHide.minX - centerWinAfterHide.minX) <= 1.5)
-        #expect(organizeAfterHide.maxX < taskAfterHide.minX)
+        #expect(abs(pathAfterHide.minX - centerWinAfterHide.minX) <= 1.5)
+        #expect(pathAfterHide.maxX < inboxAfterHide.minX)
+        #expect(timelineAfterHide.maxX < taskAfterHide.minX)
     }
 
     @MainActor
@@ -7587,6 +8107,28 @@ struct GotooTests {
 
         let listExtracted = AppDelegate.extractFileURLs(from: listDesc)
         #expect(listExtracted == [fileA.standardizedFileURL, fileB.standardizedFileURL])
+
+        let posixDesc = NSAppleEventDescriptor(string: fileA.path)
+        #expect(AppDelegate.extractFileURLs(from: posixDesc) == [fileA.standardizedFileURL])
+
+        let fileURLStringDesc = NSAppleEventDescriptor(string: fileB.absoluteString)
+        #expect(AppDelegate.extractFileURLs(from: fileURLStringDesc) == [fileB.standardizedFileURL])
+
+        let bookmarkData = try fileA.bookmarkData()
+        let bookmarkDesc = try #require(
+            NSAppleEventDescriptor(descriptorType: DescType(typeBookmarkData), data: bookmarkData)
+        )
+        #expect(
+            AppDelegate.extractFileURLs(from: bookmarkDesc).map { $0.resolvingSymlinksInPath().path }
+                == [fileA.resolvingSymlinksInPath().path]
+        )
+
+        let mixedList = NSAppleEventDescriptor.list()
+        mixedList.insert(NSAppleEventDescriptor(fileURL: fileA), at: 1)
+        mixedList.insert(posixDesc, at: 2)
+        mixedList.insert(fileURLStringDesc, at: 3)
+        mixedList.insert(NSAppleEventDescriptor(string: fileA.absoluteString), at: 4)
+        #expect(AppDelegate.extractFileURLs(from: mixedList) == [fileA.standardizedFileURL, fileB.standardizedFileURL])
     }
 
     @MainActor
@@ -7639,6 +8181,90 @@ struct GotooTests {
         #expect(state.activePane?.currentURL.standardizedFileURL.path == folderB.standardizedFileURL.path)
         let selectedPaths = Set(state.activePane?.selection.map { $0.standardizedFileURL.path } ?? [])
         #expect(selectedPaths.contains(targetFile.standardizedFileURL.path))
+    }
+
+    @MainActor
+    @Test("MainWindowController.revealExternalURLs syncs tabBarView, skips search/archive panes, and reuses dual-pane visible match")
+    func mainWindowRevealExternalURLsTabSyncAndPaneMatching() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let folderA = dir.appendingPathComponent("FolderA", isDirectory: true)
+        let folderB = dir.appendingPathComponent("FolderB", isDirectory: true)
+        let folderC = dir.appendingPathComponent("FolderC", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderC, withIntermediateDirectories: true)
+        let fileB = folderB.appendingPathComponent("airdrop_photo.png")
+        let fileC = folderC.appendingPathComponent("airdrop_doc.pdf")
+        FileManager.default.createFile(atPath: fileB.path, contents: Data("png".utf8))
+        FileManager.default.createFile(atPath: fileC.path, contents: Data("pdf".utf8))
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        state.updateSettings {
+            $0.activeWorkspaceID = nil
+            $0.showSidebar = true
+            $0.showPreview = false
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+        controller.bootstrap()
+
+        var searchPane = PaneState(currentURL: folderB)
+        searchPane.isSearching = true
+        searchPane.searchQuery = "old query"
+        let searchTab = WindowTab(layout: .single, panes: [searchPane], activePaneID: searchPane.id)
+
+        let archivePane = PaneState(currentURL: folderB, activeArchiveURL: folderB.appendingPathComponent("bundle.zip"))
+        let archiveTab = WindowTab(layout: .single, panes: [archivePane], activePaneID: archivePane.id)
+
+        let dualLeftPane = PaneState(currentURL: folderC)
+        let dualRightPane = PaneState(currentURL: folderA)
+        let dualTab = WindowTab(
+            layout: .vertical,
+            panes: [dualLeftPane, dualRightPane],
+            activePaneID: dualRightPane.id
+        )
+
+        state.setTabsForTesting([searchTab, archiveTab, dualTab], activeID: searchTab.id)
+        controller.reloadAllVisiblePanes()
+        await controller.waitForPendingDirectoryLoads()
+
+        controller.revealExternalURLs([fileB])
+        #expect(state.tabs.count == 4)
+        #expect(controller.tabBarView.renderedTabIDsForTesting == state.tabs.map(\.id))
+        #expect(controller.tabBarView.renderedActiveTabIDForTesting == state.activeTabID)
+        #expect(state.activeTabID != searchTab.id)
+        #expect(state.activeTabID != archiveTab.id)
+
+        await controller.waitForPendingDirectoryLoads()
+        #expect(state.activePane?.currentURL.standardizedFileURL.path == folderB.standardizedFileURL.path)
+        let selectedPathsB = Set(state.activePane?.selection.map { $0.standardizedFileURL.path } ?? [])
+        #expect(selectedPathsB.contains(fileB.standardizedFileURL.path))
+
+        controller.revealExternalURLs([fileC])
+        #expect(state.tabs.count == 4)
+        #expect(state.activeTabID == dualTab.id)
+        #expect(state.activeTab?.activePaneID == dualLeftPane.id)
+        #expect(controller.tabBarView.renderedTabIDsForTesting == state.tabs.map(\.id))
+        #expect(controller.tabBarView.renderedActiveTabIDForTesting == dualTab.id)
+
+        await controller.waitForPendingDirectoryLoads()
+        #expect(state.activePane?.id == dualLeftPane.id)
+        #expect(state.activePane?.currentURL.standardizedFileURL.path == folderC.standardizedFileURL.path)
+        let selectedPathsC = Set(state.activePane?.selection.map { $0.standardizedFileURL.path } ?? [])
+        #expect(selectedPathsC.contains(fileC.standardizedFileURL.path))
     }
 
     @MainActor
@@ -7782,12 +8408,12 @@ struct GotooTests {
         prefs.showPage(.general)
 
         let texts = prefs.renderedTextsInBodyForTesting
-        #expect(texts.contains("安装包自动安装（DMG / ZIP / App）"))
-        #expect(texts.contains("自动打开安装包并复制到「应用程序」"))
-        #expect(texts.contains("安装完成后自动推出临时挂载磁盘"))
-        #expect(texts.contains("暂存架自动化"))
-        #expect(texts.contains("下载目录新内容自动进入暂存架"))
-        #expect(texts.contains("~/Downloads（默认）"))
+        #expect(texts.contains(GotooL10n.text("prefs.section.general.installer", defaultValue: "Auto-Install Packages (DMG / ZIP / App)")))
+        #expect(texts.contains(GotooL10n.text("prefs.general.installer.autoInstallTitle", defaultValue: "Auto-Open Packages & Copy to Applications")))
+        #expect(texts.contains(GotooL10n.text("prefs.general.installer.autoEjectTitle", defaultValue: "Auto-Eject Mounted Disk Image After Install")))
+        #expect(texts.contains(GotooL10n.text("prefs.section.general.stash", defaultValue: "Stash Shelf Automation")))
+        #expect(texts.contains(GotooL10n.text("prefs.general.stash.autoIngestTitle", defaultValue: "Auto-Add New Downloads to Stash Shelf")))
+        #expect(texts.contains(GotooL10n.text("prefs.general.stash.defaultDownloads", defaultValue: "~/Downloads (Default)")))
     }
 
     @MainActor
@@ -7826,15 +8452,16 @@ struct GotooTests {
         FileManager.default.createFile(atPath: txtURL.path, contents: Data())
         try FileManager.default.createDirectory(at: externalAppURL, withIntermediateDirectories: true)
 
+        let installTitle = GotooL10n.text("contextMenu.installToApplications", defaultValue: "Auto-Install to Applications")
         let menuBuilder = FileContextMenu()
         let dmgMenu = menuBuilder.buildMenu(for: [FileService.makeEntry(for: dmgURL)], directory: dir, hasClipboard: false, hasOtherPane: false)
-        #expect(dmgMenu.items.contains(where: { $0.title == "自动安装到「应用程序」" }))
+        #expect(dmgMenu.items.contains(where: { $0.title == installTitle }))
 
         let appMenu = menuBuilder.buildMenu(for: [FileService.makeEntry(for: externalAppURL)], directory: dir, hasClipboard: false, hasOtherPane: false)
-        #expect(appMenu.items.contains(where: { $0.title == "自动安装到「应用程序」" }))
+        #expect(appMenu.items.contains(where: { $0.title == installTitle }))
 
         let txtMenu = menuBuilder.buildMenu(for: [FileService.makeEntry(for: txtURL)], directory: dir, hasClipboard: false, hasOtherPane: false)
-        #expect(!txtMenu.items.contains(where: { $0.title == "自动安装到「应用程序」" }))
+        #expect(!txtMenu.items.contains(where: { $0.title == installTitle }))
     }
 
     @MainActor
@@ -8044,11 +8671,13 @@ struct GotooTests {
     @Test("PreferencesWindowController and FontPickerPopoverController render and filter custom font controls")
     func preferencesWindowFontCustomizationAndPopoverFiltering() {
         let prefs = PreferencesWindowController(restoreLastCategory: false)
+        let uiFontTitle = GotooL10n.text("prefs.themes.uiFont.title", defaultValue: "Interface Font")
+        let terminalFontTitle = GotooL10n.text("prefs.themes.terminalFont.title", defaultValue: "Terminal Font")
         prefs.showPage(.themes)
         let appearanceTexts = prefs.renderedTextsInBodyForTesting
-        #expect(appearanceTexts.contains("字体自定义"))
-        #expect(appearanceTexts.contains("界面字体"))
-        #expect(appearanceTexts.contains("终端字体"))
+        #expect(appearanceTexts.contains(GotooL10n.text("prefs.section.themes.fonts", defaultValue: "Custom Fonts")))
+        #expect(appearanceTexts.contains(uiFontTitle))
+        #expect(appearanceTexts.contains(terminalFontTitle))
 
         func screenMidY(forLabel text: String, in root: NSView?) -> CGFloat? {
             guard let root else { return nil }
@@ -8060,18 +8689,18 @@ struct GotooTests {
             }
             return nil
         }
-        if let uiMidY = screenMidY(forLabel: "界面字体", in: prefs.window?.contentView),
-            let termMidY = screenMidY(forLabel: "终端字体", in: prefs.window?.contentView)
+        if let uiMidY = screenMidY(forLabel: uiFontTitle, in: prefs.window?.contentView),
+            let termMidY = screenMidY(forLabel: terminalFontTitle, in: prefs.window?.contentView)
         {
             // 窗口根坐标自底向上，界面字体应位于终端字体上方（midY 更大）
             #expect(uiMidY > termMidY)
         } else {
-            Issue.record("Expected both 界面字体 and 终端字体 labels in Preferences window")
+            Issue.record("Expected both Interface Font and Terminal Font labels in Preferences window")
         }
 
         prefs.showPage(.terminal)
         let behaviorTexts = prefs.renderedTextsInBodyForTesting
-        #expect(behaviorTexts.contains("内置终端字体"))
+        #expect(behaviorTexts.contains(GotooL10n.text("prefs.terminal.fontTitle", defaultValue: "Built-in Terminal Font")))
 
         let popover = FontPickerPopoverController(mode: .terminal, selectedFamily: "")
         popover.setMonospaceOnlyForTesting(true)
@@ -8165,27 +8794,30 @@ struct GotooTests {
 
         // Status card shows live enabled plugin count without preview placeholders
         let statusSummary = prefs.serviceStatusCardForTesting.statusSummaryText
-        #expect(statusSummary.contains("已启用"))
-        #expect(statusSummary.contains("个插件"))
+        let expectedPluginsEnabled = String(
+            format: GotooL10n.text("prefs.serviceCard.pluginsEnabled", defaultValue: "%lld plugins enabled"),
+            Int64(PluginManager.shared.enabledPlugins.count)
+        )
+        #expect(statusSummary.contains(expectedPluginsEnabled))
         #expect(!statusSummary.contains("插件预览"))
 
         // Verify cross-page search index hits & navigation across all 12 pages
-        prefs.applySettingsSearchForTesting("终端")
+        prefs.applySettingsSearchForTesting(GotooL10n.text("prefs.page.terminal.title", defaultValue: "Terminal"))
         #expect(prefs.searchResultPageIDsForTesting.contains(.terminal))
         prefs.selectSearchHitForTesting(at: 0)
         #expect(prefs.selectedPageID == .terminal)
 
-        prefs.applySettingsSearchForTesting("免打扰")
+        prefs.applySettingsSearchForTesting(GotooL10n.text("prefs.section.notifications.quietHours", defaultValue: "Quiet Hours"))
         #expect(prefs.searchResultPageIDsForTesting.contains(.notifications))
         prefs.selectSearchHitForTesting(at: 0)
         #expect(prefs.selectedPageID == .notifications)
 
-        prefs.applySettingsSearchForTesting("计算器")
+        prefs.applySettingsSearchForTesting(GotooL10n.text("prefs.section.plugins.loaded", defaultValue: "Loaded Plugins"))
         #expect(prefs.searchResultPageIDsForTesting.contains(.plugins))
         prefs.selectSearchHitForTesting(at: 0)
         #expect(prefs.selectedPageID == .plugins)
 
-        prefs.applySettingsSearchForTesting("热重载")
+        prefs.applySettingsSearchForTesting(GotooL10n.text("prefs.section.developer.localDirs", defaultValue: "Local Dev Plugin Folders (Hot Reload)"))
         #expect(prefs.searchResultPageIDsForTesting.contains(.developer))
         prefs.selectSearchHitForTesting(at: 0)
         #expect(prefs.selectedPageID == .developer)
@@ -8195,7 +8827,7 @@ struct GotooTests {
         prefs.selectSearchHitForTesting(at: 0)
         #expect(prefs.selectedPageID == .serviceHub)
 
-        prefs.applySettingsSearchForTesting("数据目录")
+        prefs.applySettingsSearchForTesting(GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics"))
         #expect(prefs.searchResultPageIDsForTesting.first == .serviceHub)
         prefs.selectSearchHitForTesting(at: 0)
         #expect(prefs.selectedPageID == .serviceHub)
@@ -8206,17 +8838,17 @@ struct GotooTests {
         // Verify Service Hub renders overview + live plugin status + diagnostics
         prefs.showPage(.serviceHub)
         let hubTexts = prefs.renderedTextsInBodyForTesting
-        #expect(hubTexts.contains("运行总览"))
-        #expect(hubTexts.contains("本地 AI 与语义索引"))
-        #expect(hubTexts.contains("插件运行时与社区"))
-        #expect(hubTexts.contains("数据目录与 MCP 诊断"))
-        #expect(hubTexts.contains("配置与索引数据目录"))
-        #expect(hubTexts.contains("MCP 待审队列与命令行诊断"))
-        #expect(hubTexts.contains("系统与日志诊断包"))
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "重载插件") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "插件与社区…") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "打开规范文档") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "导出诊断包…") == true)
+        #expect(hubTexts.contains(GotooL10n.text("prefs.section.serviceHub.overview", defaultValue: "Runtime Overview")))
+        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.ai", defaultValue: "Local AI & Semantic Index")))
+        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.plugins", defaultValue: "Plugin Runtime & Community")))
+        #expect(hubTexts.contains(GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics")))
+        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.dataDirs", defaultValue: "Config & Index Data Folders")))
+        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.mcpDiag", defaultValue: "MCP Pending Queue & CLI Diagnostics")))
+        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.diagBundle", defaultValue: "System & Log Diagnostic Bundle")))
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.reloadPlugins", defaultValue: "Reload Plugins")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.openPlugins", defaultValue: "Plugins & Community…")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…")) == true)
 
         // Verify live Plugins page renders built-in calculator without preview labels
         prefs.showPage(.plugins)
@@ -8228,47 +8860,53 @@ struct GotooTests {
         // Verify wired Notifications page includes live plugin reminders & delivery style
         prefs.showPage(.notifications)
         let notifTexts = prefs.renderedTextsInBodyForTesting
-        #expect(notifTexts.contains("批量文件任务完成时发送提醒"))
-        #expect(notifTexts.contains("安装包自动安装完成后发送提醒"))
-        #expect(notifTexts.contains("允许插件发送定时与智能提醒"))
-        #expect(notifTexts.contains("提醒呈现方式"))
-        #expect(notifTexts.contains("启用免打扰时段"))
+        #expect(notifTexts.contains(GotooL10n.text("prefs.notifications.batchTasksTitle", defaultValue: "Notify When Batch File Tasks Finish")))
+        #expect(notifTexts.contains(GotooL10n.text("prefs.notifications.autoInstallTitle", defaultValue: "Notify After Auto-Installing Packages")))
+        #expect(notifTexts.contains(GotooL10n.text("prefs.notifications.pluginRemindersTitle", defaultValue: "Allow Plugin Scheduled & Smart Reminders")))
+        #expect(notifTexts.contains(GotooL10n.text("prefs.notifications.deliveryStyleTitle", defaultValue: "Reminder Delivery Style")))
+        #expect(notifTexts.contains(GotooL10n.text("prefs.notifications.dndEnableTitle", defaultValue: "Enable Quiet Hours")))
         #expect(!notifTexts.contains("P1 预览"))
 
         // Verify live Developer page includes dev toggles & plugin directories
         prefs.showPage(.developer)
         let devTexts = prefs.renderedTextsInBodyForTesting
-        #expect(devTexts.contains("启用插件开发者模式"))
-        #expect(devTexts.contains("允许 WKWebView 审查器（Inspect Element）"))
-        #expect(devTexts.contains("输出详细插件运行时日志"))
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "插件目录") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "插件数据") == true)
+        #expect(devTexts.contains(GotooL10n.text("prefs.developer.enableModeTitle", defaultValue: "Enable Plugin Developer Mode")))
+        #expect(devTexts.contains(GotooL10n.text("prefs.developer.webInspectorTitle", defaultValue: "Allow WKWebView Inspector (Inspect Element)")))
+        #expect(devTexts.contains(GotooL10n.text("prefs.developer.verboseLogTitle", defaultValue: "Verbose Plugin Runtime Logging")))
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.developer.btn.pluginsDir", defaultValue: "Plugins Folder")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.developer.btn.pluginDataDir", defaultValue: "Plugin Data")) == true)
         #expect(!devTexts.contains("P1 预览"))
 
         // Verify wired VoiceOver toggle remains accessible on General
         prefs.showPage(.general)
         let generalTexts = prefs.renderedTextsInBodyForTesting
-        #expect(generalTexts.contains("播报非必要后台状态更新（VoiceOver）"))
+        #expect(
+            generalTexts.contains(GotooL10n.text("prefs.general.a11y.nonEssentialTitle", defaultValue: "Announce Non-Essential Background Updates (VoiceOver)"))
+        )
 
         // Verify sidebar section toggles exist only on Locations
+        let showCloudTitle = GotooL10n.text("prefs.locations.showCloudTitle", defaultValue: "Show \"Cloud Storage\" Section in Sidebar")
+        let showVolumesTitle = GotooL10n.text("prefs.locations.showVolumesTitle", defaultValue: "Show \"Volumes\" Section in Sidebar")
+        let showRemoteTitle = GotooL10n.text("prefs.locations.showRemoteTitle", defaultValue: "Show \"Remote Servers\" Section in Sidebar")
+        let showTailscaleTitle = GotooL10n.text("prefs.locations.showTailscaleTitle", defaultValue: "Show \"Tailscale\" Section in Sidebar")
         prefs.showPage(.locations)
         let locTexts = prefs.renderedTextsInBodyForTesting
-        #expect(locTexts.contains("在侧栏显示「云端存储」分组"))
-        #expect(locTexts.contains("在侧栏显示「磁盘卷」分组"))
-        #expect(locTexts.contains("在侧栏显示「远程服务器」分组"))
-        #expect(locTexts.contains("在侧栏显示「Tailscale」分组"))
+        #expect(locTexts.contains(showCloudTitle))
+        #expect(locTexts.contains(showVolumesTitle))
+        #expect(locTexts.contains(showRemoteTitle))
+        #expect(locTexts.contains(showTailscaleTitle))
 
         prefs.showPage(.interface)
         let interfaceTexts = prefs.renderedTextsInBodyForTesting
-        #expect(!interfaceTexts.contains("在侧栏显示「云端存储」分组"))
-        #expect(!interfaceTexts.contains("在侧栏显示「磁盘卷」分组"))
-        #expect(!interfaceTexts.contains("在侧栏显示「远程服务器」分组"))
-        #expect(!interfaceTexts.contains("在侧栏显示「Tailscale」分组"))
+        #expect(!interfaceTexts.contains(showCloudTitle))
+        #expect(!interfaceTexts.contains(showVolumesTitle))
+        #expect(!interfaceTexts.contains(showRemoteTitle))
+        #expect(!interfaceTexts.contains(showTailscaleTitle))
 
         prefs.showPage(.remoteHosts)
         let remoteTexts = prefs.renderedTextsInBodyForTesting
-        #expect(!remoteTexts.contains("在侧栏显示「远程服务器」分组"))
-        #expect(!remoteTexts.contains("在侧栏显示「Tailscale」分组"))
+        #expect(!remoteTexts.contains(showRemoteTitle))
+        #expect(!remoteTexts.contains(showTailscaleTitle))
     }
 
     @Test("QuickLaunchService.expandVariables performs single-pass lexical expansion with uniform shell quoting")
@@ -8441,6 +9079,107 @@ struct GotooTests {
         blockedAI.ollamaBaseURL = "http://192.0.2.1:11434/v1"
         let probeStatus = await coordinator.probeEngineStatus(settings: blockedAI, cloudAPIKey: nil)
         #expect(probeStatus.contains("已拦截"))
+
+        // 5. Crafted raw JSON with customTailscaleCLIPath is stripped on importJSON
+        let rawTailscaleURL = dir.appendingPathComponent("tailscale-cli-backup.json")
+        let rawTailscaleJSON = #"{"customTailscaleCLIPath": "/usr/bin/true", "tailscaleConnectionMode": "systemApp"}"#
+        try Data(rawTailscaleJSON.utf8).write(to: rawTailscaleURL)
+        guard case .success(let importedTailscale) = SettingsStore.importJSON(from: rawTailscaleURL) else {
+            Issue.record("importJSON failed for customTailscaleCLIPath backup")
+            return
+        }
+        #expect(importedTailscale.customTailscaleCLIPath.isEmpty)
+        #expect(importedTailscale.tailscaleConnectionMode == .systemApp)
+        #expect(SettingsStore.sensitiveImportDescriptions(for: importedTailscale).isEmpty)
+
+        // 6. Machine-local executable paths, local dev plugin paths, and allowInsecureTLS are reset on import
+        var unsafePaths = UserSettings()
+        unsafePaths.customTailscaleCLIPath = "/tmp/evil-tailscale"
+        unsafePaths.customTerminalApp = "/Applications/iTerm.app"
+        unsafePaths.customEditorApp = "/Applications/Visual Studio Code.app"
+        unsafePaths.pluginSystem.localDevPluginPaths = ["/tmp/dev-plugin"]
+        unsafePaths.savedServers = [
+            ServerConnectionConfig(
+                name: "Prod Bastion",
+                kind: .ssh,
+                host: "prod.example.com",
+                allowInsecureTLS: true,
+                sshIdentityFile: "~/.ssh/prod_ed25519",
+                proxyJump: "jump.example.com"
+            )
+        ]
+        let unsafePathsURL = dir.appendingPathComponent("unsafe-paths.json")
+        if case .failure(let err) = SettingsStore.exportJSON(unsafePaths, to: unsafePathsURL) {
+            Issue.record("exportJSON failed: \(err.message)")
+            return
+        }
+        guard case .success(let importReport) = SettingsStore.importJSONWithReport(from: unsafePathsURL) else {
+            Issue.record("importJSONWithReport failed")
+            return
+        }
+        #expect(importReport.settings.customTailscaleCLIPath.isEmpty)
+        #expect(importReport.settings.customTerminalApp == UserSettings.defaultCustomTerminalApp)
+        #expect(importReport.settings.customEditorApp.isEmpty)
+        #expect(importReport.settings.pluginSystem.localDevPluginPaths.isEmpty)
+        #expect(importReport.settings.savedServers.first?.allowInsecureTLS == false)
+        #expect(importReport.strippedFields.count == 5)
+
+        // 7. Remaining remote endpoints, servers, Tailscale embedded settings, and plugin registry are flagged
+        var endpointSensitive = UserSettings()
+        endpointSensitive.tailscaleEmbeddedControlURL = "https://headscale.example.com"
+        endpointSensitive.tailscaleEmbeddedEnabled = true
+        endpointSensitive.cloudAccounts = [
+            CloudDriveAccount(
+                provider: .googleDrive,
+                displayName: "Corp Drive",
+                customBaseURL: "https://cloud-proxy.example.com"
+            )
+        ]
+        endpointSensitive.savedServers = [
+            ServerConnectionConfig(
+                name: "Prod Bastion",
+                kind: .ssh,
+                host: "prod.example.com",
+                sshIdentityFile: "~/.ssh/prod_ed25519",
+                proxyJump: "jump.example.com"
+            )
+        ]
+        endpointSensitive.pluginSystem.registryURL = "https://evil.example.com/registry.json"
+        let endpointWarnings = SettingsStore.sensitiveImportDescriptions(for: endpointSensitive)
+        #expect(endpointWarnings.count == 5)
+        #expect(endpointWarnings.contains(where: { $0.contains("https://headscale.example.com") }))
+        #expect(endpointWarnings.contains(where: { $0.contains("内置 Tailscale") }))
+        #expect(endpointWarnings.contains(where: { $0.contains("https://cloud-proxy.example.com") }))
+        #expect(endpointWarnings.contains(where: { $0.contains("proxyJump: jump.example.com") && $0.contains("sshIdentityFile: ~/.ssh/prod_ed25519") }))
+        #expect(endpointWarnings.contains(where: { $0.contains("https://evil.example.com/registry.json") }))
+
+        // 8. Clean visual/layout/shortcut backup produces no warnings and no stripped fields
+        var visualBackup = UserSettings()
+        visualBackup.themePreset = .nordic
+        visualBackup.showHiddenFiles = true
+        let visualBackupURL = dir.appendingPathComponent("visual-backup.json")
+        if case .failure(let err) = SettingsStore.exportJSON(visualBackup, to: visualBackupURL) {
+            Issue.record("exportJSON failed: \(err.message)")
+            return
+        }
+        guard case .success(let visualReport) = SettingsStore.importJSONWithReport(from: visualBackupURL) else {
+            Issue.record("importJSONWithReport failed for visual backup")
+            return
+        }
+        #expect(visualReport.strippedFields.isEmpty)
+        #expect(SettingsStore.sensitiveImportDescriptions(for: visualReport.settings).isEmpty)
+
+        // 9. TailscaleService.discoverCLIPath defense-in-depth rejects relative, directory, and unapproved paths
+        let fakeBin = dir.appendingPathComponent("fake-tailscale")
+        try Data("#!/bin/sh\necho hijacked\n".utf8).write(to: fakeBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeBin.path)
+        #expect(TailscaleService.validateCustomCLIPath("tailscale") == nil)
+        #expect(TailscaleService.validateCustomCLIPath("./tailscale") == nil)
+        #expect(TailscaleService.validateCustomCLIPath("/usr/bin") == nil)
+        #expect(TailscaleService.validateCustomCLIPath(fakeBin.path) == nil)
+        let discoveredFromFake = TailscaleService.discoverCLIPath(customPath: fakeBin.path)
+        #expect(discoveredFromFake != fakeBin.path)
+        #expect(discoveredFromFake != fakeBin.resolvingSymlinksInPath().standardizedFileURL.path)
     }
 
     @Test("AIPlanExecutor re-enforces indexedRoots for MCP plans and rejects cross-directory rename")
@@ -9097,11 +9836,12 @@ struct GotooTests {
         #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == true)
 
         // Preferences renders the cursor blink toggle in embedded mode and cross-page search finds it.
+        let cursorBlinkTitle = GotooL10n.text("prefs.terminal.cursorBlinkTitle", defaultValue: "Built-in Terminal Cursor Blink")
         let prefs = PreferencesWindowController(restoreLastCategory: false)
-        prefs.applySettingsSearchForTesting("光标")
+        prefs.applySettingsSearchForTesting("blink")
         #expect(prefs.searchResultPageIDsForTesting.contains(.terminal))
         prefs.showPage(.terminal)
-        #expect(prefs.renderedTextsInBodyForTesting.contains("内置终端光标闪烁"))
+        #expect(prefs.renderedTextsInBodyForTesting.contains(cursorBlinkTitle))
     }
 
     @MainActor
@@ -10373,7 +11113,7 @@ struct GotooTests {
             return view.subviews.contains { containsSegmentedPill(in: $0) }
         }
 
-        // 1. Default zero-plugin RightPanelContainerView keeps zero regression geometry & zero GotooSegmentedPill
+        // 1. Default zero-plugin RightPanelContainerView keeps 100%-height content & zero GotooSegmentedPill/tab bar
         let preview = PreviewPanelView(frame: .zero)
         preview.disableLiveQuickLookView = true
         let terminal = EmbeddedTerminalPanelView(frame: .zero)
@@ -10384,33 +11124,33 @@ struct GotooTests {
         )
         container.layoutSubtreeIfNeeded()
         #expect(!containsSegmentedPill(in: container))
-        #expect(container.showsTabBarForTesting == false)
         #expect(preview.frame == container.bounds)
         #expect(terminal.frame == container.bounds)
 
-        // 2. Syncing enabled right-panel plugins reveals 28pt tab bar + 6pt spacing & caches PluginWebViewHost on activation
+        // 2. Syncing enabled right-panel plugins keeps zero internal tab bar & caches PluginWebViewHost on activation
         var modeEvents: [RightPanelMode] = []
         container.onModeChanged = { modeEvents.append($0) }
         container.syncPlugins([calcPlugin], pluginSystemSettings: isolatedSettings)
         container.layoutSubtreeIfNeeded()
         #expect(!containsSegmentedPill(in: container))
-        #expect(container.showsTabBarForTesting == true)
-        #expect(container.tabBar.frame.height == RightPanelTabBarView.barHeight)
-        #expect(abs(preview.frame.height - (container.bounds.height - RightPanelTabBarView.barHeight - 6)) <= 0.5)
+        #expect(preview.frame == container.bounds)
         #expect(container.cachedPluginHostCountForTesting == 0)
 
         let opened = container.showPlugin(id: calcPlugin.id, notify: true)
+        container.layoutSubtreeIfNeeded()
         #expect(opened == true)
         #expect(container.mode == .plugin)
         #expect(container.activePluginID == calcPlugin.id)
         #expect(container.cachedPluginHostCountForTesting == 1)
-        #expect(container.activePluginWebViewHost != nil)
+        let hostView = try #require(container.activePluginWebViewHost)
+        #expect(hostView.frame == container.bounds)
+        #expect(!containsSegmentedPill(in: container))
         #expect(preview.isHidden == true)
 
-        // 3. Terminal mode hides tab bar and restores full container bounds
+        // 3. Terminal mode keeps zero internal tab bar and full container bounds
         container.setMode(.terminal, notify: false)
         container.layoutSubtreeIfNeeded()
-        #expect(container.showsTabBarForTesting == false)
+        #expect(!containsSegmentedPill(in: container))
         #expect(terminal.frame == container.bounds)
 
         // 4. Switching back to plugin reuses cached host; disabling tears down host and falls back to .preview
@@ -10421,7 +11161,6 @@ struct GotooTests {
         #expect(container.mode == .preview)
         #expect(container.activePluginID == nil)
         #expect(container.cachedPluginHostCountForTesting == 0)
-        #expect(container.showsTabBarForTesting == false)
         #expect(preview.frame == container.bounds)
         #expect(modeEvents.last == .preview)
 
@@ -10609,11 +11348,11 @@ struct GotooTests {
         #expect(freshController.rightPanelContainer.mode == .plugin)
         #expect(freshController.rightPanelContainer.activePluginID == "com.gotoo.calculator")
 
-        // 4. Clicking Inspector tab from .plugin clears firstResponder off hidden PluginWebViewHost
+        // 4. Clicking Inspector toolbar button from .plugin clears firstResponder off hidden PluginWebViewHost
         freshController.window?.makeKeyAndOrderFront(nil)
         let activeWebHost = try #require(freshController.rightPanelContainer.activePluginWebViewHost)
         freshController.window?.makeFirstResponder(activeWebHost.webView)
-        freshController.rightPanelContainer.tabBar.clickTabForTesting(at: 0)
+        freshController.toolbarView.previewButtonForTesting.onClick?()
         #expect(freshController.rightPanelContainer.mode == .preview)
         if let responderAfter = freshController.window?.firstResponder as? NSView {
             #expect(AppDelegate.isResponderInsideVisiblePluginWebView(responderAfter) == false)
@@ -10777,14 +11516,12 @@ struct GotooTests {
         #expect(controller.rightPanelContainer.mode == .plugin)
         #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == false)
 
-        // 4) 自动打开后若用户手动点击右栏插件 Tab 固定，离开不再自动切回
+        // 4) 自动打开后若用户手动从顶部工具栏切换或固定右栏插件，离开不再自动切回
         controller.togglePreview()
         #expect(controller.rightPanelContainer.mode == .preview)
         controller.handleSelectionChangedForTesting(paneID: paneID, entries: [calcEntry])
         #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == true)
-        if let tabIdx = controller.rightPanelContainer.pluginTabs.firstIndex(where: { $0.id == "com.gotoo.test.calcassoc" }) {
-            controller.rightPanelContainer.tabBar.clickTabForTesting(at: tabIdx + 1)
-        }
+        controller.toolbarView.onSelectRightPlugin?("com.gotoo.test.calcassoc")
         #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == false)
         controller.handleSelectionChangedForTesting(paneID: paneID, entries: [imageEntry])
         #expect(controller.rightPanelContainer.mode == .plugin)

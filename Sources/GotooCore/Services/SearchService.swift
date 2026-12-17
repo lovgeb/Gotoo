@@ -901,7 +901,19 @@ public enum SearchService {
                     continuation.resume(returning: res)
                 }
             }
-        case .ssh, .smb, .ftp:
+        case .ftp:
+            return await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let res = NetworkService.listFTP(
+                        config: config,
+                        remotePath: remotePath,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                    continuation.resume(returning: res)
+                }
+            }
+        case .ssh, .smb:
             return .failure(FileOpError(message: "当前远程协议 (\(config.kind.rawValue)) 暂不支持目录搜索"))
         }
     }

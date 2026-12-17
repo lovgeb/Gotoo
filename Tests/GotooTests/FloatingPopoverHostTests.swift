@@ -255,7 +255,7 @@ struct FloatingPopoverHostTests {
             contentView: contentView,
             delegate: delegate
         )
-        defer { host.dismiss(recordDismissal: false, restoreFocus: false) }
+        defer { host.dismiss(reason: .hostWindowEvent, recordDismissal: false) }
 
         // Reuse same panel instance
         let second = host.ensurePanel(
@@ -306,13 +306,14 @@ struct FloatingPopoverHostTests {
         panel.cancelOperation(nil)
         #expect(cancelHandled == true)
 
-        // Present, move host focus away, then dismiss with recordDismissal + restoreFocus
-        panel.captureHostFocus(from: hostWindow)
+        // Present with stealFocus: true, move host focus away, then dismiss via .userKeyboard
+        host.present(from: hostWindow, stealFocus: true)
+        #expect(panel.savedHostWindowForTesting === hostWindow)
+        #expect(panel.savedFirstResponderForTesting === priorField)
         hostWindow.makeFirstResponder(otherField)
-        panel.orderFront(nil)
         #expect(host.isShown == true)
 
-        let wasVisible = host.dismiss(recordDismissal: true, restoreFocus: true, uptime: 500.0)
+        let wasVisible = host.dismiss(reason: .userKeyboard, recordDismissal: true, uptime: 500.0)
         #expect(wasVisible == true)
         #expect(host.isShown == false)
         #expect(host.lastDismissUptime == 500.0)
@@ -325,9 +326,26 @@ struct FloatingPopoverHostTests {
         #expect(restoredPrior == true)
 
         // Calling dismiss when already hidden returns false and does not overwrite lastDismissUptime
-        let secondDismiss = host.dismiss(recordDismissal: true, restoreFocus: false, uptime: 600.0)
+        let secondDismiss = host.dismiss(reason: .outsideClick, recordDismissal: true, uptime: 600.0)
         #expect(secondDismiss == false)
         #expect(host.lastDismissUptime == 500.0)
+
+        // Passive dismissal (.outsideClick) clears saved focus without restoring prior responder
+        hostWindow.makeFirstResponder(priorField)
+        host.present(from: hostWindow, stealFocus: true)
+        hostWindow.makeFirstResponder(otherField)
+        let passiveDismissed = host.dismiss(reason: .outsideClick, recordDismissal: false)
+        #expect(passiveDismissed == true)
+        #expect(panel.savedHostWindowForTesting == nil)
+        let keptOther =
+            (hostWindow.firstResponder === otherField)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === otherField)
+        #expect(keptOther == true)
+
+        // Hover presentation (stealFocus: false) does not capture host focus
+        host.present(from: hostWindow, stealFocus: false)
+        #expect(panel.savedHostWindowForTesting == nil)
+        #expect(host.dismiss(reason: .hostWindowEvent) == true)
     }
 
     @MainActor
@@ -358,5 +376,192 @@ struct FloatingPopoverHostTests {
         NotificationCenter.default.post(name: NSWindow.didResizeNotification, object: hostWindow)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
         #expect(counter.hits == 1)
+    }
+
+    // MARK: - 5. FloatingPopoverPanelHost Positioning Helpers
+
+    @MainActor
+    @Test("FloatingPopoverPanelHost.positionBelowAnchor aligns leading and trailing relative to attached anchor")
+    func panelHostPositionBelowAnchorAlignment() {
+        let hostWindow = makeHostWindow()
+        defer { hostWindow.orderOut(nil) }
+
+        let anchor = NSView(frame: NSRect(x: 360, y: 420, width: 120, height: 26))
+        hostWindow.contentView?.addSubview(anchor)
+
+        let host = FloatingPopoverPanelHost()
+        let delegate = DummyWindowDelegate()
+        let size = NSSize(width: 304, height: 240)
+        let contentView = FloatingPopoverSurfaceView(frame: NSRect(origin: .zero, size: size))
+        _ = host.ensurePanel(initialSize: size, contentView: contentView, delegate: delegate)
+        defer { host.dismiss(reason: .hostWindowEvent, recordDismissal: false) }
+
+        let anchorOnScreen = hostWindow.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        let visibleFrame = (hostWindow.screen ?? NSScreen.main)?.visibleFrame
+
+        host.positionBelowAnchor(anchor, size: size, alignment: .leading)
+        let expectedLeading = FloatingPopoverPlacement.frameBelowAnchor(
+            anchorOnScreen: anchorOnScreen,
+            size: size,
+            visibleFrame: visibleFrame,
+            alignment: .leading
+        )
+        #expect(host.panelFrame == expectedLeading)
+
+        host.positionBelowAnchor(anchor, size: size, alignment: .trailing)
+        let expectedTrailing = FloatingPopoverPlacement.frameBelowAnchor(
+            anchorOnScreen: anchorOnScreen,
+            size: size,
+            visibleFrame: visibleFrame,
+            alignment: .trailing
+        )
+        #expect(host.panelFrame == expectedTrailing)
+        #expect(expectedLeading.origin.x != expectedTrailing.origin.x)
+    }
+
+    @MainActor
+    @Test("FloatingPopoverPanelHost.positionBelowAnchor sizes and centers panel when anchor has no window")
+    func panelHostPositionBelowDetachedAnchorCenters() {
+        let detachedAnchor = NSView(frame: NSRect(x: 20, y: 20, width: 100, height: 24))
+        #expect(detachedAnchor.window == nil)
+
+        let host = FloatingPopoverPanelHost()
+        let delegate = DummyWindowDelegate()
+        let initialSize = NSSize(width: 200, height: 150)
+        let targetSize = NSSize(width: 320, height: 260)
+        let contentView = FloatingPopoverSurfaceView(frame: NSRect(origin: .zero, size: initialSize))
+        let panel = host.ensurePanel(initialSize: initialSize, contentView: contentView, delegate: delegate)
+        defer { host.dismiss(reason: .hostWindowEvent, recordDismissal: false) }
+
+        panel.setFrame(NSRect(x: 12, y: 12, width: initialSize.width, height: initialSize.height), display: false)
+        host.positionBelowAnchor(detachedAnchor, size: targetSize, alignment: .leading)
+
+        let referencePanel = FloatingPopoverPanel(
+            contentRect: NSRect(origin: .zero, size: initialSize),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        referencePanel.setContentSize(targetSize)
+        referencePanel.center()
+
+        #expect(host.panelFrame.size == targetSize)
+        #expect(host.panelFrame == referencePanel.frame)
+    }
+
+    @MainActor
+    @Test("FloatingPopoverPanelHost.resizeBelowAnchor repositions attached panel and resizes detached panel without centering")
+    func panelHostResizeBelowAnchorAndFallback() {
+        let hostWindow = makeHostWindow()
+        defer { hostWindow.orderOut(nil) }
+
+        let anchor = NSView(frame: NSRect(x: 320, y: 440, width: 120, height: 26))
+        hostWindow.contentView?.addSubview(anchor)
+
+        let host = FloatingPopoverPanelHost()
+        let delegate = DummyWindowDelegate()
+        let initialSize = NSSize(width: 304, height: 200)
+        let contentView = FloatingPopoverSurfaceView(frame: NSRect(origin: .zero, size: initialSize))
+        let panel = host.ensurePanel(initialSize: initialSize, contentView: contentView, delegate: delegate)
+        defer { host.dismiss(reason: .hostWindowEvent, recordDismissal: false) }
+
+        host.positionBelowAnchor(anchor, size: initialSize, alignment: .leading)
+        let beforeResizeFrame = host.panelFrame
+
+        let grownSize = NSSize(width: 304, height: 260)
+        host.resizeBelowAnchor(anchor, newSize: grownSize)
+
+        let anchorOnScreen = hostWindow.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        let visibleFrame = (hostWindow.screen ?? NSScreen.main)?.visibleFrame
+        let expectedResized = FloatingPopoverPlacement.resizedFrameBelowAnchor(
+            currentFrame: beforeResizeFrame,
+            anchorOnScreen: anchorOnScreen,
+            newSize: grownSize,
+            visibleFrame: visibleFrame
+        )
+        #expect(host.panelFrame == expectedResized)
+
+        // Detached anchor fallback calls setContentSize without recentering
+        panel.setFrameOrigin(NSPoint(x: 120, y: 120))
+        let originBeforeFallback = host.panelFrame.origin
+        let detachedAnchor = NSView(frame: NSRect(x: 0, y: 0, width: 80, height: 24))
+        let fallbackSize = NSSize(width: 280, height: 180)
+        host.resizeBelowAnchor(detachedAnchor, newSize: fallbackSize)
+        #expect(host.panelFrame.size == fallbackSize)
+        #expect(host.panelFrame.origin == originBeforeFallback)
+
+        // Nil anchor fallback also preserves origin and updates size
+        let nilAnchorSize = NSSize(width: 290, height: 190)
+        host.resizeBelowAnchor(nil, newSize: nilAnchorSize)
+        #expect(host.panelFrame.size == nilAnchorSize)
+        #expect(host.panelFrame.origin == originBeforeFallback)
+    }
+
+    @MainActor
+    @Test("FloatingPopoverPanelHost.positionBesideAnchor uses reference frame, anchor fallback, and ignores detached anchor")
+    func panelHostPositionBesideAnchor() {
+        let hostWindow = makeHostWindow()
+        defer { hostWindow.orderOut(nil) }
+
+        let anchor = NSView(frame: NSRect(x: 16, y: 180, width: 44, height: 28))
+        hostWindow.contentView?.addSubview(anchor)
+
+        let host = FloatingPopoverPanelHost()
+        let delegate = DummyWindowDelegate()
+        let width: CGFloat = 256
+        let preferredHeight: CGFloat = 220
+        let contentView = FloatingPopoverSurfaceView(frame: NSRect(x: 0, y: 0, width: width, height: preferredHeight))
+        _ = host.ensurePanel(
+            initialSize: NSSize(width: width, height: preferredHeight),
+            contentView: contentView,
+            delegate: delegate
+        )
+        defer { host.dismiss(reason: .hostWindowEvent, recordDismissal: false) }
+
+        let visibleFrame =
+            (hostWindow.screen ?? NSScreen.main)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let sidebarFrameInWindow = NSRect(x: 0, y: 20, width: 60, height: 500)
+        host.positionBesideAnchor(
+            anchor,
+            referenceFrameInWindow: sidebarFrameInWindow,
+            width: width,
+            preferredHeight: preferredHeight
+        )
+        let expectedBesideSidebar = FloatingPopoverPlacement.frameBesideAnchor(
+            anchorOnScreen: hostWindow.convertToScreen(sidebarFrameInWindow),
+            width: width,
+            preferredHeight: preferredHeight,
+            visibleFrame: visibleFrame
+        )
+        #expect(host.panelFrame == expectedBesideSidebar)
+
+        // Empty referenceFrameInWindow falls back to anchor.bounds
+        host.positionBesideAnchor(
+            anchor,
+            referenceFrameInWindow: .zero,
+            width: width,
+            preferredHeight: preferredHeight
+        )
+        let anchorOnScreen = hostWindow.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        let expectedBesideAnchor = FloatingPopoverPlacement.frameBesideAnchor(
+            anchorOnScreen: anchorOnScreen,
+            width: width,
+            preferredHeight: preferredHeight,
+            visibleFrame: visibleFrame
+        )
+        #expect(host.panelFrame == expectedBesideAnchor)
+
+        // Detached anchor is a no-op
+        let frameBeforeDetached = host.panelFrame
+        let detachedAnchor = NSView(frame: NSRect(x: 10, y: 10, width: 40, height: 24))
+        host.positionBesideAnchor(
+            detachedAnchor,
+            referenceFrameInWindow: sidebarFrameInWindow,
+            width: width,
+            preferredHeight: preferredHeight
+        )
+        #expect(host.panelFrame == frameBeforeDetached)
     }
 }

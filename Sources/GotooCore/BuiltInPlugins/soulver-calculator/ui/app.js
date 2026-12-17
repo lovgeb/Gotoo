@@ -42,6 +42,7 @@
     answerCol: document.getElementById("answer-col"),
     totalCapsule: document.getElementById("total-capsule"),
     totalModeBtn: document.getElementById("total-mode-btn"),
+    totalModeSymbol: document.getElementById("total-mode-symbol"),
     totalModeLabel: document.getElementById("total-mode-label"),
     totalValueBtn: document.getElementById("total-value-btn"),
     totalValue: document.getElementById("total-value"),
@@ -668,12 +669,14 @@
     const width = els.app.clientWidth || window.innerWidth || 280;
     let tier = "medium";
     if (width >= 340) tier = "wide";
-    else if (width < 260) tier = "compact";
+    else if (width < 246) tier = "compact";
+    const isIconOnly = width < 246;
 
     state.widthTier = tier;
     els.app.classList.toggle("tier-wide", tier === "wide");
     els.app.classList.toggle("tier-medium", tier === "medium");
     els.app.classList.toggle("tier-compact", tier === "compact");
+    els.app.classList.toggle("tier-icon-only", isIconOnly);
 
     const showGutter = isGutterVisible();
     els.app.classList.toggle("gutter-hidden", !showGutter);
@@ -829,12 +832,21 @@
       count: "计数",
     };
 
+    const symbolMap = {
+      sum: "Σ",
+      avg: "x̄",
+      count: "#",
+    };
+
     const valueMap = {
       sum: summary.totalFormatted,
       avg: summary.averageFormatted,
       count: `${summary.count}`,
     };
 
+    if (els.totalModeSymbol) {
+      els.totalModeSymbol.textContent = symbolMap[mode] || "Σ";
+    }
     els.totalModeLabel.textContent = labelMap[mode] || "总数";
     els.totalValue.textContent = valueMap[mode] || summary.totalFormatted;
 

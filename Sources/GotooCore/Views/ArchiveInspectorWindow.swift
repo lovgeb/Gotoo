@@ -2,7 +2,7 @@ import AppKit
 
 /// 增强归档浏览器窗口：免全盘解压即浏览 ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ 虚拟目录树，实时预览文本与图像并支持单选/按需提取。
 @MainActor
-public final class ArchiveInspectorWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
+public final class ArchiveInspectorWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public var onExtracted: ((String) -> Void)?
 
@@ -34,7 +34,7 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
     private let previewTitleLabel = NSTextField(labelWithString: "选择文件预览内容")
     private let previewHeaderDivider = HairlineView(frame: .zero)
     private let previewTextScroll = GotooScrollView(frame: .zero)
-    private let previewDocView = FlippedArchiveDocView(frame: .zero)
+    private let previewDocView = FlippedView(frame: .zero)
     private let previewTextLabel = NSTextField(wrappingLabelWithString: "")
     private let previewImageView = NSImageView(frame: .zero)
 
@@ -60,6 +60,7 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         registerForThemeUpdates()
         applyTheme()
         loadArchive()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -167,10 +168,7 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
 
         let fileCount = allEntries.filter { !$0.isDirectory }.count
         let totalBytes = allEntries.filter { !$0.isDirectory }.reduce(Int64(0)) { $0 + $1.uncompressedSize }
-        let formatted =
-            totalBytes < 1000
-            ? "\(totalBytes) B"
-            : ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+        let formatted = FileSizeFormatter.formatCompact(totalBytes)
         statsLabel.stringValue =
             trimmed.isEmpty
             ? "共 \(fileCount) 个文件 · 未压缩 \(formatted)"
@@ -179,6 +177,14 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         tableView.reloadData()
         updateActionButtons()
         updatePreviewForSelection()
+    }
+
+    public func applyTextScale() {
+        tableView.rowHeight = DesignTokens.scaledRowHeight(36)
+        if tableView.numberOfRows > 0 {
+            tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<tableView.numberOfRows))
+        }
+        tableView.reloadData()
     }
 
     public func applyTheme() {
@@ -199,7 +205,7 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         upBtn.needsDisplay = true
         extractPrimaryBtn.needsDisplay = true
         extractToBtn.needsDisplay = true
-        tableView.reloadData()
+        applyTextScale()
     }
 
     private func buildUI() {
@@ -244,10 +250,11 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         tableView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         tableView.headerView = nil
         tableView.backgroundColor = .clear
-        tableView.rowHeight = 36
+        tableView.rowHeight = DesignTokens.scaledRowHeight(36)
         tableView.allowsMultipleSelection = true
         tableView.dataSource = self
         tableView.delegate = self
+        GotooAccessibilityHelpers.labelTable(tableView, label: "归档内容列表")
         tableView.target = self
         tableView.doubleAction = #selector(rowDoubleClicked)
 
@@ -450,7 +457,7 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
                 let truncated = data.count >= 512 * 1024 ? "\n\n…（仅显示前 512 KB 预览）" : ""
                 self.showPreviewMessage(txt + truncated)
             } else {
-                let sizeStr = ByteCountFormatter.string(fromByteCount: entrySize, countStyle: .file)
+                let sizeStr = FileSizeFormatter.formatSystem(entrySize)
                 self.showPreviewMessage("二进制文件（\(ext.isEmpty ? "未知类型" : ext.uppercased())）\n大小：\(sizeStr)\n修改时间：\(entryModifiedText)\n路径：\(entryPath)")
             }
         }
@@ -633,10 +640,7 @@ private final class ArchiveRowCell: NSTableCellView {
         if entry.isDirectory {
             metaLabel.stringValue = "文件夹"
         } else {
-            let sz =
-                entry.uncompressedSize < 1000
-                ? "\(entry.uncompressedSize) B"
-                : ByteCountFormatter.string(fromByteCount: entry.uncompressedSize, countStyle: .file)
+            let sz = FileSizeFormatter.formatCompact(entry.uncompressedSize)
             let dateTxt = Self.formatArchiveDate(entry.modifiedText)
             metaLabel.stringValue = dateTxt.isEmpty ? sz : "\(sz) · \(dateTxt)"
         }
@@ -676,8 +680,4 @@ private final class ArchiveRowView: NSTableRowView {
         theme.rowSelected.setFill()
         NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow).fill()
     }
-}
-
-private final class FlippedArchiveDocView: NSView {
-    override var isFlipped: Bool { true }
 }

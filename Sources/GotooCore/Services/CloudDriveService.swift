@@ -42,7 +42,8 @@ public final class CloudDriveService {
         transport: any CloudHTTPTransport = URLSessionCloudTransport(),
         secretStore: any CloudSecretStore = KeychainCloudSecretStore(),
         cacheManager: CloudCacheManager = CloudCacheManager(),
-        retryPolicy: CloudRetryPolicy = CloudRetryPolicy()
+        retryPolicy: CloudRetryPolicy = CloudRetryPolicy(),
+        googleBundledOAuthConfig: GoogleDriveClient.BundledOAuthConfiguration = .fromBundle()
     ) {
         self.transport = transport
         self.secretStore = secretStore
@@ -50,7 +51,8 @@ public final class CloudDriveService {
         self.googleClient = GoogleDriveClient(
             transport: transport,
             secretStore: secretStore,
-            retryPolicy: retryPolicy
+            retryPolicy: retryPolicy,
+            bundledOAuthConfig: googleBundledOAuthConfig
         )
         self.pan123Client = Pan123Client(
             transport: transport,
@@ -824,6 +826,7 @@ public final class CloudDriveService {
         parentFolderID: String,
         filename: String? = nil,
         mimeType: String? = nil,
+        existingFileID: String? = nil,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void = { _, _, _ in },
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void = { _ in }
     ) async -> Result<FileEntry, FileOpError> {
@@ -835,6 +838,7 @@ public final class CloudDriveService {
                 parentFolderID: parentFolderID,
                 filename: filename,
                 mimeType: mimeType,
+                existingFileID: existingFileID,
                 onProgress: onProgress,
                 onTaskCreated: onTaskCreated
             )
@@ -892,16 +896,6 @@ public final class CloudDriveService {
             return .success(())
         } catch {
             return .failure(FileOpError.from(error, action: "清理云盘本地缓存"))
-        }
-    }
-
-    @discardableResult
-    public func evictAccountCache(accountID: UUID) -> OpResult {
-        do {
-            try cacheManager.evictAll(accountID: accountID)
-            return .success(())
-        } catch {
-            return .failure(FileOpError.from(error, action: "清空云盘本地缓存"))
         }
     }
 
@@ -1088,31 +1082,6 @@ public final class CloudDriveService {
             scope: scope
         )
         return (url, verifier, state)
-    }
-
-    public func finishGoogleOAuthPKCE(
-        account: CloudDriveAccount,
-        code: String,
-        clientID: String,
-        redirectURI: String,
-        codeVerifier: String,
-        clientSecret: String? = nil
-    ) async -> Result<CloudOAuthToken, FileOpError> {
-        do {
-            let token = try await googleClient.exchangeAuthorizationCode(
-                account: account,
-                code: code,
-                clientID: clientID,
-                redirectURI: redirectURI,
-                codeVerifier: codeVerifier,
-                clientSecret: clientSecret
-            )
-            return .success(token)
-        } catch let err as FileOpError {
-            return .failure(err)
-        } catch {
-            return .failure(FileOpError.from(error, action: "完成 Google 登录授权"))
-        }
     }
 
     public func authenticateGoogleDrive(

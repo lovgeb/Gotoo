@@ -4,6 +4,7 @@ import Foundation
 /// 可用户自定义绑定的核心快捷命令枚举（对应主菜单项与命令面板）。
 public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case openPreferences
+    case newWindow
     case newTab
     case reopenClosedTab
     case closeTab
@@ -212,112 +213,543 @@ public struct ShortcutDescriptor: Sendable {
 /// 集中维护全部可自定义快捷键，提供冲突检测与有效绑定解析。
 public enum ShortcutRegistry {
 
+    private static let catFile = GotooL10n.text("shortcuts.category.file", defaultValue: "File")
+    private static let catEdit = GotooL10n.text("shortcuts.category.edit", defaultValue: "Edit")
+    private static let catSelection = GotooL10n.text("shortcuts.category.selection", defaultValue: "Selection")
+    private static let catView = GotooL10n.text("shortcuts.category.view", defaultValue: "View")
+    private static let catSort = GotooL10n.text("shortcuts.category.sort", defaultValue: "Sort")
+    private static let catPanes = GotooL10n.text("shortcuts.category.panes", defaultValue: "Panes")
+    private static let catInterface = GotooL10n.text("shortcuts.category.interface", defaultValue: "Interface")
+    private static let catNavigation = GotooL10n.text("shortcuts.category.navigation", defaultValue: "Navigation")
+    private static let catTools = GotooL10n.text("shortcuts.category.tools", defaultValue: "Tools")
+    private static let catAI = GotooL10n.text("shortcuts.category.ai", defaultValue: "AI Engine")
+
     public static let allDescriptors: [ShortcutDescriptor] = [
         // 文件与新建
-        ShortcutDescriptor(action: .newTab, title: "新建标签页", category: "文件", defaultBinding: KeyBinding(key: "t", modifiers: [.command])),
-        ShortcutDescriptor(action: .reopenClosedTab, title: "重新打开关闭的标签页", category: "文件", defaultBinding: KeyBinding(key: "t", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .closeTab, title: "关闭标签页", category: "文件", defaultBinding: KeyBinding(key: "w", modifiers: [.command])),
-        ShortcutDescriptor(action: .nextTab, title: "下一个标签页", category: "文件", defaultBinding: KeyBinding(key: "]", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .previousTab, title: "上一个标签页", category: "文件", defaultBinding: KeyBinding(key: "[", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .newFolder, title: "新建文件夹", category: "文件", defaultBinding: KeyBinding(key: "n", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .newFile, title: "新建文件", category: "文件", defaultBinding: KeyBinding(key: "n", modifiers: [.command, .option])),
         ShortcutDescriptor(
-            action: .newFolderWithSelection, title: "用所选新建文件夹", category: "文件", defaultBinding: KeyBinding(key: "n", modifiers: [.command, .control])),
-        ShortcutDescriptor(action: .openSelected, title: "打开所选项目", category: "文件", defaultBinding: KeyBinding(key: "o", modifiers: [.command])),
-        ShortcutDescriptor(action: .quickLook, title: "快速查看", category: "文件", defaultBinding: KeyBinding(key: " ", modifiers: [])),
-        ShortcutDescriptor(action: .showInfo, title: "显示文件简介", category: "文件", defaultBinding: KeyBinding(key: "i", modifiers: [.command])),
-        ShortcutDescriptor(action: .showOriginal, title: "显示原身", category: "文件", defaultBinding: KeyBinding(key: "l", modifiers: [.control, .command])),
-        ShortcutDescriptor(action: .emptyTrash, title: "清倒废纸篓", category: "文件", defaultBinding: KeyBinding(key: "\u{8}", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .openPreferences, title: "偏好设置", category: "文件", defaultBinding: KeyBinding(key: ",", modifiers: [.command])),
+            action: .newWindow,
+            title: GotooL10n.text("shortcuts.action.newWindow", defaultValue: "New Window"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "n", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .newTab,
+            title: GotooL10n.text("shortcuts.action.newTab", defaultValue: "New Tab"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "t", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .reopenClosedTab,
+            title: GotooL10n.text("shortcuts.action.reopenClosedTab", defaultValue: "Reopen Closed Tab"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "t", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .closeTab,
+            title: GotooL10n.text("shortcuts.action.closeTab", defaultValue: "Close Current Pane / Tab"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "w", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .nextTab,
+            title: GotooL10n.text("shortcuts.action.nextTab", defaultValue: "Next Tab"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "]", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .previousTab,
+            title: GotooL10n.text("shortcuts.action.previousTab", defaultValue: "Previous Tab"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "[", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .newFolder,
+            title: GotooL10n.text("shortcuts.action.newFolder", defaultValue: "New Folder"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "n", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .newFile,
+            title: GotooL10n.text("shortcuts.action.newFile", defaultValue: "New File"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "n", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .newFolderWithSelection,
+            title: GotooL10n.text("shortcuts.action.newFolderWithSelection", defaultValue: "New Folder with Selection"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "n", modifiers: [.command, .control])
+        ),
+        ShortcutDescriptor(
+            action: .openSelected,
+            title: GotooL10n.text("shortcuts.action.openSelected", defaultValue: "Open Selected Items"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "o", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .quickLook,
+            title: GotooL10n.text("shortcuts.action.quickLook", defaultValue: "Quick Look"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: " ", modifiers: [])
+        ),
+        ShortcutDescriptor(
+            action: .showInfo,
+            title: GotooL10n.text("shortcuts.action.showInfo", defaultValue: "Get Info"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "i", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .showOriginal,
+            title: GotooL10n.text("shortcuts.action.showOriginal", defaultValue: "Show Original"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "l", modifiers: [.control, .command])
+        ),
+        ShortcutDescriptor(
+            action: .emptyTrash,
+            title: GotooL10n.text("shortcuts.action.emptyTrash", defaultValue: "Empty Trash"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "\u{8}", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .openPreferences,
+            title: GotooL10n.text("shortcuts.action.openPreferences", defaultValue: "Settings"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: ",", modifiers: [.command])
+        ),
 
         // 编辑与选择
-        ShortcutDescriptor(action: .undo, title: "撤销文件操作", category: "编辑", defaultBinding: KeyBinding(key: "z", modifiers: [.command])),
-        ShortcutDescriptor(action: .redo, title: "重做文件操作", category: "编辑", defaultBinding: KeyBinding(key: "z", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .cut, title: "剪切", category: "编辑", defaultBinding: KeyBinding(key: "x", modifiers: [.command])),
-        ShortcutDescriptor(action: .copy, title: "拷贝", category: "编辑", defaultBinding: KeyBinding(key: "c", modifiers: [.command])),
-        ShortcutDescriptor(action: .paste, title: "粘贴", category: "编辑", defaultBinding: KeyBinding(key: "v", modifiers: [.command])),
-        ShortcutDescriptor(action: .moveHere, title: "移动项目至此", category: "编辑", defaultBinding: KeyBinding(key: "v", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .duplicate, title: "制作副本", category: "编辑", defaultBinding: KeyBinding(key: "b", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .batchRename, title: "批量重命名", category: "编辑", defaultBinding: KeyBinding(key: "r", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .putBack, title: "放回原处", category: "编辑", defaultBinding: KeyBinding(key: "\u{8}", modifiers: [.command, .control])),
-        ShortcutDescriptor(action: .moveToTrash, title: "移到废纸篓", category: "编辑", defaultBinding: KeyBinding(key: "\u{8}", modifiers: [.command])),
-        ShortcutDescriptor(action: .deleteDirectly, title: "立即删除", category: "编辑", defaultBinding: KeyBinding(key: "\u{8}", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .selectAll, title: "全部选中", category: "选择", defaultBinding: KeyBinding(key: "a", modifiers: [.command])),
         ShortcutDescriptor(
-            action: .invertSelection, title: "反向选择", category: "选择", defaultBinding: KeyBinding(key: "a", modifiers: [.command, .option, .shift])),
-        ShortcutDescriptor(action: .selectSameType, title: "选中同类文件", category: "选择", defaultBinding: KeyBinding(key: "e", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .matchSelect, title: "按条件选择", category: "选择", defaultBinding: KeyBinding(key: "f", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .quickFilter, title: "行内快速筛选", category: "选择", defaultBinding: KeyBinding(key: "/", modifiers: [])),
-        ShortcutDescriptor(action: .focusSearch, title: "聚焦搜索框", category: "选择", defaultBinding: KeyBinding(key: "f", modifiers: [.command])),
+            action: .undo,
+            title: GotooL10n.text("shortcuts.action.undo", defaultValue: "Undo File Operation"),
+            category: catEdit,
+            defaultBinding: KeyBinding(key: "z", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .redo,
+            title: GotooL10n.text("shortcuts.action.redo", defaultValue: "Redo File Operation"),
+            category: catEdit,
+            defaultBinding: KeyBinding(key: "z", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .cut,
+            title: GotooL10n.text("shortcuts.action.cut", defaultValue: "Cut"),
+            category: catEdit,
+            defaultBinding: KeyBinding(key: "x", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .copy,
+            title: GotooL10n.text("shortcuts.action.copy", defaultValue: "Copy"),
+            category: catEdit,
+            defaultBinding: KeyBinding(key: "c", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .paste,
+            title: GotooL10n.text("shortcuts.action.paste", defaultValue: "Paste"),
+            category: catEdit,
+            defaultBinding: KeyBinding(key: "v", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .moveHere,
+            title: GotooL10n.text("shortcuts.action.moveHere", defaultValue: "Move Items Here"),
+            category: catEdit,
+            defaultBinding: KeyBinding(key: "v", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .duplicate,
+            title: GotooL10n.text("shortcuts.action.duplicate", defaultValue: "Duplicate"),
+            category: catEdit,
+            defaultBinding: KeyBinding(key: "b", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .batchRename,
+            title: GotooL10n.text("shortcuts.action.batchRename", defaultValue: "Batch Rename"),
+            category: catEdit,
+            defaultBinding: KeyBinding(key: "r", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .putBack,
+            title: GotooL10n.text("shortcuts.action.putBack", defaultValue: "Put Back"),
+            category: catEdit,
+            defaultBinding: KeyBinding(key: "\u{8}", modifiers: [.command, .control])
+        ),
+        ShortcutDescriptor(
+            action: .moveToTrash,
+            title: GotooL10n.text("shortcuts.action.moveToTrash", defaultValue: "Move to Trash"),
+            category: catEdit,
+            defaultBinding: KeyBinding(key: "\u{8}", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .deleteDirectly,
+            title: GotooL10n.text("shortcuts.action.deleteDirectly", defaultValue: "Delete Immediately"),
+            category: catEdit,
+            defaultBinding: KeyBinding(key: "\u{8}", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .selectAll,
+            title: GotooL10n.text("shortcuts.action.selectAll", defaultValue: "Select All"),
+            category: catSelection,
+            defaultBinding: KeyBinding(key: "a", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .invertSelection,
+            title: GotooL10n.text("shortcuts.action.invertSelection", defaultValue: "Invert Selection"),
+            category: catSelection,
+            defaultBinding: KeyBinding(key: "a", modifiers: [.command, .option, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .selectSameType,
+            title: GotooL10n.text("shortcuts.action.selectSameType", defaultValue: "Select Same Type"),
+            category: catSelection,
+            defaultBinding: KeyBinding(key: "e", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .matchSelect,
+            title: GotooL10n.text("shortcuts.action.matchSelect", defaultValue: "Match & Select"),
+            category: catSelection,
+            defaultBinding: KeyBinding(key: "f", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .quickFilter,
+            title: GotooL10n.text("shortcuts.action.quickFilter", defaultValue: "Inline Quick Filter"),
+            category: catSelection,
+            defaultBinding: KeyBinding(key: "/", modifiers: [])
+        ),
+        ShortcutDescriptor(
+            action: .focusSearch,
+            title: GotooL10n.text("shortcuts.action.focusSearch", defaultValue: "Focus Search Field"),
+            category: catSelection,
+            defaultBinding: KeyBinding(key: "f", modifiers: [.command])
+        ),
 
         // 视图与工作区窗格
-        ShortcutDescriptor(action: .viewList, title: "列表视图", category: "视图", defaultBinding: KeyBinding(key: "1", modifiers: [.command])),
-        ShortcutDescriptor(action: .viewIcons, title: "图标视图", category: "视图", defaultBinding: KeyBinding(key: "2", modifiers: [.command])),
-        ShortcutDescriptor(action: .viewGallery, title: "画廊视图", category: "视图", defaultBinding: KeyBinding(key: "3", modifiers: [.command])),
-        ShortcutDescriptor(action: .viewColumns, title: "分栏视图", category: "视图", defaultBinding: KeyBinding(key: "4", modifiers: [.command])),
-        ShortcutDescriptor(action: .viewSpatial, title: "空间视图", category: "视图", defaultBinding: KeyBinding(key: "5", modifiers: [.command])),
-        ShortcutDescriptor(action: .zoomIn, title: "放大图标", category: "视图", defaultBinding: KeyBinding(key: "=", modifiers: [.command])),
-        ShortcutDescriptor(action: .zoomOut, title: "缩小图标", category: "视图", defaultBinding: KeyBinding(key: "-", modifiers: [.command])),
-        ShortcutDescriptor(action: .zoomReset, title: "重置图标大小", category: "视图", defaultBinding: KeyBinding(key: "0", modifiers: [.command])),
-        ShortcutDescriptor(action: .sortByName, title: "按名称排序", category: "排序", defaultBinding: KeyBinding(key: "1", modifiers: [.control, .command])),
-        ShortcutDescriptor(action: .sortByKind, title: "按类型排序", category: "排序", defaultBinding: KeyBinding(key: "2", modifiers: [.control, .command])),
-        ShortcutDescriptor(action: .sortByDate, title: "按修改时间排序", category: "排序", defaultBinding: KeyBinding(key: "3", modifiers: [.control, .command])),
-        ShortcutDescriptor(action: .sortBySize, title: "按大小排序", category: "排序", defaultBinding: KeyBinding(key: "4", modifiers: [.control, .command])),
         ShortcutDescriptor(
-            action: .toggleSortDirection, title: "反转排序方向", category: "排序", defaultBinding: KeyBinding(key: "r", modifiers: [.control, .command])),
+            action: .viewList,
+            title: GotooL10n.text("shortcuts.action.viewList", defaultValue: "List View"),
+            category: catView,
+            defaultBinding: KeyBinding(key: "1", modifiers: [.command])
+        ),
         ShortcutDescriptor(
-            action: .toggleGroupByKind, title: "按类型分组 / 取消分组", category: "排序", defaultBinding: KeyBinding(key: "g", modifiers: [.control, .command])),
-        ShortcutDescriptor(action: .cycleLayout, title: "切换窗格布局", category: "窗格", defaultBinding: KeyBinding(key: "d", modifiers: [.command])),
-        ShortcutDescriptor(action: .cyclePane, title: "切换活动窗格", category: "窗格", defaultBinding: KeyBinding(key: "\t", modifiers: [.control])),
-        ShortcutDescriptor(action: .swapPanes, title: "交换双窗格目录", category: "窗格", defaultBinding: KeyBinding(key: "\\", modifiers: [.command])),
-        ShortcutDescriptor(action: .syncPaneFolder, title: "同步目录到另一窗格", category: "窗格", defaultBinding: KeyBinding(key: "=", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .maximizePane, title: "最大化 / 还原窗格", category: "窗格", defaultBinding: KeyBinding(key: "m", modifiers: [.command, .shift])),
+            action: .viewIcons,
+            title: GotooL10n.text("shortcuts.action.viewIcons", defaultValue: "Icon View"),
+            category: catView,
+            defaultBinding: KeyBinding(key: "2", modifiers: [.command])
+        ),
         ShortcutDescriptor(
-            action: .toggleSyncBrowsing, title: "双窗格同步浏览", category: "窗格", defaultBinding: KeyBinding(key: "d", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .toggleSidebar, title: "显示/隐藏侧栏", category: "界面", defaultBinding: KeyBinding(key: "s", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .togglePreview, title: "显示/隐藏预览检查器", category: "界面", defaultBinding: KeyBinding(key: "p", modifiers: [.command, .shift])),
+            action: .viewGallery,
+            title: GotooL10n.text("shortcuts.action.viewGallery", defaultValue: "Gallery View"),
+            category: catView,
+            defaultBinding: KeyBinding(key: "3", modifiers: [.command])
+        ),
         ShortcutDescriptor(
-            action: .toggleRightPlugin, title: "显示/隐藏右栏插件", category: "界面", defaultBinding: KeyBinding(key: "p", modifiers: [.command, .option])),
+            action: .viewColumns,
+            title: GotooL10n.text("shortcuts.action.viewColumns", defaultValue: "Column View"),
+            category: catView,
+            defaultBinding: KeyBinding(key: "4", modifiers: [.command])
+        ),
         ShortcutDescriptor(
-            action: .toggleRightTerminal, title: "显示/隐藏右栏终端", category: "界面", defaultBinding: KeyBinding(key: "`", modifiers: [.control, .shift])),
-        ShortcutDescriptor(action: .toggleStash, title: "显示/隐藏暂存架", category: "界面", defaultBinding: KeyBinding(key: "s", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .toggleHidden, title: "显示/隐藏隐藏文件", category: "界面", defaultBinding: KeyBinding(key: ".", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .toggleDarkMode, title: "切换深色 / 浅色模式", category: "界面", defaultBinding: KeyBinding(key: "d", modifiers: [.command, .shift])),
+            action: .viewSpatial,
+            title: GotooL10n.text("shortcuts.action.viewSpatial", defaultValue: "Spatial View"),
+            category: catView,
+            defaultBinding: KeyBinding(key: "5", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .zoomIn,
+            title: GotooL10n.text("shortcuts.action.zoomIn", defaultValue: "Zoom In Icons"),
+            category: catView,
+            defaultBinding: KeyBinding(key: "=", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .zoomOut,
+            title: GotooL10n.text("shortcuts.action.zoomOut", defaultValue: "Zoom Out Icons"),
+            category: catView,
+            defaultBinding: KeyBinding(key: "-", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .zoomReset,
+            title: GotooL10n.text("shortcuts.action.zoomReset", defaultValue: "Reset Icon Size"),
+            category: catView,
+            defaultBinding: KeyBinding(key: "0", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .sortByName,
+            title: GotooL10n.text("shortcuts.action.sortByName", defaultValue: "Sort by Name"),
+            category: catSort,
+            defaultBinding: KeyBinding(key: "1", modifiers: [.control, .command])
+        ),
+        ShortcutDescriptor(
+            action: .sortByKind,
+            title: GotooL10n.text("shortcuts.action.sortByKind", defaultValue: "Sort by Kind"),
+            category: catSort,
+            defaultBinding: KeyBinding(key: "2", modifiers: [.control, .command])
+        ),
+        ShortcutDescriptor(
+            action: .sortByDate,
+            title: GotooL10n.text("shortcuts.action.sortByDate", defaultValue: "Sort by Date Modified"),
+            category: catSort,
+            defaultBinding: KeyBinding(key: "3", modifiers: [.control, .command])
+        ),
+        ShortcutDescriptor(
+            action: .sortBySize,
+            title: GotooL10n.text("shortcuts.action.sortBySize", defaultValue: "Sort by Size"),
+            category: catSort,
+            defaultBinding: KeyBinding(key: "4", modifiers: [.control, .command])
+        ),
+        ShortcutDescriptor(
+            action: .toggleSortDirection,
+            title: GotooL10n.text("shortcuts.action.toggleSortDirection", defaultValue: "Reverse Sort Order"),
+            category: catSort,
+            defaultBinding: KeyBinding(key: "r", modifiers: [.control, .command])
+        ),
+        ShortcutDescriptor(
+            action: .toggleGroupByKind,
+            title: GotooL10n.text("shortcuts.action.toggleGroupByKind", defaultValue: "Group / Ungroup by Kind"),
+            category: catSort,
+            defaultBinding: KeyBinding(key: "g", modifiers: [.control, .command])
+        ),
+        ShortcutDescriptor(
+            action: .cycleLayout,
+            title: GotooL10n.text("shortcuts.action.cycleLayout", defaultValue: "Cycle Pane Layout"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "d", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .cyclePane,
+            title: GotooL10n.text("shortcuts.action.cyclePane", defaultValue: "Switch Active Pane"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "\t", modifiers: [.control])
+        ),
+        ShortcutDescriptor(
+            action: .swapPanes,
+            title: GotooL10n.text("shortcuts.action.swapPanes", defaultValue: "Swap Dual Pane Folders"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "\\", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .syncPaneFolder,
+            title: GotooL10n.text("shortcuts.action.syncPaneFolder", defaultValue: "Sync Folder to Other Pane"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "=", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .maximizePane,
+            title: GotooL10n.text("shortcuts.action.maximizePane", defaultValue: "Maximize / Restore Pane"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "m", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .toggleSyncBrowsing,
+            title: GotooL10n.text("shortcuts.action.toggleSyncBrowsing", defaultValue: "Dual Pane Sync Browsing"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "d", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .toggleSidebar,
+            title: GotooL10n.text("shortcuts.action.toggleSidebar", defaultValue: "Show / Hide Sidebar"),
+            category: catInterface,
+            defaultBinding: KeyBinding(key: "s", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .togglePreview,
+            title: GotooL10n.text("shortcuts.action.togglePreview", defaultValue: "Show / Hide Preview Inspector"),
+            category: catInterface,
+            defaultBinding: KeyBinding(key: "p", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .toggleRightPlugin,
+            title: GotooL10n.text("shortcuts.action.toggleRightPlugin", defaultValue: "Show / Hide Right Plugin Panel"),
+            category: catInterface,
+            defaultBinding: KeyBinding(key: "p", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .toggleRightTerminal,
+            title: GotooL10n.text("shortcuts.action.toggleRightTerminal", defaultValue: "Show / Hide Right Terminal"),
+            category: catInterface,
+            defaultBinding: KeyBinding(key: "`", modifiers: [.control, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .toggleStash,
+            title: GotooL10n.text("shortcuts.action.toggleStash", defaultValue: "Show / Hide Stash Shelf"),
+            category: catInterface,
+            defaultBinding: KeyBinding(key: "s", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .toggleHidden,
+            title: GotooL10n.text("shortcuts.action.toggleHidden", defaultValue: "Show / Hide Hidden Files"),
+            category: catInterface,
+            defaultBinding: KeyBinding(key: ".", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .toggleDarkMode,
+            title: GotooL10n.text("shortcuts.action.toggleDarkMode", defaultValue: "Toggle Dark / Light Mode"),
+            category: catInterface,
+            defaultBinding: KeyBinding(key: "d", modifiers: [.command, .shift])
+        ),
 
         // 导航与工具
-        ShortcutDescriptor(action: .goBack, title: "后退", category: "导航", defaultBinding: KeyBinding(key: "[", modifiers: [.command])),
-        ShortcutDescriptor(action: .goForward, title: "前进", category: "导航", defaultBinding: KeyBinding(key: "]", modifiers: [.command])),
-        ShortcutDescriptor(action: .goUp, title: "上一级目录", category: "导航", defaultBinding: KeyBinding(key: "\u{F700}", modifiers: [.command])),
-        ShortcutDescriptor(action: .goHome, title: "个人主目录", category: "导航", defaultBinding: KeyBinding(key: "h", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .goDesktop, title: "桌面", category: "导航", defaultBinding: KeyBinding(key: "d", modifiers: [.control, .command])),
-        ShortcutDescriptor(action: .goDocuments, title: "文稿", category: "导航", defaultBinding: KeyBinding(key: "o", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .goDownloads, title: "下载", category: "导航", defaultBinding: KeyBinding(key: "l", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .goApplications, title: "应用程序", category: "导航", defaultBinding: KeyBinding(key: "a", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .goUtilities, title: "实用工具", category: "导航", defaultBinding: KeyBinding(key: "u", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .goComputer, title: "电脑 (根目录)", category: "导航", defaultBinding: KeyBinding(key: "c", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .refresh, title: "刷新", category: "导航", defaultBinding: KeyBinding(key: "r", modifiers: [.command])),
-        ShortcutDescriptor(action: .focusPath, title: "编辑路径", category: "导航", defaultBinding: KeyBinding(key: "l", modifiers: [.command])),
-        ShortcutDescriptor(action: .connectServer, title: "连接服务器", category: "导航", defaultBinding: KeyBinding(key: "k", modifiers: [.command, .shift])),
         ShortcutDescriptor(
-            action: .connectCloudDrive, title: "连接云盘…", category: "导航", defaultBinding: KeyBinding(key: "k", modifiers: [.command, .option, .shift])),
-        ShortcutDescriptor(action: .commandPalette, title: "命令面板 (Omnibar)", category: "导航", defaultBinding: KeyBinding(key: "k", modifiers: [.command])),
-        ShortcutDescriptor(action: .showTasks, title: "任务队列", category: "工具", defaultBinding: KeyBinding(key: "l", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .openTerminal, title: "在当前目录打开终端", category: "工具", defaultBinding: KeyBinding(key: "`", modifiers: [.control])),
-        ShortcutDescriptor(action: .newTerminalSession, title: "新建终端标签", category: "工具", defaultBinding: KeyBinding(key: "t", modifiers: [.control, .shift])),
+            action: .goBack,
+            title: GotooL10n.text("shortcuts.action.goBack", defaultValue: "Back"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "[", modifiers: [.command])
+        ),
         ShortcutDescriptor(
-            action: .closeTerminalSession, title: "关闭终端标签", category: "工具", defaultBinding: KeyBinding(key: "w", modifiers: [.control, .shift])),
-        ShortcutDescriptor(action: .sshQuickConnect, title: "SSH 快速连接…", category: "工具", defaultBinding: KeyBinding(key: "s", modifiers: [.control, .shift])),
-        ShortcutDescriptor(action: .calcHash, title: "计算文件哈希值", category: "工具", defaultBinding: KeyBinding(key: "h", modifiers: [.command, .option])),
+            action: .goForward,
+            title: GotooL10n.text("shortcuts.action.goForward", defaultValue: "Forward"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "]", modifiers: [.command])
+        ),
         ShortcutDescriptor(
-            action: .folderSync, title: "文件夹同步工作室…", category: "工具", defaultBinding: KeyBinding(key: "s", modifiers: [.command, .option, .shift])),
+            action: .goUp,
+            title: GotooL10n.text("shortcuts.action.goUp", defaultValue: "Enclosing Folder"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "\u{F700}", modifiers: [.command])
+        ),
         ShortcutDescriptor(
-            action: .ejectAllAppDiskImages, title: "推出临时磁盘", category: "工具", defaultBinding: KeyBinding(key: "e", modifiers: [.command, .shift])),
+            action: .goHome,
+            title: GotooL10n.text("shortcuts.action.goHome", defaultValue: "Home"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "h", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .goDesktop,
+            title: GotooL10n.text("shortcuts.action.goDesktop", defaultValue: "Desktop"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "d", modifiers: [.control, .command])
+        ),
+        ShortcutDescriptor(
+            action: .goDocuments,
+            title: GotooL10n.text("shortcuts.action.goDocuments", defaultValue: "Documents"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "o", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .goDownloads,
+            title: GotooL10n.text("shortcuts.action.goDownloads", defaultValue: "Downloads"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "l", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .goApplications,
+            title: GotooL10n.text("shortcuts.action.goApplications", defaultValue: "Applications"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "a", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .goUtilities,
+            title: GotooL10n.text("shortcuts.action.goUtilities", defaultValue: "Utilities"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "u", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .goComputer,
+            title: GotooL10n.text("shortcuts.action.goComputer", defaultValue: "Computer (Root)"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "c", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .refresh,
+            title: GotooL10n.text("shortcuts.action.refresh", defaultValue: "Refresh"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "r", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .focusPath,
+            title: GotooL10n.text("shortcuts.action.focusPath", defaultValue: "Edit Path"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "l", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .connectServer,
+            title: GotooL10n.text("shortcuts.action.connectServer", defaultValue: "Connect to Server"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "k", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .connectCloudDrive,
+            title: GotooL10n.text("shortcuts.action.connectCloudDrive", defaultValue: "Connect Cloud Drive…"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "k", modifiers: [.command, .option, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .commandPalette,
+            title: GotooL10n.text("shortcuts.action.commandPalette", defaultValue: "Command Palette (Omnibar)"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "k", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .showTasks,
+            title: GotooL10n.text("shortcuts.action.showTasks", defaultValue: "Task Queue"),
+            category: catTools,
+            defaultBinding: KeyBinding(key: "l", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .openTerminal,
+            title: GotooL10n.text("shortcuts.action.openTerminal", defaultValue: "Open Terminal Here"),
+            category: catTools,
+            defaultBinding: KeyBinding(key: "`", modifiers: [.control])
+        ),
+        ShortcutDescriptor(
+            action: .newTerminalSession,
+            title: GotooL10n.text("shortcuts.action.newTerminalSession", defaultValue: "New Terminal Tab"),
+            category: catTools,
+            defaultBinding: KeyBinding(key: "t", modifiers: [.control, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .closeTerminalSession,
+            title: GotooL10n.text("shortcuts.action.closeTerminalSession", defaultValue: "Close Terminal Tab"),
+            category: catTools,
+            defaultBinding: KeyBinding(key: "w", modifiers: [.control, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .sshQuickConnect,
+            title: GotooL10n.text("shortcuts.action.sshQuickConnect", defaultValue: "SSH Quick Connect…"),
+            category: catTools,
+            defaultBinding: KeyBinding(key: "s", modifiers: [.control, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .calcHash,
+            title: GotooL10n.text("shortcuts.action.calcHash", defaultValue: "Calculate File Hash"),
+            category: catTools,
+            defaultBinding: KeyBinding(key: "h", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .folderSync,
+            title: GotooL10n.text("shortcuts.action.folderSync", defaultValue: "Folder Sync Studio…"),
+            category: catTools,
+            defaultBinding: KeyBinding(key: "s", modifiers: [.command, .option, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .ejectAllAppDiskImages,
+            title: GotooL10n.text("shortcuts.action.ejectAllAppDiskImages", defaultValue: "Eject Temporary Disk Images"),
+            category: catTools,
+            defaultBinding: KeyBinding(key: "e", modifiers: [.command, .shift])
+        ),
 
         // GotooAI
-        ShortcutDescriptor(action: .aiOrganize, title: "AI 整理当前目录", category: "AI 引擎", defaultBinding: KeyBinding(key: "o", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .aiDedupe, title: "视觉与字节去重工作室", category: "AI 引擎", defaultBinding: KeyBinding(key: "u", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .aiAutoInbox, title: "AI 智能收件箱", category: "AI 引擎", defaultBinding: KeyBinding(key: "i", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .aiTimeline, title: "操作时间轴（时间旅行）", category: "AI 引擎", defaultBinding: KeyBinding(key: "t", modifiers: [.command, .option])),
+        ShortcutDescriptor(
+            action: .aiOrganize,
+            title: GotooL10n.text("shortcuts.action.aiOrganize", defaultValue: "AI Organize Current Folder"),
+            category: catAI,
+            defaultBinding: KeyBinding(key: "o", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .aiDedupe,
+            title: GotooL10n.text("shortcuts.action.aiDedupe", defaultValue: "Visual & Byte Dedupe Studio"),
+            category: catAI,
+            defaultBinding: KeyBinding(key: "u", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .aiAutoInbox,
+            title: GotooL10n.text("shortcuts.action.aiAutoInbox", defaultValue: "AI Auto Inbox"),
+            category: catAI,
+            defaultBinding: KeyBinding(key: "i", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .aiTimeline,
+            title: GotooL10n.text("shortcuts.action.aiTimeline", defaultValue: "Activity Timeline (Time Travel)"),
+            category: catAI,
+            defaultBinding: KeyBinding(key: "t", modifiers: [.command, .option])
+        ),
     ]
 
     private static let descriptorMap: [ShortcutActionID: ShortcutDescriptor] = Dictionary(
@@ -330,7 +762,7 @@ public enum ShortcutRegistry {
             ?? ShortcutDescriptor(
                 action: action,
                 title: action.rawValue,
-                category: "其他",
+                category: GotooL10n.text("shortcuts.category.other", defaultValue: "Other"),
                 defaultBinding: KeyBinding(key: "", modifiers: [])
             )
     }

@@ -210,6 +210,72 @@ struct ThemeableAndDesignTokensTests {
         }
     }
 
+    @Test("Default mode keeps subtle control borders and reserves strong contrast borders for Increase Contrast mode")
+    func defaultModeKeepsSubtleBorders() {
+        #expect(DesignTokens.strokeHairline == 0.5)
+        #expect(DesignTokens.strokeHairline < DesignTokens.strokeRegular)
+
+        for preset in ThemePreset.allCases {
+            for isDark in [false, true] {
+                let theme = ResolvedTheme.resolve(preset: preset, isDark: isDark, increasedContrast: false)
+                let highContrast = ResolvedTheme.resolve(preset: preset, isDark: isDark, increasedContrast: true)
+
+                #expect(
+                    theme.tabActiveBorder.alphaComponent <= 0.15,
+                    "Default tabActiveBorder must stay low-alpha subtle (\(preset) dark=\(isDark)), got \(theme.tabActiveBorder.alphaComponent)"
+                )
+                #expect(
+                    highContrast.tabActiveBorder.alphaComponent > theme.tabActiveBorder.alphaComponent,
+                    "Increase Contrast tabActiveBorder must be stronger than default (\(preset) dark=\(isDark))"
+                )
+
+                for (surfaceName, surface) in [
+                    ("surfaceBackground", theme.surfaceBackground),
+                    ("toolbarBackground", theme.toolbarBackground),
+                    ("tabBarBackground", theme.tabBarBackground),
+                ] {
+                    let defaultRatio = theme.controlBorder.wcagContrastRatio(over: surface)
+                    let hcRatio = highContrast.controlBorder.wcagContrastRatio(over: surface)
+                    #expect(
+                        defaultRatio < 2.0,
+                        "Default controlBorder must stay subtle (< 2.0:1, never 3:1) over \(surfaceName) (\(preset) dark=\(isDark)), got \(defaultRatio)"
+                    )
+                    #expect(
+                        hcRatio > defaultRatio,
+                        "Increase Contrast controlBorder must have stronger contrast than default over \(surfaceName) (\(preset) dark=\(isDark))"
+                    )
+                }
+            }
+        }
+    }
+
+    @MainActor
+    @Test("Toolbar nav capsule, sidebar search box, and capsule search field keep subtle hairline borders when Increase Contrast is off")
+    func toolbarAndSearchControlsKeepSubtleHairlineBordersInDefaultMode() {
+        let prevPreset = AppState.shared.settings.themePreset
+        let prevAppearance = AppState.shared.settings.appearanceMode
+        defer {
+            AppState.shared.applyTheme(preset: prevPreset, appearance: prevAppearance)
+        }
+
+        AppState.shared.applyTheme(preset: .classic, appearance: .light)
+        let theme = AppState.shared.resolvedTheme
+        let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 800, height: 38))
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 380))
+        sidebar.openSearchFromTriggerForTesting()
+        let capsule = GotooCapsuleSearchField(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
+
+        if !theme.isIncreasedContrast {
+            #expect(toolbar.navGroupBgForTesting.borderWidth == DesignTokens.strokeHairline)
+            #expect(sidebar.searchContainerForTesting.borderWidth == DesignTokens.strokeHairline)
+            #expect(capsule.bgView.borderWidth == DesignTokens.strokeHairline)
+        } else {
+            #expect(toolbar.navGroupBgForTesting.borderWidth == DesignTokens.strokeHairline)
+            #expect(sidebar.searchContainerForTesting.borderWidth == DesignTokens.strokeRegular)
+            #expect(capsule.bgView.borderWidth == DesignTokens.strokeRegular)
+        }
+    }
+
     @Test("DesignTokens radius scale includes radiusNone and radiusMicro in strict ordering")
     func designTokensRadiusScale() {
         #expect(DesignTokens.radiusNone == 0)

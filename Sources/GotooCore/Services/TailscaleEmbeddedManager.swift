@@ -116,7 +116,7 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
             )
         }
 
-        if let errMsg = ensureDaemonStarted(helperPath: helper) {
+        if let errMsg = await ensureDaemonStarted(helperPath: helper) {
             return TailscaleStatusSnapshot(
                 state: .error(errMsg),
                 source: .embedded,
@@ -235,32 +235,30 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
             return (false, "内置 Tailscale 服务未运行")
         }
         let body = try? JSONSerialization.data(withJSONObject: ["target": target])
-        return await Task.detached(priority: .utility) {
-            let res = Self.performUnixHTTPRequest(
-                socketPath: sockPath,
-                method: "POST",
-                path: "/v1/ping",
-                body: body,
-                timeoutSeconds: 7.0
-            )
-            switch res {
-            case .failure(let err):
-                return (false, err.message)
-            case .success(let (_, data)):
-                guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-                    return (false, "Ping 响应解析失败")
-                }
-                if let ok = obj["ok"] as? Bool, ok {
-                    let ms = obj["latencyMs"] as? Double ?? 0
-                    let endpoint = (obj["endpoint"] as? String) ?? ""
-                    let derp = (obj["derpRegion"] as? String) ?? ""
-                    let via = !endpoint.isEmpty ? "直连 \(endpoint)" : (!derp.isEmpty ? "中继 DERP(\(derp))" : "可达")
-                    return (true, String(format: "%.1f ms · %@", ms, via))
-                }
-                let errStr = (obj["error"] as? String) ?? "Ping 失败"
-                return (false, errStr)
+        let res = await Self.performUnixHTTPRequestAsync(
+            socketPath: sockPath,
+            method: "POST",
+            path: "/v1/ping",
+            body: body,
+            timeoutSeconds: 7.0
+        )
+        switch res {
+        case .failure(let err):
+            return (false, err.message)
+        case .success(let (_, data)):
+            guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                return (false, "Ping 响应解析失败")
             }
-        }.value
+            if let ok = obj["ok"] as? Bool, ok {
+                let ms = obj["latencyMs"] as? Double ?? 0
+                let endpoint = (obj["endpoint"] as? String) ?? ""
+                let derp = (obj["derpRegion"] as? String) ?? ""
+                let via = !endpoint.isEmpty ? "直连 \(endpoint)" : (!derp.isEmpty ? "中继 DERP(\(derp))" : "可达")
+                return (true, String(format: "%.1f ms · %@", ms, via))
+            }
+            let errStr = (obj["error"] as? String) ?? "Ping 失败"
+            return (false, errStr)
+        }
     }
 
     public func shutdownSync() {
@@ -287,7 +285,7 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
 
     // MARK: - Daemon & Unix Socket Transport
 
-    private func ensureDaemonStarted(helperPath: String) -> String? {
+    private func ensureDaemonStarted(helperPath: String) async -> String? {
         let sockPath = defaultSocketURL.path
         let needLaunch: Bool = lock.withLock {
             if let proc = daemonProcess, proc.isRunning, activeSocketPath == sockPath {
@@ -317,6 +315,19 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
         proc.standardOutput = outNull
         proc.standardError = errPipe
 
+        let errBox = LockedDataBuffer()
+        errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+            } else {
+                errBox.append(chunk)
+            }
+        }
+        defer {
+            errPipe.fileHandleForReading.readabilityHandler = nil
+        }
+
         do {
             try proc.run()
         } catch {
@@ -332,15 +343,21 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
 
         let deadline = Date().addingTimeInterval(3.0)
         while Date() < deadline {
+            if Task.isCancelled {
+                return "等待 gotoo-tsnet Unix Socket 就绪超时"
+            }
             if !proc.isRunning {
-                let errData = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
+                if errBox.snapshot().isEmpty {
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+                let errData = errBox.snapshot()
                 let errStr =
                     String(data: errData, encoding: .utf8)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return errStr.isEmpty ? "gotoo-tsnet 守护进程异常退出 (code \(proc.terminationStatus))" : errStr
             }
             if FileManager.default.fileExists(atPath: sockPath) {
-                if case .success = Self.performUnixHTTPRequest(
+                if case .success = await Self.performUnixHTTPRequestAsync(
                     socketPath: sockPath,
                     method: "GET",
                     path: "/v1/status",
@@ -350,7 +367,7 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
                     return nil
                 }
             }
-            Thread.sleep(forTimeInterval: 0.05)
+            try? await Task.sleep(for: .milliseconds(50))
         }
         return "等待 gotoo-tsnet Unix Socket 就绪超时"
     }
@@ -363,18 +380,36 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
         socketPath: String,
         timeoutSeconds: TimeInterval = 5.0
     ) async -> TailscaleStatusSnapshot {
-        await Task.detached(priority: .utility) {
-            let res = Self.performUnixHTTPRequest(
-                socketPath: socketPath,
-                method: method,
-                path: path,
-                body: body,
-                timeoutSeconds: timeoutSeconds
+        let res = await Self.performUnixHTTPRequestAsync(
+            socketPath: socketPath,
+            method: method,
+            path: path,
+            body: body,
+            timeoutSeconds: timeoutSeconds
+        )
+        switch res {
+        case .failure(let err):
+            return TailscaleStatusSnapshot(
+                state: .error(err.message),
+                source: .embedded,
+                cliPath: nil,
+                tailnetName: nil,
+                magicDNSSuffix: nil,
+                selfNode: nil,
+                peers: [],
+                helperBinaryPath: helperPath,
+                socketPath: socketPath
             )
-            switch res {
-            case .failure(let err):
+        case .success(let (statusCode, data)):
+            let snap = TailscaleService.parseEmbeddedStatusJSON(
+                data,
+                helperPath: helperPath,
+                socketPath: socketPath
+            )
+            if statusCode >= 400, case .stopped = snap.state {
+                let msg = String(data: data, encoding: .utf8) ?? "HTTP \(statusCode)"
                 return TailscaleStatusSnapshot(
-                    state: .error(err.message),
+                    state: .error(msg),
                     source: .embedded,
                     cliPath: nil,
                     tailnetName: nil,
@@ -384,29 +419,27 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
                     helperBinaryPath: helperPath,
                     socketPath: socketPath
                 )
-            case .success(let (statusCode, data)):
-                let snap = TailscaleService.parseEmbeddedStatusJSON(
-                    data,
-                    helperPath: helperPath,
-                    socketPath: socketPath
-                )
-                if statusCode >= 400, case .stopped = snap.state {
-                    let msg = String(data: data, encoding: .utf8) ?? "HTTP \(statusCode)"
-                    return TailscaleStatusSnapshot(
-                        state: .error(msg),
-                        source: .embedded,
-                        cliPath: nil,
-                        tailnetName: nil,
-                        magicDNSSuffix: nil,
-                        selfNode: nil,
-                        peers: [],
-                        helperBinaryPath: helperPath,
-                        socketPath: socketPath
-                    )
-                }
-                return snap
             }
-        }.value
+            return snap
+        }
+    }
+
+    static func performUnixHTTPRequestAsync(
+        socketPath: String,
+        method: String,
+        path: String,
+        body: Data?,
+        timeoutSeconds: TimeInterval = 5.0
+    ) async -> Result<(Int, Data), FileOpError> {
+        await BlockingIOExecutor.run(qos: .utility) {
+            performUnixHTTPRequest(
+                socketPath: socketPath,
+                method: method,
+                path: path,
+                body: body,
+                timeoutSeconds: timeoutSeconds
+            )
+        }
     }
 
     static func performUnixHTTPRequest(

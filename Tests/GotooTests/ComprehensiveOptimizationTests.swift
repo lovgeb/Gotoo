@@ -259,6 +259,226 @@ struct ComprehensiveOptimizationTests {
         #expect(try String(contentsOf: extractedBinary, encoding: .utf8) == "framework-binary")
     }
 
+    private func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >>= 1
+                }
+            }
+        }
+        return ~crc
+    }
+
+    private func appendLE16(_ value: UInt16, to data: inout Data) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private func appendLE32(_ value: UInt32, to data: inout Data) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private func writeMinimalZip(
+        entries: [(name: String, payload: Data, isSymlink: Bool)],
+        to url: URL
+    ) throws {
+        var localParts = Data()
+        var centralParts = Data()
+        let utf8Flag: UInt16 = 0x0800
+        let dosDate2024Jan1: UInt16 = 0x5821
+
+        for entry in entries {
+            let nameData = Data(entry.name.utf8)
+            let offset = UInt32(localParts.count)
+            let checksum = crc32(entry.payload)
+            let size = UInt32(entry.payload.count)
+
+            appendLE32(0x0403_4B50, to: &localParts)
+            appendLE16(20, to: &localParts)
+            appendLE16(utf8Flag, to: &localParts)
+            appendLE16(0, to: &localParts)
+            appendLE16(0, to: &localParts)
+            appendLE16(dosDate2024Jan1, to: &localParts)
+            appendLE32(checksum, to: &localParts)
+            appendLE32(size, to: &localParts)
+            appendLE32(size, to: &localParts)
+            appendLE16(UInt16(nameData.count), to: &localParts)
+            appendLE16(0, to: &localParts)
+            localParts.append(nameData)
+            localParts.append(entry.payload)
+
+            let unixMode: UInt32 = entry.isSymlink ? 0o120777 : 0o100644
+            let externalAttrs: UInt32 = unixMode << 16
+
+            appendLE32(0x0201_4B50, to: &centralParts)
+            appendLE16((3 << 8) | 20, to: &centralParts)
+            appendLE16(20, to: &centralParts)
+            appendLE16(utf8Flag, to: &centralParts)
+            appendLE16(0, to: &centralParts)
+            appendLE16(0, to: &centralParts)
+            appendLE16(dosDate2024Jan1, to: &centralParts)
+            appendLE32(checksum, to: &centralParts)
+            appendLE32(size, to: &centralParts)
+            appendLE32(size, to: &centralParts)
+            appendLE16(UInt16(nameData.count), to: &centralParts)
+            appendLE16(0, to: &centralParts)
+            appendLE16(0, to: &centralParts)
+            appendLE16(0, to: &centralParts)
+            appendLE16(0, to: &centralParts)
+            appendLE32(externalAttrs, to: &centralParts)
+            appendLE32(offset, to: &centralParts)
+            centralParts.append(nameData)
+        }
+
+        let cdOffset = UInt32(localParts.count)
+        let cdSize = UInt32(centralParts.count)
+        var archive = localParts
+        archive.append(centralParts)
+        appendLE32(0x0605_4B50, to: &archive)
+        appendLE16(0, to: &archive)
+        appendLE16(0, to: &archive)
+        appendLE16(UInt16(entries.count), to: &archive)
+        appendLE16(UInt16(entries.count), to: &archive)
+        appendLE32(cdSize, to: &archive)
+        appendLE32(cdOffset, to: &archive)
+        appendLE16(0, to: &archive)
+
+        try archive.write(to: url)
+    }
+
+    @Test("All extraction paths reject mixed-case symlink chains without writing canary outside destination")
+    func archiveExtractionRejectsMixedCaseSymlinkChains() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let mixedCaseZip = dir.appendingPathComponent("mixed-case.zip")
+        try writeMinimalZip(
+            entries: [
+                (name: "d/l1", payload: Data("..".utf8), isSymlink: true),
+                (name: "D/L1/l2", payload: Data("..".utf8), isSymlink: true),
+                (name: "d/l1/l2/canary.txt", payload: Data("canary".utf8), isSymlink: false),
+            ],
+            to: mixedCaseZip
+        )
+
+        let nestedParent = dir.appendingPathComponent("nested", isDirectory: true)
+        let dest = nestedParent.appendingPathComponent("dest", isDirectory: true)
+        try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        let outerCanary1 = nestedParent.appendingPathComponent("canary.txt")
+        let outerCanary2 = dir.appendingPathComponent("canary.txt")
+
+        if case .success = ArchiveBrowseService.validateSafeExtraction(of: mixedCaseZip, to: dest) {
+            Issue.record("Expected validateSafeExtraction to reject mixed-case symlink chain")
+        }
+
+        if case .success = FileService.extract(FileService.makeEntry(for: mixedCaseZip), to: dest) {
+            Issue.record("Expected FileService.extract to reject mixed-case symlink chain")
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+
+        if case .success = ArchiveBrowseService.extractSelected(
+            ["d/l1", "D/L1/l2", "d/l1/l2/canary.txt"],
+            from: mixedCaseZip,
+            to: dest
+        ) {
+            Issue.record("Expected extractSelected to reject mixed-case symlink chain")
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+
+        let backend = SystemAppInstallerBackend()
+        do {
+            try await backend.extractZipArchive(at: mixedCaseZip, to: dest)
+            Issue.record("Expected SystemAppInstallerBackend.extractZipArchive to reject mixed-case symlink chain")
+        } catch is AppInstallerError {
+            // Expected
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+        #expect(try fm.contentsOfDirectory(atPath: dest.path).isEmpty)
+    }
+
+    @Test("All extraction paths reject Unicode NFC/NFD-colliding symlink chains and symlink collisions")
+    func archiveExtractionRejectsUnicodeCollidingSymlinkChains() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let nfcCafe = "caf\u{00E9}"
+        let nfdCafe = "cafe\u{0301}"
+
+        let unicodeChainZip = dir.appendingPathComponent("unicode-chain.zip")
+        try writeMinimalZip(
+            entries: [
+                (name: "d/\(nfcCafe)", payload: Data("..".utf8), isSymlink: true),
+                (name: "d/\(nfdCafe)/l2", payload: Data("..".utf8), isSymlink: true),
+                (name: "d/\(nfcCafe)/l2/canary.txt", payload: Data("canary".utf8), isSymlink: false),
+            ],
+            to: unicodeChainZip
+        )
+
+        let nestedParent = dir.appendingPathComponent("nested-unicode", isDirectory: true)
+        let dest = nestedParent.appendingPathComponent("dest", isDirectory: true)
+        try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        let outerCanary1 = nestedParent.appendingPathComponent("canary.txt")
+        let outerCanary2 = dir.appendingPathComponent("canary.txt")
+
+        if case .success = ArchiveBrowseService.validateSafeExtraction(of: unicodeChainZip, to: dest) {
+            Issue.record("Expected validateSafeExtraction to reject NFC/NFD symlink chain")
+        }
+
+        if case .success = FileService.extract(FileService.makeEntry(for: unicodeChainZip), to: dest) {
+            Issue.record("Expected FileService.extract to reject NFC/NFD symlink chain")
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+
+        if case .success = ArchiveBrowseService.extractSelected(
+            ["d/\(nfcCafe)", "d/\(nfdCafe)/l2", "d/\(nfcCafe)/l2/canary.txt"],
+            from: unicodeChainZip,
+            to: dest
+        ) {
+            Issue.record("Expected extractSelected to reject NFC/NFD symlink chain")
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+
+        let backend = SystemAppInstallerBackend()
+        do {
+            try await backend.extractZipArchive(at: unicodeChainZip, to: dest)
+            Issue.record("Expected SystemAppInstallerBackend.extractZipArchive to reject NFC/NFD symlink chain")
+        } catch is AppInstallerError {
+            // Expected
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+        #expect(try fm.contentsOfDirectory(atPath: dest.path).isEmpty)
+
+        // Also reject NFC/NFD collision where one entry is a symlink and another is a regular file
+        let collisionZip = dir.appendingPathComponent("unicode-collision.zip")
+        try writeMinimalZip(
+            entries: [
+                (name: nfcCafe, payload: Data("safe.txt".utf8), isSymlink: true),
+                (name: nfdCafe, payload: Data("overwrite".utf8), isSymlink: false),
+                (name: "safe.txt", payload: Data("ok".utf8), isSymlink: false),
+            ],
+            to: collisionZip
+        )
+        if case .success = ArchiveBrowseService.validateSafeExtraction(of: collisionZip, to: dest) {
+            Issue.record("Expected validateSafeExtraction to reject NFC/NFD symlink-file collision")
+        }
+    }
+
     @Test("SearchService.searchDirectory prevents symlink loops and matches ext filters")
     func searchDirectorySymlinkLoopAndExtFilter() throws {
         let dir = try makeTempDir()
@@ -376,7 +596,7 @@ struct ComprehensiveOptimizationTests {
     }
     @MainActor
     @Test("PaneState.selectedEntries resolves Miller Columns depth > 0 selection and moveToTrash(entries:) deletes target")
-    func millerColumnsSelectionAndMoveToTrash() throws {
+    func millerColumnsSelectionAndMoveToTrash() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -405,7 +625,8 @@ struct ComprehensiveOptimizationTests {
             wc.terminalPanel.terminateSession()
             wc.window?.orderOut(nil)
         }
-        wc.moveToTrash(entries: [deepEntry])
+        let trashTask = wc.moveToTrash(entries: [deepEntry])
+        await trashTask?.value
         #expect(!FileManager.default.fileExists(atPath: deepFile.path))
     }
 
@@ -425,27 +646,37 @@ struct ComprehensiveOptimizationTests {
             }
         }
 
-        // 1. StatusBarView keeps 4 core buttons icon-only across 580pt/800pt/1000pt without hidden-files button, and places simplified brief + "AI 整理" right-aligned
+        // 1. StatusBarView keeps 4 core buttons icon-only across 580pt/800pt/1000pt without hidden-files button, places path bar left-aligned, and AI 3 icons right-aligned
         state.setShortcut(KeyBinding(key: "j", modifiers: [.command, .option]), for: .aiAutoInbox)
         state.cachedPendingInboxCount = 3
 
+        let navPane = PaneState(currentURL: URL(fileURLWithPath: "/tmp"), viewMode: .list)
         let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 580, height: 26))
-        bar.update(pane: nil, statusText: "", activeTasks: 0, totalTasks: 0, showHidden: false)
+        bar.update(pane: navPane, statusText: "", activeTasks: 0, totalTasks: 0, showHidden: false)
         bar.layoutSubtreeIfNeeded()
-        let pillBtns = bar.subviews.compactMap { $0 as? GotooPillButton }.filter { $0 !== bar.statusActionButtonForTesting }
-        #expect(pillBtns.count == 5)
+        let pillBtns = bar.subviews.compactMap { $0 as? GotooPillButton }.filter {
+            $0 !== bar.statusActionButtonForTesting && $0 !== bar.searchTriggerButtonForTesting
+        }
+        #expect(pillBtns.count == 4)
+        #expect(bar.searchTriggerButtonForTesting.compactIconOnly == true)
+        #expect(bar.searchTriggerButtonForTesting.title.isEmpty)
+        #expect(bar.searchTriggerButtonForTesting.isHidden == true)
         #expect(!pillBtns.contains { ($0.toolTip ?? "").contains("隐藏文件") })
-        let iconOnlyBtns = pillBtns.filter { ($0.toolTip ?? "").contains("AI 整理") == false }
-        #expect(iconOnlyBtns.count == 4)
+        let iconOnlyBtns = pillBtns
         let inboxBtn = try #require(iconOnlyBtns.first { ($0.toolTip ?? "").contains("AI 智能收件箱") })
         #expect((inboxBtn.toolTip ?? "").contains("3 待审"))
         #expect((inboxBtn.toolTip ?? "").contains("⌥⌘J"))
         #expect(iconOnlyBtns.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
+        #expect(bar.visiblePathBarFrame.width > 0)
+        #expect(bar.visiblePathBarFrame.maxX < bar.visibleAIInboxButtonFrame.minX)
+        #expect(bar.visibleAITimelineButtonFrame.maxX < bar.visibleTaskButtonFrame.minX)
 
         for width: CGFloat in [800, 1000, 780] {
             bar.frame = NSRect(x: 0, y: 0, width: width, height: 26)
             bar.layoutSubtreeIfNeeded()
             #expect(iconOnlyBtns.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
+            #expect(bar.visiblePathBarFrame.maxX < bar.visibleAIInboxButtonFrame.minX)
+            #expect(bar.visibleAITimelineButtonFrame.maxX < bar.visibleTaskButtonFrame.minX)
         }
 
         let sampleBrief = FolderBrief(
@@ -456,12 +687,24 @@ struct ComprehensiveOptimizationTests {
             visualDuplicateHintCount: 0,
             topCategories: [("文档", 12)]
         )
-        bar.updateFolderBrief(sampleBrief)
-        bar.layoutSubtreeIfNeeded()
-        #expect(bar.visibleAIBriefTextForTesting == "12 项 · 近 7 天 4 项")
-        #expect(bar.visibleAIOrganizeButtonFrame.width >= 60)
-        #expect(bar.visibleAIBriefLabelFrame.maxX < bar.visibleAIOrganizeButtonFrame.minX)
-        #expect(bar.visibleAIOrganizeButtonFrame.maxX < bar.visibleTaskButtonFrame.minX)
+        let paneHeader = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 580, height: DesignTokens.paneHeaderHeight))
+        paneHeader.configure(
+            url: URL(fileURLWithPath: "/tmp"),
+            canBack: false,
+            canForward: false,
+            isActive: true,
+            isMultiPane: false,
+            isMaximized: false,
+            syncOn: false,
+            hasSelection: false,
+            itemSummary: "12 项",
+            canShowAIOrganize: true
+        )
+        paneHeader.updateFolderBrief(sampleBrief)
+        paneHeader.layoutSubtreeIfNeeded()
+        #expect(paneHeader.visibleStatsTextForTesting == "12 项 · 近 7 天 4 项")
+        #expect(paneHeader.visibleAIOrganizeButtonFrame.width >= 60)
+        #expect(paneHeader.visibleStatsLabelFrame.maxX < paneHeader.visibleAIOrganizeButtonFrame.minX)
 
         // 2. MainWindowController embeds all 3 AI tools in bottomAIPanel without spawning extra windows
         let controller = MainWindowController()
@@ -517,11 +760,48 @@ struct ComprehensiveOptimizationTests {
         #expect(panel.hasVisibleResizeGrabber == false)
         #expect(panel.hasModeSwitcherInHeader == true)
         #expect(panel.resizeBarFrame.height <= 4)
-        #expect(panel.headerBarFrame.height == 30)
+        #expect(panel.headerBarFrame.height == 34)
         #expect(panel.bodyContainerFrame.height >= 200)
         #expect(panel.isCompactHeaderMode == false)
         #expect(panel.headerBarViewForTesting.subviews.contains(where: { $0 is GotooSegmentedPill }) == true)
         #expect(panel.modeSwitcherForTesting.segmentCount == 3)
+
+        let heightBtn = panel.heightMenuButtonForTesting
+        let expandBtn = panel.expandToggleButtonForTesting
+        let collapseBtn = panel.collapseButtonForTesting
+        for btn in [heightBtn, expandBtn, collapseBtn] {
+            #expect(btn.acceptsKeyboardFocus == true)
+            #expect(btn.frame.width >= DesignTokens.minPointerTargetSize)
+            #expect(btn.frame.height >= DesignTokens.minPointerTargetSize)
+        }
+        #expect(expandBtn.frame.minX - heightBtn.frame.maxX >= DesignTokens.compactControlGap)
+        #expect(collapseBtn.frame.minX - expandBtn.frame.maxX >= DesignTokens.compactControlGap)
+
+        let resizeRectInPanel = panel.resizeBarForTesting.convert(panel.resizeBarForTesting.bounds, to: panel)
+        for btn in [heightBtn, expandBtn, collapseBtn] {
+            let btnRectInPanel = btn.convert(btn.bounds, to: panel)
+            #expect(resizeRectInPanel.intersects(btnRectInPanel) == false)
+        }
+
+        var menuHeights: [(CGFloat, Bool)] = []
+        var menuResetCount = 0
+        panel.onHeightChanged = { h, ended in menuHeights.append((h, ended)) }
+        panel.onResetHeightRequested = { menuResetCount += 1 }
+        let heightMenu = panel.heightActionMenu()
+        #expect(heightMenu.autoenablesItems == false)
+        let actionItems = heightMenu.items.filter { !$0.isSeparatorItem }
+        #expect(actionItems.count == 5)
+        for item in actionItems {
+            if let action = item.action, let target = item.target as? NSObject {
+                _ = target.perform(action, with: item)
+            }
+        }
+        #expect(menuHeights.count == 4)
+        #expect(menuHeights[0].0 == BottomAIPanelView.defaultHeight + 24 && menuHeights[0].1 == true)
+        #expect(menuHeights[1].0 == BottomAIPanelView.defaultHeight - 24 && menuHeights[1].1 == true)
+        #expect(menuHeights[2].0 == BottomAIPanelView.minHeight && menuHeights[2].1 == true)
+        #expect(menuHeights[3].0 == 360 && menuHeights[3].1 == true)
+        #expect(menuResetCount == 1)
 
         panel.setContextText("Downloads")
         panel.updatePendingInboxCount(3)
@@ -535,7 +815,7 @@ struct ComprehensiveOptimizationTests {
         panel.frame = NSRect(x: 0, y: 0, width: 480, height: BottomAIPanelView.defaultHeight)
         panel.layoutSubtreeIfNeeded()
         #expect(panel.isCompactHeaderMode == true)
-        #expect(panel.headerBarFrame.height == 30)
+        #expect(panel.headerBarFrame.height == 34)
         #expect(panel.isContextTextVisibleForTesting == false)
         #expect(panel.isPendingBadgeVisibleForTesting == true)
 
@@ -571,6 +851,7 @@ struct ComprehensiveOptimizationTests {
             let sidebarTrig = controller.sidebarView.subviews.compactMap { $0 as? GotooPillButton }.first
             let sidebarTrigInWin = sidebarTrig.map { controller.sidebarView.convert($0.frame, to: nil) }
             for btnFrame in [
+                controller.statusBar.visiblePathBarFrame,
                 controller.statusBar.visibleAIInboxButtonFrame,
                 controller.statusBar.visibleTaskButtonFrame,
             ] {
@@ -591,6 +872,7 @@ struct ComprehensiveOptimizationTests {
         // When AI bottom panel is expanded, StatusBarView remains centered beneath BottomAIPanelView card and paneGutter separates pane card from AI card
         let aiCardInWin = controller.bottomAIPanel.convert(controller.bottomAIPanel.cardContainerFrameInPanel, to: nil)
         for btnFrame in [
+            controller.statusBar.visiblePathBarFrame,
             controller.statusBar.visibleAIInboxButtonFrame,
             controller.statusBar.visibleTaskButtonFrame,
         ] {
@@ -996,25 +1278,19 @@ struct ComprehensiveOptimizationTests {
             try assertPillButtonAligned(btn)
         }
 
-        // 4. Composite StatusBarView full-row alignment (1040×26, 2-col & 3-col): 4 icon buttons + simplified AI brief + AI 整理 + messageLabel + freeSpaceLabel share optical midline <= 1.0px
+        // 4. Composite StatusBarView full-row alignment (1040×26, 2-col & 3-col): pathBarView + messageLabel + 4 icon buttons + freeSpaceLabel share optical midline <= 1.0px
         let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 1040, height: 26))
+        let statusPane = PaneState(currentURL: URL(fileURLWithPath: "/tmp"), viewMode: .list)
         bar.setFreeSpaceTextForTesting("可用 245.6 GB")
-        bar.updateFolderBrief(
-            FolderBrief(
-                directoryURL: URL(fileURLWithPath: "/tmp"),
-                summaryText: "含 19 个文件夹 · 近 7 天更新 9 项",
-                totalCount: 19,
-                recentCount: 9,
-                visualDuplicateHintCount: 0,
-                topCategories: [("文件夹", 19)]
-            ))
-        bar.update(pane: nil, statusText: "已切换到工作区「1/4」", activeTasks: 0, totalTasks: 0, showHidden: false)
+        bar.update(pane: statusPane, statusText: "已切换到工作区「1/4」", activeTasks: 0, totalTasks: 0, showHidden: false)
         bar.layoutSubtreeIfNeeded()
-        let barButtons = bar.subviews.compactMap { $0 as? GotooPillButton }.filter { $0 !== bar.statusActionButtonForTesting }
-        #expect(barButtons.count == 5)
-        let barIconButtons = barButtons.filter { ($0.toolTip ?? "").contains("AI 整理") == false }
-        #expect(barIconButtons.count == 4)
-        #expect(barIconButtons.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
+        let barButtons = bar.subviews.compactMap { $0 as? GotooPillButton }.filter {
+            $0 !== bar.statusActionButtonForTesting && $0 !== bar.searchTriggerButtonForTesting
+        }
+        #expect(barButtons.count == 4)
+        #expect(bar.searchTriggerButtonForTesting.isHidden == true)
+        #expect(bar.searchTriggerButtonForTesting.compactIconOnly == true)
+        #expect(barButtons.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
 
         func assertStatusBarRowAligned(_ statusBar: StatusBarView, label: String) throws {
             let rep = try renderComposite2x(statusBar)
@@ -1044,9 +1320,8 @@ struct ComprehensiveOptimizationTests {
                 }
             }
             for textFrame in [
+                statusBar.visiblePathBarFrame,
                 statusBar.visibleMessageFrame,
-                statusBar.visibleAIBriefLabelFrame,
-                statusBar.visibleAIOrganizeButtonFrame,
                 statusBar.visibleFreeSpaceFrame,
             ] {
                 #expect(textFrame.width > 0)
@@ -1063,7 +1338,7 @@ struct ComprehensiveOptimizationTests {
                 if let box = mergeTextClusters(tAnalysis.clusters) {
                     rowCenterYs.append(Double(box.minY + box.maxY) / 2.0)
                 } else {
-                    Issue.record("Expected ink clusters in StatusBarView label (\(label))")
+                    Issue.record("Expected ink clusters in StatusBarView element (\(label))")
                 }
             }
             if let loMid = rowCenterYs.min(), let hiMid = rowCenterYs.max() {
@@ -1082,7 +1357,7 @@ struct ComprehensiveOptimizationTests {
         bar.layoutSubtreeIfNeeded()
         try assertStatusBarRowAligned(bar, label: "28pt-live")
 
-        // 4c. SidebarView footer filterTriggerBtn shares 28pt optical midline with StatusBarView
+        // 4c. SidebarView footer searchTriggerBtn shares 28pt optical midline with StatusBarView
         let sidebarForFooter = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 260))
         sidebarForFooter.layoutSubtreeIfNeeded()
         if let footerTrigger = sidebarForFooter.subviews.compactMap({ $0 as? GotooPillButton }).first {
@@ -1122,7 +1397,7 @@ struct ComprehensiveOptimizationTests {
                 #expect(abs(iconMidY - sbAnalysis.midTargetY) <= 1.0)
             }
         } else {
-            Issue.record("Expected filterTriggerBtn in SidebarView")
+            Issue.record("Expected searchTriggerBtn in SidebarView")
         }
 
         // 4d. BottomAIPanelView composite header bar alignment across .inbox / .dedupe / .timeline & collapse preview
@@ -2185,25 +2460,21 @@ struct ComprehensiveOptimizationTests {
         let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 756, height: DesignTokens.statusBarHeight + 2))
         statusBar.setTypographyTier(.compact)
         statusBar.setFreeSpaceTextForTesting("可用 245.6 GB")
-        statusBar.updateFolderBrief(
-            FolderBrief(
-                directoryURL: URL(fileURLWithPath: "/tmp"),
-                summaryText: "含 8 个文件夹 · 近 7 天更新 3 项",
-                totalCount: 8,
-                recentCount: 3,
-                visualDuplicateHintCount: 0,
-                topCategories: [("文件夹", 8)]
-            ))
-        statusBar.update(pane: nil, statusText: "1/4 屏紧凑字体", activeTasks: 0, totalTasks: 0, showHidden: false)
+        statusBar.update(
+            pane: PaneState(currentURL: URL(fileURLWithPath: "/tmp"), viewMode: .list),
+            statusText: "1/4 屏紧凑字体",
+            activeTasks: 0,
+            totalTasks: 0,
+            showHidden: false
+        )
         statusBar.layoutSubtreeIfNeeded()
         let sbRep = try renderComposite2x(statusBar)
         var sbMids: [Double] = []
         for frame in [
+            statusBar.visiblePathBarFrame,
             statusBar.visibleAIInboxButtonFrame,
             statusBar.visibleAIDedupeButtonFrame,
             statusBar.visibleAITimelineButtonFrame,
-            statusBar.visibleAIBriefLabelFrame,
-            statusBar.visibleAIOrganizeButtonFrame,
             statusBar.visibleTaskButtonFrame,
             statusBar.visibleMessageFrame,
             statusBar.visibleFreeSpaceFrame,
@@ -2501,7 +2772,14 @@ struct ComprehensiveOptimizationTests {
             : (SystemFontCatalog.isFamilyInstalled("PingFang SC") ? "PingFang SC" : "Helvetica Neue")
         state.applyUIFontFamily(customUI)
 
-        func verticalSpan2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yPadPt: CGFloat = 3, bgPt: NSPoint) throws -> (
+        func verticalSpan2x(
+            in rep: NSBitmapImageRep,
+            xMinPt: CGFloat,
+            xMaxPt: CGFloat,
+            yPadPt: CGFloat = 3,
+            bgPt: NSPoint,
+            threshold: Int = 90
+        ) throws -> (
             minY: Double, maxY: Double, midY: Double
         ) {
             let scale = Double(rep.pixelsHigh) / Double(rep.size.height)
@@ -2525,7 +2803,7 @@ struct ComprehensiveOptimizationTests {
                 for y in yLo...yHi {
                     let off = y * bpr + x * spp
                     let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
-                    if diff > 90 && data[off + 3] > 60 {
+                    if diff > threshold && data[off + 3] > 60 {
                         lo = min(lo, y)
                         hi = max(hi, y)
                     }
@@ -2552,64 +2830,48 @@ struct ComprehensiveOptimizationTests {
         #expect(abs(wsIcon.midY - wsText.midY) <= 1.0)
         #expect(abs(wsChev.midY - wsText.midY) <= 1.0)
 
-        // 2. ToolbarView search container (红框 3): magnifier icon vs unfocused placeholder, focused placeholder, and live text
-        let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 960, height: 40))
-        toolbar.applyTheme()
-        toolbar.layoutSubtreeIfNeeded()
-        let searchContainer = try #require(
-            toolbar.subviews.first { sub in
-                sub.subviews.contains { $0 is GotooCenteredSymbolView } && sub.subviews.contains { $0 is NSTextField }
-            })
-        let searchField = try #require(searchContainer.subviews.compactMap { $0 as? NSTextField }.first)
-        searchContainer.layoutSubtreeIfNeeded()
+        // 2. SidebarView expanded search container: magnifier icon vs focused placeholder, focused live text, and unfocused live text
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 224, height: 320), styleMask: [.borderless], backing: .buffered, defer: false)
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 320))
+        sidebar.applyTheme()
+        win.contentView = sidebar
+        sidebar.openSearchFromTriggerForTesting()
+        sidebar.layoutSubtreeIfNeeded()
+        let searchContainer = sidebar.searchContainerForTesting
+        let searchField = sidebar.searchFieldForTesting
+        #expect(searchContainer.isHidden == false)
+        #expect(sidebar.isSearchFocusedForTesting == true)
 
-        let win = NSWindow(contentRect: toolbar.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
-        win.contentView = toolbar
-        toolbar.layoutSubtreeIfNeeded()
+        let iconXEnd: CGFloat = sidebar.searchIconForTesting.frame.maxX + 1
+        let fieldXStart: CGFloat = searchField.frame.minX
+        let fieldXEnd = max(fieldXStart + 30, searchField.frame.maxX - 2)
+        let sampleMidY = searchContainer.bounds.midY
+        let gutterBgPt = NSPoint(x: sidebar.searchIconForTesting.frame.maxX + 2, y: sampleMidY)
 
-        // Isolate searchContainer on solid background at its true 26pt height for clean contrast sampling
-        let scHost = BackgroundView(frame: NSRect(origin: .zero, size: searchContainer.bounds.size))
-        scHost.backgroundColor = AppState.shared.resolvedTheme.toolbarBackground
-        let scOrigin = searchContainer.frame
-        searchContainer.removeFromSuperview()
-        searchContainer.frame = scHost.bounds
-        scHost.addSubview(searchContainer)
-        win.setContentSize(scHost.bounds.size)
-        win.contentView = scHost
-        scHost.layoutSubtreeIfNeeded()
+        let repFocusedPh = try #require(searchContainer.bitmapImageRepForCachingDisplay(in: searchContainer.bounds))
+        searchContainer.cacheDisplay(in: searchContainer.bounds, to: repFocusedPh)
+        let scIcon = try verticalSpan2x(in: repFocusedPh, xMinPt: 4, xMaxPt: iconXEnd, yPadPt: 3, bgPt: gutterBgPt, threshold: 18)
+        let scFocusedPh = try verticalSpan2x(
+            in: repFocusedPh, xMinPt: fieldXStart, xMaxPt: fieldXEnd, yPadPt: 3, bgPt: gutterBgPt, threshold: 18)
+        #expect(abs(scIcon.midY - scFocusedPh.midY) <= 1.5)
 
-        let iconXEnd: CGFloat = 24
-        let fieldXStart: CGFloat = 27
-        let fieldXEnd = max(fieldXStart + 30, searchField.frame.maxX - 4)
-
-        let repUnfocused = try #require(scHost.bitmapImageRepForCachingDisplay(in: scHost.bounds))
-        scHost.cacheDisplay(in: scHost.bounds, to: repUnfocused)
-        let scIcon = try verticalSpan2x(in: repUnfocused, xMinPt: 8, xMaxPt: iconXEnd, yPadPt: 4, bgPt: NSPoint(x: 36, y: 13))
-        let scPlaceholder = try verticalSpan2x(in: repUnfocused, xMinPt: fieldXStart, xMaxPt: fieldXEnd, yPadPt: 4, bgPt: NSPoint(x: 36, y: 13))
-        #expect(abs(scIcon.midY - scPlaceholder.midY) <= 1.0)
-
+        sidebar.setSearchQueryText("搜索Abc")
         win.makeFirstResponder(searchField)
-        scHost.layoutSubtreeIfNeeded()
-        let repFocusedPh = try #require(scHost.bitmapImageRepForCachingDisplay(in: scHost.bounds))
-        scHost.cacheDisplay(in: scHost.bounds, to: repFocusedPh)
-        let scFocusedPh = try verticalSpan2x(in: repFocusedPh, xMinPt: fieldXStart, xMaxPt: fieldXEnd, yPadPt: 4, bgPt: NSPoint(x: 36, y: 13))
-        #expect(abs(scIcon.midY - scFocusedPh.midY) <= 1.0)
-
-        searchField.stringValue = "搜索Abc"
-        scHost.layoutSubtreeIfNeeded()
-        let repFocusedTxt = try #require(scHost.bitmapImageRepForCachingDisplay(in: scHost.bounds))
-        scHost.cacheDisplay(in: scHost.bounds, to: repFocusedTxt)
-        let scFocusedTxt = try verticalSpan2x(in: repFocusedTxt, xMinPt: fieldXStart, xMaxPt: fieldXEnd, yPadPt: 4, bgPt: NSPoint(x: 110, y: 13))
+        sidebar.layoutSubtreeIfNeeded()
+        let repFocusedTxt = try #require(searchContainer.bitmapImageRepForCachingDisplay(in: searchContainer.bounds))
+        searchContainer.cacheDisplay(in: searchContainer.bounds, to: repFocusedTxt)
+        let scFocusedTxt = try verticalSpan2x(
+            in: repFocusedTxt, xMinPt: fieldXStart, xMaxPt: fieldXEnd, yPadPt: 3, bgPt: gutterBgPt, threshold: 35)
         #expect(abs(scIcon.midY - scFocusedTxt.midY) <= 2.0)
 
         win.makeFirstResponder(nil)
-        scHost.layoutSubtreeIfNeeded()
-        let repLiveTxt = try #require(scHost.bitmapImageRepForCachingDisplay(in: scHost.bounds))
-        scHost.cacheDisplay(in: scHost.bounds, to: repLiveTxt)
-        let scLiveTxt = try verticalSpan2x(in: repLiveTxt, xMinPt: fieldXStart, xMaxPt: fieldXEnd, yPadPt: 4, bgPt: NSPoint(x: 110, y: 13))
-        #expect(abs(scIcon.midY - scLiveTxt.midY) <= 1.0)
-
-        _ = scOrigin
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(searchContainer.isHidden == false)
+        let repLiveTxt = try #require(searchContainer.bitmapImageRepForCachingDisplay(in: searchContainer.bounds))
+        searchContainer.cacheDisplay(in: searchContainer.bounds, to: repLiveTxt)
+        let scLiveTxt = try verticalSpan2x(
+            in: repLiveTxt, xMinPt: fieldXStart, xMaxPt: fieldXEnd, yPadPt: 3, bgPt: gutterBgPt, threshold: 35)
+        #expect(abs(scIcon.midY - scLiveTxt.midY) <= 1.5)
     }
 
     @MainActor
@@ -3121,7 +3383,7 @@ struct ComprehensiveOptimizationTests {
             let prefs = PreferencesWindowController(restoreLastCategory: false)
             defer { prefs.close() }
             prefs.showPage(.general)
-            prefs.settingsSearchFieldForTesting.stringValue = "终端"
+            prefs.settingsSearchFieldForTesting.stringValue = GotooL10n.text("prefs.page.terminal.title", defaultValue: "Terminal")
 
             let content = try #require(prefs.window?.contentView)
             content.layoutSubtreeIfNeeded()
@@ -3269,7 +3531,7 @@ struct ComprehensiveOptimizationTests {
             #expect(checkedCells >= 8)
 
             // 4. Verify search hit cells render crisp SF Symbols inside bounds
-            prefs.applySettingsSearchForTesting("终端")
+            prefs.applySettingsSearchForTesting(GotooL10n.text("prefs.page.terminal.title", defaultValue: "Terminal"))
             content.layoutSubtreeIfNeeded()
             let searchRep = try makeExact2xRep(for: content)
             let searchSymbols: [GotooCenteredSymbolView] = findViews(in: sidebarTable)
@@ -3475,13 +3737,11 @@ struct ComprehensiveOptimizationTests {
     }
 
     @MainActor
-    @Test("SidebarView expanded filter maintains @2x optical centering across focus, typing, resize, and serif CJK fonts")
-    func sidebarExpandedFilterRetina2xOpticalCentering() throws {
+    @Test("SidebarView expanded search maintains @2x optical centering across focus, typing, resize, and serif CJK fonts")
+    func sidebarExpandedSearchRetina2xOpticalCentering() throws {
         let state = AppState.shared
         let origSettings = state.settings
-        let origFilter = state.sidebarFilter
         defer {
-            state.sidebarFilter = origFilter
             state.replaceSettings(origSettings)
         }
 
@@ -3582,15 +3842,15 @@ struct ComprehensiveOptimizationTests {
             host.addSubview(sidebar)
             sidebar.layoutSubtreeIfNeeded()
 
-            sidebar.openFilterFromTriggerForTesting()
+            sidebar.openSearchFromTriggerForTesting()
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
             sidebar.layoutSubtreeIfNeeded()
 
-            #expect(sidebar.isFilterBarVisibleForTesting == true)
-            #expect(sidebar.isFilterFocusedForTesting == true)
+            #expect(sidebar.isSearchExpandedForTesting == true)
+            #expect(sidebar.isSearchFocusedForTesting == true)
 
-            let container = sidebar.filterContainerForTesting
-            let field = sidebar.filterFieldForTesting
+            let container = sidebar.searchContainerForTesting
+            let field = sidebar.searchFieldForTesting
             #expect(container.bounds.height == 24)
             #expect(field.cell?.isScrollable == true)
             #expect(field.cell?.wraps == false)
@@ -3601,12 +3861,12 @@ struct ComprehensiveOptimizationTests {
             }
 
             func verifyAlignment(label: String, thresholdText: Int) throws {
-                #expect(container.isHidden == false, "[\(family) \(label)] filterContainer hidden unexpectedly")
+                #expect(container.isHidden == false, "[\(family) \(label)] searchContainer hidden unexpectedly")
                 let rep = try makeExact2xRep(for: container)
-                let iconFrame = sidebar.filterIconForTesting.frame
-                let clearFrame = sidebar.filterClearButtonForTesting.frame
+                let iconFrame = sidebar.searchIconForTesting.frame
+                let clearFrame = sidebar.searchClearButtonForTesting.frame
                 let fieldFrame = field.frame
-                let bgSample = NSPoint(x: fieldFrame.maxX - 4, y: container.bounds.midY)
+                let bgSample = NSPoint(x: iconFrame.maxX + 2, y: container.bounds.midY)
 
                 let iconSpan = try inkSpan2x(
                     in: rep,
@@ -3649,8 +3909,8 @@ struct ComprehensiveOptimizationTests {
                 sidebar.layoutSubtreeIfNeeded()
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
                 sidebar.layoutSubtreeIfNeeded()
-                #expect(sidebar.isFilterBarVisibleForTesting == true)
-                #expect(sidebar.isFilterFocusedForTesting == true)
+                #expect(sidebar.isSearchExpandedForTesting == true)
+                #expect(sidebar.isSearchFocusedForTesting == true)
                 if let editor = field.currentEditor() as? NSTextView,
                     let clip = editor.superview as? NSClipView
                 {
@@ -3674,23 +3934,15 @@ struct ComprehensiveOptimizationTests {
     }
 
     @MainActor
-    @Test("SidebarView expanded filter UX handles focus ring, clear vs collapse, blur auto-collapse, keyboard nav, count badge, and empty state")
+    @Test("SidebarView expanded search UX handles focus ring, clear vs collapse, blur auto-collapse, Esc exit, and Return submit")
     func sidebarExpandedFilterUXWorkflow() throws {
         let state = AppState.shared
         let origSettings = state.settings
-        let origFilter = state.sidebarFilter
         defer {
-            state.sidebarFilter = origFilter
             state.replaceSettings(origSettings)
         }
 
-        state.sidebarFilter = ""
         state.applyTheme(preset: .classic, appearance: .light)
-
-        // Ensure English favorite path matching works in AppState
-        state.sidebarFilter = "Downloads"
-        #expect(state.sidebarNodes.flatMap(\.children).contains(where: { $0.id == "loc-downloads" }))
-        state.sidebarFilter = ""
 
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 260, height: 380),
@@ -3699,119 +3951,98 @@ struct ComprehensiveOptimizationTests {
             defer: false
         )
         let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 380))
-        let obsID = state.observe(.sidebar, fireImmediately: true) {
-            sidebar.setNodes(state.sidebarNodes)
-        }
-        defer { state.removeObserver(obsID) }
+        sidebar.setNodes(state.sidebarNodes)
 
-        var activatedNodes: [SidebarNode] = []
-        sidebar.onSelectNode = { node in
-            activatedNodes.append(node)
+        var searchEvents: [(String, SearchScope)] = []
+        var exitCount = 0
+        sidebar.onSearch = { q, scope in
+            searchEvents.append((q, scope))
+        }
+        sidebar.onExitSearch = {
+            exitCount += 1
         }
 
         win.contentView = sidebar
         sidebar.layoutSubtreeIfNeeded()
 
         // 1. Open bar -> focused immediately even while empty
-        sidebar.openFilterFromTriggerForTesting()
+        sidebar.openSearchFromTriggerForTesting()
         sidebar.layoutSubtreeIfNeeded()
-        #expect(sidebar.isFilterBarVisibleForTesting == true)
-        #expect(sidebar.isFilterFocusedForTesting == true)
-        #expect(sidebar.filterContainerForTesting.isHidden == false)
-        #expect(sidebar.filterEmptyStateViewForTesting.isHidden == true)
+        #expect(sidebar.isSearchExpandedForTesting == true)
+        #expect(sidebar.isSearchFocusedForTesting == true)
+        #expect(sidebar.searchContainerForTesting.isHidden == false)
+        #expect(sidebar.searchTriggerButtonForTesting.isHidden == true)
 
         // 2. Blurring an empty bar collapses back to trigger icon
         win.makeFirstResponder(nil)
         sidebar.layoutSubtreeIfNeeded()
-        #expect(sidebar.isFilterBarVisibleForTesting == false)
-        #expect(sidebar.filterContainerForTesting.isHidden == true)
+        #expect(sidebar.isSearchExpandedForTesting == false)
+        #expect(sidebar.searchContainerForTesting.isHidden == true)
+        #expect(sidebar.searchTriggerButtonForTesting.isHidden == false)
 
-        // 3. Typing updates count badge and keeps bar visible on blur
-        sidebar.openFilterFromTriggerForTesting()
-        let field = sidebar.filterFieldForTesting
+        // 3. Typing updates search callback and keeps bar visible on blur
+        sidebar.openSearchFromTriggerForTesting()
+        let field = sidebar.searchFieldForTesting
         if let editor = field.currentEditor() as? NSTextView {
             editor.insertText("文稿", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
         }
         sidebar.layoutSubtreeIfNeeded()
-        #expect(state.sidebarFilter == "文稿")
-        #expect(sidebar.filterCountLabelForTesting.isHidden == false)
-        #expect(sidebar.filterCountLabelForTesting.stringValue == "1")
+        #expect(searchEvents.last?.0 == "文稿")
 
         win.makeFirstResponder(nil)
         sidebar.layoutSubtreeIfNeeded()
-        #expect(sidebar.isFilterFocusedForTesting == false)
-        #expect(sidebar.filterContainerForTesting.isHidden == false)
+        #expect(sidebar.isSearchFocusedForTesting == false)
+        #expect(sidebar.searchContainerForTesting.isHidden == false)
 
-        // 4. Re-focusing and clicking clear button clears query without collapsing; second click collapses
+        // 4. Re-focusing and clicking clear button clears query, exits search, and collapses
         win.makeFirstResponder(field)
         sidebar.layoutSubtreeIfNeeded()
-        #expect(sidebar.isFilterFocusedForTesting == true)
-        let clearBtn = sidebar.filterClearButtonForTesting as? SidebarFilterClearButton
-        #expect(clearBtn != nil)
-        _ = clearBtn?.accessibilityPerformPress()
+        #expect(sidebar.isSearchFocusedForTesting == true)
+        let clearBtn = sidebar.searchClearButtonForTesting
+        _ = clearBtn.accessibilityPerformPress()
         sidebar.layoutSubtreeIfNeeded()
-        #expect(state.sidebarFilter == "")
-        #expect(sidebar.filterContainerForTesting.isHidden == false)
-        #expect(sidebar.isFilterFocusedForTesting == true)
-        #expect(sidebar.filterCountLabelForTesting.isHidden == true)
+        #expect(exitCount == 1)
+        #expect(field.stringValue.isEmpty)
+        #expect(sidebar.isSearchExpandedForTesting == false)
+        #expect(sidebar.searchContainerForTesting.isHidden == true)
 
-        _ = clearBtn?.accessibilityPerformPress()
-        sidebar.layoutSubtreeIfNeeded()
-        #expect(sidebar.isFilterBarVisibleForTesting == false)
-        #expect(sidebar.filterContainerForTesting.isHidden == true)
-
-        // 5. Zero matches shows empty state view; Esc clears & collapses
-        sidebar.openFilterFromTriggerForTesting()
+        // 5. Typing and pressing Esc clears & collapses
+        sidebar.openSearchFromTriggerForTesting()
         if let editor = field.currentEditor() as? NSTextView {
             editor.insertText("zzzz_no_match", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
         }
         sidebar.layoutSubtreeIfNeeded()
-        #expect(sidebar.filterCountLabelForTesting.stringValue == "0")
-        #expect(sidebar.filterEmptyStateViewForTesting.isHidden == false)
+        #expect(searchEvents.last?.0 == "zzzz_no_match")
 
         if let editor = field.currentEditor() as? NSTextView {
             let handled = sidebar.control(field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
             #expect(handled == true)
         }
         sidebar.layoutSubtreeIfNeeded()
-        #expect(state.sidebarFilter == "")
-        #expect(sidebar.filterEmptyStateViewForTesting.isHidden == true)
-        #expect(sidebar.filterContainerForTesting.isHidden == true)
+        #expect(exitCount == 2)
+        #expect(field.stringValue.isEmpty)
+        #expect(sidebar.searchContainerForTesting.isHidden == true)
 
-        // 6. Down arrow transfers focus to outline; Return activates first match
-        sidebar.openFilterFromTriggerForTesting()
+        // 6. Return submits current query immediately
+        sidebar.openSearchFromTriggerForTesting()
         if let editor = field.currentEditor() as? NSTextView {
             editor.insertText("桌面", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-            sidebar.layoutSubtreeIfNeeded()
-            let downHandled = sidebar.control(field, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:)))
-            #expect(downHandled == true)
-        }
-        #expect(win.firstResponder === sidebar.outlineView)
-        #expect(sidebar.outlineView.selectedRow >= 0)
-
-        win.makeFirstResponder(field)
-        if let editor = field.currentEditor() as? NSTextView {
-            editor.selectedRange = NSRange(location: 0, length: editor.string.utf16.count)
-            editor.insertText("下载", replacementRange: editor.selectedRange)
             sidebar.layoutSubtreeIfNeeded()
             let enterHandled = sidebar.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:)))
             #expect(enterHandled == true)
         }
-        #expect(activatedNodes.last?.id == "loc-downloads")
+        #expect(searchEvents.last?.0 == "桌面")
     }
 
     @MainActor
-    @Test("SidebarView compact rail filter uses floating popover with @2x centered input, keyboard activation, active pair, and mode transitions")
+    @Test("SidebarView compact rail search uses floating popover with @2x centered input, Return submit, clear pair, and mode transitions")
     func sidebarCompactRailFilterPopoverAndTransitions() throws {
         let state = AppState.shared
         let origSettings = state.settings
-        let origFilter = state.sidebarFilter
         defer {
-            state.sidebarFilter = origFilter
             state.replaceSettings(origSettings)
         }
 
-        state.sidebarFilter = ""
         state.applyTheme(preset: .classic, appearance: .light)
 
         let win = NSWindow(
@@ -3825,34 +4056,35 @@ struct ComprehensiveOptimizationTests {
         win.contentView = host
         let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarCompactRailWidth, height: 380))
         sidebar.setCompactRail(true)
-        let obsID = state.observe(.sidebar, fireImmediately: true) {
-            sidebar.setNodes(state.sidebarNodes)
-        }
-        defer { state.removeObserver(obsID) }
+        sidebar.setNodes(state.sidebarNodes)
 
-        var activatedNodes: [SidebarNode] = []
-        sidebar.onSelectNode = { node in
-            activatedNodes.append(node)
+        var searchQueries: [String] = []
+        var exitCount = 0
+        sidebar.onSearch = { query, _ in
+            searchQueries.append(query)
+        }
+        sidebar.onExitSearch = {
+            exitCount += 1
         }
 
         host.addSubview(sidebar)
         sidebar.layoutSubtreeIfNeeded()
 
-        #expect(sidebar.filterContainerForTesting.isHidden == true)
-        #expect(sidebar.compactFilterClearButtonForTesting.isHidden == true)
-        let triggerBtn = try #require(sidebar.subviews.compactMap { $0 as? GotooPillButton }.first)
+        #expect(sidebar.searchContainerForTesting.isHidden == true)
+        #expect(sidebar.compactSearchClearButtonForTesting.isHidden == true)
+        let triggerBtn = sidebar.searchTriggerButtonForTesting
         #expect(triggerBtn.isHidden == false)
 
-        // 1. Triggering filter in 62pt compact rail opens floating popover instead of squeezing input
-        sidebar.openFilterFromTriggerForTesting()
+        // 1. Triggering search in 62pt compact rail opens floating popover instead of squeezing input
+        sidebar.openSearchFromTriggerForTesting()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
-        #expect(sidebar.filterContainerForTesting.isHidden == true)
-        #expect(sidebar.isCompactFilterPopoverShownForTesting == true)
+        #expect(sidebar.searchContainerForTesting.isHidden == true)
+        #expect(sidebar.isCompactSearchPopoverShownForTesting == true)
 
-        let popover = try #require(sidebar.compactFilterPopoverForTesting)
+        let popover = try #require(sidebar.compactSearchPopoverForTesting)
         defer { popover.closePopover() }
         #expect(popover.panelFrame.width >= 240)
-        let popField = popover.filterFieldForTesting
+        let popField = popover.searchFieldForTesting
         #expect(popField.cell?.isScrollable == true)
         #expect(popField.cell?.wraps == false)
         if let editor = popField.currentEditor() as? NSTextView,
@@ -3900,80 +4132,77 @@ struct ComprehensiveOptimizationTests {
             #expect((hiY - loY) <= 30, "Popover placeholder wrapped unexpectedly: heightPx=\(hiY - loY)")
         }
 
-        // 2. Typing in popover updates AppState, compact footer pair, and keyboard selection activates node
+        // 2. Typing in popover updates query, compact footer pair, and Return submits & closes
         if let editor = popField.currentEditor() as? NSTextView {
             editor.insertText("文稿", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
         }
         sidebar.layoutSubtreeIfNeeded()
-        #expect(state.sidebarFilter == "文稿")
-        #expect(popover.displayedNodeCount >= 1)
+        #expect(searchQueries.last == "文稿")
         #expect(triggerBtn.isToggledOn == true)
-        #expect(sidebar.compactFilterClearButtonForTesting.isHidden == false)
-        #expect(sidebar.compactFilterClearButtonForTesting.frame.maxX <= DesignTokens.sidebarCompactRailWidth)
-        #expect(!triggerBtn.frame.intersects(sidebar.compactFilterClearButtonForTesting.frame))
+        #expect(sidebar.compactSearchClearButtonForTesting.isHidden == false)
+        #expect(sidebar.compactSearchClearButtonForTesting.frame.maxX <= DesignTokens.sidebarCompactRailWidth)
+        #expect(!triggerBtn.frame.intersects(sidebar.compactSearchClearButtonForTesting.frame))
 
         if let editor = popField.currentEditor() as? NSTextView {
-            _ = popover.control(popField, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:)))
             _ = popover.control(popField, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:)))
         }
-        #expect(activatedNodes.last?.id == "loc-docs")
-        #expect(sidebar.isCompactFilterPopoverShownForTesting == false)
-        #expect(sidebar.compactFilterClearButtonForTesting.isHidden == false)
+        #expect(searchQueries.last == "文稿")
+        #expect(sidebar.isCompactSearchPopoverShownForTesting == false)
+        #expect(sidebar.compactSearchClearButtonForTesting.isHidden == false)
 
-        // 3. Compact clear button clears filter in one click
-        let compactClear = sidebar.compactFilterClearButtonForTesting as? SidebarFilterClearButton
-        _ = compactClear?.accessibilityPerformPress()
+        // 3. Compact clear button exits search in one click
+        let compactClear = sidebar.compactSearchClearButtonForTesting
+        _ = compactClear.accessibilityPerformPress()
         sidebar.layoutSubtreeIfNeeded()
-        #expect(state.sidebarFilter == "")
-        #expect(sidebar.compactFilterClearButtonForTesting.isHidden == true)
+        #expect(exitCount == 1)
+        #expect(sidebar.compactSearchClearButtonForTesting.isHidden == true)
 
         // 4. Compact popover Esc clears & closes
-        sidebar.openFilterFromTriggerForTesting()
+        sidebar.openSearchFromTriggerForTesting()
         if let editor = popField.currentEditor() as? NSTextView {
             editor.insertText("下载", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-            #expect(state.sidebarFilter == "下载")
+            #expect(searchQueries.last == "下载")
             _ = popover.control(popField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
         }
         sidebar.layoutSubtreeIfNeeded()
-        #expect(state.sidebarFilter == "")
-        #expect(sidebar.isCompactFilterPopoverShownForTesting == false)
+        #expect(exitCount == 2)
+        #expect(sidebar.isCompactSearchPopoverShownForTesting == false)
 
         // 5. Mode transitions:
         // Compact (popover open with query) -> Expanded transfers query & focus to inline bar
-        sidebar.openFilterFromTriggerForTesting()
+        sidebar.openSearchFromTriggerForTesting()
         if let editor = popField.currentEditor() as? NSTextView {
             editor.insertText("桌面", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
         }
-        #expect(sidebar.isCompactFilterPopoverShownForTesting == true)
+        #expect(sidebar.isCompactSearchPopoverShownForTesting == true)
         sidebar.frame = NSRect(x: 0, y: 0, width: 224, height: 380)
         sidebar.setCompactRail(false)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
         sidebar.layoutSubtreeIfNeeded()
-        #expect(sidebar.isCompactFilterPopoverShownForTesting == false)
-        #expect(sidebar.filterContainerForTesting.isHidden == false)
-        #expect(sidebar.filterFieldForTesting.stringValue == "桌面")
-        #expect(sidebar.isFilterFocusedForTesting == true)
+        #expect(sidebar.isCompactSearchPopoverShownForTesting == false)
+        #expect(sidebar.searchContainerForTesting.isHidden == false)
+        #expect(sidebar.searchFieldForTesting.stringValue == "桌面")
+        #expect(sidebar.isSearchFocusedForTesting == true)
 
         // Expanded (active query) -> Compact preserves query and shows compact active pair
         sidebar.frame = NSRect(x: 0, y: 0, width: DesignTokens.sidebarCompactRailWidth, height: 380)
         sidebar.setCompactRail(true)
         sidebar.layoutSubtreeIfNeeded()
-        #expect(state.sidebarFilter == "桌面")
-        #expect(sidebar.filterContainerForTesting.isHidden == true)
-        #expect(sidebar.compactFilterClearButtonForTesting.isHidden == false)
+        #expect(sidebar.searchContainerForTesting.isHidden == true)
+        #expect(sidebar.compactSearchClearButtonForTesting.isHidden == false)
 
         // Expanded (empty open) -> Compact collapses cleanly
-        _ = compactClear?.accessibilityPerformPress()
+        _ = compactClear.accessibilityPerformPress()
         sidebar.frame = NSRect(x: 0, y: 0, width: 224, height: 380)
         sidebar.setCompactRail(false)
-        sidebar.openFilterFromTriggerForTesting()
-        #expect(sidebar.isFilterBarVisibleForTesting == true)
+        sidebar.openSearchFromTriggerForTesting()
+        #expect(sidebar.isSearchExpandedForTesting == true)
         sidebar.frame = NSRect(x: 0, y: 0, width: DesignTokens.sidebarCompactRailWidth, height: 380)
         sidebar.setCompactRail(true)
         sidebar.layoutSubtreeIfNeeded()
-        #expect(sidebar.isFilterBarVisibleForTesting == false)
-        #expect(sidebar.filterContainerForTesting.isHidden == true)
-        #expect(sidebar.compactFilterClearButtonForTesting.isHidden == true)
+        #expect(sidebar.isSearchExpandedForTesting == false)
+        #expect(sidebar.searchContainerForTesting.isHidden == true)
+        #expect(sidebar.compactSearchClearButtonForTesting.isHidden == true)
     }
 
     @MainActor
@@ -4016,71 +4245,85 @@ struct ComprehensiveOptimizationTests {
         browser.layoutSubtreeIfNeeded()
         #expect(browser.listView.frame.minY == 30)
 
-        // 3b. StatusBarView places simplified AI brief + "AI 整理" right-aligned at centerMaxX in 3-col mode and fires onOrganizeFolder
-        let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 1000, height: DesignTokens.statusBarHeight + 2))
-        statusBar.setColumnSplitMetrics(ColumnBarSplitMetrics(centerMinX: 4, centerMaxX: 680, rightMinX: 688, rightMaxX: 990))
-        statusBar.updateFolderBrief(brief)
-        statusBar.update(pane: pane, statusText: "", activeTasks: 0, totalTasks: 0)
-        statusBar.layoutSubtreeIfNeeded()
-        #expect(statusBar.visibleAIBriefTextForTesting == "2 项 · 近 7 天 2 项")
-        #expect(abs(statusBar.visibleAIOrganizeButtonFrame.maxX - 680) <= 1.0)
-        #expect(statusBar.visibleAIBriefLabelFrame.maxX < statusBar.visibleAIOrganizeButtonFrame.minX)
-        var organizeCalled = false
-        statusBar.onOrganizeFolder = { organizeCalled = true }
-        let orgBtn = try #require(statusBar.subviews.compactMap { $0 as? GotooPillButton }.first { $0.title == "AI 整理" })
-        _ = orgBtn.accessibilityPerformPress()
-        #expect(organizeCalled == true)
-
-        // 3c. When showFolderBrief is off (brief == nil), StatusBarView hides aiBriefLabel while keeping "AI 整理" visible
-        statusBar.updateFolderBrief(nil)
-        statusBar.update(pane: pane, statusText: "", activeTasks: 0, totalTasks: 0)
-        statusBar.layoutSubtreeIfNeeded()
-        #expect(statusBar.visibleAIBriefTextForTesting.isEmpty)
-        #expect(statusBar.visibleAIBriefLabelFrame == .zero)
-        #expect(statusBar.visibleAIOrganizeButtonFrame.width > 0)
-        #expect(abs(statusBar.visibleAIOrganizeButtonFrame.maxX - 680) <= 1.0)
-
-        // 4. PaneView always displays PaneHeaderBar at the bottom with live path and updates on navigation
+        // 3b. PaneHeaderBar places left-aligned folder stats/brief and right-aligned "AI 整理", and fires onOrganizeFolder
         let pv = PaneView(paneID: pane.id)
         pv.frame = NSRect(x: 0, y: 0, width: 680, height: 400)
-        pv.configure(pane: pane, isActive: true, showHeader: false, isMultiPane: false, isMaximized: false, syncOn: false)
+        var loadedPane = PaneState(
+            id: pane.id,
+            currentURL: dir,
+            viewMode: .list
+        )
+        loadedPane.entries = FileService.loadEntries(at: dir)
+        pv.configure(pane: loadedPane, isActive: true, showHeader: false, isMultiPane: false, isMaximized: false, syncOn: false)
+        pv.updateFolderBrief(brief)
         pv.layoutSubtreeIfNeeded()
         #expect(pv.header.isHidden == false)
         #expect(pv.header.frame.minY == 0)
         #expect(pv.browserView.frame.minY == pv.header.frame.maxY)
         #expect(pv.browserView.frame.maxY == pv.bounds.height)
-        #expect(pv.header.currentDisplayPath == dir.standardizedFileURL.path)
-        #expect(pv.header.shortcutHintText == "⌘L")
+        #expect(pv.header.visibleStatsTextForTesting == "2 项 · 近 7 天 2 项")
+        #expect(abs(pv.header.visibleStatsLabelFrame.minX - (DesignTokens.listPillInset + DesignTokens.listInnerPadding)) <= 1.0)
+        #expect(abs(pv.header.visibleAIOrganizeButtonFrame.maxX - (pv.header.bounds.width - 10)) <= 1.0)
+        #expect(pv.header.visibleStatsLabelFrame.maxX < pv.header.visibleAIOrganizeButtonFrame.minX)
+
+        var organizeCalled = false
+        pv.onOrganizeFolder = { _ in organizeCalled = true }
+        _ = pv.header.aiOrganizeButtonForTesting.accessibilityPerformPress()
+        #expect(organizeCalled == true)
+
+        // 3c. When showFolderBrief is off (brief == nil), PaneHeaderBar falls back to basic item count while keeping "AI 整理" visible, and updates on selection
+        pv.updateFolderBrief(nil)
+        pv.layoutSubtreeIfNeeded()
+        #expect(pv.header.visibleStatsTextForTesting == "2 项")
+        #expect(pv.header.visibleAIOrganizeButtonFrame.width > 0)
+        #expect(abs(pv.header.visibleAIOrganizeButtonFrame.maxX - (pv.header.bounds.width - 10)) <= 1.0)
+
+        let selSummary = PaneItemCountFormatter.format(totalCount: loadedPane.entries.count, selectedEntries: Array(loadedPane.entries.prefix(1)))
+        pv.header.updateSelectionSummary(selSummary, hasSelection: true)
+        pv.layoutSubtreeIfNeeded()
+        #expect(pv.header.visibleStatsTextForTesting.contains("已选 1 项"))
+
+        // 4. StatusBarView displays active pane path left-aligned with ⌘L hint and updates on navigation, while AI 3 icons align right
+        let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 1000, height: DesignTokens.statusBarHeight + 2))
+        statusBar.setColumnSplitMetrics(ColumnBarSplitMetrics(centerMinX: 4, centerMaxX: 680, rightMinX: 688, rightMaxX: 990))
+        statusBar.update(pane: pane, statusText: "", activeTasks: 0, totalTasks: 0)
+        statusBar.layoutSubtreeIfNeeded()
+        #expect(statusBar.currentDisplayPath == dir.standardizedFileURL.path)
+        #expect(statusBar.pathTooltipTextForTesting.contains("⌘L"))
+        #expect(abs(statusBar.visiblePathBarFrame.minX - 4) <= 1.0)
+        #expect(statusBar.visiblePathBarFrame.maxX < statusBar.visibleAIInboxButtonFrame.minX)
+        #expect(abs(statusBar.visibleAITimelineButtonFrame.maxX - 680) <= 1.0)
 
         let paneB = PaneState(id: pane.id, currentURL: subB, viewMode: .list)
-        pv.configure(pane: paneB, isActive: true, showHeader: false, isMultiPane: false, isMaximized: false, syncOn: false)
-        pv.layoutSubtreeIfNeeded()
-        #expect(pv.header.currentDisplayPath == subB.standardizedFileURL.path)
+        statusBar.update(pane: paneB, statusText: "", activeTasks: 0, totalTasks: 0)
+        statusBar.layoutSubtreeIfNeeded()
+        #expect(statusBar.currentDisplayPath == subB.standardizedFileURL.path)
 
-        // 5. Clicking any region of PaneHeaderBar (hitTest returns header) enters edit mode, Tab completes, Enter navigates, Esc cancels
+        // 5. Clicking any region of StatusBarPathView (hitTest returns pathBarViewForTesting) enters edit mode, Tab completes, Enter navigates, Esc cancels
         let hostWin = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 720, height: 440),
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 120),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
         let rootContent = try #require(hostWin.contentView)
-        rootContent.addSubview(pv)
-        pv.frame = rootContent.bounds
-        pv.layoutSubtreeIfNeeded()
+        rootContent.addSubview(statusBar)
+        statusBar.frame = NSRect(x: 0, y: 0, width: 1000, height: DesignTokens.statusBarHeight + 2)
+        statusBar.layoutSubtreeIfNeeded()
 
         var navigatedURL: URL?
-        pv.onNavigate = { _, url in
+        statusBar.onNavigate = { url in
             navigatedURL = url
         }
 
-        let centerPt = pv.convert(NSPoint(x: pv.header.bounds.midX, y: pv.header.bounds.midY), from: pv.header)
-        #expect(pv.header.hitTest(centerPt) === pv.header)
+        let pathBar = statusBar.pathBarViewForTesting
+        let centerPt = statusBar.convert(NSPoint(x: pathBar.bounds.midX, y: pathBar.bounds.midY), from: pathBar)
+        #expect(pathBar.hitTest(centerPt) === pathBar)
 
         let clickEvt = try #require(
             NSEvent.mouseEvent(
                 with: .leftMouseDown,
-                location: pv.header.convert(NSPoint(x: 120, y: pv.header.bounds.midY), to: nil),
+                location: pathBar.convert(NSPoint(x: min(80, pathBar.bounds.midX), y: pathBar.bounds.midY), to: nil),
                 modifierFlags: [],
                 timestamp: 0,
                 windowNumber: hostWin.windowNumber,
@@ -4089,43 +4332,43 @@ struct ComprehensiveOptimizationTests {
                 clickCount: 1,
                 pressure: 1
             ))
-        pv.header.mouseDown(with: clickEvt)
-        #expect(pv.header.isEditingPath == true)
-        #expect(pv.header.pathEditorText == subB.standardizedFileURL.path)
+        pathBar.mouseDown(with: clickEvt)
+        #expect(statusBar.isEditingPath == true)
+        #expect(pathBar.pathEditorText == subB.standardizedFileURL.path)
 
         // Esc cancels
-        _ = pv.header.control(
-            pv.header.pathTextFieldForTesting,
+        _ = pathBar.control(
+            pathBar.pathTextFieldForTesting,
             textView: NSTextView(),
             doCommandBy: #selector(NSResponder.cancelOperation(_:))
         )
-        #expect(pv.header.isEditingPath == false)
+        #expect(statusBar.isEditingPath == false)
 
         // beginPathEditing + Tab completion + Enter navigation
-        pv.beginPathEditing()
-        #expect(pv.header.isEditingPath == true)
-        pv.header.pathTextFieldForTesting.stringValue = dir.appendingPathComponent("Alp").path
-        _ = pv.header.control(
-            pv.header.pathTextFieldForTesting,
+        statusBar.beginPathEditing()
+        #expect(statusBar.isEditingPath == true)
+        pathBar.pathTextFieldForTesting.stringValue = dir.appendingPathComponent("Alp").path
+        _ = pathBar.control(
+            pathBar.pathTextFieldForTesting,
             textView: NSTextView(),
             doCommandBy: #selector(NSResponder.insertTab(_:))
         )
-        #expect(pv.header.pathEditorText == subA.path + "/")
+        #expect(pathBar.pathEditorText == subA.path + "/")
 
-        _ = pv.header.control(
-            pv.header.pathTextFieldForTesting,
+        _ = pathBar.control(
+            pathBar.pathTextFieldForTesting,
             textView: NSTextView(),
             doCommandBy: #selector(NSResponder.insertNewline(_:))
         )
-        #expect(pv.header.isEditingPath == false)
+        #expect(statusBar.isEditingPath == false)
         #expect(navigatedURL?.standardizedFileURL.path == subA.standardizedFileURL.path)
 
         // ~ expansion on Enter
-        pv.beginPathEditing()
-        pv.header.submitEditedPath("~")
+        statusBar.beginPathEditing()
+        pathBar.submitEditedPath("~")
         #expect(navigatedURL?.standardizedFileURL.path == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path)
 
-        // 6. MainWindowController.focusPathEditor activates inline path editing, and custom shortcut updates hint
+        // 6. MainWindowController.focusPathEditor activates inline path editing on StatusBarView, and custom shortcut updates hint
         let origShortcuts = AppState.shared.settings.customShortcuts
         let origTabs = AppState.shared.currentWorkspaceTabsSnapshot()
         let origActiveIdx = AppState.shared.activeTabIndex ?? 0
@@ -4146,15 +4389,14 @@ struct ComprehensiveOptimizationTests {
         controller.window?.layoutIfNeeded()
         controller.layoutWindowSubtree()
         controller.focusPathEditor()
-        let activePV = try #require(controller.workspaceGrid.activePaneView(for: AppState.shared.activeTab))
-        #expect(activePV.header.isEditingPath == true)
+        #expect(controller.statusBar.isEditingPath == true)
 
         AppState.shared.setShortcut(KeyBinding(key: "p", modifiers: [.command, .option]), for: .focusPath)
-        #expect(activePV.header.shortcutHintText == "⌥⌘P")
+        #expect(controller.statusBar.pathTooltipTextForTesting.contains("⌥⌘P"))
     }
 
     @MainActor
-    @Test("PaneHeaderBar path status bar preserves Retina 2x optical alignment in standard, compact, and edit modes")
+    @Test("PaneHeaderBar and StatusBarPathView preserve Retina 2x optical alignment in standard, compact, and edit modes")
     func paneHeaderBarRetina2xOpticalAlignment() throws {
         let state = AppState.shared
         let orig = state.settings
@@ -4202,12 +4444,13 @@ struct ComprehensiveOptimizationTests {
             return (normLo, normHi, (normLo + normHi) / 2.0)
         }
 
-        let bar = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 520, height: DesignTokens.paneHeaderHeight))
+        // 1. PaneHeaderBar (left stats + right "AI 整理") optical alignment
+        let headerBar = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 520, height: DesignTokens.paneHeaderHeight))
         let testURL = URL(fileURLWithPath: "/Users/tester/Documents/Reports")
 
         for tier in [TypographyTier.standard, TypographyTier.compact] {
-            bar.setTypographyTier(tier)
-            bar.configure(
+            headerBar.setTypographyTier(tier)
+            headerBar.configure(
                 url: testURL,
                 canBack: false,
                 canForward: false,
@@ -4215,50 +4458,96 @@ struct ComprehensiveOptimizationTests {
                 isMultiPane: false,
                 isMaximized: false,
                 syncOn: false,
-                displayPath: "文档工作区 2026"
+                hasSelection: false,
+                itemSummary: "18 项",
+                canShowAIOrganize: true
             )
-            bar.layoutSubtreeIfNeeded()
+            headerBar.updateFolderBrief(
+                FolderBrief(
+                    directoryURL: testURL,
+                    summaryText: "含 18 个文档 · 近 7 天更新 5 项",
+                    totalCount: 18,
+                    recentCount: 5,
+                    visualDuplicateHintCount: 0,
+                    topCategories: [("文档", 18)]
+                ))
+            headerBar.layoutSubtreeIfNeeded()
 
-            let win = NSWindow(contentRect: bar.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
-            win.contentView = bar
-            bar.layoutSubtreeIfNeeded()
+            let win = NSWindow(contentRect: headerBar.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            win.contentView = headerBar
+            headerBar.layoutSubtreeIfNeeded()
 
-            let rep = try #require(bar.bitmapImageRepForCachingDisplay(in: bar.bounds))
-            bar.cacheDisplay(in: bar.bounds, to: rep)
+            let rep = try #require(headerBar.bitmapImageRepForCachingDisplay(in: headerBar.bounds))
+            headerBar.cacheDisplay(in: headerBar.bounds, to: rep)
 
-            let iconLeft = DesignTokens.listPillInset + DesignTokens.listInnerPadding
-            let textX = iconLeft + 14 + 6
-            let iconSpan = try verticalSpan2x(in: rep, xMinPt: iconLeft - 1, xMaxPt: iconLeft + 15, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
-            let pathSpan = try verticalSpan2x(in: rep, xMinPt: textX, xMaxPt: 430, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
-            let hintSpan = try verticalSpan2x(in: rep, xMinPt: 465, xMaxPt: 506, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
+            let statsF = headerBar.visibleStatsLabelFrame
+            let orgF = headerBar.visibleAIOrganizeButtonFrame
+            let statsSpan = try verticalSpan2x(in: rep, xMinPt: statsF.minX, xMaxPt: statsF.maxX, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
+            let orgSpan = try verticalSpan2x(in: rep, xMinPt: orgF.minX + 3, xMaxPt: orgF.maxX - 3, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
+            #expect(abs(statsSpan.midY - orgSpan.midY) <= 1.0)
+        }
+
+        // 2. StatusBarPathView display & edit modes alignment
+        let pathBar = StatusBarPathView(frame: NSRect(x: 0, y: 0, width: 420, height: 22))
+        let pathInfo = PanePathDisplayInfo(
+            url: testURL,
+            displayPath: "文档工作区 2026",
+            editablePath: testURL.path,
+            locationSymbol: "folder"
+        )
+
+        for tier in [TypographyTier.standard, TypographyTier.compact] {
+            pathBar.setTypographyTier(tier)
+            pathBar.configure(with: pathInfo)
+            pathBar.frame = NSRect(x: 0, y: 0, width: 420, height: 22)
+
+            let host = BackgroundView(frame: pathBar.bounds)
+            host.backgroundColor = state.resolvedTheme.windowBackground
+            host.addSubview(pathBar)
+            let win = NSWindow(contentRect: host.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            win.contentView = host
+            host.layoutSubtreeIfNeeded()
+
+            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+
+            let iconLeft: CGFloat = 6
+            let textX = iconLeft + 14 + 5
+            let iconSpan = try verticalSpan2x(in: rep, xMinPt: iconLeft - 1, xMaxPt: iconLeft + 15, yPadPt: 3, bgPt: NSPoint(x: 2, y: 11))
+            let pathSpan = try verticalSpan2x(in: rep, xMinPt: textX, xMaxPt: 350, yPadPt: 3, bgPt: NSPoint(x: 2, y: 11))
             #expect(abs(iconSpan.midY - pathSpan.midY) <= 1.0)
-            #expect(abs(hintSpan.midY - pathSpan.midY) <= 1.0)
         }
 
         // Unfocused & focused inline edit mode alignment
-        bar.setTypographyTier(.standard)
-        bar.beginPathEditing()
-        bar.pathTextFieldForTesting.stringValue = "测试路径Abc"
-        let editWin = NSWindow(contentRect: bar.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
-        editWin.contentView = bar
+        pathBar.setTypographyTier(.standard)
+        pathBar.frame = NSRect(x: 0, y: 0, width: 420, height: 22)
+        pathBar.beginPathEditing()
+        pathBar.pathTextFieldForTesting.stringValue = "测试路径Abc"
+        let editHost = BackgroundView(frame: pathBar.bounds)
+        editHost.backgroundColor = state.resolvedTheme.windowBackground
+        editHost.addSubview(pathBar)
+        let editWin = NSWindow(contentRect: editHost.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        editWin.contentView = editHost
         editWin.makeFirstResponder(nil)
-        bar.layoutSubtreeIfNeeded()
+        editHost.layoutSubtreeIfNeeded()
 
-        let iconLeft = DesignTokens.listPillInset + DesignTokens.listInnerPadding
-        let textX = iconLeft + 14 + 6
+        let iconLeft: CGFloat = 6
+        let textX = iconLeft + 14 + 5
 
-        let repUnfocusedEdit = try #require(bar.bitmapImageRepForCachingDisplay(in: bar.bounds))
-        bar.cacheDisplay(in: bar.bounds, to: repUnfocusedEdit)
-        let unfocusedIconSpan = try verticalSpan2x(in: repUnfocusedEdit, xMinPt: iconLeft - 1, xMaxPt: iconLeft + 15, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
-        let unfocusedTextSpan = try verticalSpan2x(in: repUnfocusedEdit, xMinPt: textX + 2, xMaxPt: 480, yPadPt: 5, bgPt: NSPoint(x: 420, y: 15))
+        let repUnfocusedEdit = try #require(editHost.bitmapImageRepForCachingDisplay(in: editHost.bounds))
+        editHost.cacheDisplay(in: editHost.bounds, to: repUnfocusedEdit)
+        let unfocusedIconSpan = try verticalSpan2x(
+            in: repUnfocusedEdit, xMinPt: iconLeft - 1, xMaxPt: iconLeft + 15, yPadPt: 3, bgPt: NSPoint(x: 2, y: 11))
+        let unfocusedTextSpan = try verticalSpan2x(
+            in: repUnfocusedEdit, xMinPt: textX + 2, xMaxPt: 390, yPadPt: 3, bgPt: NSPoint(x: 340, y: 11))
         #expect(abs(unfocusedIconSpan.midY - unfocusedTextSpan.midY) <= 1.0)
 
-        editWin.makeFirstResponder(bar.pathTextFieldForTesting)
-        bar.layoutSubtreeIfNeeded()
-        let editRep = try #require(bar.bitmapImageRepForCachingDisplay(in: bar.bounds))
-        bar.cacheDisplay(in: bar.bounds, to: editRep)
-        let editIconSpan = try verticalSpan2x(in: editRep, xMinPt: iconLeft - 1, xMaxPt: iconLeft + 15, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
-        let editTextSpan = try verticalSpan2x(in: editRep, xMinPt: textX + 2, xMaxPt: 480, yPadPt: 5, bgPt: NSPoint(x: 420, y: 15))
+        editWin.makeFirstResponder(pathBar.pathTextFieldForTesting)
+        editHost.layoutSubtreeIfNeeded()
+        let editRep = try #require(editHost.bitmapImageRepForCachingDisplay(in: editHost.bounds))
+        editHost.cacheDisplay(in: editHost.bounds, to: editRep)
+        let editIconSpan = try verticalSpan2x(in: editRep, xMinPt: iconLeft - 1, xMaxPt: iconLeft + 15, yPadPt: 3, bgPt: NSPoint(x: 2, y: 11))
+        let editTextSpan = try verticalSpan2x(in: editRep, xMinPt: textX + 2, xMaxPt: 390, yPadPt: 3, bgPt: NSPoint(x: 340, y: 11))
         #expect(abs(editIconSpan.midY - editTextSpan.midY) <= 2.0)
     }
 
@@ -4316,10 +4605,31 @@ struct ComprehensiveOptimizationTests {
         #expect(state.settings.bottomAIPanelMode == .timeline)
         controller.hideBottomAIPanel()
 
-        // 2. promptAIOrganizeActiveFolder opens CommandPaletteView prefilled with "> "
+        // 2. promptAIOrganizeActiveFolder opens CommandPaletteView prefilled with "> ", status banner, and starter presets (never blank)
+        state.updateSettings { s in
+            s.ai.privacyMode = .strictLocal
+            s.ai.pathPermissionRules = []
+            s.ai.ollamaBaseURL = ""
+        }
         controller.promptAIOrganizeActiveFolder()
-        #expect(controller.paletteForTesting.searchFieldForTesting.stringValue == "> ")
-        controller.paletteForTesting.dismiss(restoreFocus: false)
+        let palette = controller.paletteForTesting
+        #expect(palette.searchFieldForTesting.stringValue == "> ")
+        #expect(palette.isAIStatusBannerVisibleForTesting == true)
+        #expect(!palette.aiStatusBannerTextForTesting.isEmpty)
+        #expect(palette.filteredCount > 0)
+        #expect(palette.filteredTitlesForTesting.contains("配置本地 / 云端模型与路径 AI 权限…"))
+        #expect(palette.aiStatusConfigureButtonForTesting.title == "配置模型…")
+
+        let localReadiness = AIWorkspaceCoordinator.quickOrganizeReadiness(for: dir, settings: state.settings.ai, cloudAPIKey: nil)
+        #expect(localReadiness.effectivePermission == .localOnly)
+        #expect(localReadiness.bannerMessage.contains("仅限本地 AI"))
+
+        var cloudPathSettings = state.settings.ai
+        cloudPathSettings.setPathPermission(.allowCloud, forPath: dir.path)
+        let cloudReadiness = AIWorkspaceCoordinator.quickOrganizeReadiness(for: dir, settings: cloudPathSettings, cloudAPIKey: nil)
+        #expect(cloudReadiness.effectivePermission == .allowCloud)
+        #expect(cloudReadiness.bannerMessage.contains("允许云端 AI"))
+        palette.dismiss(restoreFocus: false)
 
         // 3. findSimilarForSelection routes local non-image files into SpatialCanvasView .relationMap without overwriting search state
         let activePaneID = try #require(state.activePane?.id)
@@ -4345,27 +4655,14 @@ struct ComprehensiveOptimizationTests {
     }
 
     @MainActor
-    @Test("RightPanelTabBarView Retina 2x offscreen rasterization enforces icon-text and cross-tab optical centering")
-    func rightPanelTabBarRetina2xOpticalCentering() throws {
+    @Test("StatusBarView bottom-left search trigger and CompactSearchPopoverController pills preserve Retina 2x optical alignment")
+    func compactSearchTriggerAndPopoverPillsRetina2xOpticalCentering() throws {
         let state = AppState.shared
         let origPreset = state.settings.themePreset
         let origAppearance = state.settings.appearanceMode
         defer {
             state.applyTheme(preset: origPreset, appearance: origAppearance)
         }
-
-        let tempRoot = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: tempRoot) }
-        var isolatedSettings = PluginSystemSettings(enabled: true)
-        let manager = PluginManager(
-            builtInDirectory: PluginManager.resolveDefaultBuiltInDirectory(),
-            installedDirectory: tempRoot.appendingPathComponent("Installed", isDirectory: true),
-            pluginDataDirectory: tempRoot.appendingPathComponent("PluginData", isDirectory: true),
-            settingsProvider: { isolatedSettings },
-            settingsUpdater: { mutate in mutate(&isolatedSettings) }
-        )
-        manager.reloadAll()
-        let calcPlugin = try #require(manager.plugin(id: "com.gotoo.calculator"))
 
         func rasterize2x(_ view: NSView) throws -> NSBitmapImageRep {
             let size = view.bounds.size
@@ -4390,13 +4687,13 @@ struct ComprehensiveOptimizationTests {
             return rep
         }
 
-        func measureTabIconAndText2x(
+        func measureControlInk2x(
             in rep: NSBitmapImageRep,
-            tabRect: NSRect,
+            rect: NSRect,
             viewHeight: CGFloat,
             bgPt: NSPoint,
             threshold: Int = 55
-        ) throws -> (iconMidY: Double, textMidY: Double, leftMarginPx: Double, rightMarginPx: Double) {
+        ) throws -> (midY: Double, leftMarginPx: Double, rightMarginPx: Double) {
             let data = try #require(rep.bitmapData)
             let bpr = rep.bytesPerRow
             let spp = rep.samplesPerPixel
@@ -4407,107 +4704,216 @@ struct ComprehensiveOptimizationTests {
             let bgG = Int(data[bgOff + 1])
             let bgB = Int(data[bgOff + 2])
 
-            let xStart = max(0, Int(ceil((tabRect.minX + 3) * 2)))
-            let xEnd = min(rep.pixelsWide - 1, Int(floor((tabRect.maxX - 3) * 2)))
-            let topPt = viewHeight - tabRect.maxY
-            let botPt = viewHeight - tabRect.minY
-            let yStart = max(0, Int(ceil((topPt + 3) * 2)))
-            let yEnd = min(rep.pixelsHigh - 1, Int(floor((botPt - 3) * 2)))
+            let xStart = max(0, Int(ceil((rect.minX + 2) * 2)))
+            let xEnd = min(rep.pixelsWide - 1, Int(floor((rect.maxX - 2) * 2)))
+            let topPt = viewHeight - rect.maxY
+            let botPt = viewHeight - rect.minY
+            let yStart = max(0, Int(ceil((topPt + 2) * 2)))
+            let yEnd = min(rep.pixelsHigh - 1, Int(floor((botPt - 2) * 2)))
 
-            var colMinY: [Int: Int] = [:]
-            var colMaxY: [Int: Int] = [:]
+            var firstX = Int.max
+            var lastX = Int.min
+            var loY = Int.max
+            var hiY = Int.min
             for x in xStart...xEnd {
-                var loY = Int.max
-                var hiY = Int.min
                 for y in yStart...yEnd {
                     let off = y * bpr + x * spp
                     let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
                     if diff > threshold && data[off + 3] > 60 {
+                        firstX = min(firstX, x)
+                        lastX = max(lastX, x)
                         loY = min(loY, y)
                         hiY = max(hiY, y)
                     }
                 }
-                if loY <= hiY {
-                    colMinY[x] = loY
-                    colMaxY[x] = hiY
-                }
             }
-
-            let inkCols = colMinY.keys.sorted()
-            let firstInkX = try #require(inkCols.first)
-            let lastInkX = try #require(inkCols.last)
-
-            // Separate icon ink cluster from title ink cluster via the >= 5px (2.5pt) gap between icon & text
-            var splitGapEndX: Int?
-            for idx in 1..<inkCols.count {
-                if inkCols[idx] - inkCols[idx - 1] >= 6 {
-                    splitGapEndX = inkCols[idx]
-                    break
-                }
-            }
-            let textStartX = try #require(splitGapEndX)
-
-            var iconLoY = Int.max
-            var iconHiY = Int.min
-            var textLoY = Int.max
-            var textHiY = Int.min
-            for x in inkCols {
-                let lo = colMinY[x]!
-                let hi = colMaxY[x]!
-                if x < textStartX {
-                    iconLoY = min(iconLoY, lo)
-                    iconHiY = max(iconHiY, hi)
-                } else {
-                    textLoY = min(textLoY, lo)
-                    textHiY = max(textHiY, hi)
-                }
-            }
-            #expect(iconLoY <= iconHiY)
-            #expect(textLoY <= textHiY)
-
-            let iconMidY = Double(iconLoY + iconHiY) / 2.0
-            let textMidY = Double(textLoY + textHiY) / 2.0
-            let leftMarginPx = Double(firstInkX) - Double(tabRect.minX * 2)
-            let rightMarginPx = Double(tabRect.maxX * 2) - Double(lastInkX)
-            return (iconMidY, textMidY, leftMarginPx, rightMarginPx)
+            #expect(firstX <= lastX && loY <= hiY)
+            return (
+                midY: Double(loY + hiY) / 2.0,
+                leftMarginPx: Double(firstX) - Double(rect.minX * 2),
+                rightMarginPx: Double(rect.maxX * 2) - Double(lastX)
+            )
         }
 
         for appearance: AppearanceMode in [.light, .dark] {
             state.applyTheme(preset: .classic, appearance: appearance)
-            let bar = RightPanelTabBarView(frame: NSRect(x: 0, y: 0, width: 320, height: RightPanelTabBarView.barHeight))
-            bar.configure(plugins: [calcPlugin], selectedTarget: .plugin(calcPlugin.id), developerModeEnabled: false)
+
+            // 1. Hidden-sidebar StatusBarView search trigger aligns optically with adjacent bottom-bar button
+            let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 640, height: DesignTokens.statusBarHeight + 2))
+            bar.setSidebarVisible(false)
+            bar.update(pane: nil, statusText: "", activeTasks: 1, totalTasks: 1, showHidden: false)
             bar.applyTheme()
+            let barWin = NSWindow(contentRect: bar.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            barWin.appearance = state.resolvedTheme.appearance
+            barWin.contentView = bar
             bar.layoutSubtreeIfNeeded()
 
-            let win = NSWindow(contentRect: bar.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
-            win.appearance = state.resolvedTheme.appearance
-            win.contentView = bar
-            bar.layoutSubtreeIfNeeded()
-
-            let rep = try rasterize2x(bar)
-            let rect0 = bar.tabRectForTesting(at: 0)
-            let rect1 = bar.tabRectForTesting(at: 1)
-
-            let tab0 = try measureTabIconAndText2x(
-                in: rep,
-                tabRect: rect0,
+            let searchTrigger = bar.searchTriggerButtonForTesting
+            #expect(!searchTrigger.isHidden)
+            let barRep = try rasterize2x(bar)
+            let trigMetrics = try measureControlInk2x(
+                in: barRep,
+                rect: searchTrigger.frame,
                 viewHeight: bar.bounds.height,
-                bgPt: NSPoint(x: rect0.minX + 6, y: bar.bounds.height / 2)
+                bgPt: NSPoint(x: searchTrigger.frame.minX + 3, y: bar.bounds.midY)
             )
-            let tab1 = try measureTabIconAndText2x(
-                in: rep,
-                tabRect: rect1,
+            let taskMetrics = try measureControlInk2x(
+                in: barRep,
+                rect: bar.visibleTaskButtonFrame,
                 viewHeight: bar.bounds.height,
-                bgPt: NSPoint(x: rect1.minX + 6, y: bar.bounds.height / 2)
+                bgPt: NSPoint(x: bar.visibleTaskButtonFrame.minX + 3, y: bar.bounds.midY)
             )
+            #expect(abs(trigMetrics.leftMarginPx - trigMetrics.rightMarginPx) <= 2.0)
+            #expect(abs(trigMetrics.midY - taskMetrics.midY) <= 1.0)
 
-            // AGENTS.md redline: abs(iconMidY - textMidY) <= 0.5px, horizontal symmetry <= 2px, cross-tab <= 1.0px
-            #expect(abs(tab0.iconMidY - tab0.textMidY) <= 0.5)
-            #expect(abs(tab1.iconMidY - tab1.textMidY) <= 0.5)
-            #expect(abs(tab0.leftMarginPx - tab0.rightMarginPx) <= 2.0)
-            #expect(abs(tab1.leftMarginPx - tab1.rightMarginPx) <= 2.0)
-            #expect(abs(tab0.textMidY - tab1.textMidY) <= 1.0)
-            #expect(abs(tab0.iconMidY - tab1.iconMidY) <= 1.0)
+            // 2. CompactSearchPopoverController scope pills maintain horizontal symmetry and row midline
+            let popover = CompactSearchPopoverController()
+            _ = popover.view
+            popover.updateState(query: "", scope: .currentFolder, matchContent: false, isRemotePane: false)
+            popover.applyTheme()
+            let popWin = NSWindow(contentRect: popover.view.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            popWin.appearance = state.resolvedTheme.appearance
+            popWin.contentView = popover.view
+            popover.view.layoutSubtreeIfNeeded()
+
+            let pills = popover.view.subviews.compactMap { $0 as? GotooPillButton }.filter { !$0.isHidden }
+            let scopePills = pills.filter { abs($0.frame.height - 24) < 0.5 }
+            #expect(scopePills.count >= 3)
+            let popRep = try rasterize2x(popover.view)
+            var scopeMidYs: [Double] = []
+            for pill in scopePills {
+                let m = try measureControlInk2x(
+                    in: popRep,
+                    rect: pill.frame,
+                    viewHeight: popover.view.bounds.height,
+                    bgPt: NSPoint(x: pill.frame.minX + 3, y: pill.frame.midY)
+                )
+                #expect(abs(m.leftMarginPx - m.rightMarginPx) <= 2.0)
+                scopeMidYs.append(m.midY)
+            }
+            if let baseMidY = scopeMidYs.first {
+                for y in scopeMidYs {
+                    #expect(abs(y - baseMidY) <= 1.0)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    @Test("2x pixel verification: GotooPillButton, IconToolButton, and SidebarCellView status indicator badges align cleanly")
+    func notificationIndicatorBadges2xPixelAlignment() throws {
+        let state = AppState.shared
+        let origPreset = state.settings.themePreset
+        let origAppearance = state.settings.appearanceMode
+        defer { state.applyTheme(preset: origPreset, appearance: origAppearance) }
+
+        func rasterize2x(_ view: NSView) throws -> NSBitmapImageRep {
+            let size = view.bounds.size
+            let pw = Int(ceil(size.width * 2))
+            let ph = Int(ceil(size.height * 2))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                )
+            )
+            rep.size = size
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return rep
+        }
+
+        func countInkPixels(
+            in rep: NSBitmapImageRep,
+            xRange: ClosedRange<Int>,
+            yRange: ClosedRange<Int>,
+            bgPt: (Int, Int),
+            threshold: Int = 45
+        ) throws -> (count: Int, minX: Int, maxX: Int, minY: Int, maxY: Int) {
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bgOff = bgPt.1 * bpr + bgPt.0 * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+            var count = 0
+            var loX = Int.max
+            var hiX = Int.min
+            var loY = Int.max
+            var hiY = Int.min
+            for x in max(0, xRange.lowerBound)...min(rep.pixelsWide - 1, xRange.upperBound) {
+                for y in max(0, yRange.lowerBound)...min(rep.pixelsHigh - 1, yRange.upperBound) {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > threshold && data[off + 3] > 60 {
+                        count += 1
+                        loX = min(loX, x)
+                        hiX = max(hiX, x)
+                        loY = min(loY, y)
+                        hiY = max(hiY, y)
+                    }
+                }
+            }
+            return (count, loX, hiX, loY, hiY)
+        }
+
+        for appearance: AppearanceMode in [.light, .dark] {
+            state.applyTheme(preset: .classic, appearance: appearance)
+
+            // 1. GotooPillButton (isFlipped == true): corner numeric badge at top-right (small y in rep)
+            let pillBtn = GotooPillButton(title: "", symbol: "tray.2.fill", style: .ghost, compactIconOnly: true)
+            pillBtn.frame = NSRect(x: 0, y: 0, width: 24, height: 20)
+            pillBtn.badgeCount = 3
+            pillBtn.badgeTone = .accent
+            let pillWin = NSWindow(contentRect: pillBtn.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            pillWin.appearance = state.resolvedTheme.appearance
+            pillWin.contentView = pillBtn
+            let pillRep = try rasterize2x(pillBtn)
+            let pillBadgeInk = try countInkPixels(in: pillRep, xRange: 24...47, yRange: 0...22, bgPt: (2, 2))
+            #expect(pillBadgeInk.count >= 40)
+
+            // 2. IconToolButton (isFlipped == false): top-right badge renders in upper-right quadrant (small y in rep)
+            let toolBtn = IconToolButton(symbol: "terminal", tooltip: "Terminal")
+            toolBtn.frame = NSRect(x: 0, y: 0, width: 26, height: 26)
+            toolBtn.badgeCount = 2
+            toolBtn.badgeTone = .success
+            let toolWin = NSWindow(contentRect: toolBtn.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            toolWin.appearance = state.resolvedTheme.appearance
+            toolWin.contentView = toolBtn
+            let toolRep = try rasterize2x(toolBtn)
+            let toolBadgeInk = try countInkPixels(in: toolRep, xRange: 22...51, yRange: 0...28, bgPt: (2, 48))
+            #expect(toolBadgeInk.count >= 40)
+
+            // 3. SidebarCellView section badge ("3", .success) aligns horizontally & optically with section header
+            let tsSec = SidebarNode(
+                id: "sec-tailscale",
+                kind: .section,
+                title: "Tailscale",
+                children: [SidebarNode(id: "ts-1", kind: .tailscaleNode, title: "studio")],
+                statusBadgeText: "3",
+                statusIndicatorTone: .success,
+                statusSymbolName: "circle.fill",
+                statusTooltip: "3 台设备在线"
+            )
+            let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 224, height: 24))
+            cell.configure(node: tsSec, selected: false, isFirstSection: false, isExpanded: true)
+            cell.layoutSubtreeIfNeeded()
+            let cellWin = NSWindow(contentRect: cell.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            cellWin.appearance = state.resolvedTheme.appearance
+            cellWin.contentView = cell
+            cell.layoutSubtreeIfNeeded()
+            let cellRep = try rasterize2x(cell)
+            let rightInk = try countInkPixels(in: cellRep, xRange: 280...440, yRange: 2...46, bgPt: (260, 24), threshold: 25)
+            #expect(rightInk.count >= 30)
+            #expect(cell.statusIndicatorHiddenForTesting == false)
         }
     }
 }

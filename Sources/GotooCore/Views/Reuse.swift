@@ -96,8 +96,15 @@ public final class HairlineView: NSView {
     }
 }
 
+/// 顶左原点（翻转坐标系）的轻量容器视图，用于滚动文档视图与自顶向下布局宿主。
+@MainActor
+internal final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 /// 键盘提示胶囊（如 Command Palette 右侧的 ⌘D / ⇧⌘P）。
-public final class ShortcutBadgeView: NSView {
+@MainActor
+public final class ShortcutBadgeView: NSView, TextScaleResponsive {
     private let label = NSTextField(labelWithString: "")
 
     public var isHighlighted: Bool = false {
@@ -141,7 +148,24 @@ public final class ShortcutBadgeView: NSView {
 
     public override var intrinsicContentSize: NSSize {
         let s = label.intrinsicContentSize
-        return NSSize(width: max(22, s.width + 12), height: 18)
+        let font = label.font ?? DesignTokens.fontMonoDigits(10, weight: .medium)
+        let lineH = ceil(font.ascender - font.descender)
+        let h: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? 18
+            : max(DesignTokens.scaledDimension(18), max(ceil(s.height), lineH) + 4)
+        return NSSize(width: max(22, ceil(s.width) + 12), height: h)
+    }
+
+    public func applyTheme() {
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        label.font = DesignTokens.fontMonoDigits(10, weight: .medium)
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -573,6 +597,7 @@ public final class VerticallyCenteredSecureTextFieldCell: NSSecureTextFieldCell 
 @MainActor
 public final class OpticallyCenteredTextFieldCell: NSTextFieldCell {
 
+    public var centerByInkContent: Bool = false
     private var isEditingOrSelecting = false
 
     public override var usesSingleLineMode: Bool {
@@ -603,10 +628,14 @@ public final class OpticallyCenteredTextFieldCell: NSTextFieldCell {
 
     private func shiftedRect(for rect: NSRect, clampTop: Bool = false, forEditor: Bool = false) -> NSRect {
         let activeFont = self.font ?? DesignTokens.fontBody(13)
-        let offset =
-            forEditor
-            ? GotooTextMetrics.editorOpticalCenterOffsetFromTop(for: activeFont)
-            : GotooTextMetrics.cellOpticalCenterOffsetFromTop(for: activeFont)
+        let offset: CGFloat =
+            if forEditor {
+                GotooTextMetrics.editorOpticalCenterOffsetFromTop(for: activeFont)
+            } else if centerByInkContent {
+                GotooTextMetrics.cellOpticalCenterOffsetFromTop(for: activeFont, text: stringValue)
+            } else {
+                GotooTextMetrics.cellOpticalCenterOffsetFromTop(for: activeFont)
+            }
         let rawTop = floor((rect.midY - offset) * 2.0 + 0.5 - 1e-6) / 2.0
         let topY = clampTop ? max(rect.origin.y, rawTop) : rawTop
         let lineH = ceil(
@@ -657,12 +686,14 @@ extension NSTextField {
         font: NSFont? = nil,
         textColor: NSColor? = nil,
         alignment: NSTextAlignment = .left,
-        lineBreakMode: NSLineBreakMode = .byTruncatingTail
+        lineBreakMode: NSLineBreakMode = .byTruncatingTail,
+        centerByInkContent: Bool = false
     ) -> NSTextField {
         let field = NSTextField(frame: .zero)
         let cell = OpticallyCenteredTextFieldCell(textCell: text)
         cell.alignment = alignment
         cell.lineBreakMode = lineBreakMode
+        cell.centerByInkContent = centerByInkContent
         field.cell = cell
         field.stringValue = text
         field.alignment = alignment
@@ -964,6 +995,7 @@ public enum GotooTextMetrics {
     private static var offsetFromTopCache: [FontMetricsKey: CGFloat] = [:]
     private static var textOffsetFromTopCache: [TextMetricsKey: CGFloat] = [:]
     private static var cellOffsetFromTopCache: [FontMetricsKey: CGFloat] = [:]
+    private static var cellTextOffsetFromTopCache: [TextMetricsKey: CGFloat] = [:]
     private static var inputCellOffsetFromTopCache: [FontMetricsKey: CGFloat] = [:]
     private static var editorOffsetFromTopCache: [FontMetricsKey: CGFloat] = [:]
 
@@ -1010,6 +1042,35 @@ public enum GotooTextMetrics {
         return result
     }
 
+    /// 针对纯西文/数字独立单行标签测量具体文案的 cell 光学墨迹中心偏移，避免无 CJK 字符的降部文案相对混合参考串下沉；含 CJK 文案统一使用混合参考串以保证同排基线稳定。
+    public static func cellOpticalCenterOffsetFromTop(for font: NSFont, text: String) -> CGFloat {
+        guard !text.isEmpty else {
+            return cellOpticalCenterOffsetFromTop(for: font)
+        }
+        let sample = text.count <= 32 ? text : String(text.prefix(32))
+        let hasCJK = sample.unicodeScalars.contains { scalar in
+            (0x4E00...0x9FFF).contains(scalar.value)
+        }
+        if hasCJK {
+            return cellOpticalCenterOffsetFromTop(for: font)
+        }
+        let key = TextMetricsKey(font: fontMetricsKey(for: font), text: sample)
+        if let hit = cellTextOffsetFromTopCache[key] {
+            return hit
+        }
+        if cellTextOffsetFromTopCache.count >= 512 {
+            cellTextOffsetFromTopCache.removeAll(keepingCapacity: true)
+        }
+        let result = measureCellOpticalCenterOffsetFromTop(
+            for: font,
+            sample: sample,
+            singleLineMode: false,
+            alphaThreshold: 16
+        )
+        cellTextOffsetFromTopCache[key] = result
+        return result
+    }
+
     /// 测量 `usesSingleLineMode == false` 的单行输入框 cell 展示态（含占位字）的光学中心偏移。
     public static func inputCellOpticalCenterOffsetFromTop(for font: NSFont) -> CGFloat {
         let key = fontMetricsKey(for: font)
@@ -1036,10 +1097,6 @@ public enum GotooTextMetrics {
         let result = measureEditorOpticalCenterOffsetFromTop(for: font, sample: "去重时间轴H0")
         editorOffsetFromTopCache[key] = result
         return result
-    }
-
-    private final class FlippedMeasureHostView: NSView {
-        override var isFlipped: Bool { true }
     }
 
     private static func measureEditorOpticalCenterOffsetFromTop(for font: NSFont, sample: String) -> CGFloat {
@@ -1075,7 +1132,12 @@ public enum GotooTextMetrics {
         return opticalCenterOffsetFromTop(for: font)
     }
 
-    private static func measureCellOpticalCenterOffsetFromTop(for font: NSFont, sample: String, singleLineMode: Bool) -> CGFloat {
+    private static func measureCellOpticalCenterOffsetFromTop(
+        for font: NSFont,
+        sample: String,
+        singleLineMode: Bool,
+        alphaThreshold: UInt8 = 60
+    ) -> CGFloat {
         let attrs: [NSAttributedString.Key: Any] = [.font: font]
         let sz = (sample as NSString).size(withAttributes: attrs)
         let wPt = max(32, ceil(sz.width) + 12)
@@ -1116,7 +1178,7 @@ public enum GotooTextMetrics {
             cell.textColor = .black
             cell.drawInterior(
                 withFrame: NSRect(x: 0, y: 0, width: wPt, height: hPt),
-                in: FlippedMeasureHostView(frame: NSRect(x: 0, y: 0, width: wPt, height: hPt))
+                in: FlippedView(frame: NSRect(x: 0, y: 0, width: wPt, height: hPt))
             )
         }
         NSGraphicsContext.restoreGraphicsState()
@@ -1128,7 +1190,7 @@ public enum GotooTextMetrics {
             let spp = rep.samplesPerPixel
             for y in 0..<ph {
                 let row = data.advanced(by: y * bpr)
-                for x in 0..<pw where row[x * spp + (spp - 1)] > 60 {
+                for x in 0..<pw where row[x * spp + (spp - 1)] > alphaThreshold {
                     if y < lo { lo = y }
                     if y > hi { hi = y }
                 }
@@ -1627,7 +1689,16 @@ public final class GotooPillButton: NSButton {
             needsDisplay = true
         }
     }
-    public var isToggledOn: Bool = false { didSet { needsDisplay = true } }
+    public var isToggleable: Bool = false
+    public var isToggledOn: Bool = false {
+        didSet {
+            guard isToggledOn != oldValue else { return }
+            needsDisplay = true
+            NSAccessibility.post(element: self, notification: .valueChanged)
+            onAccessibilityNotificationPostedForTesting?(.valueChanged)
+        }
+    }
+    internal var onAccessibilityNotificationPostedForTesting: ((NSAccessibility.Notification) -> Void)?
     public var cornerRadius: CGFloat = DesignTokens.radiusControl { didSet { needsDisplay = true } }
     public var horizontalPadding: CGFloat = 10 {
         didSet {
@@ -1650,6 +1721,26 @@ public final class GotooPillButton: NSButton {
     /// 可选的视觉胶囊高度（当小于 bounds.height 时垂直居中绘制，保留完整 24pt+ 点击热区）。
     public var visualHeight: CGFloat? = nil {
         didSet { needsDisplay = true }
+    }
+    public var badgeCount: Int = 0 {
+        didSet {
+            if badgeCount != oldValue { needsDisplay = true }
+        }
+    }
+    public var badgeTone: GotooIndicatorTone = .accent {
+        didSet {
+            if badgeTone != oldValue { needsDisplay = true }
+        }
+    }
+    public var showsIndicatorDot: Bool = false {
+        didSet {
+            if showsIndicatorDot != oldValue { needsDisplay = true }
+        }
+    }
+    public var indicatorDotTone: GotooIndicatorTone = .success {
+        didSet {
+            if indicatorDotTone != oldValue { needsDisplay = true }
+        }
     }
 
     public func applyTheme() {
@@ -1674,7 +1765,7 @@ public final class GotooPillButton: NSButton {
     public var onRightClick: ((NSEvent) -> Void)?
 
     private var isHovered = false
-    private var showsKeyboardFocusRing = false
+    public private(set) var showsKeyboardFocusRing = false
     private var customTooltipText: String?
 
     public override var toolTip: String? {
@@ -1700,7 +1791,8 @@ public final class GotooPillButton: NSButton {
         symbol: String? = nil,
         style: Style = .neutral,
         compactIconOnly: Bool = false,
-        tooltip: String? = nil
+        tooltip: String? = nil,
+        isToggleable: Bool = false
     ) {
         self.init(frame: .zero)
         self.title = title
@@ -1708,6 +1800,7 @@ public final class GotooPillButton: NSButton {
         self.style = style
         self.compactIconOnly = compactIconOnly
         self.toolTip = tooltip
+        self.isToggleable = isToggleable
     }
 
     public override init(frame frameRect: NSRect) {
@@ -1828,7 +1921,7 @@ public final class GotooPillButton: NSButton {
         let ok = super.becomeFirstResponder()
         guard ok else { return false }
         let isKeyboardFocus = !isCurrentEventMouseClick()
-        showsKeyboardFocusRing = isKeyboardFocus && (NSApp?.isFullKeyboardAccessEnabled ?? false)
+        showsKeyboardFocusRing = isKeyboardFocus && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
         needsDisplay = true
         if isKeyboardFocus && !suppressesHoverTooltip {
             GotooTooltipController.shared.showForFocus(text: resolvedHoverTooltip, for: self, anchorRect: bounds)
@@ -1841,6 +1934,18 @@ public final class GotooPillButton: NSButton {
         needsDisplay = true
         GotooTooltipController.shared.hideForFocus(for: self)
         return super.resignFirstResponder()
+    }
+
+    public override func accessibilityRole() -> NSAccessibility.Role? {
+        .button
+    }
+
+    public override func accessibilitySubrole() -> NSAccessibility.Subrole? {
+        (isToggleable || isToggledOn) ? .toggle : nil
+    }
+
+    public override func accessibilityValue() -> Any? {
+        (isToggleable || isToggledOn) ? (isToggledOn ? 1 : 0) : nil
     }
 
     public override func accessibilityLabel() -> String? {
@@ -2027,6 +2132,50 @@ public final class GotooPillButton: NSButton {
             backingScale: scale
         )
 
+        if badgeCount > 0 {
+            let badgeStr = badgeCount > 9 ? "9+" : "\(badgeCount)"
+            let badgeH: CGFloat = 11
+            let badgeW: CGFloat = badgeCount > 9 ? 15 : 11
+            let badgeRect = NSRect(
+                x: pillBounds.maxX - badgeW,
+                y: pillBounds.minY,
+                width: badgeW,
+                height: badgeH
+            )
+            let badgePath = NSBezierPath(roundedRect: badgeRect, xRadius: badgeH / 2, yRadius: badgeH / 2)
+            theme.statusBarBackground.withAlphaComponent(0.90).setStroke()
+            badgePath.lineWidth = 1.5
+            badgePath.stroke()
+            theme.indicatorColor(for: badgeTone).setFill()
+            badgePath.fill()
+            let badgeAttrs: [NSAttributedString.Key: Any] = [
+                .font: DesignTokens.fontMonoDigits(8.0, weight: .bold),
+                .foregroundColor: theme.indicatorForegroundColor(for: badgeTone),
+            ]
+            GotooTextMetrics.drawOpticallyCenteredText(
+                badgeStr,
+                attributes: badgeAttrs,
+                in: badgeRect,
+                alignment: .center,
+                isFlipped: true,
+                backingScale: scale
+            )
+        } else if showsIndicatorDot && indicatorDotTone != .none {
+            let dotSize: CGFloat = 5.5
+            let dotRect = NSRect(
+                x: pillBounds.maxX - dotSize - 1.5,
+                y: pillBounds.minY + 1.5,
+                width: dotSize,
+                height: dotSize
+            )
+            let dotPath = NSBezierPath(ovalIn: dotRect)
+            theme.statusBarBackground.withAlphaComponent(0.90).setStroke()
+            dotPath.lineWidth = 1.5
+            dotPath.stroke()
+            theme.indicatorColor(for: indicatorDotTone).setFill()
+            dotPath.fill()
+        }
+
         if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
             let focusPath = NSBezierPath(roundedRect: pillBounds.insetBy(dx: 1, dy: 1), xRadius: max(1, cornerRadius - 1), yRadius: max(1, cornerRadius - 1))
             theme.accent.setStroke()
@@ -2038,11 +2187,11 @@ public final class GotooPillButton: NSButton {
 
 @MainActor
 func isCurrentEventMouseClick() -> Bool {
-    guard let type = NSApp?.currentEvent?.type else { return false }
+    let event = GotooKeyboardNavigation.currentEventOverrideForTesting ?? NSApp?.currentEvent
+    guard let type = event?.type else { return false }
     switch type {
     case .leftMouseDown, .rightMouseDown, .otherMouseDown,
-        .leftMouseUp, .rightMouseUp, .otherMouseUp,
-        .appKitDefined, .systemDefined, .applicationDefined:
+        .leftMouseUp, .rightMouseUp, .otherMouseUp:
         return true
     default:
         return false
@@ -2054,6 +2203,8 @@ func isCurrentEventMouseClick() -> Bool {
 public enum GotooKeyboardNavigation {
     /// 供自动化测试覆盖系统「全键盘控制」状态，生产环境保持 `nil`。
     public static var fullKeyboardAccessOverrideForTesting: Bool?
+    /// 供自动化测试覆盖当前 `NSEvent`，生产环境保持 `nil`。
+    public static var currentEventOverrideForTesting: NSEvent?
 
     /// 当前是否允许非文本控件进入键盘 Tab 焦点环。
     public static var isFullKeyboardAccessEnabled: Bool {
@@ -2310,9 +2461,42 @@ public enum GotooKeyViewLoop {
     }
 }
 
+/// 辅助窗口与 Sheet 统一无障碍基类：自动维护确定性 Key-View Loop 与初始焦点（WCAG 2.2 SC 2.4.3 / SC 2.1.1）。
+@MainActor
+open class GotooAccessibleWindowController: NSWindowController {
+
+    open func keyViewLoopRoots() -> [NSView] {
+        guard let contentView = window?.contentView else { return [] }
+        return [contentView]
+    }
+
+    open func preferredInitialFirstResponder() -> NSView? {
+        nil
+    }
+
+    @discardableResult
+    open func rebuildKeyViewLoop() -> [NSView] {
+        let roots = keyViewLoopRoots()
+        guard !roots.isEmpty else {
+            window?.autorecalculatesKeyViewLoop = false
+            return []
+        }
+        return GotooKeyViewLoop.rebuild(
+            in: window,
+            orderedRoots: roots,
+            preferredInitialFirstResponder: preferredInitialFirstResponder()
+        )
+    }
+
+    open override func showWindow(_ sender: Any?) {
+        rebuildKeyViewLoop()
+        super.showWindow(sender)
+    }
+}
+
 /// Gotoo 分段胶囊切换器（支持图标模式与文字标签模式）。
 @MainActor
-public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
+public final class GotooSegmentedPill: NSView, NSViewToolTipOwner, TextScaleResponsive {
 
     public struct Item: Sendable {
         public let title: String?
@@ -2405,6 +2589,14 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
     }
 
     public func applyTheme() {
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func applyTextScale() {
+        invalidateIntrinsicContentSize()
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -2414,17 +2606,20 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
 
     public override var intrinsicContentSize: NSSize {
         let count = max(1, items.count)
+        let scaledBaseH = DesignTokens.scaledDimension(26)
         if !hasTextItems {
-            return NSSize(width: CGFloat(count) * iconItemWidth + 4, height: 26)
+            return NSSize(width: CGFloat(count) * iconItemWidth + 4, height: scaledBaseH)
         }
         let font = DesignTokens.fontMedium(11.5)
+        let lineH = ceil(font.ascender - font.descender)
+        let h: CGFloat = DesignTokens.activeTextScale <= 1.0 ? 26 : max(scaledBaseH, lineH + 10)
         var maxSegW: CGFloat = 68
         for item in items {
             let textW = ((item.title ?? "") as NSString).size(withAttributes: [.font: font]).width
             let iconW: CGFloat = item.symbol != nil ? 17 : 0
             maxSegW = max(maxSegW, ceil(textW + iconW + 24))
         }
-        return NSSize(width: maxSegW * CGFloat(count) + 4, height: 26)
+        return NSSize(width: maxSegW * CGFloat(count) + 4, height: h)
     }
 
     public override func updateTrackingAreas() {
@@ -2886,13 +3081,130 @@ public final class InnerRimCardView: NSView {
     }
 }
 
-/// Gotoo 胶囊搜索输入框（8pt 圆角胶囊底 + 放大镜图标 + NSTextField + 一键清除）。
+/// 焦点感知单行无边框输入框：
+/// 1. 保持 `isScrollable == true` 与单行配置，装配 `VerticallyCenteredTextFieldCell`。
+/// 2. 在 `becomeFirstResponder()` 即刻同步聚焦态（而非等输入首字符），在 `textDidEndEditing(_:)` 失焦并忽略占位符更新。
+/// 3. 在聚焦、字体或尺寸变化后自动重校准 active field editor。
 @MainActor
-public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
+public final class GotooFocusAwareTextField: NSTextField {
+
+    public var onFocusChanged: ((Bool) -> Void)?
+    public private(set) var isUpdatingPlaceholder = false
+    public var isSuppressingResignFocus = false
+
+    public override var font: NSFont? {
+        didSet {
+            if currentEditor() != nil {
+                recenterEditorIfNeeded()
+            }
+        }
+    }
+
+    public override var placeholderString: String? {
+        get { super.placeholderString }
+        set {
+            isUpdatingPlaceholder = true
+            defer { isUpdatingPlaceholder = false }
+            super.placeholderString = newValue
+            if currentEditor() != nil {
+                recenterEditorIfNeeded()
+            }
+        }
+    }
+
+    public override var placeholderAttributedString: NSAttributedString? {
+        get { super.placeholderAttributedString }
+        set {
+            isUpdatingPlaceholder = true
+            defer { isUpdatingPlaceholder = false }
+            super.placeholderAttributedString = newValue
+            if currentEditor() != nil {
+                recenterEditorIfNeeded()
+            }
+        }
+    }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        configureDefaults()
+    }
+
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureDefaults()
+    }
+
+    private func configureDefaults() {
+        cell = VerticallyCenteredTextFieldCell(textCell: "")
+        isEditable = true
+        isSelectable = true
+        isBordered = false
+        drawsBackground = false
+        focusRingType = .none
+        maximumNumberOfLines = 1
+        cell?.wraps = false
+        cell?.isScrollable = true
+    }
+
+    public func recenterEditorIfNeeded() {
+        VerticallyCenteredTextFieldCell.recenterActiveFieldEditor(in: self)
+    }
+
+    public func setTruncatedPlaceholder(_ text: String, font: NSFont, color: NSColor) {
+        let para = NSMutableParagraphStyle()
+        para.alignment = .left
+        para.lineBreakMode = .byTruncatingTail
+        placeholderAttributedString = NSAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: color,
+                .paragraphStyle: para,
+            ]
+        )
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok {
+            onFocusChanged?(true)
+            recenterEditorIfNeeded()
+            DispatchQueue.main.async { [weak self] in
+                self?.recenterEditorIfNeeded()
+            }
+        }
+        return ok
+    }
+
+    public override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        if !isUpdatingPlaceholder && !isSuppressingResignFocus {
+            onFocusChanged?(false)
+        }
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if currentEditor() != nil {
+            recenterEditorIfNeeded()
+        }
+    }
+
+    public override func layout() {
+        super.layout()
+        if currentEditor() != nil {
+            recenterEditorIfNeeded()
+        }
+    }
+}
+
+/// Gotoo 胶囊搜索输入框（8pt 圆角胶囊底 + 放大镜图标 + GotooFocusAwareTextField + 一键清除）。
+@MainActor
+public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate, TextScaleResponsive {
 
     public var onTextChanged: ((String) -> Void)?
     public var onCommandSelector: ((Selector) -> Bool)?
-    public let textField = NSTextField(frame: .zero)
+    public let textField = GotooFocusAwareTextField(frame: .zero)
 
     public var stringValue: String {
         get { textField.stringValue }
@@ -2912,6 +3224,9 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
     private let clearBtn = GotooPillButton(symbol: "xmark.circle.fill", style: .ghost, compactIconOnly: true, tooltip: "清空搜索")
     private var isFocusedField = false
 
+    internal var clearButtonForTesting: GotooPillButton { clearBtn }
+    internal var textFieldForTesting: NSTextField { textField }
+
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setup()
@@ -2930,17 +3245,14 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
 
         bgView.addSubview(iconView)
 
-        textField.cell = VerticallyCenteredTextFieldCell(textCell: "")
-        textField.isEditable = true
-        textField.isSelectable = true
-        textField.isBordered = false
-        textField.drawsBackground = false
-        textField.focusRingType = .none
         textField.font = DesignTokens.fontSmall(12)
-        textField.maximumNumberOfLines = 1
-        textField.cell?.usesSingleLineMode = true
         textField.cell?.lineBreakMode = .byTruncatingTail
         textField.delegate = self
+        textField.onFocusChanged = { [weak self] focused in
+            guard let self else { return }
+            self.isFocusedField = focused
+            self.applyTheme()
+        }
         bgView.addSubview(textField)
 
         clearBtn.symbolPointSize = 11
@@ -2955,7 +3267,13 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
     }
 
     public override var intrinsicContentSize: NSSize {
-        NSSize(width: 240, height: 26)
+        let font = textField.font ?? DesignTokens.fontSmall(12)
+        let lineH = ceil(font.ascender - font.descender)
+        let h: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? 26
+            : max(DesignTokens.scaledDimension(26), lineH + 10)
+        return NSSize(width: 240, height: h)
     }
 
     public override func layout() {
@@ -2964,9 +3282,21 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
         let h = bounds.height
         bgView.frame = bounds
         iconView.frame = NSRect(x: 9, y: 0, width: 13, height: h)
-        let rightPad: CGFloat = clearBtn.isHidden ? 8 : 26
-        clearBtn.frame = NSRect(x: max(26, w - 24), y: floor((h - 20) / 2), width: 20, height: 20)
+        let clearSize = DesignTokens.minPointerTargetSize
+        let rightPad: CGFloat = clearBtn.isHidden ? 8 : 28
+        clearBtn.frame = NSRect(x: max(28, w - clearSize - 2), y: floor((h - clearSize) / 2), width: clearSize, height: clearSize)
         textField.frame = NSRect(x: 27, y: 0, width: max(40, w - 27 - rightPad), height: h)
+    }
+
+    public func applyTextScale() {
+        if let cur = textField.font {
+            textField.font = DesignTokens.remappedFont(from: cur)
+        } else {
+            textField.font = DesignTokens.fontSmall(12)
+        }
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
     }
 
     public func applyTheme() {
@@ -2979,7 +3309,14 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
         bgView.borderWidth = isFocusedField ? 1.5 : (theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline)
         iconView.tintColor = theme.inkTertiary
         textField.textColor = theme.inkPrimary
+        if let cur = textField.font {
+            textField.font = DesignTokens.remappedFont(from: cur)
+        } else {
+            textField.font = DesignTokens.fontSmall(12)
+        }
         clearBtn.applyTheme()
+        invalidateIntrinsicContentSize()
+        needsLayout = true
     }
 
     public func controlTextDidBeginEditing(_ obj: Notification) {
@@ -2988,6 +3325,7 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
     }
 
     public func controlTextDidEndEditing(_ obj: Notification) {
+        if textField.isUpdatingPlaceholder { return }
         isFocusedField = false
         applyTheme()
     }
@@ -3767,7 +4105,7 @@ public final class GotooToggleSwitch: NSControl {
 
 /// Gotoo 8pt 圆角胶囊文本输入框（支持明文/密码、焦点高亮边与即时回调）。
 @MainActor
-public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
+public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate, TextScaleResponsive {
 
     public var onTextChanged: ((String) -> Void)?
     public var onEndEditing: ((String) -> Void)?
@@ -3828,6 +4166,11 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
             textField.isEditable = desiredEditable && newValue
             textField.isSelectable = desiredSelectable && newValue
             textField.refusesFirstResponder = !newValue
+            if let f = textField as? CapsuleInnerTextField {
+                f.accessibilityEnabledOverride = newValue
+            } else if let f = textField as? CapsuleInnerSecureTextField {
+                f.accessibilityEnabledOverride = newValue
+            }
             if !newValue && textField.currentEditor() != nil {
                 window?.makeFirstResponder(nil)
             }
@@ -3922,7 +4265,13 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
     }
 
     public override var intrinsicContentSize: NSSize {
-        NSSize(width: 240, height: 28)
+        let font = textField.font ?? DesignTokens.fontSmall(12)
+        let lineH = ceil(font.ascender - font.descender)
+        let h: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? 28
+            : max(DesignTokens.scaledDimension(28), lineH + 10)
+        return NSSize(width: 240, height: h)
     }
 
     public override func setFrameSize(_ newSize: NSSize) {
@@ -3954,7 +4303,25 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
         VerticallyCenteredTextFieldCell.recenterActiveFieldEditor(in: textField)
     }
 
+    public func applyTextScale() {
+        if let cur = textField.font {
+            textField.font = DesignTokens.remappedFont(from: cur)
+        } else {
+            textField.font = DesignTokens.fontSmall(12)
+        }
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
+    }
+
     public func applyTheme() {
+        if let cur = textField.font {
+            textField.font = DesignTokens.remappedFont(from: cur)
+        } else {
+            textField.font = DesignTokens.fontSmall(12)
+        }
+        invalidateIntrinsicContentSize()
+        needsLayout = true
         let theme = AppState.shared.resolvedTheme
         let enabled = _isEnabled
         if borderlessReadOnly && !desiredEditable {
@@ -4019,11 +4386,26 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
         applyTheme()
         onEndEditing?(textField.stringValue)
     }
+
+    public override func isAccessibilityElement() -> Bool { false }
+    public override func isAccessibilityEnabled() -> Bool { _isEnabled }
+    public override func accessibilityLabel() -> String? { textField.accessibilityLabel() }
+    public override func setAccessibilityLabel(_ accessibilityLabel: String?) {
+        textField.setAccessibilityLabel(accessibilityLabel)
+    }
+    public override func accessibilityTitleUIElement() -> Any? { textField.accessibilityTitleUIElement() }
+    public override func setAccessibilityTitleUIElement(_ accessibilityTitleUIElement: Any?) {
+        textField.setAccessibilityTitleUIElement(accessibilityTitleUIElement)
+    }
+    public override func accessibilityHelp() -> String? { textField.accessibilityHelp() }
+    public override func setAccessibilityHelp(_ accessibilityHelp: String?) {
+        textField.setAccessibilityHelp(accessibilityHelp)
+    }
 }
 
 /// Gotoo 8pt 圆角胶囊下拉选择器（弹出原生 NSMenu）。
 @MainActor
-public final class GotooPopUpButton: NSView {
+public final class GotooPopUpButton: NSView, TextScaleResponsive {
 
     public var onSelect: ((Int, String) -> Void)?
     public var isEnabled: Bool = true {
@@ -4053,7 +4435,13 @@ public final class GotooPopUpButton: NSView {
     }
 
     public override var intrinsicContentSize: NSSize {
-        NSSize(width: 220, height: 26)
+        let font = DesignTokens.fontSmall(12)
+        let lineH = ceil(font.ascender - font.descender)
+        let h: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? 26
+            : max(DesignTokens.scaledDimension(26), lineH + 10)
+        return NSSize(width: 220, height: h)
     }
 
     public func setItems(_ titles: [String], selectedIndex: Int = 0, disabledIndices: Set<Int> = []) {
@@ -4098,6 +4486,14 @@ public final class GotooPopUpButton: NSView {
     }
 
     public func applyTheme() {
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func applyTextScale() {
+        invalidateIntrinsicContentSize()
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -4155,6 +4551,25 @@ public final class GotooPopUpButton: NSView {
     public override func accessibilityRole() -> NSAccessibility.Role? { .popUpButton }
     public override func accessibilityValue() -> Any? { titleOfSelectedItem }
     public override func isAccessibilityEnabled() -> Bool { isEnabled }
+    public override func accessibilityLabel() -> String? {
+        if let explicit = super.accessibilityLabel()?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !explicit.isEmpty
+        {
+            return explicit
+        }
+        if let labelField = accessibilityTitleUIElement() as? NSTextField {
+            let text = labelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                return text
+            }
+        } else if let view = accessibilityTitleUIElement() as? NSView,
+            let label = view.accessibilityLabel()?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !label.isEmpty
+        {
+            return label
+        }
+        return super.accessibilityLabel()
+    }
     public override func accessibilityPerformPress() -> Bool {
         guard isEnabled, !items.isEmpty else { return false }
         openMenu()
@@ -4242,7 +4657,7 @@ public final class GotooPopUpButton: NSView {
 
 /// Gotoo 16×16pt 圆角复选框（可选带右侧文案）。
 @MainActor
-public final class GotooCheckBox: NSControl {
+public final class GotooCheckBox: NSControl, TextScaleResponsive {
 
     public var isChecked: Bool = false {
         didSet {
@@ -4320,10 +4735,18 @@ public final class GotooCheckBox: NSControl {
             return NSSize(width: minTarget, height: minTarget)
         }
         let w = (title as NSString).size(withAttributes: [.font: titleFont]).width
-        return NSSize(width: max(minTarget, ceil(w) + 26), height: minTarget)
+        let h = max(minTarget, ceil(titleFont.ascender - titleFont.descender) + 8)
+        return NSSize(width: max(minTarget, ceil(w) + 26), height: h)
     }
 
     public func applyTheme() {
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        titleFont = DesignTokens.remappedFont(from: titleFont)
+        invalidateIntrinsicContentSize()
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -4454,7 +4877,7 @@ public final class GotooCheckBox: NSControl {
 
 /// Gotoo 轻量级语义状态胶囊（低透明度色底 + 细描边 + 微字号）。
 @MainActor
-public final class GotooStatusBadge: NSView {
+public final class GotooStatusBadge: NSView, TextScaleResponsive {
 
     public private(set) var text: String = ""
     private var tint: NSColor = .systemBlue
@@ -4477,9 +4900,25 @@ public final class GotooStatusBadge: NSView {
     }
 
     public override var intrinsicContentSize: NSSize {
-        let attrs: [NSAttributedString.Key: Any] = [.font: DesignTokens.fontMicro(10)]
+        let font = DesignTokens.fontMicro(10)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
         let w = (text as NSString).size(withAttributes: attrs).width
-        return NSSize(width: max(36, ceil(w) + 14), height: 18)
+        let lineH = ceil(font.ascender - font.descender)
+        let h: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? 18
+            : max(DesignTokens.scaledDimension(18), lineH + 4)
+        return NSSize(width: max(36, ceil(w) + 14), height: h)
+    }
+
+    public func applyTheme() {
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -4877,6 +5316,11 @@ public final class BottomFadeScrimView: NSView {
 
 private final class CapsuleInnerTextField: NSTextField {
     var onFirstResponderChange: ((Bool) -> Void)?
+    var accessibilityEnabledOverride: Bool = true
+
+    override func isAccessibilityEnabled() -> Bool {
+        accessibilityEnabledOverride && super.isAccessibilityEnabled()
+    }
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
@@ -4897,6 +5341,11 @@ private final class CapsuleInnerTextField: NSTextField {
 
 private final class CapsuleInnerSecureTextField: NSSecureTextField {
     var onFirstResponderChange: ((Bool) -> Void)?
+    var accessibilityEnabledOverride: Bool = true
+
+    override func isAccessibilityEnabled() -> Bool {
+        accessibilityEnabledOverride && super.isAccessibilityEnabled()
+    }
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
@@ -5133,6 +5582,47 @@ public enum GotooAccessibilityHelpers {
         }
         return fallback
     }
+
+    /// 将可见 `NSTextField` 标签与目标控件建立无障碍关联（同时写入 `accessibilityTitleUIElement` 与回退 `accessibilityLabel`）。
+    public static func associateLabel(_ label: NSTextField, with control: NSView, fallbackLabel: String? = nil) {
+        control.setAccessibilityTitleUIElement(label)
+        let resolved = (fallbackLabel ?? label.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !resolved.isEmpty {
+            control.setAccessibilityLabel(resolved)
+        }
+    }
+
+    /// 为 `NSTableView` 设置无障碍名称与可选说明。
+    public static func labelTable(_ tableView: NSTableView, label: String, help: String? = nil) {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            tableView.setAccessibilityLabel(trimmed)
+        }
+        if let help {
+            let trimmedHelp = help.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedHelp.isEmpty {
+                tableView.setAccessibilityHelp(trimmedHelp)
+            }
+        }
+    }
+
+    /// 格式化侧栏条目无障碍名称：当条目处于隐藏或不可用状态时附加可读状态后缀。
+    public static func sidebarItemLabel(
+        baseTitle: String,
+        isHiddenItem: Bool,
+        isUnavailable: Bool,
+        isTailscaleRow: Bool = false
+    ) -> String {
+        var states: [String] = []
+        if isHiddenItem {
+            states.append("已隐藏")
+        }
+        if !isTailscaleRow && isUnavailable {
+            states.append("不可用")
+        }
+        guard !states.isEmpty else { return baseTitle }
+        return "\(baseTitle)（\(states.joined(separator: "、"))）"
+    }
 }
 
 /// 共享无障碍代理元素：为自定义绘制的复合控件暴露子元素角色、标签、状态、动态屏幕坐标与按压动作。
@@ -5336,10 +5826,6 @@ public final class GotooTooltipController {
 
     public func currentLineInkMargins() -> [TooltipRenderedInkMargins] {
         bubbleView.lineInkMargins()
-    }
-
-    public func currentLineHorizontalMargins() -> [(leading: CGFloat, trailing: CGFloat)] {
-        bubbleView.lineInkMargins().map { (leading: $0.leading, trailing: $0.trailing) }
     }
 
     private init() {
@@ -6366,7 +6852,7 @@ public final class TypeAheadMatcher {
         lastTimestamp = .distantPast
     }
 
-    public func feed(event: NSEvent, entries: [FileEntry], currentIndex: Int?) -> Int? {
+    public static func extractCharacter(from event: NSEvent) -> String? {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let disallowed = flags.subtracting([.shift, .capsLock])
         guard disallowed.isEmpty,
@@ -6377,7 +6863,14 @@ public final class TypeAheadMatcher {
         else {
             return nil
         }
-        return feed(character: String(ch), entries: entries, currentIndex: currentIndex)
+        return String(ch)
+    }
+
+    public func feed(event: NSEvent, entries: [FileEntry], currentIndex: Int?) -> Int? {
+        guard let character = Self.extractCharacter(from: event) else {
+            return nil
+        }
+        return feed(character: character, entries: entries, currentIndex: currentIndex)
     }
 
     public func feed(
@@ -6507,12 +7000,6 @@ open class AccessibleFloatingPanel: NSPanel {
     public func dismissRestoringFocus() {
         let snapshot = takeSavedHostFocusSnapshot()
         orderOut(nil)
-        restoreHostFocus(from: snapshot)
-    }
-
-    /// 恢复焦点至先前保存的宿主窗口与控件；若应用当前非激活态则不调用 `makeKey()` 抢占焦点。
-    public func restoreHostFocusIfNeeded() {
-        let snapshot = takeSavedHostFocusSnapshot()
         restoreHostFocus(from: snapshot)
     }
 
@@ -6760,6 +7247,33 @@ internal enum FloatingPopoverPlacement: Sendable {
         return NSRect(x: round(x), y: round(y), width: size.width, height: size.height)
     }
 
+    /// 锚点上方弹出（支持左对齐/右对齐），顶部越界时翻转至锚点下方并裁剪至可见屏幕内。
+    static func frameAboveAnchor(
+        anchorOnScreen: NSRect,
+        size: NSSize,
+        visibleFrame: NSRect?,
+        alignment: HorizontalAlignment,
+        gap: CGFloat = 4,
+        screenMargin: CGFloat = 8
+    ) -> NSRect {
+        var x: CGFloat =
+            switch alignment {
+            case .leading:
+                anchorOnScreen.minX
+            case .trailing:
+                anchorOnScreen.maxX - size.width
+            }
+        var y = anchorOnScreen.maxY + gap
+
+        if let visible = visibleFrame {
+            x = max(visible.minX + screenMargin, min(x, visible.maxX - size.width - screenMargin))
+            if y + size.height > visible.maxY - screenMargin {
+                y = max(visible.minY + screenMargin, anchorOnScreen.minY - gap - size.height)
+            }
+        }
+        return NSRect(x: round(x), y: round(y), width: size.width, height: size.height)
+    }
+
     /// 锚点下方动态缩放时保留当前水平位置（裁剪至屏幕内）并按需翻转至锚点上方。
     static func resizedFrameBelowAnchor(
         currentFrame: NSRect,
@@ -6829,9 +7343,31 @@ internal enum FloatingPopoverPlacement: Sendable {
     }
 }
 
-/// 浮动弹出面板组合宿主：统一延迟创建 `FloatingPopoverPanel`、关闭防抖计时、宿主窗口监听及本地事件监控。
+/// 浮动弹出面板组合宿主：统一延迟创建 `FloatingPopoverPanel`、宿主焦点捕获与安全关闭、关闭防抖计时及本地事件监控。
 @MainActor
 internal final class FloatingPopoverPanelHost {
+    enum DismissReason: Equatable, Sendable {
+        /// 用户通过键盘（如 Esc / cancelOperation）主动关闭浮层，恢复宿主焦点。
+        case userKeyboard
+        /// 用户确认或提交选项（如 Return / 点击选项 / ⌘⌫）关闭浮层，恢复宿主焦点。
+        case selectionCommitted
+        /// 用户提交选项后宿主已将焦点迁移至新目标（如切换工作区或跳转节点），不回抢新焦点。
+        case selectionMovedFocus
+        /// 点击浮层外部、失去 key 状态（`windowDidResignKey`）或悬停离开导致的被动关闭，清空宿主焦点且不抢占应用激活态。
+        case outsideClick
+        /// 宿主窗口移动/缩放/关闭或其它浮层抢占导致的被动关闭，清空宿主焦点。
+        case hostWindowEvent
+
+        var shouldRestoreFocus: Bool {
+            switch self {
+            case .userKeyboard, .selectionCommitted:
+                return true
+            case .selectionMovedFocus, .outsideClick, .hostWindowEvent:
+                return false
+            }
+        }
+    }
+
     private(set) var panel: FloatingPopoverPanel?
     private(set) weak var observedParentWindow: NSWindow?
     private(set) var lastDismissUptime: TimeInterval = 0
@@ -6903,10 +7439,131 @@ internal final class FloatingPopoverPanelHost {
         (surfaceView as? FloatingPopoverSurfaceView)?.needsDisplay = true
     }
 
+    private func screenAnchorGeometry(
+        for anchor: NSView,
+        referenceFrameInWindow: NSRect = .zero
+    ) -> (anchorOnScreen: NSRect, visibleFrame: NSRect?)? {
+        guard let hostWin = anchor.window else { return nil }
+        let rectInWindow =
+            referenceFrameInWindow.isEmpty
+            ? anchor.convert(anchor.bounds, to: nil)
+            : referenceFrameInWindow
+        let anchorOnScreen = hostWin.convertToScreen(rectInWindow)
+        let visibleFrame = (hostWin.screen ?? NSScreen.main)?.visibleFrame
+        return (anchorOnScreen, visibleFrame)
+    }
+
+    func positionBelowAnchor(
+        _ anchor: NSView,
+        size: NSSize,
+        alignment: FloatingPopoverPlacement.HorizontalAlignment,
+        gap: CGFloat = 4,
+        screenMargin: CGFloat = 8
+    ) {
+        guard let panel else { return }
+        guard let geometry = screenAnchorGeometry(for: anchor) else {
+            panel.setContentSize(size)
+            panel.center()
+            return
+        }
+        let frame = FloatingPopoverPlacement.frameBelowAnchor(
+            anchorOnScreen: geometry.anchorOnScreen,
+            size: size,
+            visibleFrame: geometry.visibleFrame,
+            alignment: alignment,
+            gap: gap,
+            screenMargin: screenMargin
+        )
+        panel.setFrame(frame, display: true)
+    }
+
+    func positionAboveAnchor(
+        _ anchor: NSView,
+        size: NSSize,
+        alignment: FloatingPopoverPlacement.HorizontalAlignment,
+        gap: CGFloat = 4,
+        screenMargin: CGFloat = 8
+    ) {
+        guard let panel else { return }
+        guard let geometry = screenAnchorGeometry(for: anchor) else {
+            panel.setContentSize(size)
+            panel.center()
+            return
+        }
+        let frame = FloatingPopoverPlacement.frameAboveAnchor(
+            anchorOnScreen: geometry.anchorOnScreen,
+            size: size,
+            visibleFrame: geometry.visibleFrame,
+            alignment: alignment,
+            gap: gap,
+            screenMargin: screenMargin
+        )
+        panel.setFrame(frame, display: true)
+    }
+
+    func resizeBelowAnchor(
+        _ anchor: NSView?,
+        newSize: NSSize,
+        gap: CGFloat = 4,
+        screenMargin: CGFloat = 8
+    ) {
+        guard let panel else { return }
+        guard let anchor, let geometry = screenAnchorGeometry(for: anchor) else {
+            panel.setContentSize(newSize)
+            return
+        }
+        let frame = FloatingPopoverPlacement.resizedFrameBelowAnchor(
+            currentFrame: panel.frame,
+            anchorOnScreen: geometry.anchorOnScreen,
+            newSize: newSize,
+            visibleFrame: geometry.visibleFrame,
+            gap: gap,
+            screenMargin: screenMargin
+        )
+        panel.setFrame(frame, display: true)
+    }
+
+    func positionBesideAnchor(
+        _ anchor: NSView,
+        referenceFrameInWindow: NSRect = .zero,
+        width: CGFloat,
+        preferredHeight: CGFloat,
+        fallbackVisibleFrame: NSRect = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    ) {
+        guard let panel, let geometry = screenAnchorGeometry(for: anchor, referenceFrameInWindow: referenceFrameInWindow) else {
+            return
+        }
+        let frame = FloatingPopoverPlacement.frameBesideAnchor(
+            anchorOnScreen: geometry.anchorOnScreen,
+            width: width,
+            preferredHeight: preferredHeight,
+            visibleFrame: geometry.visibleFrame ?? fallbackVisibleFrame
+        )
+        panel.setFrame(frame, display: true)
+    }
+
+    func present(
+        from hostWindow: NSWindow?,
+        stealFocus: Bool = true,
+        initialFirstResponder: NSResponder? = nil
+    ) {
+        guard let panel else { return }
+        if stealFocus {
+            panel.captureHostFocus(from: hostWindow)
+            panel.makeKeyAndOrderFront(nil)
+            if let initialFirstResponder {
+                panel.makeFirstResponder(initialFirstResponder)
+            }
+        } else {
+            panel.clearSavedHostFocus()
+            panel.orderFront(nil)
+        }
+    }
+
     @discardableResult
     func dismiss(
+        reason: DismissReason,
         recordDismissal: Bool = false,
-        restoreFocus: Bool = false,
         uptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Bool {
         removeParentWindowObservers()
@@ -6917,7 +7574,7 @@ internal final class FloatingPopoverPanelHost {
             if recordDismissal {
                 lastDismissUptime = uptime
             }
-            if restoreFocus {
+            if reason.shouldRestoreFocus {
                 panel.dismissRestoringFocus()
             } else {
                 panel.clearSavedHostFocus()

@@ -21,7 +21,7 @@ public enum KeychainHelper {
     }
 }
 
-/// 远程存储与网络盘服务：纯 Swift WebDAV PROPFIND + SFTP 批处理 + SMB/FTP 系统挂载。
+/// 远程存储与网络盘服务：纯 Swift WebDAV PROPFIND + OpenSSH ControlMaster SFTP + curl FTP/FTPS + SMB 系统挂载。
 public enum NetworkService {
 
     // MARK: - WebDAV HTTP 请求与解析
@@ -73,18 +73,20 @@ public enum NetworkService {
         return request
     }
 
-    private static func makeWebDAVConfiguration(
+    internal static func makeWebDAVConfiguration(
         tailscaleRoute: TailscaleDialRoute?,
-        timeoutInterval: TimeInterval
+        timeoutInterval: TimeInterval,
+        maxConnectionsPerHost: Int = 6
     ) -> URLSessionConfiguration {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = timeoutInterval
         cfg.timeoutIntervalForResource = max(60, timeoutInterval * 4)
+        cfg.httpMaximumConnectionsPerHost = max(1, maxConnectionsPerHost)
         if let route = tailscaleRoute,
             let proxyHost = route.httpProxyHost,
             let proxyPort = route.httpProxyPort
         {
-            cfg.connectionProxyDictionary = [
+            var proxyDict: [AnyHashable: Any] = [
                 kCFNetworkProxiesHTTPEnable as String: 1,
                 kCFNetworkProxiesHTTPProxy as String: proxyHost,
                 kCFNetworkProxiesHTTPPort as String: proxyPort,
@@ -92,20 +94,38 @@ public enum NetworkService {
                 kCFNetworkProxiesHTTPSProxy as String: proxyHost,
                 kCFNetworkProxiesHTTPSPort as String: proxyPort,
             ]
+            if let proxyUsername = route.proxyUsername, !proxyUsername.isEmpty,
+                let proxyPassword = route.proxyPassword, !proxyPassword.isEmpty
+            {
+                proxyDict[kCFProxyUsernameKey as String] = proxyUsername
+                proxyDict[kCFProxyPasswordKey as String] = proxyPassword
+            }
+            cfg.connectionProxyDictionary = proxyDict
         }
         return cfg
     }
 
-    private static func performWebDAVDataRequest(
+    public static func invalidateWebDAVSessions(for config: ServerConnectionConfig) {
+        WebDAVSessionPool.shared.invalidate(for: config)
+    }
+
+    public static func invalidateWebDAVProxySessions() {
+        WebDAVSessionPool.shared.invalidateProxySessions()
+    }
+
+    public static func invalidateAllWebDAVSessions() {
+        WebDAVSessionPool.shared.invalidateAll()
+    }
+
+    internal static func performWebDAVDataRequest(
         _ request: URLRequest,
         config: ServerConnectionConfig,
-        tailscaleRoute: TailscaleDialRoute?
+        tailscaleRoute: TailscaleDialRoute?,
+        sessionPool: WebDAVSessionPool = .shared
     ) async throws -> (Data, URLResponse) {
-        let sessionCfg = makeWebDAVConfiguration(tailscaleRoute: tailscaleRoute, timeoutInterval: request.timeoutInterval)
-        let delegate = WebDAVSessionDelegate(host: config.host, allowInsecureTLS: config.allowInsecureTLS)
-        let session = URLSession(configuration: sessionCfg, delegate: delegate, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-        return try await session.data(for: request)
+        let lease = sessionPool.acquire(config: config, tailscaleRoute: tailscaleRoute)
+        defer { sessionPool.release(lease) }
+        return try await lease.session.data(for: request)
     }
 
     public static func listWebDAV(
@@ -195,24 +215,47 @@ public enum NetworkService {
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
     ) -> OpResult {
+        downloadWebDAVStreaming(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            to: localURL,
+            tailscaleRoute: tailscaleRoute,
+            sessionPool: .shared,
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
+
+    internal static func downloadWebDAVStreaming(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        to localURL: URL,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        sessionPool: WebDAVSessionPool,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
+    ) -> OpResult {
         guard let request = makeWebDAVRequest(method: "GET", config: config, remotePath: remotePath, password: password, timeoutInterval: 120) else {
             return .failure(FileOpError(message: "无效的 WebDAV 地址"))
         }
-        let delegate = StreamingTransferDelegate(
+        let lease = sessionPool.acquire(config: config, tailscaleRoute: tailscaleRoute)
+        defer { sessionPool.release(lease) }
+
+        let resultBox = LockedOpResultBox()
+        let task = lease.session.downloadTask(with: request)
+        lease.delegate.registerTask(
+            task.taskIdentifier,
             destinationURL: localURL,
-            host: config.host,
-            allowInsecureTLS: config.allowInsecureTLS,
-            onProgress: onProgress
+            onProgress: onProgress,
+            onComplete: { res in
+                resultBox.complete(res)
+            }
         )
-        let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 1
-        let sessionCfg = makeWebDAVConfiguration(tailscaleRoute: tailscaleRoute, timeoutInterval: 120)
-        let session = URLSession(configuration: sessionCfg, delegate: delegate, delegateQueue: queue)
-        defer { session.finishTasksAndInvalidate() }
-        let task = session.downloadTask(with: request)
         task.resume()
         onTaskCreated?(task)
-        return delegate.wait()
+        return resultBox.wait()
     }
 
     public static func uploadWebDAV(
@@ -222,18 +265,13 @@ public enum NetworkService {
         password: String?,
         tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> OpResult {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let res = uploadWebDAVStreaming(
-                    localURL: localURL,
-                    config: config,
-                    remotePath: remotePath,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute
-                )
-                continuation.resume(returning: res)
-            }
-        }
+        await uploadWebDAVStreamingAsync(
+            localURL: localURL,
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        )
     }
 
     public static func uploadWebDAVStreaming(
@@ -242,6 +280,28 @@ public enum NetworkService {
         remotePath: String,
         password: String?,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
+    ) -> OpResult {
+        uploadWebDAVStreaming(
+            localURL: localURL,
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            sessionPool: .shared,
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
+
+    internal static func uploadWebDAVStreaming(
+        localURL: URL,
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        sessionPool: WebDAVSessionPool,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
     ) -> OpResult {
@@ -261,28 +321,249 @@ public enum NetworkService {
         else {
             return .failure(FileOpError(message: "无效的 WebDAV 地址"))
         }
-        let delegate = StreamingTransferDelegate(
+        let lease = sessionPool.acquire(config: config, tailscaleRoute: tailscaleRoute)
+        defer { sessionPool.release(lease) }
+
+        let resultBox = LockedOpResultBox()
+        let task = lease.session.uploadTask(with: request, fromFile: localURL)
+        lease.delegate.registerTask(
+            task.taskIdentifier,
             destinationURL: nil,
-            host: config.host,
-            allowInsecureTLS: config.allowInsecureTLS,
-            onProgress: onProgress
+            onProgress: onProgress,
+            onComplete: { res in
+                resultBox.complete(res)
+            }
         )
-        let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 1
-        let sessionCfg = makeWebDAVConfiguration(tailscaleRoute: tailscaleRoute, timeoutInterval: 120)
-        let session = URLSession(configuration: sessionCfg, delegate: delegate, delegateQueue: queue)
-        defer { session.finishTasksAndInvalidate() }
-        let task = session.uploadTask(with: request, fromFile: localURL)
         task.resume()
         onTaskCreated?(task)
-        return delegate.wait()
+        return resultBox.wait()
+    }
+
+    public static func uploadWebDAVStreamingAsync(
+        localURL: URL,
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
+    ) async -> OpResult {
+        await uploadWebDAVStreamingAsync(
+            localURL: localURL,
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            sessionPool: .shared,
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
+
+    internal static func uploadWebDAVStreamingAsync(
+        localURL: URL,
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        sessionPool: WebDAVSessionPool,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
+    ) async -> OpResult {
+        if Task.isCancelled {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
+        guard FileManager.default.fileExists(atPath: localURL.path) else {
+            return .failure(FileOpError(message: "本地文件不存在：\(localURL.lastPathComponent)"))
+        }
+        guard
+            let request = makeWebDAVRequest(
+                method: "PUT",
+                config: config,
+                remotePath: remotePath,
+                password: password,
+                headers: ["Content-Type": "application/octet-stream"],
+                body: nil,
+                timeoutInterval: 120
+            )
+        else {
+            return .failure(FileOpError(message: "无效的 WebDAV 地址"))
+        }
+        let lease = sessionPool.acquire(config: config, tailscaleRoute: tailscaleRoute)
+        let taskBox = LockedURLSessionTaskBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let task = lease.session.uploadTask(with: request, fromFile: localURL)
+                lease.delegate.registerTask(
+                    task.taskIdentifier,
+                    destinationURL: nil,
+                    onProgress: onProgress,
+                    onComplete: { res in
+                        sessionPool.release(lease)
+                        continuation.resume(returning: res)
+                    }
+                )
+                task.resume()
+                onTaskCreated?(task)
+                taskBox.bind(task)
+            }
+        } onCancel: {
+            taskBox.cancel()
+        }
+    }
+
+    public struct WebDAVUploadItem: Sendable, Hashable {
+        public let localURL: URL
+        public let remotePath: String
+        public let byteSize: Int64
+
+        public init(localURL: URL, remotePath: String, byteSize: Int64? = nil) {
+            self.localURL = localURL
+            self.remotePath = remotePath
+            if let byteSize {
+                self.byteSize = max(0, byteSize)
+            } else {
+                let sz = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
+                self.byteSize = max(0, sz)
+            }
+        }
+    }
+
+    public static func uploadWebDAVBatch(
+        items: [WebDAVUploadItem],
+        config: ServerConnectionConfig,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxConcurrency: Int = 4,
+        taskItem: TaskQueue.TaskItem? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
+    ) async -> OpResult {
+        await uploadWebDAVBatch(
+            items: items,
+            config: config,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            maxConcurrency: maxConcurrency,
+            taskItem: taskItem,
+            sessionPool: .shared,
+            onProgress: onProgress
+        )
+    }
+
+    internal static func uploadWebDAVBatch(
+        items: [WebDAVUploadItem],
+        config: ServerConnectionConfig,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxConcurrency: Int = 4,
+        taskItem: TaskQueue.TaskItem? = nil,
+        sessionPool: WebDAVSessionPool,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
+    ) async -> OpResult {
+        guard !items.isEmpty else {
+            return .success(())
+        }
+        if Task.isCancelled || taskItem?.isCancelled == true {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
+
+        let concurrencyLimit = max(1, min(maxConcurrency, items.count))
+        let aggregator = WebDAVBatchProgressAggregator(itemSizes: items.map(\.byteSize), onProgress: onProgress)
+        let activeTasks = ActiveURLSessionTaskRegistry()
+
+        if let taskItem {
+            activeTasks.bind(to: taskItem)
+        }
+
+        var firstFailure: (index: Int, error: FileOpError)?
+        var nextIndex = 0
+
+        await withTaskGroup(of: (Int, OpResult).self) { group in
+            func waitWhilePaused() async -> Bool {
+                guard let taskItem else { return !Task.isCancelled }
+                while taskItem.isPaused && !taskItem.isCancelled && !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                return !taskItem.isCancelled && !Task.isCancelled
+            }
+
+            func enqueueOne(into group: inout TaskGroup<(Int, OpResult)>, index idx: Int) {
+                let item = items[idx]
+                group.addTask {
+                    let taskIDBox = LockedIntBox()
+                    let res = await uploadWebDAVStreamingAsync(
+                        localURL: item.localURL,
+                        config: config,
+                        remotePath: item.remotePath,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        sessionPool: sessionPool,
+                        onProgress: { _, done, expected in
+                            aggregator.update(index: idx, bytesSent: done, expectedBytes: expected)
+                        },
+                        onTaskCreated: { urlTask in
+                            taskIDBox.set(urlTask.taskIdentifier)
+                            activeTasks.register(urlTask)
+                        }
+                    )
+                    if let id = taskIDBox.value {
+                        activeTasks.unregister(taskIdentifier: id)
+                    }
+                    if case .success = res {
+                        aggregator.markCompleted(index: idx)
+                    }
+                    return (idx, res)
+                }
+            }
+
+            while nextIndex < concurrencyLimit && firstFailure == nil && !Task.isCancelled && taskItem?.isCancelled != true {
+                guard await waitWhilePaused() else { break }
+                if firstFailure != nil || Task.isCancelled || taskItem?.isCancelled == true {
+                    break
+                }
+                enqueueOne(into: &group, index: nextIndex)
+                nextIndex += 1
+            }
+
+            while let (idx, res) = await group.next() {
+                if case .failure(let err) = res {
+                    if firstFailure == nil && !Task.isCancelled && taskItem?.isCancelled != true {
+                        firstFailure = (idx, err)
+                        activeTasks.cancelAll()
+                        group.cancelAll()
+                    }
+                } else if nextIndex < items.count && firstFailure == nil && !Task.isCancelled && taskItem?.isCancelled != true {
+                    if await waitWhilePaused(), firstFailure == nil, !Task.isCancelled, taskItem?.isCancelled != true {
+                        enqueueOne(into: &group, index: nextIndex)
+                        nextIndex += 1
+                    }
+                }
+            }
+        }
+
+        if Task.isCancelled || taskItem?.isCancelled == true {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
+        if let failure = firstFailure {
+            let item = items[failure.index]
+            let entry = TaskQueue.TaskErrorEntry(
+                itemName: item.localURL.lastPathComponent,
+                sourcePath: item.localURL.path,
+                message: failure.error.message
+            )
+            taskItem?.stagedErrorEntries = [entry]
+            return .failure(FileOpError(message: "\(item.localURL.lastPathComponent)：\(failure.error.message)"))
+        }
+        aggregator.finishAll()
+        return .success(())
     }
 
     public static func createWebDAVDirectory(
         config: ServerConnectionConfig,
         remotePath: String,
         password: String?,
-        tailscaleRoute: TailscaleDialRoute? = nil
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        allowExisting: Bool = false
     ) async -> OpResult {
         guard
             let request = makeWebDAVRequest(
@@ -298,6 +579,9 @@ public enum NetworkService {
         do {
             let (_, response) = try await performWebDAVDataRequest(request, config: config, tailscaleRoute: tailscaleRoute)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                if allowExisting && http.statusCode == 405 {
+                    return .success(())
+                }
                 return .failure(FileOpError(message: "新建远程目录失败：HTTP \(http.statusCode)"))
             }
             return .success(())
@@ -439,25 +723,25 @@ public enum NetworkService {
     }
 
     private static func validateSSHHostAndUser(config: ServerConnectionConfig) -> Result<String, FileOpError> {
-        let host = config.host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !host.isEmpty,
-            !host.hasPrefix("-"),
-            !host.contains(where: { $0.isNewline || $0.isWhitespace || $0 == "\0" })
-        else {
-            return .failure(FileOpError(message: "无效的 SFTP 主机地址"))
-        }
-        if (host.contains("[") || host.contains("]")) && !(host.hasPrefix("[") && host.hasSuffix("]")) {
-            return .failure(FileOpError(message: "无效的 SFTP 主机地址"))
+        let host: String
+        switch SSHConnectionService.validateHost(config.host, fieldName: "SFTP 主机地址") {
+        case .success(let validatedHost):
+            host = validatedHost
+        case .failure(let err):
+            return .failure(err)
         }
         guard (1...65535).contains(config.port) else {
             return .failure(FileOpError(message: "无效的 SFTP 端口号：\(config.port)"))
         }
         let cleanUser = config.username.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetUser = cleanUser.isEmpty ? NSUserName() : cleanUser
-        guard !targetUser.hasPrefix("-"),
-            !targetUser.contains(where: { $0.isNewline || $0.isWhitespace || $0 == "\0" || $0 == "@" })
-        else {
-            return .failure(FileOpError(message: "无效的 SFTP 用户名"))
+        if !targetUser.isEmpty {
+            switch SSHConnectionService.validateToken(targetUser, fieldName: "SFTP 用户名") {
+            case .success:
+                break
+            case .failure(let err):
+                return .failure(err)
+            }
         }
         let formattedHost: String
         if host.contains(":") && !(host.hasPrefix("[") && host.hasSuffix("]")) {
@@ -492,7 +776,8 @@ public enum NetworkService {
     public static func buildSFTPArguments(
         for config: ServerConnectionConfig,
         usePasswordAuth: Bool = false,
-        tailscaleRoute: TailscaleDialRoute? = nil
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        controlSocketPath: String? = nil
     ) -> Result<[String], FileOpError> {
         let targetSpec: String
         switch validateSSHHostAndUser(config: config) {
@@ -527,7 +812,7 @@ public enum NetworkService {
         if let rawJump = config.proxyJump?.trimmingCharacters(in: .whitespacesAndNewlines),
             !rawJump.isEmpty
         {
-            switch SSHConnectionService.validateToken(rawJump, fieldName: "ProxyJump 跳板机", allowAt: true) {
+            switch SSHConnectionService.validateProxyJump(rawJump, fieldName: "ProxyJump 跳板机") {
             case .success(let jump):
                 args.append(contentsOf: ["-J", jump])
             case .failure(let err):
@@ -536,8 +821,27 @@ public enum NetworkService {
         } else if let tailscaleRoute {
             args.append(contentsOf: ["-o", "ProxyCommand=\(tailscaleRoute.openSSHProxyCommand)"])
         }
+        if let controlSocketPath, !controlSocketPath.isEmpty {
+            args.append(contentsOf: SSHControlMasterPool.controlMasterArguments(socketPath: controlSocketPath))
+        }
         args.append(contentsOf: ["--", targetSpec])
         return .success(args)
+    }
+
+    public static func disconnectSFTP(serverID: UUID) {
+        SSHControlMasterPool.shared.closeConnection(forServerID: serverID)
+    }
+
+    public static func disconnectSFTP(config: ServerConnectionConfig, tailscaleRoute: TailscaleDialRoute? = nil) {
+        if case .success(let spec) = validateSSHHostAndUser(config: config) {
+            SSHControlMasterPool.shared.closeConnection(for: config, targetSpec: spec, tailscaleRoute: tailscaleRoute)
+        } else {
+            SSHControlMasterPool.shared.closeConnection(forServerID: config.id)
+        }
+    }
+
+    public static func disconnectAllSFTP() {
+        SSHControlMasterPool.shared.closeAll()
     }
 
     public static func friendlySSHErrorMessage(from rawError: String, fallback: String) -> String {
@@ -568,24 +872,13 @@ public enum NetworkService {
         return trimmed
     }
 
-    private static func runSFTPBatch(
-        config: ServerConnectionConfig,
-        commands: [String],
-        password: String? = nil,
-        tailscaleRoute: TailscaleDialRoute? = nil,
-        timeoutSeconds: TimeInterval = 25,
-        onProcessCreated: (@Sendable (Process) -> Void)? = nil
-    ) -> Result<String, FileOpError> {
-        let hasPassword = (password?.isEmpty == false)
-        let args: [String]
-        switch buildSFTPArguments(for: config, usePasswordAuth: hasPassword, tailscaleRoute: tailscaleRoute) {
-        case .success(let built): args = built
-        case .failure(let err): return .failure(err)
-        }
-
+    private static func makeAskpassEnvironment(
+        password: String?,
+        onAskpassCreated: (@Sendable (URL) -> Void)? = nil
+    ) -> (env: [String: String], askpassDir: URL?) {
         var askpassDir: URL?
         var env = ProcessInfo.processInfo.environment
-        if hasPassword, let pwd = password {
+        if let pwd = password, !pwd.isEmpty {
             let dir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("gotoo-askpass-\(UUID().uuidString)", isDirectory: true)
             do {
@@ -595,6 +888,7 @@ public enum NetworkService {
                 try scriptContent.write(to: scriptURL, atomically: true, encoding: .utf8)
                 try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
                 askpassDir = dir
+                onAskpassCreated?(dir)
                 env["GOTOO_SFTP_PASSWORD"] = pwd
                 env["SSH_ASKPASS"] = scriptURL.path
                 env["SSH_ASKPASS_REQUIRE"] = "force"
@@ -603,77 +897,113 @@ public enum NetworkService {
                 try? FileManager.default.removeItem(at: dir)
             }
         }
+        return (env, askpassDir)
+    }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
-        process.arguments = args
-        process.environment = env
-        let inPipe = Pipe()
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardInput = inPipe
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-
-        let outBox = LockedDataBuffer()
-        let errBox = LockedDataBuffer()
-
-        outPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty { handle.readabilityHandler = nil } else { outBox.append(chunk) }
+    internal static func runSFTPBatch(
+        config: ServerConnectionConfig,
+        commands: [String],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 25,
+        executableURL: URL = URL(fileURLWithPath: "/usr/bin/sftp"),
+        ignoreExitStatus: Bool = false,
+        retryOnStaleSocket: Bool = true,
+        onStdoutLine: (@Sendable (String) -> Void)? = nil,
+        onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> Result<String, FileOpError> {
+        let targetSpec: String
+        switch validateSSHHostAndUser(config: config) {
+        case .success(let spec): targetSpec = spec
+        case .failure(let err): return .failure(err)
         }
-        errPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty { handle.readabilityHandler = nil } else { errBox.append(chunk) }
+        let controlSocketPath = SSHControlMasterPool.shared.controlSocketPath(
+            for: config,
+            targetSpec: targetSpec,
+            tailscaleRoute: tailscaleRoute
+        )
+        let hasPassword = (password?.isEmpty == false)
+        let args: [String]
+        switch buildSFTPArguments(
+            for: config,
+            usePasswordAuth: hasPassword,
+            tailscaleRoute: tailscaleRoute,
+            controlSocketPath: controlSocketPath
+        ) {
+        case .success(let built): args = built
+        case .failure(let err): return .failure(err)
         }
 
-        let finishSem = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in
-            finishSem.signal()
-        }
+        let (env, askpassDir) = makeAskpassEnvironment(password: password, onAskpassCreated: onAskpassCreated)
 
         defer {
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            try? outPipe.fileHandleForReading.close()
-            try? errPipe.fileHandleForReading.close()
-            try? inPipe.fileHandleForWriting.close()
             if let askpassDir {
                 try? FileManager.default.removeItem(at: askpassDir)
             }
         }
-        do {
-            onProcessCreated?(process)
-            try process.run()
-            let script = (commands + ["bye", ""]).joined(separator: "\n")
-            try? inPipe.fileHandleForWriting.write(contentsOf: Data(script.utf8))
-            try? inPipe.fileHandleForWriting.close()
 
-            if finishSem.wait(timeout: .now() + max(5.0, timeoutSeconds)) == .timedOut {
-                let pid = process.processIdentifier
-                if pid > 0 {
-                    _ = kill(pid, SIGCONT)
+        let process = Process()
+        process.executableURL = executableURL
+        process.arguments = args
+        process.environment = env
+        let script = (commands + ["bye", ""]).joined(separator: "\n")
+        let lineBuffer = onStdoutLine != nil ? LockedLineBuffer() : nil
+        let stdoutChunkHandler: (@Sendable (Data) -> Void)?
+        if let lineBuffer, let onStdoutLine {
+            stdoutChunkHandler = { chunk in
+                for line in lineBuffer.append(chunk) {
+                    onStdoutLine(line)
                 }
-                process.terminate()
-                if finishSem.wait(timeout: .now() + 0.8) == .timedOut {
-                    if pid > 0 {
-                        _ = kill(pid, SIGKILL)
-                        _ = finishSem.wait(timeout: .now() + 0.5)
-                    }
-                }
+            }
+        } else {
+            stdoutChunkHandler = nil
+        }
+
+        do {
+            let result = try SubprocessRunner.run(
+                process,
+                options: SubprocessRunner.Options(
+                    standardInput: .data(Data(script.utf8)),
+                    timeout: SubprocessRunner.Timeout(
+                        duration: max(5.0, timeoutSeconds),
+                        terminateGracePeriod: 0.8,
+                        killGracePeriod: 0.5
+                    ),
+                    beforeRun: onProcessCreated,
+                    onStdoutChunk: stdoutChunkHandler
+                )
+            )
+            if result.timedOut {
                 return .failure(FileOpError(message: "SFTP 操作超时，请检查网络连接或服务器响应"))
             }
 
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            outBox.append((try? outPipe.fileHandleForReading.readToEnd()) ?? Data())
-            errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
-            let fullOut = outBox.snapshot()
-            let fullErr = errBox.snapshot()
+            if let lineBuffer, let onStdoutLine, let remainder = lineBuffer.flushRemaining() {
+                onStdoutLine(remainder)
+            }
 
-            let output = String(data: fullOut, encoding: .utf8) ?? ""
-            let errOut = String(data: fullErr, encoding: .utf8) ?? ""
-            if process.terminationStatus != 0 {
+            let output = String(data: result.stdout, encoding: .utf8) ?? ""
+            let errOut = String(data: result.stderr, encoding: .utf8) ?? ""
+            if result.terminationStatus != 0 {
+                if retryOnStaleSocket && SSHControlMasterPool.isStaleControlSocketError(errOut) {
+                    SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
+                    return runSFTPBatch(
+                        config: config,
+                        commands: commands,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        timeoutSeconds: timeoutSeconds,
+                        executableURL: executableURL,
+                        ignoreExitStatus: ignoreExitStatus,
+                        retryOnStaleSocket: false,
+                        onStdoutLine: onStdoutLine,
+                        onAskpassCreated: onAskpassCreated,
+                        onProcessCreated: onProcessCreated
+                    )
+                }
+                if ignoreExitStatus {
+                    return .success(output)
+                }
                 return .failure(
                     FileOpError(
                         message: friendlySSHErrorMessage(
@@ -684,9 +1014,218 @@ public enum NetworkService {
             }
             return .success(output)
         } catch {
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
             return .failure(FileOpError.from(error, action: "执行远程命令"))
+        }
+    }
+
+    private static func runSFTPTransferWithPTY(
+        config: ServerConnectionConfig,
+        command: String,
+        localURL: URL,
+        isUpload: Bool,
+        knownTotalBytes: Int64,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        inactivityTimeout: TimeInterval,
+        isCancelled: @Sendable () -> Bool,
+        isPaused: @Sendable () -> Bool,
+        waitIfPaused: @Sendable () -> Bool,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
+        onProcessCreated: (@Sendable (Process) -> Void)?
+    ) -> OpResult {
+        let targetSpec: String
+        switch validateSSHHostAndUser(config: config) {
+        case .success(let spec): targetSpec = spec
+        case .failure(let err): return .failure(err)
+        }
+
+        var staleRetryRemaining = true
+
+        while true {
+            if isCancelled() {
+                return .failure(FileOpError(message: "任务已取消"))
+            }
+            if !waitIfPaused() || isCancelled() {
+                return .failure(FileOpError(message: "任务已取消"))
+            }
+
+            let controlSocketPath = SSHControlMasterPool.shared.controlSocketPath(
+                for: config,
+                targetSpec: targetSpec,
+                tailscaleRoute: tailscaleRoute
+            )
+            let hasPassword = (password?.isEmpty == false)
+            let args: [String]
+            switch buildSFTPArguments(
+                for: config,
+                usePasswordAuth: hasPassword,
+                tailscaleRoute: tailscaleRoute,
+                controlSocketPath: controlSocketPath
+            ) {
+            case .success(let built): args = built
+            case .failure(let err): return .failure(err)
+            }
+
+            let (env, askpassDir) = makeAskpassEnvironment(password: password)
+            defer {
+                if let askpassDir {
+                    try? FileManager.default.removeItem(at: askpassDir)
+                }
+            }
+
+            var masterFD: Int32 = -1
+            var slaveFD: Int32 = -1
+            var ws = winsize(ws_row: 24, ws_col: 120, ws_xpixel: 0, ws_ypixel: 0)
+            let usePTY = (openpty(&masterFD, &slaveFD, nil, nil, &ws) == 0)
+            let fallbackOutPipe = usePTY ? nil : Pipe()
+
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
+            process.arguments = args
+            process.environment = env
+
+            let inPipe = Pipe()
+            let errPipe = Pipe()
+            process.standardInput = inPipe
+            process.standardError = errPipe
+
+            let outReadHandle: FileHandle
+            let slaveHandle: FileHandle?
+            if usePTY {
+                outReadHandle = FileHandle(fileDescriptor: masterFD, closeOnDealloc: true)
+                slaveHandle = FileHandle(fileDescriptor: slaveFD, closeOnDealloc: true)
+                process.standardOutput = slaveHandle
+            } else {
+                let pipe = fallbackOutPipe ?? Pipe()
+                outReadHandle = pipe.fileHandleForReading
+                slaveHandle = nil
+                process.standardOutput = pipe
+            }
+
+            let watchdog = TransferInactivityWatchdog(inactivityTimeout: inactivityTimeout)
+            let errBox = LockedDataBuffer()
+            errPipe.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty { handle.readabilityHandler = nil } else { errBox.append(chunk) }
+            }
+
+            let readFD = outReadHandle.fileDescriptor
+            let readDoneSem = DispatchSemaphore(value: 0)
+            DispatchQueue.global(qos: .utility).async {
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while true {
+                    let n = Darwin.read(readFD, &buffer, buffer.count)
+                    if n <= 0 {
+                        if n < 0 && errno == EINTR { continue }
+                        break
+                    }
+                    let chunk = Data(bytes: buffer, count: n)
+                    if let text = String(data: chunk, encoding: .utf8),
+                        let sample = SFTPProgressParser.parseLatestSample(from: text, knownTotalBytes: knownTotalBytes)
+                    {
+                        watchdog.recordBytes(sample.transferredBytes)
+                        onProgress?(sample.fraction, sample.transferredBytes, sample.estimatedTotalBytes)
+                    } else {
+                        watchdog.touch()
+                    }
+                }
+                readDoneSem.signal()
+            }
+
+            let finishSem = DispatchSemaphore(value: 0)
+            process.terminationHandler = { _ in finishSem.signal() }
+
+            do {
+                onProcessCreated?(process)
+                try process.run()
+                if let slaveHandle {
+                    try? slaveHandle.close()
+                }
+                let script = "\(command)\nbye\n"
+                try? inPipe.fileHandleForWriting.write(contentsOf: Data(script.utf8))
+                try? inPipe.fileHandleForWriting.close()
+            } catch {
+                errPipe.fileHandleForReading.readabilityHandler = nil
+                try? errPipe.fileHandleForReading.close()
+                try? inPipe.fileHandleForWriting.close()
+                try? outReadHandle.close()
+                if let slaveHandle {
+                    try? slaveHandle.close()
+                }
+                return .failure(FileOpError.from(error, action: "执行 SFTP 传输"))
+            }
+
+            var timedOut = false
+            var wasPaused = false
+            while finishSem.wait(timeout: .now() + 0.5) == .timedOut {
+                if isCancelled() {
+                    process.terminate()
+                    _ = finishSem.wait(timeout: .now() + 1.0)
+                    break
+                }
+                let pausedNow = isPaused()
+                if pausedNow && !wasPaused {
+                    wasPaused = true
+                    watchdog.pause()
+                    process.terminate()
+                    _ = finishSem.wait(timeout: .now() + 1.0)
+                    break
+                } else if !pausedNow && wasPaused {
+                    wasPaused = false
+                    watchdog.resume()
+                }
+                if !isUpload,
+                    let localSize = try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64,
+                    localSize > 0
+                {
+                    watchdog.recordBytes(localSize)
+                }
+                if watchdog.hasTimedOut() {
+                    timedOut = true
+                    process.terminate()
+                    if finishSem.wait(timeout: .now() + 0.8) == .timedOut {
+                        let pid = process.processIdentifier
+                        if pid > 0 {
+                            _ = kill(pid, SIGKILL)
+                            _ = finishSem.wait(timeout: .now() + 0.5)
+                        }
+                    }
+                    break
+                }
+            }
+
+            _ = readDoneSem.wait(timeout: .now() + 1.0)
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
+            try? errPipe.fileHandleForReading.close()
+            try? outReadHandle.close()
+
+            if isCancelled() {
+                return .failure(FileOpError(message: "任务已取消"))
+            }
+            if isPaused() {
+                continue
+            }
+            if timedOut {
+                return .failure(FileOpError(message: "SFTP 传输无响应超时（长时间无数据传输）"))
+            }
+            if process.terminationStatus == 0 {
+                return .success(())
+            }
+            let errOut = String(data: errBox.snapshot(), encoding: .utf8) ?? ""
+            if staleRetryRemaining && SSHControlMasterPool.isStaleControlSocketError(errOut) {
+                staleRetryRemaining = false
+                SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
+                continue
+            }
+            return .failure(
+                FileOpError(
+                    message: friendlySSHErrorMessage(
+                        from: errOut,
+                        fallback: "SFTP 传输失败（请确认密码、SSH 私钥或网络连接）"
+                    )
+                )
+            )
         }
     }
 
@@ -711,24 +1250,22 @@ public enum NetworkService {
         tailscaleRoute: TailscaleDialRoute? = nil
     ) -> Result<(entries: [FileEntry], resolvedPath: String), FileOpError> {
         let trimmed = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let batchResult: Result<(output: String, resolvedPath: String), FileOpError>
         if trimmed.isEmpty || trimmed == "~" || trimmed == "~/" {
-            return runSFTPBatch(
+            batchResult = runSFTPBatch(
                 config: config,
                 commands: ["pwd", "ls -la"],
                 password: password,
                 tailscaleRoute: tailscaleRoute
             ).map { output in
-                let resolved = parseSFTPWorkingDirectory(output) ?? "/"
-                let entries = parseSFTPLongListing(output, config: config, parentPath: resolved)
-                return (entries, resolved)
+                (output, parseSFTPWorkingDirectory(output) ?? "/")
             }
-        }
-        if trimmed.hasPrefix("~/") {
+        } else if trimmed.hasPrefix("~/") {
             let rel = String(trimmed.dropFirst(2))
             switch validatedSFTPPath(rel) {
             case .failure(let err): return .failure(err)
             case .success(let escapedRel):
-                return runSFTPBatch(
+                batchResult = runSFTPBatch(
                     config: config,
                     commands: ["pwd", "ls -la \(escapedRel)"],
                     password: password,
@@ -736,26 +1273,72 @@ public enum NetworkService {
                 ).map { output in
                     let home = parseSFTPWorkingDirectory(output) ?? "/"
                     let base = home == "/" ? "" : (home.hasSuffix("/") ? String(home.dropLast()) : home)
-                    let resolved = "\(base)/\(rel)"
-                    let entries = parseSFTPLongListing(output, config: config, parentPath: resolved)
-                    return (entries, resolved)
+                    return (output, "\(base)/\(rel)")
+                }
+            }
+        } else {
+            let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+            switch validatedSFTPPath(normalized) {
+            case .failure(let err): return .failure(err)
+            case .success(let escaped):
+                batchResult = runSFTPBatch(
+                    config: config,
+                    commands: ["ls -la \(escaped)"],
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                ).map { output in
+                    (output, normalized)
                 }
             }
         }
-        let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
-        switch validatedSFTPPath(normalized) {
-        case .failure(let err): return .failure(err)
-        case .success(let escaped):
-            return runSFTPBatch(
+
+        return batchResult.map { payload in
+            let initialEntries = parseSFTPLongListing(payload.output, config: config, parentPath: payload.resolvedPath)
+            let symlinkNames = initialEntries.filter(\.isSymlink).map(\.name)
+            guard !symlinkNames.isEmpty else {
+                return (initialEntries, payload.resolvedPath)
+            }
+            let dirSymlinks = probeSFTPSymlinkDirectories(
                 config: config,
-                commands: ["ls -la \(escaped)"],
+                parentPath: payload.resolvedPath,
+                symlinkNames: symlinkNames,
                 password: password,
                 tailscaleRoute: tailscaleRoute
-            ).map { output in
-                let entries = parseSFTPLongListing(output, config: config, parentPath: normalized)
-                return (entries, normalized)
+            )
+            guard !dirSymlinks.isEmpty else {
+                return (initialEntries, payload.resolvedPath)
             }
+            let resolvedEntries = parseSFTPLongListing(
+                payload.output,
+                config: config,
+                parentPath: payload.resolvedPath,
+                directorySymlinkNames: dirSymlinks
+            )
+            return (resolvedEntries, payload.resolvedPath)
         }
+    }
+
+    private static func probeSFTPSymlinkDirectories(
+        config: ServerConnectionConfig,
+        parentPath: String,
+        symlinkNames: [String],
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?
+    ) -> Set<String> {
+        let plan = SFTPSymlinkProbe.buildProbeCommands(parentPath: parentPath, symlinkNames: symlinkNames)
+        guard !plan.commands.isEmpty else { return [] }
+        let probeRes = runSFTPBatch(
+            config: config,
+            commands: plan.commands,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: 15,
+            ignoreExitStatus: true
+        )
+        guard case .success(let output) = probeRes else {
+            return []
+        }
+        return SFTPSymlinkProbe.parseDirectorySymlinkNames(from: output, probePathByName: plan.probePathByName)
     }
 
     private static func parseSFTPWorkingDirectory(_ output: String) -> String? {
@@ -775,8 +1358,13 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         to localURL: URL,
+        isDirectory: Bool = false,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        inactivityTimeout: TimeInterval = 60,
+        isCancelled: @Sendable () -> Bool = { false },
+        isPaused: @Sendable () -> Bool = { false },
+        waitIfPaused: @Sendable () -> Bool = { true },
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
@@ -790,15 +1378,22 @@ public enum NetworkService {
         } catch {
             return .failure(FileOpError.from(error, action: "创建下载目标目录"))
         }
-        onProgress?(0.05, 0, 0)
-        let res = runSFTPBatch(
+        let command = isDirectory ? "reget -r \(escRemote) \(escLocal)" : "reget \(escRemote) \(escLocal)"
+        let res = runSFTPTransferWithPTY(
             config: config,
-            commands: ["get -r \(escRemote) \(escLocal)"],
+            command: command,
+            localURL: localURL,
+            isUpload: false,
+            knownTotalBytes: 0,
             password: password,
             tailscaleRoute: tailscaleRoute,
-            timeoutSeconds: 300,
+            inactivityTimeout: inactivityTimeout,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            waitIfPaused: waitIfPaused,
+            onProgress: onProgress,
             onProcessCreated: onProcessCreated
-        ).map { _ in () }
+        )
         if case .success = res {
             let sourceURL = buildSFTPURL(config: config, remotePath: remotePath)
             if case .failure(let quarantineError) = FileQuarantine.apply(to: localURL, sourceURL: sourceURL) {
@@ -810,12 +1405,64 @@ public enum NetworkService {
         return res
     }
 
+    public struct SFTPUploadItem: Sendable, Hashable {
+        public let localURL: URL
+        public let remotePath: String
+        public let byteSize: Int64
+
+        public init(localURL: URL, remotePath: String, byteSize: Int64? = nil) {
+            self.localURL = localURL
+            self.remotePath = remotePath
+            if let byteSize {
+                self.byteSize = max(0, byteSize)
+            } else {
+                self.byteSize = max(0, FileService.totalByteSize(of: [localURL]))
+            }
+        }
+    }
+
+    internal struct SFTPBatchUploadPlan: Sendable {
+        let commands: [String]
+        let totalBytes: Int64
+        let timeoutSeconds: TimeInterval
+    }
+
+    internal static func buildSFTPBatchUploadPlan(items: [SFTPUploadItem]) -> Result<SFTPBatchUploadPlan, FileOpError> {
+        var commands: [String] = []
+        commands.reserveCapacity(items.count)
+        var totalBytes: Int64 = 0
+
+        for item in items {
+            guard case .success(let escLocal) = validatedSFTPPath(item.localURL.path),
+                case .success(let escRemote) = validatedSFTPPath(item.remotePath)
+            else {
+                return .failure(FileOpError(message: "SFTP 路径不安全或包含非法字符"))
+            }
+            commands.append("put -r \(escLocal) \(escRemote)")
+            totalBytes += max(0, item.byteSize)
+        }
+
+        let perItemAllowance = Double(items.count) * 10.0
+        let byteTransferAllowance = Double(totalBytes) / (256.0 * 1024.0)
+        let scaledTimeout = min(7200.0, max(300.0, 300.0 + perItemAllowance + byteTransferAllowance))
+        return .success(
+            SFTPBatchUploadPlan(
+                commands: commands,
+                totalBytes: totalBytes,
+                timeoutSeconds: scaledTimeout
+            ))
+    }
+
     public static func uploadSFTP(
         localURL: URL,
         config: ServerConnectionConfig,
         remotePath: String,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        inactivityTimeout: TimeInterval = 60,
+        isCancelled: @Sendable () -> Bool = { false },
+        isPaused: @Sendable () -> Bool = { false },
+        waitIfPaused: @Sendable () -> Bool = { true },
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
@@ -824,18 +1471,96 @@ public enum NetworkService {
         else {
             return .failure(FileOpError(message: "SFTP 路径不安全或包含非法字符"))
         }
-        let total = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
-        onProgress?(0.05, 0, total)
-        let res = runSFTPBatch(
+        var isLocalDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: localURL.path, isDirectory: &isLocalDir) else {
+            return .failure(FileOpError(message: "本地项目不存在：\(localURL.lastPathComponent)"))
+        }
+        let total: Int64
+        if isLocalDir.boolValue {
+            total = FileService.totalByteSize(of: [localURL])
+        } else {
+            total = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
+        }
+        let command = isLocalDir.boolValue ? "reput -r \(escLocal) \(escRemote)" : "reput \(escLocal) \(escRemote)"
+        let res = runSFTPTransferWithPTY(
             config: config,
-            commands: ["put -r \(escLocal) \(escRemote)"],
+            command: command,
+            localURL: localURL,
+            isUpload: true,
+            knownTotalBytes: total,
             password: password,
             tailscaleRoute: tailscaleRoute,
-            timeoutSeconds: 300,
+            inactivityTimeout: inactivityTimeout,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            waitIfPaused: waitIfPaused,
+            onProgress: onProgress,
             onProcessCreated: onProcessCreated
-        ).map { _ in () }
+        )
         if case .success = res {
             onProgress?(1.0, total, total)
+        }
+        return res
+    }
+
+    public static func uploadSFTPBatch(
+        items: [SFTPUploadItem],
+        config: ServerConnectionConfig,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        uploadSFTPBatch(
+            items: items,
+            config: config,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            executableURL: URL(fileURLWithPath: "/usr/bin/sftp"),
+            onAskpassCreated: nil,
+            onProgress: onProgress,
+            onProcessCreated: onProcessCreated
+        )
+    }
+
+    internal static func uploadSFTPBatch(
+        items: [SFTPUploadItem],
+        config: ServerConnectionConfig,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        executableURL: URL,
+        onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        guard !items.isEmpty else {
+            return .success(())
+        }
+        let plan: SFTPBatchUploadPlan
+        switch buildSFTPBatchUploadPlan(items: items) {
+        case .success(let built): plan = built
+        case .failure(let err): return .failure(err)
+        }
+
+        let tracker = SFTPBatchProgressTracker(items: items, onProgress: onProgress)
+        onProgress?(0.02, 0, plan.totalBytes)
+
+        let res = runSFTPBatch(
+            config: config,
+            commands: plan.commands,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: plan.timeoutSeconds,
+            executableURL: executableURL,
+            onStdoutLine: { line in
+                tracker.consumeStdoutLine(line)
+            },
+            onAskpassCreated: onAskpassCreated,
+            onProcessCreated: onProcessCreated
+        ).map { _ in () }
+
+        if case .success = res {
+            tracker.finish()
         }
         return res
     }
@@ -942,6 +1667,7 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         isDirectory: Bool,
+        isSymlink: Bool = false,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
         isCancelled: @Sendable () -> Bool = { false }
@@ -949,7 +1675,7 @@ public enum NetworkService {
         guard case .success(let escRemote) = validatedSFTPPath(remotePath) else {
             return .failure(FileOpError(message: "SFTP 路径包含非法控制字符或换行符"))
         }
-        if !isDirectory {
+        if !isDirectory || isSymlink {
             return runSFTPBatch(
                 config: config,
                 commands: ["rm \(escRemote)"],
@@ -1012,7 +1738,8 @@ public enum NetworkService {
     public static func parseSFTPLongListing(
         _ output: String,
         config: ServerConnectionConfig,
-        parentPath: String
+        parentPath: String,
+        directorySymlinkNames: Set<String> = []
     ) -> [FileEntry] {
         var entries: [FileEntry] = []
         var base = parentPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1045,7 +1772,7 @@ public enum NetworkService {
                 name = rawName
             }
             if name == "." || name == ".." || name.isEmpty { continue }
-            let isDir = trimmed.hasPrefix("d")
+            let isDir = trimmed.hasPrefix("d") || (isSymlink && directorySymlinkNames.contains(name))
             let sizeVal = Int64(parts[4])
             let modDate = parseSFTPDate(month: String(parts[5]), day: String(parts[6]), timeOrYear: String(parts[7]))
             let fullRemote = "\(base)/\(name)"
@@ -1090,7 +1817,134 @@ public enum NetworkService {
         return sftpDateWithYearFormatter.date(from: "\(timeOrYear) \(month) \(day)")
     }
 
-    // MARK: - SMB / FTP 挂载与连接测试
+    // MARK: - 应用内 FTP / FTPS（基于 /usr/bin/curl）
+
+    public static func buildFTPURL(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        ensureTrailingSlash: Bool = false
+    ) -> URL? {
+        FTPService.buildFTPURL(config: config, remotePath: remotePath, ensureTrailingSlash: ensureTrailingSlash)
+    }
+
+    public static func listFTP(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) -> Result<[FileEntry], FileOpError> {
+        FTPService.listFTP(config: config, remotePath: remotePath, password: password, tailscaleRoute: tailscaleRoute)
+    }
+
+    public static func downloadFTP(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        to localURL: URL,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        inactivityTimeout: TimeInterval = 60,
+        isCancelled: @Sendable () -> Bool = { false },
+        isPaused: @Sendable () -> Bool = { false },
+        waitIfPaused: @Sendable () -> Bool = { true },
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        FTPService.downloadFTP(
+            config: config,
+            remotePath: remotePath,
+            to: localURL,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            inactivityTimeout: inactivityTimeout,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            waitIfPaused: waitIfPaused,
+            onProgress: onProgress,
+            onProcessCreated: onProcessCreated
+        )
+    }
+
+    public static func uploadFTP(
+        localURL: URL,
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        inactivityTimeout: TimeInterval = 60,
+        isCancelled: @Sendable () -> Bool = { false },
+        isPaused: @Sendable () -> Bool = { false },
+        waitIfPaused: @Sendable () -> Bool = { true },
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        FTPService.uploadFTP(
+            localURL: localURL,
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            inactivityTimeout: inactivityTimeout,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            waitIfPaused: waitIfPaused,
+            onProgress: onProgress,
+            onProcessCreated: onProcessCreated
+        )
+    }
+
+    public static func createFTPDirectory(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        allowExisting: Bool = false
+    ) -> OpResult {
+        FTPService.createFTPDirectory(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            allowExisting: allowExisting
+        )
+    }
+
+    public static func renameFTP(
+        config: ServerConnectionConfig,
+        fromPath: String,
+        toPath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) -> OpResult {
+        FTPService.renameFTP(
+            config: config,
+            fromPath: fromPath,
+            toPath: toPath,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        )
+    }
+
+    public static func deleteFTP(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        isDirectory: Bool,
+        isSymlink: Bool = false,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) -> OpResult {
+        FTPService.deleteFTP(
+            config: config,
+            remotePath: remotePath,
+            isDirectory: isDirectory,
+            isSymlink: isSymlink,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            isCancelled: isCancelled
+        )
+    }
+
+    // MARK: - SMB 挂载与连接测试
 
     public static func openNativeMount(config: ServerConnectionConfig) -> OpResult {
         var comps = URLComponents()
@@ -1134,7 +1988,7 @@ public enum NetworkService {
             return res.map { "WebDAV 连接成功 · 找到 \($0.count) 项" }
 
         case .sftp:
-            return await Task.detached(priority: .userInitiated) {
+            return await BlockingIOExecutor.run(qos: .userInitiated) {
                 let res = listSFTPWithResolvedPath(
                     config: config,
                     remotePath: config.basePath,
@@ -1142,25 +1996,34 @@ public enum NetworkService {
                     tailscaleRoute: tailscaleRoute
                 )
                 return res.map { "SFTP 连接成功 · 目录 \($0.resolvedPath)（\($0.entries.count) 项）" }
-            }.value
+            }
 
         case .ssh:
-            return await Task.detached(priority: .userInitiated) {
-                testSSHConnectionSync(config: config, tailscaleRoute: tailscaleRoute)
-            }.value
+            return await testSSHConnection(config: config, tailscaleRoute: tailscaleRoute)
 
-        case .smb, .ftp:
-            return await Task.detached(priority: .userInitiated) {
+        case .ftp:
+            return await BlockingIOExecutor.run(qos: .userInitiated) {
+                let res = listFTP(
+                    config: config,
+                    remotePath: config.basePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+                return res.map { "FTP 连接成功 · 找到 \($0.count) 项" }
+            }
+
+        case .smb:
+            return await BlockingIOExecutor.run(qos: .userInitiated) {
                 testTCPReachability(host: config.host, port: config.port, timeoutSeconds: 5.0)
                     .map { "\(config.kind.rawValue) 端口 \(config.port) 可达，可以挂载连接" }
-            }.value
+            }
         }
     }
 
-    private static func testSSHConnectionSync(
+    private static func testSSHConnection(
         config: ServerConnectionConfig,
         tailscaleRoute: TailscaleDialRoute?
-    ) -> Result<String, FileOpError> {
+    ) async -> Result<String, FileOpError> {
         let target = SSHLaunchTarget.savedServer(config)
         let built = SSHConnectionService.buildLaunchSpec(
             for: target,
@@ -1185,27 +2048,25 @@ public enum NetworkService {
         probeArgs.append(contentsOf: spec.arguments)
         probeArgs.append("exit")
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = probeArgs
-        let errPipe = Pipe()
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = errPipe
-
-        let sem = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in sem.signal() }
-        do {
-            try process.run()
-        } catch {
+        let result = await AsyncProcessRunner.run(
+            executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
+            arguments: probeArgs,
+            captureStdout: false,
+            captureStderr: true,
+            timeoutSeconds: 8.0,
+            terminationGraceSeconds: 0.5
+        )
+        if let error = result.launchError {
             return .failure(FileOpError.from(error, action: "测试远程连接"))
         }
-        if sem.wait(timeout: .now() + 8.0) == .timedOut {
-            process.terminate()
+        if result.timedOut {
             return .failure(FileOpError(message: "SSH 连接测试超时"))
         }
-        let errData = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
-        let errText = String(data: errData, encoding: .utf8) ?? ""
-        if process.terminationStatus == 0 {
+        if result.cancelled {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
+        let errText = String(data: result.stderr, encoding: .utf8) ?? ""
+        if result.terminationStatus == 0 {
             return .success("SSH 免密连接就绪")
         }
         if errText.localizedCaseInsensitiveContains("permission denied") {
@@ -1272,19 +2133,274 @@ public enum NetworkService {
     }
 }
 
+internal struct WebDAVSessionPoolKey: Hashable, Sendable {
+    let host: String
+    let port: Int
+    let useTLS: Bool
+    let allowInsecureTLS: Bool
+    let httpProxyHost: String?
+    let httpProxyPort: Int?
+    let proxyUsername: String?
+    let proxyPassword: String?
+
+    init(config: ServerConnectionConfig, tailscaleRoute: TailscaleDialRoute?) {
+        self.host = config.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.port = config.port
+        self.useTLS = config.useTLS
+        self.allowInsecureTLS = config.useTLS && config.allowInsecureTLS
+        if let route = tailscaleRoute,
+            let proxyHost = route.httpProxyHost,
+            let proxyPort = route.httpProxyPort
+        {
+            self.httpProxyHost = proxyHost.lowercased()
+            self.httpProxyPort = proxyPort
+            self.proxyUsername = route.proxyUsername
+            self.proxyPassword = route.proxyPassword
+        } else {
+            self.httpProxyHost = nil
+            self.httpProxyPort = nil
+            self.proxyUsername = nil
+            self.proxyPassword = nil
+        }
+    }
+}
+
+internal struct WebDAVSessionLease: @unchecked Sendable {
+    let key: WebDAVSessionPoolKey
+    let sessionID: ObjectIdentifier
+    let session: URLSession
+    let delegate: WebDAVSessionDelegate
+}
+
+internal final class WebDAVSessionPool: @unchecked Sendable {
+    static let shared = WebDAVSessionPool()
+
+    private struct Entry {
+        let sessionID: ObjectIdentifier
+        let session: URLSession
+        let delegate: WebDAVSessionDelegate
+        var activeTaskCount: Int
+        var lastUsedAt: Date
+    }
+
+    private let lock = NSLock()
+    private var entries: [WebDAVSessionPoolKey: Entry] = [:]
+    private let idleTimeout: TimeInterval
+    private let nowProvider: @Sendable () -> Date
+    private let sessionFactory: @Sendable (ServerConnectionConfig, TailscaleDialRoute?, WebDAVSessionDelegate) -> URLSession
+
+    init(
+        idleTimeout: TimeInterval = 120,
+        nowProvider: @escaping @Sendable () -> Date = { Date() },
+        sessionFactory: (@Sendable (ServerConnectionConfig, TailscaleDialRoute?, WebDAVSessionDelegate) -> URLSession)? = nil
+    ) {
+        self.idleTimeout = max(0.05, idleTimeout)
+        self.nowProvider = nowProvider
+        self.sessionFactory =
+            sessionFactory
+            ?? { _, tailscaleRoute, delegate in
+                let queue = OperationQueue()
+                queue.maxConcurrentOperationCount = 4
+                let cfg = NetworkService.makeWebDAVConfiguration(
+                    tailscaleRoute: tailscaleRoute,
+                    timeoutInterval: 120,
+                    maxConnectionsPerHost: 6
+                )
+                return URLSession(configuration: cfg, delegate: delegate, delegateQueue: queue)
+            }
+    }
+
+    func acquire(config: ServerConnectionConfig, tailscaleRoute: TailscaleDialRoute?) -> WebDAVSessionLease {
+        let key = WebDAVSessionPoolKey(config: config, tailscaleRoute: tailscaleRoute)
+        let currentTime = nowProvider()
+        var evicted: [URLSession] = []
+
+        let lease: WebDAVSessionLease = lock.withLock {
+            evicted = collectIdleSessionsLocked(at: currentTime)
+            if var existing = entries[key] {
+                existing.activeTaskCount += 1
+                existing.lastUsedAt = currentTime
+                entries[key] = existing
+                return WebDAVSessionLease(
+                    key: key,
+                    sessionID: existing.sessionID,
+                    session: existing.session,
+                    delegate: existing.delegate
+                )
+            }
+            let delegate = WebDAVSessionDelegate(
+                host: config.host,
+                allowInsecureTLS: config.allowInsecureTLS,
+                tailscaleRoute: tailscaleRoute
+            )
+            let session = sessionFactory(config, tailscaleRoute, delegate)
+            let sessionID = ObjectIdentifier(session)
+            entries[key] = Entry(
+                sessionID: sessionID,
+                session: session,
+                delegate: delegate,
+                activeTaskCount: 1,
+                lastUsedAt: currentTime
+            )
+            return WebDAVSessionLease(
+                key: key,
+                sessionID: sessionID,
+                session: session,
+                delegate: delegate
+            )
+        }
+
+        for session in evicted {
+            session.finishTasksAndInvalidate()
+        }
+        return lease
+    }
+
+    func release(_ lease: WebDAVSessionLease) {
+        let currentTime = nowProvider()
+        let shouldScheduleSweep: Bool = lock.withLock {
+            guard var entry = entries[lease.key], entry.sessionID == lease.sessionID else {
+                return false
+            }
+            entry.activeTaskCount = max(0, entry.activeTaskCount - 1)
+            entry.lastUsedAt = currentTime
+            entries[lease.key] = entry
+            return entry.activeTaskCount == 0
+        }
+        if shouldScheduleSweep {
+            let delay = idleTimeout
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+                _ = self?.evictIdleSessions()
+            }
+        }
+    }
+
+    @discardableResult
+    func evictIdleSessions(at date: Date? = nil) -> Int {
+        let currentTime = date ?? nowProvider()
+        let evicted = lock.withLock {
+            collectIdleSessionsLocked(at: currentTime)
+        }
+        for session in evicted {
+            session.finishTasksAndInvalidate()
+        }
+        return evicted.count
+    }
+
+    func invalidate(for config: ServerConnectionConfig) {
+        let normalizedHost = config.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let removed: [URLSession] = lock.withLock {
+            let keysToRemove = entries.keys.filter { $0.host == normalizedHost }
+            return keysToRemove.compactMap { entries.removeValue(forKey: $0)?.session }
+        }
+        for session in removed {
+            session.finishTasksAndInvalidate()
+        }
+    }
+
+    func invalidateProxySessions() {
+        let removed: [URLSession] = lock.withLock {
+            let keysToRemove = entries.keys.filter { $0.httpProxyHost != nil || $0.httpProxyPort != nil }
+            return keysToRemove.compactMap { entries.removeValue(forKey: $0)?.session }
+        }
+        for session in removed {
+            session.finishTasksAndInvalidate()
+        }
+    }
+
+    func invalidateAll() {
+        let removed: [URLSession] = lock.withLock {
+            let sessions = entries.values.map(\.session)
+            entries.removeAll()
+            return sessions
+        }
+        for session in removed {
+            session.finishTasksAndInvalidate()
+        }
+    }
+
+    var pooledSessionCount: Int {
+        lock.withLock { entries.count }
+    }
+
+    private func collectIdleSessionsLocked(at currentTime: Date) -> [URLSession] {
+        var expiredKeys: [WebDAVSessionPoolKey] = []
+        for (key, entry) in entries where entry.activeTaskCount == 0 {
+            if currentTime.timeIntervalSince(entry.lastUsedAt) >= idleTimeout {
+                expiredKeys.append(key)
+            }
+        }
+        return expiredKeys.compactMap { entries.removeValue(forKey: $0)?.session }
+    }
+}
+
 internal struct WebDAVSessionPolicy: Sendable {
     let host: String
     let allowInsecureTLS: Bool
+    let proxyHost: String?
+    let proxyPort: Int?
+    let proxyUsername: String?
+    let proxyPassword: String?
+
+    init(
+        host: String,
+        allowInsecureTLS: Bool,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) {
+        self.host = host
+        self.allowInsecureTLS = allowInsecureTLS
+        self.proxyHost = tailscaleRoute?.httpProxyHost
+        self.proxyPort = tailscaleRoute?.httpProxyPort
+        self.proxyUsername = tailscaleRoute?.proxyUsername
+        self.proxyPassword = tailscaleRoute?.proxyPassword
+    }
+
+    internal func proxyAuthenticationResponse(
+        isProxy: Bool,
+        host challengeHost: String,
+        port challengePort: Int,
+        authenticationMethod: String,
+        previousFailureCount: Int
+    ) -> (URLSession.AuthChallengeDisposition, URLCredential?)? {
+        guard isProxy,
+            let proxyUsername, !proxyUsername.isEmpty,
+            let proxyPassword, !proxyPassword.isEmpty,
+            let proxyHost, !proxyHost.isEmpty,
+            let proxyPort,
+            challengeHost.caseInsensitiveCompare(proxyHost) == .orderedSame,
+            challengePort == proxyPort
+        else {
+            return nil
+        }
+        guard authenticationMethod == NSURLAuthenticationMethodHTTPBasic || authenticationMethod == NSURLAuthenticationMethodDefault else {
+            return nil
+        }
+        if previousFailureCount > 0 {
+            return (.cancelAuthenticationChallenge, nil)
+        }
+        return (.useCredential, URLCredential(user: proxyUsername, password: proxyPassword, persistence: .none))
+    }
 
     func handleAuthenticationChallenge(
         _ challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+        let space = challenge.protectionSpace
+        if space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
             allowInsecureTLS,
-            challenge.protectionSpace.host.caseInsensitiveCompare(host) == .orderedSame,
-            let trust = challenge.protectionSpace.serverTrust
+            space.host.caseInsensitiveCompare(host) == .orderedSame,
+            let trust = space.serverTrust
         {
             completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        if let (disposition, credential) = proxyAuthenticationResponse(
+            isProxy: space.isProxy(),
+            host: space.host,
+            port: space.port,
+            authenticationMethod: space.authenticationMethod,
+            previousFailureCount: challenge.previousFailureCount
+        ) {
+            completionHandler(disposition, credential)
             return
         }
         completionHandler(.performDefaultHandling, nil)
@@ -1299,11 +2415,46 @@ internal struct WebDAVSessionPolicy: Sendable {
     }
 }
 
-internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
-    private let policy: WebDAVSessionPolicy
+internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
+    private struct TaskHandler {
+        let destinationURL: URL?
+        let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
+        let onComplete: @Sendable (OpResult) -> Void
+    }
 
-    init(host: String, allowInsecureTLS: Bool) {
-        self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS)
+    private let policy: WebDAVSessionPolicy
+    private let lock = NSLock()
+    private var handlersByTaskID: [Int: TaskHandler] = [:]
+
+    init(host: String, allowInsecureTLS: Bool, tailscaleRoute: TailscaleDialRoute? = nil) {
+        self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS, tailscaleRoute: tailscaleRoute)
+    }
+
+    func registerTask(
+        _ taskIdentifier: Int,
+        destinationURL: URL?,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
+        onComplete: @escaping @Sendable (OpResult) -> Void
+    ) {
+        lock.withLock {
+            handlersByTaskID[taskIdentifier] = TaskHandler(
+                destinationURL: destinationURL,
+                onProgress: onProgress,
+                onComplete: onComplete
+            )
+        }
+    }
+
+    var activeHandlerCount: Int {
+        lock.withLock { handlersByTaskID.count }
+    }
+
+    private func handler(for taskIdentifier: Int) -> TaskHandler? {
+        lock.withLock { handlersByTaskID[taskIdentifier] }
+    }
+
+    private func takeHandler(for taskIdentifier: Int) -> TaskHandler? {
+        lock.withLock { handlersByTaskID.removeValue(forKey: taskIdentifier) }
     }
 
     func urlSession(
@@ -1314,10 +2465,92 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
     }
 
     func urlSession(
+        _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        policy.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
         policy.handleRedirect(task: task, response: response, newRequest: request, completionHandler: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        guard let handler = handler(for: downloadTask.taskIdentifier) else { return }
+        TransferDelegateHelpers.reportInFlightProgress(
+            completedBytes: totalBytesWritten,
+            expectedBytes: totalBytesExpectedToWrite,
+            to: handler.onProgress
+        )
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard let handler = takeHandler(for: downloadTask.taskIdentifier) else { return }
+        guard let dest = handler.destinationURL else {
+            let statusResult = TransferDelegateHelpers.validateDownloadHTTPStatus(response: downloadTask.response).map(OpResult.failure) ?? .success(())
+            handler.onComplete(statusResult)
+            return
+        }
+        switch TransferDelegateHelpers.finalizeDownload(
+            from: location, to: dest, response: downloadTask.response, currentRequest: downloadTask.currentRequest,
+            originalRequest: downloadTask.originalRequest)
+        {
+        case .success(let size):
+            handler.onProgress?(1.0, size, size)
+            handler.onComplete(.success(()))
+        case .failure(let err):
+            handler.onComplete(.failure(err))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        guard let handler = handler(for: task.taskIdentifier) else { return }
+        TransferDelegateHelpers.reportInFlightProgress(
+            completedBytes: totalBytesSent,
+            expectedBytes: totalBytesExpectedToSend,
+            to: handler.onProgress
+        )
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let handler = takeHandler(for: task.taskIdentifier) else { return }
+        if let error {
+            handler.onComplete(.failure(FileOpError.from(error, action: "传输文件")))
+            return
+        }
+        if handler.destinationURL == nil {
+            if let http = task.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                handler.onComplete(.failure(FileOpError(message: "上传失败：HTTP \(http.statusCode)")))
+                return
+            }
+            handler.onProgress?(1.0, task.countOfBytesSent, max(task.countOfBytesSent, task.countOfBytesExpectedToSend))
+            handler.onComplete(.success(()))
+        } else {
+            handler.onComplete(.success(()))
+        }
+    }
+
+    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+        let remaining: [TaskHandler] = lock.withLock {
+            let values = Array(handlersByTaskID.values)
+            handlersByTaskID.removeAll()
+            return values
+        }
+        let opError: FileOpError
+        if let error {
+            opError = FileOpError.from(error, action: "传输文件")
+        } else {
+            opError = FileOpError(message: "传输会话已关闭")
+        }
+        for handler in remaining {
+            handler.onComplete(.failure(opError))
+        }
     }
 }
 
@@ -1339,7 +2572,7 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
         f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
         return f
     }()
-    private let isoFormatter = ISO8601DateFormatter()
+
     init(baseURL: URL) {
         self.baseURL = baseURL
     }
@@ -1400,7 +2633,7 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
         case "getcontentlength":
             contentLength = Int64(text)
         case "getlastmodified":
-            lastModified = Self.rfc1123Formatter.date(from: text) ?? isoFormatter.date(from: text)
+            lastModified = Self.rfc1123Formatter.date(from: text) ?? LockedISO8601DateParser.parse(text)
         case "response":
             inResponse = false
             appendCurrentEntry()
@@ -1439,26 +2672,56 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
 }
 
 internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    private struct TaskHandler {
+        let destinationURL: URL?
+        let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
+        let onComplete: @Sendable (OpResult) -> Void
+    }
+
     private let destinationURL: URL?
     private let policy: WebDAVSessionPolicy
     private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
     private let semaphore = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var result: OpResult = .failure(FileOpError(message: "传输未完成"))
+    private var handlersByTaskID: [Int: TaskHandler] = [:]
 
     init(
         destinationURL: URL?,
         host: String,
         allowInsecureTLS: Bool,
+        tailscaleRoute: TailscaleDialRoute? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
     ) {
         self.destinationURL = destinationURL
-        self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS)
+        self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS, tailscaleRoute: tailscaleRoute)
         self.onProgress = onProgress
+    }
+
+    func registerTask(
+        _ taskIdentifier: Int,
+        destinationURL: URL?,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
+        onComplete: @escaping @Sendable (OpResult) -> Void
+    ) {
+        lock.withLock {
+            handlersByTaskID[taskIdentifier] = TaskHandler(
+                destinationURL: destinationURL,
+                onProgress: onProgress,
+                onComplete: onComplete
+            )
+        }
     }
 
     func urlSession(
         _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        policy.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
         policy.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)
@@ -1481,14 +2744,40 @@ internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDele
         semaphore.signal()
     }
 
+    private func handler(for taskIdentifier: Int) -> TaskHandler? {
+        lock.withLock { handlersByTaskID[taskIdentifier] }
+    }
+
+    private func takeHandler(for taskIdentifier: Int) -> TaskHandler? {
+        lock.withLock { handlersByTaskID.removeValue(forKey: taskIdentifier) }
+    }
+
     func urlSession(
         _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesWritten, expectedBytes: totalBytesExpectedToWrite, to: onProgress)
+        let progressCallback = handler(for: downloadTask.taskIdentifier)?.onProgress ?? onProgress
+        TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesWritten, expectedBytes: totalBytesExpectedToWrite, to: progressCallback)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        if let handler = takeHandler(for: downloadTask.taskIdentifier) {
+            guard let dest = handler.destinationURL else {
+                handler.onComplete(TransferDelegateHelpers.validateDownloadHTTPStatus(response: downloadTask.response).map(OpResult.failure) ?? .success(()))
+                return
+            }
+            switch TransferDelegateHelpers.finalizeDownload(
+                from: location, to: dest, response: downloadTask.response, currentRequest: downloadTask.currentRequest,
+                originalRequest: downloadTask.originalRequest)
+            {
+            case .success(let size):
+                handler.onProgress?(1.0, size, size)
+                handler.onComplete(.success(()))
+            case .failure(let err):
+                handler.onComplete(.failure(err))
+            }
+            return
+        }
         guard let dest = destinationURL else {
             finish(TransferDelegateHelpers.validateDownloadHTTPStatus(response: downloadTask.response).map(OpResult.failure) ?? .success(()))
             return
@@ -1506,10 +2795,28 @@ internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDele
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-        TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesSent, expectedBytes: totalBytesExpectedToSend, to: onProgress)
+        let progressCallback = handler(for: task.taskIdentifier)?.onProgress ?? onProgress
+        TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesSent, expectedBytes: totalBytesExpectedToSend, to: progressCallback)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let handler = takeHandler(for: task.taskIdentifier) {
+            if let error {
+                handler.onComplete(.failure(FileOpError.from(error, action: "传输文件")))
+                return
+            }
+            if handler.destinationURL == nil {
+                if let http = task.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    handler.onComplete(.failure(FileOpError(message: "上传失败：HTTP \(http.statusCode)")))
+                    return
+                }
+                handler.onProgress?(1.0, task.countOfBytesSent, max(task.countOfBytesSent, task.countOfBytesExpectedToSend))
+                handler.onComplete(.success(()))
+            } else {
+                handler.onComplete(.success(()))
+            }
+            return
+        }
         if let error {
             finish(.failure(FileOpError.from(error, action: "传输文件")))
             return
@@ -1521,6 +2828,338 @@ internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDele
             }
             onProgress?(1.0, task.countOfBytesSent, max(task.countOfBytesSent, task.countOfBytesExpectedToSend))
             finish(.success(()))
+        }
+    }
+}
+
+private final class LockedOpResultBox: @unchecked Sendable {
+    private let semaphore = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var completed = false
+    private var result: OpResult = .failure(FileOpError(message: "传输未完成"))
+
+    func complete(_ value: OpResult) {
+        let shouldSignal: Bool = lock.withLock {
+            guard !completed else { return false }
+            completed = true
+            result = value
+            return true
+        }
+        if shouldSignal {
+            semaphore.signal()
+        }
+    }
+
+    func wait() -> OpResult {
+        semaphore.wait()
+        return lock.withLock { result }
+    }
+}
+
+private final class LockedURLSessionTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionTask?
+    private var cancelled = false
+
+    func bind(_ sessionTask: URLSessionTask) {
+        let shouldCancel: Bool = lock.withLock {
+            task = sessionTask
+            return cancelled
+        }
+        if shouldCancel {
+            sessionTask.cancel()
+        }
+    }
+
+    func cancel() {
+        let active: URLSessionTask? = lock.withLock {
+            cancelled = true
+            return task
+        }
+        active?.cancel()
+    }
+}
+
+private final class LockedIntBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Int?
+
+    var value: Int? {
+        lock.withLock { storage }
+    }
+
+    func set(_ newValue: Int) {
+        lock.withLock { storage = newValue }
+    }
+}
+
+private final class LockedLineBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending = Data()
+
+    func append(_ chunk: Data) -> [String] {
+        guard !chunk.isEmpty else { return [] }
+        return lock.withLock {
+            pending.append(chunk)
+            var lines: [String] = []
+            while let newlineIdx = pending.firstIndex(of: 0x0A) {
+                let lineData = pending[..<newlineIdx]
+                pending.removeSubrange(...newlineIdx)
+                let raw = String(data: lineData, encoding: .utf8) ?? ""
+                let clean = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
+                lines.append(clean)
+            }
+            return lines
+        }
+    }
+
+    func flushRemaining() -> String? {
+        lock.withLock {
+            guard !pending.isEmpty else { return nil }
+            let data = pending
+            pending.removeAll()
+            let raw = String(data: data, encoding: .utf8) ?? ""
+            let clean = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
+            return clean.isEmpty ? nil : clean
+        }
+    }
+}
+
+internal final class SFTPBatchProgressTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private let items: [NetworkService.SFTPUploadItem]
+    private let totalBytes: Int64
+    private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
+    private var activeIndex: Int?
+    private var nextIndex: Int = 0
+    private var completedCount: Int = 0
+    private var completedBytes: Int64 = 0
+    private var usesPromptFraming: Bool = false
+
+    init(
+        items: [NetworkService.SFTPUploadItem],
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
+    ) {
+        self.items = items
+        self.totalBytes = items.reduce(Int64(0)) { $0 + max(0, $1.byteSize) }
+        self.onProgress = onProgress
+    }
+
+    func consumeStdoutLine(_ rawLine: String) {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let progressUpdate: (Double, Int64, Int64)? = lock.withLock {
+            if trimmed.hasPrefix("sftp>") {
+                usesPromptFraming = true
+                let update = completeActiveItemLocked()
+                let remainder = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if remainder.hasPrefix("put ") && nextIndex < items.count {
+                    activeIndex = nextIndex
+                    nextIndex += 1
+                }
+                return update
+            }
+            if !usesPromptFraming && trimmed.hasPrefix("Uploading ") {
+                let update = completeActiveItemLocked()
+                if nextIndex < items.count {
+                    activeIndex = nextIndex
+                    nextIndex += 1
+                }
+                return update
+            }
+            return nil
+        }
+
+        if let (ratio, done, total) = progressUpdate {
+            onProgress?(ratio, done, total)
+        }
+    }
+
+    func finish() {
+        let finalBytes: Int64 = lock.withLock {
+            completedCount = items.count
+            completedBytes = totalBytes
+            activeIndex = nil
+            return totalBytes
+        }
+        onProgress?(1.0, finalBytes, finalBytes)
+    }
+
+    private func completeActiveItemLocked() -> (Double, Int64, Int64)? {
+        guard let idx = activeIndex else { return nil }
+        activeIndex = nil
+        completedCount += 1
+        completedBytes += max(0, items[idx].byteSize)
+        let ratio: Double
+        if totalBytes > 0 {
+            ratio = min(0.99, Double(completedBytes) / Double(totalBytes))
+        } else {
+            ratio = min(0.99, Double(completedCount) / Double(max(1, items.count)))
+        }
+        return (ratio, completedBytes, totalBytes)
+    }
+}
+
+internal final class WebDAVBatchProgressAggregator: @unchecked Sendable {
+    private let lock = NSLock()
+    private let itemSizes: [Int64]
+    private let totalBytes: Int64
+    private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
+    private var perItemCompleted: [Int64]
+    private var completedItems: Int = 0
+    private var highWaterBytes: Int64 = 0
+    private var highWaterRatio: Double = 0
+
+    init(
+        itemSizes: [Int64],
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
+    ) {
+        self.itemSizes = itemSizes.map { max(0, $0) }
+        self.totalBytes = self.itemSizes.reduce(0, +)
+        self.onProgress = onProgress
+        self.perItemCompleted = Array(repeating: 0, count: itemSizes.count)
+    }
+
+    func update(index: Int, bytesSent: Int64, expectedBytes: Int64) {
+        let sample: (Double, Int64, Int64)? = lock.withLock {
+            guard index >= 0 && index < perItemCompleted.count else { return nil }
+            let cap = max(itemSizes[index], max(0, expectedBytes))
+            let clamped = cap > 0 ? min(cap, max(0, bytesSent)) : max(0, bytesSent)
+            if clamped > perItemCompleted[index] {
+                perItemCompleted[index] = clamped
+            }
+            return buildSampleLocked()
+        }
+        if let (ratio, done, total) = sample {
+            onProgress?(ratio, done, total)
+        }
+    }
+
+    func markCompleted(index: Int) {
+        let sample: (Double, Int64, Int64)? = lock.withLock {
+            guard index >= 0 && index < perItemCompleted.count else { return nil }
+            completedItems += 1
+            if itemSizes[index] > perItemCompleted[index] {
+                perItemCompleted[index] = itemSizes[index]
+            }
+            return buildSampleLocked()
+        }
+        if let (ratio, done, total) = sample {
+            onProgress?(ratio, done, total)
+        }
+    }
+
+    func finishAll() {
+        let total = lock.withLock {
+            highWaterBytes = totalBytes
+            highWaterRatio = 1.0
+            return totalBytes
+        }
+        onProgress?(1.0, total, total)
+    }
+
+    private func buildSampleLocked() -> (Double, Int64, Int64)? {
+        let sum = perItemCompleted.reduce(0, +)
+        let targetTotal = max(totalBytes, sum)
+        let nextBytes = max(highWaterBytes, min(targetTotal, sum))
+        let rawRatio: Double
+        if targetTotal > 0 {
+            rawRatio = min(0.99, Double(nextBytes) / Double(targetTotal))
+        } else {
+            rawRatio = min(0.99, Double(completedItems) / Double(max(1, itemSizes.count)))
+        }
+        let nextRatio = max(highWaterRatio, rawRatio)
+        if nextBytes == highWaterBytes && nextRatio == highWaterRatio {
+            return nil
+        }
+        highWaterBytes = nextBytes
+        highWaterRatio = nextRatio
+        return (nextRatio, nextBytes, targetTotal)
+    }
+}
+
+private final class ActiveURLSessionTaskRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [Int: URLSessionTask] = [:]
+    private var cancelled = false
+    private var paused = false
+
+    func bind(to taskItem: TaskQueue.TaskItem) {
+        let previousCancel = taskItem.cancelHook
+        taskItem.cancelHook = {
+            self.cancelAll()
+            previousCancel?()
+        }
+        let previousPause = taskItem.pauseHook
+        taskItem.pauseHook = {
+            self.pauseAll()
+            previousPause?()
+        }
+        let previousResume = taskItem.resumeHook
+        taskItem.resumeHook = {
+            self.resumeAll()
+            previousResume?()
+        }
+        if taskItem.isCancelled {
+            cancelAll()
+        } else if taskItem.isPaused {
+            pauseAll()
+        }
+    }
+
+    func register(_ task: URLSessionTask) {
+        let action: (cancel: Bool, pause: Bool) = lock.withLock {
+            if cancelled {
+                return (true, false)
+            }
+            tasks[task.taskIdentifier] = task
+            return (false, paused)
+        }
+        if action.cancel {
+            task.cancel()
+        } else if action.pause {
+            task.suspend()
+        }
+    }
+
+    func unregister(taskIdentifier: Int) {
+        _ = lock.withLock {
+            tasks.removeValue(forKey: taskIdentifier)
+        }
+    }
+
+    func cancelAll() {
+        let active: [URLSessionTask] = lock.withLock {
+            cancelled = true
+            let list = Array(tasks.values)
+            tasks.removeAll()
+            return list
+        }
+        for task in active {
+            task.cancel()
+        }
+    }
+
+    func pauseAll() {
+        let active: [URLSessionTask] = lock.withLock {
+            guard !cancelled else { return [] }
+            paused = true
+            return Array(tasks.values)
+        }
+        for task in active {
+            task.suspend()
+        }
+    }
+
+    func resumeAll() {
+        let active: [URLSessionTask] = lock.withLock {
+            guard !cancelled else { return [] }
+            paused = false
+            return Array(tasks.values)
+        }
+        for task in active {
+            task.resume()
         }
     }
 }

@@ -149,7 +149,7 @@ struct HoverBarMenuTests {
             toolbar.clickNonHoverButtonForTesting(id)
             #expect(toolbar.activeHoverTriggerForTesting == nil)
         }
-        for id in ["aiOrganize", "aiInbox", "aiDedupe", "aiTimeline"] {
+        for id in ["aiInbox", "aiDedupe", "aiTimeline"] {
             statusBar.simulateNonHoverButtonHoverForTesting(id)
             #expect(statusBar.activeHoverTriggerForTesting == nil)
         }

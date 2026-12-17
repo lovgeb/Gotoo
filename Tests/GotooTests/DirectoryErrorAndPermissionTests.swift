@@ -185,7 +185,7 @@ struct DirectoryErrorAndPermissionTests {
 
     @Test("FileBrowserView shows interactive error overlay across all five view modes while EmptyFolderView stays non-interactive")
     @MainActor
-    func fileBrowserErrorOverlayAcrossAllViewModes() {
+    func fileBrowserErrorOverlayAcrossAllViewModes() throws {
         let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
         let lockedURL = URL(fileURLWithPath: "/tmp/locked-dir")
         let err = DirectoryLoadError.permissionDenied(path: lockedURL.path)
@@ -199,19 +199,24 @@ struct DirectoryErrorAndPermissionTests {
             let pane = PaneState(currentURL: lockedURL, viewMode: mode, localLoadError: err)
             browser.update(pane: pane)
             browser.layoutSubtreeIfNeeded()
-            #expect(browser.errorOverlayView.isHidden == false)
-            #expect(browser.errorOverlayView.currentError == err)
-            #expect(browser.errorOverlayView.openSettingsButton.isHidden == false)
+            #expect(browser.loadStateOverlay.isHidden == false)
+            #expect(browser.loadStateOverlay.presentationStyle == .fullPaneError)
+            #expect(browser.loadStateOverlay.displayedTitle == err.title)
+            #expect(browser.loadStateOverlay.displayedMessage == err.detailMessage)
+            #expect(browser.loadStateOverlay.displayedActions.contains(.openSystemSettings))
+            #expect(browser.loadStateOverlay.displayedActions.contains(.retry))
         }
 
-        browser.errorOverlayView.openSettingsButton.performClick(nil)
-        browser.errorOverlayView.retryButton.performClick(nil)
+        let openSettingsBtn = try #require(browser.loadStateOverlay.actionButton(for: .openSystemSettings))
+        let retryBtn = try #require(browser.loadStateOverlay.actionButton(for: .retry))
+        openSettingsBtn.performClick(nil)
+        retryBtn.performClick(nil)
         #expect(openSettingsCount == 1)
         #expect(retryCount == 1)
 
         let recovered = PaneState(currentURL: lockedURL, viewMode: .list, localLoadError: nil)
         browser.update(pane: recovered)
-        #expect(browser.errorOverlayView.isHidden == true)
+        #expect(browser.loadStateOverlay.isHidden == true)
 
         let emptyView = EmptyFolderView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
         #expect(emptyView.hitTest(NSPoint(x: 150, y: 100)) == nil)
