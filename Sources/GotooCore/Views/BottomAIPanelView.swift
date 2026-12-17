@@ -193,7 +193,7 @@ public final class BottomAIPanelView: NSView {
     public var headerBarFrame: NSRect { headerBar.frame }
     public var bodyContainerFrame: NSRect { bodyContainer.frame }
     public var accessoryContainerFrame: NSRect { accessoryContainer.frame }
-    public var cardContainerFrameInPanel: NSRect { shadowHost.frame }
+    public var cardContainerFrameInPanel: NSRect { panelCard.frame }
     public var isCompactHeaderMode: Bool { isCompactHeader }
     public var isCollapsePreviewVisible: Bool { isCollapsePreview }
     public var hasVisibleResizeGrabber: Bool { !resizeBar.subviews.isEmpty }
@@ -210,8 +210,8 @@ public final class BottomAIPanelView: NSView {
     internal var expandToggleButtonForTesting: IconToolButton { expandToggleBtn }
     internal var collapseButtonForTesting: IconToolButton { collapseBtn }
 
-    private let shadowHost = ShadowCardHostView(frame: .zero)
-    private let cardContainer = InnerRimCardView(frame: .zero)
+    private let panelCard = FramedPanelCardView(frame: .zero)
+    private var cardContainer: NSView { panelCard.contentContainer }
     private let resizeBar = BottomPanelResizeBar(frame: .zero)
     private let headerBar = NSView(frame: .zero)
     private let modeSeg = GotooSegmentedPill(frame: .zero)
@@ -262,13 +262,9 @@ public final class BottomAIPanelView: NSView {
         wantsLayer = true
         clipsToBounds = false
 
-        shadowHost.cornerRadius = DesignTokens.paneCornerRadius
-        shadowHost.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(shadowHost)
-
-        cardContainer.cornerRadius = DesignTokens.paneCornerRadius
-        cardContainer.translatesAutoresizingMaskIntoConstraints = false
-        shadowHost.addSubview(cardContainer)
+        panelCard.cornerRadius = DesignTokens.paneCornerRadius
+        panelCard.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(panelCard)
 
         resizeBar.translatesAutoresizingMaskIntoConstraints = false
         resizeBar.onDragBegan = { [weak self] in
@@ -395,21 +391,16 @@ public final class BottomAIPanelView: NSView {
             cardContainer.addSubview(v)
         }
 
-        let lead = shadowHost.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4)
+        let lead = panelCard.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4)
         leadingConstraint = lead
         let btnSize = DesignTokens.minPointerTargetSize
         let btnGap = DesignTokens.compactControlGap
 
         NSLayoutConstraint.activate([
-            shadowHost.topAnchor.constraint(equalTo: topAnchor),
+            panelCard.topAnchor.constraint(equalTo: topAnchor),
             lead,
-            shadowHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
-            shadowHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-
-            cardContainer.topAnchor.constraint(equalTo: shadowHost.topAnchor),
-            cardContainer.leadingAnchor.constraint(equalTo: shadowHost.leadingAnchor),
-            cardContainer.trailingAnchor.constraint(equalTo: shadowHost.trailingAnchor),
-            cardContainer.bottomAnchor.constraint(equalTo: shadowHost.bottomAnchor),
+            panelCard.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
+            panelCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
 
             headerBar.topAnchor.constraint(equalTo: cardContainer.topAnchor),
             headerBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
@@ -574,7 +565,12 @@ public final class BottomAIPanelView: NSView {
         syncHeaderVisibility()
         collapseHintLabel.isHidden = !active
         let theme = AppState.shared.resolvedTheme
-        cardContainer.layer?.borderColor = (active ? theme.warning : theme.paneBorderOuter).cgColor
+        panelCard.applyTheme(
+            theme,
+            style: .dockedElevatedPane,
+            surfaceColor: theme.canvasBackground,
+            borderColorOverride: active ? theme.warning : nil
+        )
         if active {
             announcementService.announce(
                 collapseHintLabel.stringValue,
@@ -704,15 +700,12 @@ public final class BottomAIPanelView: NSView {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
-        shadowHost.layer?.shadowColor = theme.shadowColor.cgColor
-        shadowHost.layer?.shadowOpacity = theme.paneShadowOpacity
-        shadowHost.layer?.shadowRadius = 4.5
-        shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -2)
-
-        cardContainer.layer?.backgroundColor = theme.canvasBackground.cgColor
-        cardContainer.layer?.borderWidth = 0.75
-        cardContainer.layer?.borderColor = (isCollapsePreview ? theme.warning : theme.paneBorderOuter).cgColor
-        cardContainer.innerRimLayer.borderColor = theme.paneInnerRim.cgColor
+        panelCard.applyTheme(
+            theme,
+            style: .dockedElevatedPane,
+            surfaceColor: theme.canvasBackground,
+            borderColorOverride: isCollapsePreview ? theme.warning : nil
+        )
 
         modeSeg.applyTheme()
         pendingBadgeContainer.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.28 : 0.16)

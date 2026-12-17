@@ -1843,11 +1843,11 @@ public final class EmbeddedTerminalPanelView: NSView {
     public var onSSHSessionsChanged: (() -> Void)?
     public var onSSHSessionUnexpectedExit: ((_ displayTitle: String, _ exitCode: Int32, _ isTailscaleSSH: Bool) -> Void)?
 
-    private let shadowHost = ShadowCardHostView(frame: .zero)
-    private let cardContainer = InnerRimCardView(frame: .zero)
+    private let panelCard = FramedPanelCardView(frame: .zero)
+    private var cardContainer: NSView { panelCard.contentContainer }
 
-    public var innerRimFrame: NSRect { cardContainer.innerRimLayer.frame }
-    public var cardContainerBounds: NSRect { cardContainer.bounds }
+    public var innerRimFrame: NSRect { panelCard.innerRimFrame }
+    public var cardContainerBounds: NSRect { panelCard.cardContainerBounds }
 
     private let headerBar = NSView(frame: .zero)
     private let headerHairline = HairlineView(frame: .zero)
@@ -1991,13 +1991,9 @@ public final class EmbeddedTerminalPanelView: NSView {
         wantsLayer = true
         clipsToBounds = false
 
-        shadowHost.cornerRadius = DesignTokens.paneCornerRadius
-        shadowHost.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(shadowHost)
-
-        cardContainer.cornerRadius = DesignTokens.paneCornerRadius
-        cardContainer.translatesAutoresizingMaskIntoConstraints = false
-        shadowHost.addSubview(cardContainer)
+        panelCard.cornerRadius = DesignTokens.paneCornerRadius
+        panelCard.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(panelCard)
 
         headerBar.translatesAutoresizingMaskIntoConstraints = false
         headerHairline.translatesAutoresizingMaskIntoConstraints = false
@@ -2151,15 +2147,10 @@ public final class EmbeddedTerminalPanelView: NSView {
         self.tabBarHeightConstraint = tabH
 
         NSLayoutConstraint.activate([
-            shadowHost.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            shadowHost.leadingAnchor.constraint(equalTo: leadingAnchor),
-            shadowHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
-            shadowHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-
-            cardContainer.topAnchor.constraint(equalTo: shadowHost.topAnchor),
-            cardContainer.leadingAnchor.constraint(equalTo: shadowHost.leadingAnchor),
-            cardContainer.trailingAnchor.constraint(equalTo: shadowHost.trailingAnchor),
-            cardContainer.bottomAnchor.constraint(equalTo: shadowHost.bottomAnchor),
+            panelCard.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            panelCard.leadingAnchor.constraint(equalTo: leadingAnchor),
+            panelCard.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
+            panelCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
 
             headerBar.topAnchor.constraint(equalTo: cardContainer.topAnchor),
             headerBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
@@ -2351,15 +2342,7 @@ public final class EmbeddedTerminalPanelView: NSView {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
-        shadowHost.layer?.shadowColor = theme.shadowColor.cgColor
-        shadowHost.layer?.shadowOpacity = theme.paneShadowOpacity
-        shadowHost.layer?.shadowRadius = 4.5
-        shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -2)
-
-        cardContainer.layer?.backgroundColor = theme.canvasBackground.cgColor
-        cardContainer.layer?.borderWidth = 0.75
-        cardContainer.layer?.borderColor = theme.paneBorderOuter.cgColor
-        cardContainer.innerRimLayer.borderColor = theme.paneInnerRim.cgColor
+        panelCard.applyTheme(theme, style: .dockedElevatedPane, surfaceColor: theme.canvasBackground)
 
         headerHairline.lineColor = theme.hairline
         footerHairline.lineColor = theme.hairline

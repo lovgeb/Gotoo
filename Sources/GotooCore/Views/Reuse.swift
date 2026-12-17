@@ -3081,6 +3081,206 @@ public final class InnerRimCardView: NSView {
     }
 }
 
+/// 面板卡片外框与阴影样式预设，统一管理停靠面板与浮动弹层的描边宽度、明暗边框色、内高光显隐与投影参数。
+public struct PanelChromeStyle: Equatable, Sendable {
+    public enum BorderColorRule: Equatable, Sendable {
+        case paneBorderOuter
+        case darkOuterLightHairline
+
+        public func resolve(for theme: ResolvedTheme) -> NSColor {
+            switch self {
+            case .paneBorderOuter:
+                return theme.paneBorderOuter
+            case .darkOuterLightHairline:
+                return theme.isDark ? theme.paneBorderOuter : theme.hairline
+            }
+        }
+    }
+
+    public enum ShadowOpacityRule: Equatable, Sendable {
+        case themePane
+        case fixed(dark: Float, light: Float)
+
+        public func resolve(for theme: ResolvedTheme) -> Float {
+            switch self {
+            case .themePane:
+                return theme.paneShadowOpacity
+            case .fixed(let dark, let light):
+                return theme.isDark ? dark : light
+            }
+        }
+    }
+
+    public let borderWidth: CGFloat
+    public let borderColorRule: BorderColorRule
+    public let hidesInnerRimInLightMode: Bool
+    public let shadowRadius: CGFloat
+    public let shadowOffset: CGSize
+    public let shadowOpacityRule: ShadowOpacityRule
+
+    public init(
+        borderWidth: CGFloat,
+        borderColorRule: BorderColorRule,
+        hidesInnerRimInLightMode: Bool,
+        shadowRadius: CGFloat,
+        shadowOffset: CGSize,
+        shadowOpacityRule: ShadowOpacityRule
+    ) {
+        self.borderWidth = borderWidth
+        self.borderColorRule = borderColorRule
+        self.hidesInnerRimInLightMode = hidesInnerRimInLightMode
+        self.shadowRadius = shadowRadius
+        self.shadowOffset = shadowOffset
+        self.shadowOpacityRule = shadowOpacityRule
+    }
+
+    /// 停靠细描边样式（用于插件宿主与检查器面板）。
+    public static let dockedHairline = PanelChromeStyle(
+        borderWidth: DesignTokens.strokeHairline,
+        borderColorRule: .darkOuterLightHairline,
+        hidesInnerRimInLightMode: true,
+        shadowRadius: 2.5,
+        shadowOffset: CGSize(width: 0, height: -1),
+        shadowOpacityRule: .fixed(dark: 0.16, light: 0.035)
+    )
+
+    /// 停靠抬升面板样式（用于底部 AI 面板与内置终端面板）。
+    public static let dockedElevatedPane = PanelChromeStyle(
+        borderWidth: 0.75,
+        borderColorRule: .paneBorderOuter,
+        hidesInnerRimInLightMode: false,
+        shadowRadius: 4.5,
+        shadowOffset: CGSize(width: 0, height: -2),
+        shadowOpacityRule: .themePane
+    )
+
+    /// 浮动弹层样式（用于终端命令补全与历史检索浮层）。
+    public static let floatingPopup = PanelChromeStyle(
+        borderWidth: 0.75,
+        borderColorRule: .paneBorderOuter,
+        hidesInnerRimInLightMode: false,
+        shadowRadius: 10,
+        shadowOffset: CGSize(width: 0, height: -4),
+        shadowOpacityRule: .fixed(dark: 0.42, light: 0.20)
+    )
+}
+
+/// 组合外投影宿主（`ShadowCardHostView`）与内高光裁剪容器（`InnerRimCardView`）的通用圆角面板卡片。
+@MainActor
+public final class FramedPanelCardView: NSView {
+    private let shadowHost = ShadowCardHostView(frame: .zero)
+    private let cardContainer = InnerRimCardView(frame: .zero)
+
+    private var lastAppliedTheme: ResolvedTheme?
+    private var lastAppliedStyle: PanelChromeStyle?
+    private var lastAppliedSurfaceColor: NSColor?
+    private var lastAppliedBorderColorOverride: NSColor?
+
+    public var contentContainer: NSView { cardContainer }
+    public var innerRimFrame: NSRect { cardContainer.innerRimLayer.frame }
+    public var cardContainerBounds: NSRect { cardContainer.bounds }
+
+    internal var shadowHostForTesting: ShadowCardHostView { shadowHost }
+    internal var cardContainerForTesting: InnerRimCardView { cardContainer }
+
+    public var cornerRadius: CGFloat = DesignTokens.paneCornerRadius {
+        didSet {
+            if cornerRadius != oldValue {
+                shadowHost.cornerRadius = cornerRadius
+                cardContainer.cornerRadius = cornerRadius
+            }
+        }
+    }
+
+    public var showsShadow: Bool = true {
+        didSet {
+            guard showsShadow != oldValue else { return }
+            shadowHost.showsShadow = showsShadow
+            if let theme = lastAppliedTheme,
+                let style = lastAppliedStyle,
+                let surfaceColor = lastAppliedSurfaceColor
+            {
+                applyTheme(
+                    theme,
+                    style: style,
+                    surfaceColor: surfaceColor,
+                    borderColorOverride: lastAppliedBorderColorOverride
+                )
+            } else if !showsShadow {
+                shadowHost.layer?.shadowOpacity = 0
+                shadowHost.layer?.shadowRadius = 0
+            }
+        }
+    }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setup()
+    }
+
+    private func setup() {
+        wantsLayer = true
+        clipsToBounds = false
+        layer?.masksToBounds = false
+
+        shadowHost.cornerRadius = cornerRadius
+        shadowHost.showsShadow = showsShadow
+        shadowHost.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(shadowHost)
+
+        cardContainer.cornerRadius = cornerRadius
+        cardContainer.translatesAutoresizingMaskIntoConstraints = false
+        shadowHost.addSubview(cardContainer)
+
+        NSLayoutConstraint.activate([
+            shadowHost.topAnchor.constraint(equalTo: topAnchor),
+            shadowHost.leadingAnchor.constraint(equalTo: leadingAnchor),
+            shadowHost.trailingAnchor.constraint(equalTo: trailingAnchor),
+            shadowHost.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            cardContainer.topAnchor.constraint(equalTo: shadowHost.topAnchor),
+            cardContainer.leadingAnchor.constraint(equalTo: shadowHost.leadingAnchor),
+            cardContainer.trailingAnchor.constraint(equalTo: shadowHost.trailingAnchor),
+            cardContainer.bottomAnchor.constraint(equalTo: shadowHost.bottomAnchor),
+        ])
+    }
+
+    public func applyTheme(
+        _ theme: ResolvedTheme,
+        style: PanelChromeStyle,
+        surfaceColor: NSColor,
+        borderColorOverride: NSColor? = nil
+    ) {
+        lastAppliedTheme = theme
+        lastAppliedStyle = style
+        lastAppliedSurfaceColor = surfaceColor
+        lastAppliedBorderColorOverride = borderColorOverride
+
+        layer?.backgroundColor = NSColor.clear.cgColor
+        if showsShadow {
+            shadowHost.layer?.shadowColor = theme.shadowColor.cgColor
+            shadowHost.layer?.shadowOpacity = style.shadowOpacityRule.resolve(for: theme)
+            shadowHost.layer?.shadowRadius = style.shadowRadius
+            shadowHost.layer?.shadowOffset = style.shadowOffset
+        } else {
+            shadowHost.layer?.shadowOpacity = 0
+            shadowHost.layer?.shadowRadius = 0
+        }
+
+        cardContainer.layer?.backgroundColor = surfaceColor.cgColor
+        cardContainer.layer?.borderWidth = style.borderWidth
+        let resolvedBorderColor = borderColorOverride ?? style.borderColorRule.resolve(for: theme)
+        cardContainer.layer?.borderColor = resolvedBorderColor.cgColor
+        cardContainer.innerRimLayer.isHidden = style.hidesInnerRimInLightMode ? !theme.isDark : false
+        cardContainer.innerRimLayer.borderColor = theme.paneInnerRim.cgColor
+    }
+}
+
 /// 焦点感知单行无边框输入框：
 /// 1. 保持 `isScrollable == true` 与单行配置，装配 `VerticallyCenteredTextFieldCell`。
 /// 2. 在 `becomeFirstResponder()` 即刻同步聚焦态（而非等输入首字符），在 `textDidEndEditing(_:)` 失焦并忽略占位符更新。

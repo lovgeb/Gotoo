@@ -31,8 +31,8 @@ public final class PreviewPanelView: NSView {
     private var sizeToken = UUID()
     nonisolated(unsafe) private var sizeCancellationToken: CancellationToken?
 
-    private let shadowHost = ShadowCardHostView(frame: .zero)
-    private let cardContainer = InnerRimCardView(frame: .zero)
+    private let panelCard = FramedPanelCardView(frame: .zero)
+    private var cardContainer: NSView { panelCard.contentContainer }
     private let headerIcon = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "检查器")
     private let subtitleLabel = NSTextField(labelWithString: "未选择项目")
@@ -178,9 +178,9 @@ public final class PreviewPanelView: NSView {
     internal var titleTextForTesting: String { titleLabel.stringValue }
     internal var sizeTextForTesting: String { sizeRow.valueText }
     internal var tagsTextForTesting: String { tagsRow.valueText }
-    public var cardContainerWidth: CGFloat { cardContainer.bounds.width }
-    public var innerRimFrame: NSRect { cardContainer.innerRimLayer.frame }
-    public var cardContainerBounds: NSRect { cardContainer.bounds }
+    public var cardContainerWidth: CGFloat { panelCard.cardContainerBounds.width }
+    public var innerRimFrame: NSRect { panelCard.innerRimFrame }
+    public var cardContainerBounds: NSRect { panelCard.cardContainerBounds }
 
     internal func resetPerformanceCountersForTesting() {
         backgroundTaskSpawnCountForTesting = 0
@@ -212,13 +212,9 @@ public final class PreviewPanelView: NSView {
         wantsLayer = true
         clipsToBounds = false
 
-        shadowHost.cornerRadius = DesignTokens.paneCornerRadius
-        shadowHost.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(shadowHost)
-
-        cardContainer.cornerRadius = DesignTokens.paneCornerRadius
-        cardContainer.translatesAutoresizingMaskIntoConstraints = false
-        shadowHost.addSubview(cardContainer)
+        panelCard.cornerRadius = DesignTokens.paneCornerRadius
+        panelCard.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(panelCard)
 
         headerIcon.imageScaling = .scaleProportionallyUpOrDown
         titleLabel.font = DesignTokens.fontTitle(14)
@@ -487,15 +483,10 @@ public final class PreviewPanelView: NSView {
         subtitleTopConstraint = subtitleTop
 
         NSLayoutConstraint.activate([
-            shadowHost.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            shadowHost.leadingAnchor.constraint(equalTo: leadingAnchor),
-            shadowHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
-            shadowHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-
-            cardContainer.topAnchor.constraint(equalTo: shadowHost.topAnchor),
-            cardContainer.leadingAnchor.constraint(equalTo: shadowHost.leadingAnchor),
-            cardContainer.trailingAnchor.constraint(equalTo: shadowHost.trailingAnchor),
-            cardContainer.bottomAnchor.constraint(equalTo: shadowHost.bottomAnchor),
+            panelCard.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            panelCard.leadingAnchor.constraint(equalTo: leadingAnchor),
+            panelCard.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
+            panelCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
 
             headerIconTop,
             headerIcon.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
@@ -1075,16 +1066,7 @@ public final class PreviewPanelView: NSView {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
-        shadowHost.layer?.shadowColor = theme.shadowColor.cgColor
-        shadowHost.layer?.shadowOpacity = theme.isDark ? 0.16 : 0.035
-        shadowHost.layer?.shadowRadius = 2.5
-        shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -1)
-
-        cardContainer.layer?.backgroundColor = theme.canvasBackground.cgColor
-        cardContainer.layer?.borderWidth = DesignTokens.strokeHairline
-        cardContainer.layer?.borderColor = (theme.isDark ? theme.paneBorderOuter : theme.hairline).cgColor
-        cardContainer.innerRimLayer.isHidden = !theme.isDark
-        cardContainer.innerRimLayer.borderColor = theme.paneInnerRim.cgColor
+        panelCard.applyTheme(theme, style: .dockedHairline, surfaceColor: theme.canvasBackground)
 
         titleLabel.textColor = theme.inkPrimary
         subtitleLabel.textColor = theme.inkSecondary
