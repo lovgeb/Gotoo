@@ -53,7 +53,7 @@ private final class WeakScriptMessageHandlerProxy: NSObject, WKScriptMessageHand
 }
 
 /// WKWebView 沙盒插件宿主容器：
-/// - 像素级复用 `ShadowCardHostView` + `InnerRimCardView`，与预览检查器/内置终端边框完全对齐；
+/// - 复用 `FramedPanelCardView`，与预览检查器/内置终端边框完全对齐；
 /// - 透明背景 + `.atDocumentStart` 注入 `--gotoo-*` 变量，零白闪融入 5 套主题与明暗外观；
 /// - 拦截插件热键（`⌘S`/`⇧⌘S`/`⌘N`/`⌥⌘C`/`⌘T`/`⌥⌘L`）透传 `gotoo-shortcut`，防止被主菜单截胡，同时保留标准编辑键。
 @MainActor
@@ -65,8 +65,7 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
 
     private let schemeHandler: PluginSchemeHandler
     private let userContentController: WKUserContentController
-    private let shadowHost = ShadowCardHostView(frame: .zero)
-    private let cardContainer = InnerRimCardView(frame: .zero)
+    private let panelCard = FramedPanelCardView(frame: .zero)
 
     private var currentTheme: ResolvedTheme
     private var currentSettings: UserSettings
@@ -140,34 +139,25 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         wantsLayer = true
         clipsToBounds = false
 
-        shadowHost.cornerRadius = DesignTokens.paneCornerRadius
-        shadowHost.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(shadowHost)
-
-        cardContainer.cornerRadius = DesignTokens.paneCornerRadius
-        cardContainer.translatesAutoresizingMaskIntoConstraints = false
-        shadowHost.addSubview(cardContainer)
+        panelCard.cornerRadius = DesignTokens.paneCornerRadius
+        panelCard.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(panelCard)
 
         webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
         webView.translatesAutoresizingMaskIntoConstraints = false
-        cardContainer.addSubview(webView)
+        panelCard.contentContainer.addSubview(webView)
 
         NSLayoutConstraint.activate([
-            shadowHost.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            shadowHost.leadingAnchor.constraint(equalTo: leadingAnchor),
-            shadowHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
-            shadowHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            panelCard.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            panelCard.leadingAnchor.constraint(equalTo: leadingAnchor),
+            panelCard.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
+            panelCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
 
-            cardContainer.topAnchor.constraint(equalTo: shadowHost.topAnchor),
-            cardContainer.leadingAnchor.constraint(equalTo: shadowHost.leadingAnchor),
-            cardContainer.trailingAnchor.constraint(equalTo: shadowHost.trailingAnchor),
-            cardContainer.bottomAnchor.constraint(equalTo: shadowHost.bottomAnchor),
-
-            webView.topAnchor.constraint(equalTo: cardContainer.topAnchor),
-            webView.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
-            webView.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor),
+            webView.topAnchor.constraint(equalTo: panelCard.contentContainer.topAnchor),
+            webView.leadingAnchor.constraint(equalTo: panelCard.contentContainer.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: panelCard.contentContainer.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: panelCard.contentContainer.bottomAnchor),
         ])
     }
 
@@ -200,16 +190,7 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         bridgeHandler.updateTheme(theme, settings: settings)
 
         layer?.backgroundColor = NSColor.clear.cgColor
-        shadowHost.layer?.shadowColor = theme.shadowColor.cgColor
-        shadowHost.layer?.shadowOpacity = theme.isDark ? 0.16 : 0.035
-        shadowHost.layer?.shadowRadius = 2.5
-        shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -1)
-
-        cardContainer.layer?.backgroundColor = theme.surfaceBackground.cgColor
-        cardContainer.layer?.borderWidth = DesignTokens.strokeHairline
-        cardContainer.layer?.borderColor = (theme.isDark ? theme.paneBorderOuter : theme.hairline).cgColor
-        cardContainer.innerRimLayer.isHidden = !theme.isDark
-        cardContainer.innerRimLayer.borderColor = theme.paneInnerRim.cgColor
+        panelCard.applyTheme(theme, style: .dockedHairline, surfaceColor: theme.surfaceBackground)
 
         refreshBootstrapUserScript()
         if hasFinishedInitialLoad, plugin.manifest.hasPermission(.themeRead) {
