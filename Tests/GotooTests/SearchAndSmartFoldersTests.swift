@@ -735,7 +735,7 @@ struct SearchAndSmartFoldersTests {
                 makeRemoteEntry("/srv/sub", "sub", true),
             ],
             "/srv/sub": [
-                makeRemoteEntry("/srv/sub/c.txt", "c.txt", false),
+                makeRemoteEntry("/srv/sub/c.txt", "c.txt", false)
             ],
         ]
         let lister: SearchService.RemoteDirectoryLister = { _, path, _, _ in

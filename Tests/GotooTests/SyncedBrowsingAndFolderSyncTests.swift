@@ -9,6 +9,7 @@ private final class SnapshotCountingEndpoint: SyncEndpoint, @unchecked Sendable 
     private let lock = NSLock()
     let displayName: String
     let displayPath: String
+    var localRootURL: URL? { nil }
     let requiresSnapshotForReadOrDelete: Bool
     let maxConcurrentOperations: Int
     private var files: [String: (data: Data, modified: Date, remoteID: String?)]
@@ -55,7 +56,10 @@ private final class SnapshotCountingEndpoint: SyncEndpoint, @unchecked Sendable 
                 if !options.includeHidden, segments.contains(where: { $0.hasPrefix(".") }) {
                     continue
                 }
-                if FolderSyncService.shouldExclude(relativePath: rel, patterns: options.excludePatterns) {
+                let name = segments.last ?? rel
+                if options.excludePatterns.contains(where: {
+                    FileService.matchesGlob(name, pattern: $0) || FileService.matchesGlob(rel, pattern: $0)
+                }) {
                     continue
                 }
                 result[rel] = SyncFileSnapshot(
@@ -244,7 +248,8 @@ struct SyncedBrowsingAndFolderSyncTests {
         defer { try? FileManager.default.removeItem(at: tempSettings) }
 
         let state = AppState(settingsURL: tempSettings, initialSettings: UserSettings(), monitorVolumes: false)
-        state.setLayout(.vertical)
+        state.addTab(url: FileManager.default.homeDirectoryForCurrentUser, activate: true)
+        state.setActiveTabLayout(.vertical)
         guard let tab = state.activeTab, tab.visiblePanes.count >= 2 else {
             Issue.record("Expected at least two visible panes in vertical layout")
             return
@@ -536,7 +541,7 @@ struct SyncedBrowsingAndFolderSyncTests {
 
     @MainActor
     @Test("FolderSyncWindowController endpoint menu includes local folder, active panes, saved servers, and cloud accounts")
-    func folderSyncWindowEndpointMenuIncludesAllSources() {
+    func folderSyncWindowEndpointMenuIncludesAllSources() async {
         let tempSettings = FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-sync-menu-settings-\(UUID().uuidString).json")
         let tempPresets = FileManager.default.temporaryDirectory
@@ -578,10 +583,15 @@ struct SyncedBrowsingAndFolderSyncTests {
             .appendingPathComponent("gotoo-left-\(UUID().uuidString)", isDirectory: true)
         let rightDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-right-\(UUID().uuidString)", isDirectory: true)
+        state.addTab(url: leftDir, activate: true)
 
         let controller = FolderSyncWindowController(leftURL: leftDir, rightURL: rightDir)
         controller.appState = state
         controller.presetFileURL = tempPresets
+
+        for _ in 0..<100 where controller.isSyncOperationActive {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
 
         let menu = controller.buildEndpointMenu(forSide: true)
         let titles = menu.items.map(\.title)

@@ -799,7 +799,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             seenPaths.insert(defaultAppURL.path)
             uniqueApps.append(defaultAppURL)
         }
-        let sortedOthers = candidates
+        let sortedOthers =
+            candidates
             .map(\.standardizedFileURL)
             .filter { seenPaths.insert($0.path).inserted }
             .sorted { displayAppName(for: $0).localizedStandardCompare(displayAppName(for: $1)) == .orderedAscending }

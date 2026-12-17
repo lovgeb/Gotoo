@@ -2551,7 +2551,6 @@ public enum FileService {
             )
             while let itemURL = enumerator?.nextObject() as? URL {
                 if isSymbolicLinkPath(itemURL.path) {
-                    enumerator?.skipDescendants()
                     continue
                 }
                 do {

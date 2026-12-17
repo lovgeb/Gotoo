@@ -8839,12 +8839,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         guard !targets.isEmpty else { return }
 
+        let probeTargets = targets
         syncBrowseTaskByPane[sourcePaneID]?.cancel()
         let syncToken = remoteLoadTokenByPane[sourcePaneID]
         syncBrowseTaskByPane[sourcePaneID] = Task { @MainActor [weak self] in
-            let probeTask = Task.detached(priority: .userInitiated) { () async -> [SyncBrowseResolvedTarget] in
+            let probeTask = Task.detached(priority: .userInitiated) { [probeTargets] () async -> [SyncBrowseResolvedTarget] in
                 var matches: [SyncBrowseResolvedTarget] = []
-                for target in targets {
+                for target in probeTargets {
                     if Task.isCancelled { return [] }
                     switch target {
                     case .local(let otherID, let targetURL):

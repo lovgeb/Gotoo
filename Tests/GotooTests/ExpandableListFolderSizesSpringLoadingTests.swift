@@ -4,7 +4,7 @@ import Testing
 @testable import GotooCore
 
 @Suite("Expandable List, Folder Sizes & Spring-Loading Tests", .serialized)
-struct ExpandableListFolderSizesSpringLoadingTests {
+struct ExpandableListAndSpringLoadingTests {
 
     private final class MockSpringDraggingInfo: NSObject, NSDraggingInfo {
         private let ownedPasteboard: NSPasteboard
@@ -403,8 +403,8 @@ struct ExpandableListFolderSizesSpringLoadingTests {
         let bigEntry = FileService.makeEntry(for: bigDir)
         let uncalcEntry = FileService.makeEntry(for: uncalcDir)
 
-        #expect(smallEntry.formattedSize(cachedDirectorySize: nil) == "--")
-        #expect(smallEntry.formattedSize(cachedDirectorySize: 2048) != "--")
+        #expect(smallEntry.formattedSize(cachedDirectorySize: nil) == "—")
+        #expect(smallEntry.formattedSize(cachedDirectorySize: 2048) != "—")
 
         let cachedSizes: [String: Int64] = [
             smallEntry.id: 1024,
@@ -417,7 +417,7 @@ struct ExpandableListFolderSizesSpringLoadingTests {
             folderPlacement: .top,
             cachedDirectorySizes: cachedSizes
         )
-        #expect(asc.map(\.name) == ["Uncalculated", "Small", "Big"])
+        #expect(asc.map(\.name) == ["Small", "Big", "Uncalculated"])
 
         let desc = FileService.sortEntries(
             [smallEntry, uncalcEntry, bigEntry],

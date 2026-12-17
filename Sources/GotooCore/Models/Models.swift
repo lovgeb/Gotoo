@@ -2640,7 +2640,9 @@ public enum SyncBrowseAnchor: Equatable, Hashable, Sendable {
     }
 
     /// Applies `delta` to a `.cloud` anchor, returning the starting folder ID, base breadcrumbs, and remaining child segments to resolve.
-    public func applyingCloud(_ delta: SyncRelativeDelta) -> (accountID: UUID, startFolderID: String, baseBreadcrumbs: [CloudBreadcrumb], downSegments: [String])? {
+    public func applyingCloud(_ delta: SyncRelativeDelta) -> (
+        accountID: UUID, startFolderID: String, baseBreadcrumbs: [CloudBreadcrumb], downSegments: [String]
+    )? {
         guard case .cloud(let accountID, let rootFolderID, let breadcrumbs) = self else { return nil }
         for seg in delta.downSegments {
             guard !seg.isEmpty, seg != ".", seg != "..", !seg.contains("/") else { return nil }

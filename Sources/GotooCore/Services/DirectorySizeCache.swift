@@ -124,7 +124,9 @@ public actor DirectorySizeCache {
     }
 
     private static func currentModificationDate(for url: URL) -> Date? {
-        try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        var freshURL = URL(fileURLWithPath: url.standardizedFileURL.path)
+        freshURL.removeCachedResourceValue(forKey: .contentModificationDateKey)
+        return try? freshURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 
     /// 读取当前有效缓存（若目录修改时间已变化则自动失效并返回 `nil`）。
