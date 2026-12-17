@@ -214,15 +214,16 @@ struct AccessibilityTargetSizeTests {
             #expect(navFrame.height >= 24)
         }
 
+        let searchContainer = toolbar.searchContainerForTesting
+        let pillButtons: [GotooPillButton] = findViews(in: searchContainer)
+        #expect(pillButtons.isEmpty)
+
         let clearF = toolbar.searchClearButtonFrameForTesting
-        let scopeF = toolbar.searchScopeButtonFrameForTesting
         let fieldF = toolbar.searchFieldFrameForTesting
 
         #expect(clearF.width >= 24)
         #expect(clearF.height >= 24)
-        #expect(scopeF.width >= 34)
-        #expect(scopeF.height >= 24)
-        #expect(clearF.maxX <= scopeF.minX)
+        #expect(clearF.maxX <= searchContainer.bounds.width)
         #expect(fieldF.maxX <= clearF.minX)
     }
 

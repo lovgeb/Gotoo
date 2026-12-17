@@ -69,6 +69,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     public var onSelectAppearance: ((AppearanceMode) -> Void)?
     public var onSelectThemePreset: ((ThemePreset) -> Void)?
     public var onSearch: ((String, SearchScope) -> Void)?
+    public var onExitSearch: (() -> Void)?
     public var onSearchFocusChanged: ((Bool) -> Void)?
 
     private let navGroupBg = BackgroundView(frame: .zero)
@@ -96,7 +97,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
     private let searchContainer = BackgroundView(frame: .zero)
     private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 10.5, weight: .medium, accessibilityLabel: "搜索")
-    private let searchScopeBtn = GotooPillButton(title: "当前", style: .neutral, tooltip: "搜索范围：当前")
     private let searchField = GotooFocusAwareTextField(frame: .zero)
     private let searchClearBtn = IconToolButton(symbol: "xmark.circle.fill", tooltip: "清除")
     private let neuralPulse = NeuralHairlinePulseView(frame: .zero)
@@ -116,7 +116,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     private var lastSortSummary: String = "名称 ↑"
     private var customLeadingInset: CGFloat?
     private var columnSplitMetrics: ColumnBarSplitMetrics?
-    private var isSearchFocused: Bool = false
+    public private(set) var isSearchFocused: Bool = false
     private var searchDebounceWorkItem: DispatchWorkItem?
     private var isUpdatingSearchFieldProgrammatically: Bool = false
     public private(set) var typographyTier: TypographyTier = .standard
@@ -126,8 +126,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         typographyTier = tier
         let scale = DesignTokens.typography(for: tier)
         searchField.font = scale.controlFont
-        searchScopeBtn.font = scale.microFont
-        searchScopeBtn.needsDisplay = true
         applyTheme()
         needsLayout = true
     }
@@ -358,18 +356,9 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         }
         syncHoverMenuMode()
 
-        // 全圆角搜索框 + 低 alpha 胶囊范围标签
+        // 全圆角搜索框
         searchContainer.cornerRadius = 13
         searchContainer.borderWidth = 0.5
-
-        searchScopeBtn.font = DesignTokens.fontMicro(10)
-        searchScopeBtn.cornerRadius = DesignTokens.radiusPanel
-        searchScopeBtn.visualHeight = 18
-        searchScopeBtn.horizontalPadding = 6
-        searchScopeBtn.verticalPadding = 2
-        searchScopeBtn.target = self
-        searchScopeBtn.action = #selector(toggleSearchScope)
-        searchScopeBtn.setAccessibilityLabel("切换搜索范围")
 
         searchField.cell?.lineBreakMode = .byTruncatingTail
         searchField.font = DesignTokens.fontSmall(12)
@@ -377,28 +366,17 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         searchField.toolTip = "支持 ext: kind: -排除"
         searchField.delegate = self
         searchField.onFocusChanged = { [weak self] focused in
-            guard let self else { return }
-            let changed = self.isSearchFocused != focused
-            self.isSearchFocused = focused
-            self.updateSearchContainerAppearance()
-            if changed {
-                self.onSearchFocusChanged?(focused)
-            }
+            self?.setSearchFocused(focused)
         }
         searchField.setAccessibilityLabel("搜索文件")
 
         searchClearBtn.isHidden = true
+        searchClearBtn.cornerRadius = DesignTokens.minPointerTarget / 2
         searchClearBtn.onClick = { [weak self] in
-            guard let self else { return }
-            self.searchDebounceWorkItem?.cancel()
-            self.searchDebounceWorkItem = nil
-            self.searchField.stringValue = ""
-            self.searchClearBtn.isHidden = true
-            self.needsLayout = true
-            self.onSearch?("", self.currentScope)
+            self?.exitSearchFromToolbar()
         }
 
-        for v: NSView in [searchIcon, searchScopeBtn, searchField, searchClearBtn] {
+        for v: NSView in [searchIcon, searchField, searchClearBtn] {
             searchContainer.addSubview(v)
         }
 
@@ -510,6 +488,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let searchFont = DesignTokens.typography(for: typographyTier).controlFont
         searchField.font = searchFont
         searchField.textColor = theme.inkPrimary
+        searchField.isSuppressingResignFocus = true
         searchField.placeholderAttributedString = NSAttributedString(
             string: "搜索…",
             attributes: [
@@ -517,7 +496,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
                 .foregroundColor: theme.inkTertiary,
             ]
         )
-        searchScopeBtn.needsDisplay = true
+        searchField.isSuppressingResignFocus = false
         viewModeSeg.needsDisplay = true
         updateAppearanceButton()
         for b in [
@@ -763,7 +742,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
             let searchW = max(72, (sepX - sepMargin) - rightStartX)
             searchContainer.frame = NSRect(x: rightStartX, y: midY, width: searchW, height: 26)
-            searchScopeBtn.isHidden = (searchW < 132)
             layoutSearchContainerSubviews(searchW: searchW)
             return
         }
@@ -821,7 +799,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         stashBtn.isHidden = !showFullGroupB
         appearanceBtn.isHidden = !showFullGroupB
         overflowBtn.isHidden = showFullGroupB
-        searchScopeBtn.isHidden = (tier == 4)
 
         var rx = rightEdge
 
@@ -891,8 +868,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         }
     }
 
+    internal var searchClearButtonForTesting: IconToolButton { searchClearBtn }
     internal var searchClearButtonFrameForTesting: NSRect { searchClearBtn.frame }
-    internal var searchScopeButtonFrameForTesting: NSRect { searchScopeBtn.frame }
     internal var searchFieldFrameForTesting: NSRect { searchField.frame }
     internal var searchFieldForTesting: GotooFocusAwareTextField { searchField }
     internal var searchContainerForTesting: BackgroundView { searchContainer }
@@ -900,20 +877,16 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     internal var navButtonFramesForTesting: [NSRect] { [backBtn.frame, forwardBtn.frame, upBtn.frame] }
     internal var pluginButtonForTesting: IconToolButton { pluginBtn }
 
+    internal func triggerSearchExitForTesting() {
+        exitSearchFromToolbar()
+    }
+
     private func layoutSearchContainerSubviews(searchW: CGFloat) {
         let target = DesignTokens.minPointerTarget
         searchIcon.frame = NSRect(x: 9, y: 0, width: 14, height: 26)
-        if searchScopeBtn.isHidden {
-            searchClearBtn.frame = NSRect(x: searchW - target - 2, y: 1, width: target, height: target)
-            let fieldEnd = searchClearBtn.isHidden ? (searchW - 8) : (searchClearBtn.frame.minX - 2)
-            searchField.frame = NSRect(x: 26, y: 0, width: max(16, fieldEnd - 26), height: 26)
-        } else {
-            let scopeW: CGFloat = 34
-            searchScopeBtn.frame = NSRect(x: searchW - scopeW - 2, y: 1, width: scopeW, height: target)
-            searchClearBtn.frame = NSRect(x: searchScopeBtn.frame.minX - 2 - target, y: 1, width: target, height: target)
-            let fieldEnd = searchClearBtn.isHidden ? (searchScopeBtn.frame.minX - 4) : (searchClearBtn.frame.minX - 2)
-            searchField.frame = NSRect(x: 27, y: 0, width: max(16, fieldEnd - 27), height: 26)
-        }
+        searchClearBtn.frame = NSRect(x: searchW - target - 2, y: 1, width: target, height: target)
+        let fieldEnd = searchClearBtn.isHidden ? (searchW - 10) : (searchClearBtn.frame.minX - 2)
+        searchField.frame = NSRect(x: 27, y: 0, width: max(16, fieldEnd - 27), height: 26)
     }
 
     // MARK: - 状态同步
@@ -945,10 +918,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             if searchField.stringValue != pane.searchQuery && window?.firstResponder != searchField.currentEditor() {
                 searchField.stringValue = pane.searchQuery
             }
-            searchClearBtn.isHidden = pane.searchQuery.isEmpty
+            searchClearBtn.isHidden = pane.searchQuery.isEmpty && !pane.isSearching && pane.activeSmartFolderID == nil
             currentScope = pane.searchScope
-            searchScopeBtn.title = currentScope.shortLabel
-            searchScopeBtn.toolTip = "搜索范围：\(currentScope.shortLabel)"
             let dirArrow = pane.sortAscending ? "↑" : "↓"
             let grpHint = pane.groupBy == .none ? "" : " · \(pane.groupBy.localizedTitle)"
             lastSortSummary = "\(pane.sortKey.localizedTitle) \(dirArrow)\(grpHint)"
@@ -987,17 +958,42 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     }
 
     public func focusSearch() {
-        window?.makeFirstResponder(searchField)
-        searchField.selectText(nil)
+        guard let win = window else { return }
+        if win.firstResponder === searchField || win.firstResponder === searchField.currentEditor() {
+            searchField.currentEditor()?.selectAll(nil)
+            setSearchFocused(true)
+            return
+        }
+        if win.makeFirstResponder(searchField) {
+            searchField.currentEditor()?.selectAll(nil)
+            setSearchFocused(true)
+        }
+    }
+
+    public func resignSearchFocusIfNeeded() {
+        guard
+            isSearchFocused
+                || window?.firstResponder === searchField
+                || window?.firstResponder === searchField.currentEditor()
+        else { return }
+        isSearchFocused = false
+        updateSearchContainerAppearance()
+        if let win = window,
+            win.firstResponder === searchField || win.firstResponder === searchField.currentEditor()
+        {
+            win.makeFirstResponder(nil)
+        }
     }
 
     public func setSearchQueryText(_ text: String, scope: SearchScope? = nil) {
         searchDebounceWorkItem?.cancel()
         searchDebounceWorkItem = nil
         isUpdatingSearchFieldProgrammatically = true
+        searchField.isSuppressingResignFocus = true
         if searchField.stringValue != text {
             searchField.stringValue = text
         }
+        searchField.isSuppressingResignFocus = false
         let shouldHide = text.isEmpty
         if searchClearBtn.isHidden != shouldHide {
             searchClearBtn.isHidden = shouldHide
@@ -1005,45 +1001,53 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         }
         if let scope {
             currentScope = scope
-            searchScopeBtn.title = scope.shortLabel
-            searchScopeBtn.toolTip = "搜索范围：\(scope.shortLabel)"
         }
         isUpdatingSearchFieldProgrammatically = false
     }
 
     // MARK: - 事件
 
-    @objc private func toggleSearchScope() {
-        let all: [SearchScope] = [.currentFolder, .spotlight, .semantic]
-        let nextIdx = ((all.firstIndex(of: currentScope) ?? -1) + 1) % all.count
-        currentScope = all[nextIdx]
-        searchScopeBtn.title = currentScope.shortLabel
-        searchScopeBtn.toolTip = "搜索范围：\(currentScope.shortLabel)"
-        if !searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            onSearch?(searchField.stringValue, currentScope)
+    private func setSearchFocused(_ focused: Bool) {
+        guard isSearchFocused != focused else { return }
+        isSearchFocused = focused
+        updateSearchContainerAppearance()
+        onSearchFocusChanged?(focused)
+    }
+
+    private func exitSearchFromToolbar() {
+        searchDebounceWorkItem?.cancel()
+        searchDebounceWorkItem = nil
+        isUpdatingSearchFieldProgrammatically = true
+        searchField.stringValue = ""
+        isUpdatingSearchFieldProgrammatically = false
+        if !searchClearBtn.isHidden {
+            searchClearBtn.isHidden = true
+            needsLayout = true
+        }
+        isSearchFocused = false
+        updateSearchContainerAppearance()
+        if let win = window,
+            win.firstResponder === searchField || win.firstResponder === searchField.currentEditor()
+        {
+            win.makeFirstResponder(nil)
+        }
+        if let onExitSearch {
+            onExitSearch()
+        } else {
+            onSearch?("", currentScope)
         }
     }
 
     public func controlTextDidBeginEditing(_ obj: Notification) {
         if obj.object as? NSTextField === searchField {
-            let changed = !isSearchFocused
-            isSearchFocused = true
-            updateSearchContainerAppearance()
-            if changed {
-                onSearchFocusChanged?(true)
-            }
+            setSearchFocused(true)
         }
     }
 
     public func controlTextDidEndEditing(_ obj: Notification) {
         if obj.object as? NSTextField === searchField {
-            if searchField.isUpdatingPlaceholder { return }
-            let changed = isSearchFocused
-            isSearchFocused = false
-            updateSearchContainerAppearance()
-            if changed {
-                onSearchFocusChanged?(false)
-            }
+            if searchField.isUpdatingPlaceholder || searchField.isSuppressingResignFocus { return }
+            setSearchFocused(false)
         }
     }
 
@@ -1079,13 +1083,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             return true
         }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-            searchDebounceWorkItem?.cancel()
-            searchDebounceWorkItem = nil
-            searchField.stringValue = ""
-            searchClearBtn.isHidden = true
-            needsLayout = true
-            onSearch?("", currentScope)
-            window?.makeFirstResponder(nil)
+            exitSearchFromToolbar()
             return true
         }
         return false

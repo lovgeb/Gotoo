@@ -1295,19 +1295,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.onSelectAppearance = { [weak self] mode in self?.state.applyTheme(appearance: mode) }
         toolbarView.onSelectThemePreset = { [weak self] preset in self?.state.applyTheme(preset: preset) }
         toolbarView.onSearch = { [weak self] q, scope in self?.performSearch(query: q, scope: scope) }
+        toolbarView.onExitSearch = { [weak self] in self?.exitSearch() }
         toolbarView.onSearchFocusChanged = { [weak self] focused in
-            guard let self, let pid = self.state.activePane?.id else { return }
+            guard let self else { return }
             if focused {
+                guard let pid = self.state.activePane?.id else { return }
                 self.state.updatePane(id: pid) { p in
                     p.isSearchFilterBarVisible = true
                 }
                 self.syncWorkspace()
+            } else {
+                self.dismissInactiveSearchFilterBarsIfNeeded()
             }
         }
 
         tabBarView.onSelectTab = { [weak self] id in
             self?.state.selectTab(id: id)
             self?.restoreActivePaneFirstResponder()
+            self?.dismissInactiveSearchFilterBarsIfNeeded()
         }
         tabBarView.onCloseTab = { [weak self] id in
             guard let self else { return }
@@ -1537,7 +1542,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.focusActivePaneFromSidebar()
         }
 
-        paneProxy.onActivated = { [weak self] pid in self?.state.setActivePane(id: pid) }
+        paneProxy.onActivated = { [weak self] pid in
+            self?.state.setActivePane(id: pid)
+            self?.dismissInactiveSearchFilterBarsIfNeeded()
+        }
         paneProxy.onNavigate = { [weak self] pid, url in self?.navigatePane(pid, to: url) }
         paneProxy.onBack = { [weak self] pid in self?.goBack(paneID: pid) }
         paneProxy.onForward = { [weak self] pid in self?.goForward(paneID: pid) }
@@ -1667,19 +1675,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             } else {
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
+                if !self.toolbarView.isSearchFocused {
+                    self.toolbarView.focusSearch()
+                }
             }
         }
         paneProxy.onSearchFilterMatchContentChanged = { [weak self] pid, matchContent in
             guard let self else { return }
             self.state.setActivePane(id: pid)
             let pane = self.state.activeTab?.panes.first(where: { $0.id == pid })
-            self.state.updatePane(id: pid) { p in
-                p.searchMatchContent = matchContent
-                p.isSearchFilterBarVisible = true
-            }
             let currentQuery = pane?.searchQuery ?? ""
             let scope = pane?.searchScope ?? .currentFolder
-            if !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let hasQuery = !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let keepVisible = matchContent || hasQuery || (pane?.activeSmartFolderID != nil) || self.toolbarView.isSearchFocused
+            self.state.updatePane(id: pid) { p in
+                p.searchMatchContent = matchContent
+                p.isSearchFilterBarVisible = keepVisible
+            }
+            if hasQuery {
                 self.performSearch(query: currentQuery, scope: scope, matchContent: matchContent, paneID: pid)
             } else {
                 self.syncWorkspace()
@@ -2895,23 +2908,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         var paneSortKey: SortKey = .name
         var paneSortAscending: Bool = true
         var wasBrowsingArchive = false
+        var hadSearchState = false
         state.updatePane(id: paneID) { pane in
             let prevPath = pane.currentURL.isFileURL ? pane.currentURL.standardizedFileURL.path : pane.currentURL.absoluteString
             let nextPath = std.isFileURL ? std.standardizedFileURL.path : std.absoluteString
             oldFolderName = pane.currentURL.lastPathComponent
             wasBrowsingArchive = pane.activeArchiveURL != nil
+            hadSearchState = Self.hasActiveSearchUIState(pane)
             if recordHistory && pane.currentURL.absoluteString != std.absoluteString {
                 pane.backStack.append(pane.currentURL)
                 pane.forwardStack.removeAll()
             }
             pane.currentURL = std
-            pane.isSearching = false
-            pane.searchQuery = ""
-            pane.isSearchFilterBarVisible = false
-            pane.activeSmartFolderID = nil
-            pane.activeSmartFolderName = nil
-            pane.activeRawSpotlightPredicate = nil
-            pane.activeRawSpotlightScopes = []
+            pane.resetSearchState()
             pane.selection = []
             pane.resolvedSelectedEntries = []
             pane.activeServerID = nil
@@ -2941,6 +2950,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         if !fromSync {
             state.setActivePane(id: paneID)
+        }
+        clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
+        if hadSearchState {
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
         }
         state.recordRecentLocation(std)
 
@@ -3050,7 +3065,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 reloadPane(paneID)
             }
         case .clearSearch:
-            performSearch(query: "", scope: pane.searchScope)
+            exitSearch(paneID: paneID)
         case .reconnectCloud(let accountID):
             openConnectCloudDrive(editing: state.cloudAccount(id: accountID))
         case .editServer:
@@ -4463,6 +4478,101 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         workspaceGrid.activePaneView(for: state.activeTab)?.beginPathEditing()
     }
 
+    public override func cancelOperation(_ sender: Any?) {
+        if let pane = state.activePane,
+            pane.isSearching || pane.isSearchFilterBarVisible || pane.activeSmartFolderID != nil
+        {
+            exitSearch(paneID: pane.id)
+            return
+        }
+        super.cancelOperation(sender)
+    }
+
+    private static func hasActiveSearchUIState(_ pane: PaneState) -> Bool {
+        pane.isSearching
+            || !pane.searchQuery.isEmpty
+            || pane.searchMatchContent
+            || pane.isSearchFilterBarVisible
+            || pane.activeSmartFolderID != nil
+    }
+
+    private func clearToolbarSearchIfNeeded(for paneID: UUID, hadSearchState: Bool) {
+        guard hadSearchState, paneID == state.activePane?.id else { return }
+        toolbarView.resignSearchFocusIfNeeded()
+        toolbarView.setSearchQueryText("")
+    }
+
+    private func isInteractingWithSearchFilterBar(paneID: UUID) -> Bool {
+        guard let window,
+            let filterBar = workspaceGrid.paneView(for: paneID)?.browserView.searchFilterBar,
+            !filterBar.isHidden
+        else { return false }
+        if let responder = window.firstResponder as? NSView,
+            responder === filterBar || responder.isDescendant(of: filterBar)
+        {
+            return true
+        }
+        if let event = NSApp?.currentEvent,
+            event.window === window,
+            event.type == .leftMouseDown || event.type == .leftMouseUp
+                || event.type == .rightMouseDown || event.type == .rightMouseUp
+        {
+            let pt = filterBar.convert(event.locationInWindow, from: nil)
+            if filterBar.bounds.contains(pt) {
+                return true
+            }
+        }
+        return false
+    }
+
+    internal func dismissInactiveSearchFilterBarsIfNeeded() {
+        var changed = false
+        for tab in state.tabs {
+            for pane in tab.panes where pane.isSearchFilterBarVisible {
+                if pane.isSearching
+                    || !pane.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || pane.activeSmartFolderID != nil
+                    || pane.searchMatchContent
+                {
+                    continue
+                }
+                if (pane.id == state.activePane?.id && toolbarView.isSearchFocused)
+                    || isInteractingWithSearchFilterBar(paneID: pane.id)
+                {
+                    continue
+                }
+                state.updatePane(id: pane.id) { $0.isSearchFilterBarVisible = false }
+                changed = true
+            }
+        }
+        if changed {
+            syncWorkspace()
+        }
+    }
+
+    public func exitSearch(paneID: UUID? = nil) {
+        let targetID = paneID ?? state.activePane?.id
+        guard let pid = targetID else { return }
+        spotlightSession.stop()
+        directorySearchCancellation?.cancel()
+        directorySearchToken = UUID()
+        state.updatePane(id: pid) { p in
+            p.resetSearchState()
+            p.loadState = .idle
+        }
+        if pid == state.activePane?.id {
+            toolbarView.resignSearchFocusIfNeeded()
+            toolbarView.setSearchQueryText("")
+        }
+        syncTabBar()
+        syncWorkspace()
+        syncToolbarAndStatus()
+        reloadPane(pid)
+        if window?.firstResponder == nil || window?.firstResponder === window {
+            restoreActivePaneFirstResponder()
+        }
+    }
+
     public func performSearch(
         query: String,
         scope: SearchScope,
@@ -4483,6 +4593,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let effectiveMatchContent = matchContent ?? pane.searchMatchContent
 
         if trimmed.isEmpty {
+            let keepFilterBar = (pid == state.activePane?.id && toolbarView.isSearchFocused) || effectiveMatchContent
             spotlightSession.stop()
             directorySearchCancellation?.cancel()
             directorySearchToken = UUID()
@@ -4490,12 +4601,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.isSearching = false
                 p.searchQuery = ""
                 p.searchScope = effectiveScope
+                p.isSearchFilterBarVisible = keepFilterBar
                 p.activeSmartFolderID = nil
                 p.activeSmartFolderName = nil
                 p.activeRawSpotlightPredicate = nil
-                p.activeRawSpotlightScopes = []
+                p.activeRawSpotlightScopes = nil
                 p.loadState = .idle
             }
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
             reloadPane(pid)
             return
         }
@@ -6765,7 +6880,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 ascending: existing.sortAscending,
                 folderPlacement: state.settings.folderPlacement
             )
+            var hadSearchState = false
             state.updatePane(id: paneID) { pane in
+                hadSearchState = Self.hasActiveSearchUIState(pane)
                 if recordHistory && pane.currentURL.absoluteString != targetURL.absoluteString {
                     pane.backStack.append(pane.currentURL)
                     pane.forwardStack.removeAll()
@@ -6777,8 +6894,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.entries = sorted
                 pane.selection = []
                 pane.resolvedSelectedEntries = []
-                pane.isSearching = false
-                pane.searchQuery = ""
+                pane.resetSearchState()
                 pane.activeServerID = nil
                 pane.remotePath = nil
                 pane.activeCloudAccountID = nil
@@ -6789,6 +6905,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if !fromSync {
                 state.setActivePane(id: paneID)
             }
+            clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
             workspaceGrid.paneView(for: paneID)?.browserView.columnsView.resetNavigationState()
             syncTabBar()
             syncWorkspace()
@@ -6806,7 +6923,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             ArchivePreviewCache.shared.evictSession(paneID)
         }
 
+        var hadSearchState = false
         state.updatePane(id: paneID) { pane in
+            hadSearchState = Self.hasActiveSearchUIState(pane)
             if recordHistory && pane.currentURL.absoluteString != targetURL.absoluteString {
                 pane.backStack.append(pane.currentURL)
                 pane.forwardStack.removeAll()
@@ -6819,8 +6938,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pane.entries = []
             pane.selection = []
             pane.resolvedSelectedEntries = []
-            pane.isSearching = false
-            pane.searchQuery = ""
+            pane.resetSearchState()
             pane.activeServerID = nil
             pane.remotePath = nil
             pane.activeCloudAccountID = nil
@@ -6831,6 +6949,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if !fromSync {
             state.setActivePane(id: paneID)
         }
+        clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
         workspaceGrid.paneView(for: paneID)?.browserView.columnsView.resetNavigationState()
         syncTabBar()
         syncWorkspace()
@@ -7700,7 +7819,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let effectivePath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
             let targetURL = RemoteLocationURL.make(serverID: config.id, remotePath: effectivePath)
             let source = PaneLoadSource.ftp(serverID: config.id, path: effectivePath)
+            var hadSearchState = false
             state.updatePane(id: paneID) { p in
+                hadSearchState = Self.hasActiveSearchUIState(p)
                 let isChangingFolder =
                     p.currentURL.absoluteString != targetURL.absoluteString
                     || p.activeServerID != config.id
@@ -7711,8 +7832,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     p.forwardStack.removeAll()
                 }
                 p.currentURL = targetURL
-                p.isSearching = false
-                p.searchQuery = ""
+                p.resetSearchState()
                 p.selection = []
                 p.resolvedSelectedEntries = []
                 p.activeServerID = config.id
@@ -7725,6 +7845,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 p.loadState = .loading(source: source, message: "正在读取 FTP 目录：\(config.name)…")
             }
+            clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
             syncTabBar()
             syncWorkspace()
             syncToolbarAndStatus()
@@ -7743,13 +7864,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         var resultCount = 0
                         self.state.updatePane(id: paneID) { p in
                             p.currentURL = targetURL
-                            p.isSearching = false
-                            p.searchQuery = ""
-                            p.isSearchFilterBarVisible = false
-                            p.activeSmartFolderID = nil
-                            p.activeSmartFolderName = nil
-                            p.activeRawSpotlightPredicate = nil
-                            p.activeRawSpotlightScopes = []
+                            p.resetSearchState()
                             p.selection = []
                             p.resolvedSelectedEntries = []
                             p.activeServerID = config.id
@@ -7810,7 +7925,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let effectivePath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
             let targetURL = RemoteLocationURL.make(serverID: config.id, remotePath: effectivePath)
             let source = PaneLoadSource.webdav(serverID: config.id, path: effectivePath)
+            var hadSearchState = false
             state.updatePane(id: paneID) { p in
+                hadSearchState = Self.hasActiveSearchUIState(p)
                 let isChangingFolder =
                     p.currentURL.absoluteString != targetURL.absoluteString
                     || p.activeServerID != config.id
@@ -7821,8 +7938,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     p.forwardStack.removeAll()
                 }
                 p.currentURL = targetURL
-                p.isSearching = false
-                p.searchQuery = ""
+                p.resetSearchState()
                 p.selection = []
                 p.resolvedSelectedEntries = []
                 p.activeServerID = config.id
@@ -7835,6 +7951,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 p.loadState = .loading(source: source, message: "正在连接 WebDAV：\(config.name)…")
             }
+            clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
             syncTabBar()
             syncWorkspace()
             syncToolbarAndStatus()
@@ -7852,13 +7969,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     var resultCount = 0
                     self.state.updatePane(id: paneID) { p in
                         p.currentURL = targetURL
-                        p.isSearching = false
-                        p.searchQuery = ""
-                        p.isSearchFilterBarVisible = false
-                        p.activeSmartFolderID = nil
-                        p.activeSmartFolderName = nil
-                        p.activeRawSpotlightPredicate = nil
-                        p.activeRawSpotlightScopes = []
+                        p.resetSearchState()
                         p.selection = []
                         p.resolvedSelectedEntries = []
                         p.activeServerID = config.id
@@ -7917,7 +8028,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let requestedPath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
             let provisionalURL = RemoteLocationURL.make(serverID: config.id, remotePath: requestedPath)
             let source = PaneLoadSource.sftp(serverID: config.id, path: requestedPath)
+            var hadSearchState = false
             state.updatePane(id: paneID) { p in
+                hadSearchState = Self.hasActiveSearchUIState(p)
                 let isChangingFolder =
                     p.activeServerID != config.id
                     || p.remotePath != requestedPath
@@ -7927,8 +8040,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     p.forwardStack.removeAll()
                 }
                 p.currentURL = provisionalURL
-                p.isSearching = false
-                p.searchQuery = ""
+                p.resetSearchState()
                 p.selection = []
                 p.resolvedSelectedEntries = []
                 p.activeServerID = config.id
@@ -7941,6 +8053,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 p.loadState = .loading(source: source, message: "正在读取 SFTP 目录：\(config.name)…")
             }
+            clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
             syncTabBar()
             syncWorkspace()
             syncToolbarAndStatus()
@@ -7961,13 +8074,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         var resultCount = 0
                         self.state.updatePane(id: paneID) { p in
                             p.currentURL = url
-                            p.isSearching = false
-                            p.searchQuery = ""
-                            p.isSearchFilterBarVisible = false
-                            p.activeSmartFolderID = nil
-                            p.activeSmartFolderName = nil
-                            p.activeRawSpotlightPredicate = nil
-                            p.activeRawSpotlightScopes = []
+                            p.resetSearchState()
                             p.selection = []
                             p.resolvedSelectedEntries = []
                             p.activeServerID = config.id
@@ -11304,7 +11411,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         guard let account = state.cloudAccount(id: accountID) else {
             let fallbackURL = CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: folderID)
+            var hadSearchState = false
             state.updatePane(id: paneID) { p in
+                hadSearchState = Self.hasActiveSearchUIState(p)
                 if recordHistory && p.currentURL.absoluteString != fallbackURL.absoluteString {
                     p.backStack.append(p.currentURL)
                     p.forwardStack.removeAll()
@@ -11324,12 +11433,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
                 p.activeServerID = nil
                 p.remotePath = nil
-                p.isSearching = false
-                p.searchQuery = ""
+                p.resetSearchState()
                 p.entries = []
                 p.selection = []
                 p.resolvedSelectedEntries = []
             }
+            clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
             syncTabBar()
             syncWorkspace()
             syncToolbarAndStatus()
@@ -11342,7 +11451,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let source = PaneLoadSource.cloudDirectory(accountID: account.id, folderID: resolvedFolderID)
 
         guard account.isEnabled else {
+            var hadSearchState = false
             state.updatePane(id: paneID) { p in
+                hadSearchState = Self.hasActiveSearchUIState(p)
                 if recordHistory && p.currentURL.absoluteString != targetURL.absoluteString {
                     p.backStack.append(p.currentURL)
                     p.forwardStack.removeAll()
@@ -11363,12 +11474,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
                 p.activeServerID = nil
                 p.remotePath = nil
-                p.isSearching = false
-                p.searchQuery = ""
+                p.resetSearchState()
                 p.entries = []
                 p.selection = []
                 p.resolvedSelectedEntries = []
             }
+            clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
             syncTabBar()
             syncWorkspace()
             syncToolbarAndStatus()
@@ -11377,7 +11488,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         var nextBreadcrumbs: [CloudBreadcrumb] = []
+        var hadSearchState = false
         state.updatePane(id: paneID) { p in
+            hadSearchState = Self.hasActiveSearchUIState(p)
             let isChangingFolder =
                 p.currentURL.absoluteString != targetURL.absoluteString
                 || p.activeCloudAccountID != account.id
@@ -11422,8 +11535,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.archiveInternalPath = ""
             p.archiveAllEntries = []
             p.archiveErrorMessage = nil
-            p.isSearching = false
-            p.searchQuery = ""
+            p.resetSearchState()
             p.selection = []
             p.resolvedSelectedEntries = []
             if isChangingFolder {
@@ -11435,6 +11547,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if !fromSync {
             state.setActivePane(id: paneID)
         }
+        clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
         syncTabBar()
         syncWorkspace()
         syncToolbarAndStatus()

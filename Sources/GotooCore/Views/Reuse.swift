@@ -3026,6 +3026,7 @@ public final class GotooFocusAwareTextField: NSTextField {
 
     public var onFocusChanged: ((Bool) -> Void)?
     public private(set) var isUpdatingPlaceholder = false
+    public var isSuppressingResignFocus = false
 
     public override var font: NSFont? {
         didSet {
@@ -3099,7 +3100,7 @@ public final class GotooFocusAwareTextField: NSTextField {
 
     public override func textDidEndEditing(_ notification: Notification) {
         super.textDidEndEditing(notification)
-        if !isUpdatingPlaceholder {
+        if !isUpdatingPlaceholder && !isSuppressingResignFocus {
             onFocusChanged?(false)
         }
     }
