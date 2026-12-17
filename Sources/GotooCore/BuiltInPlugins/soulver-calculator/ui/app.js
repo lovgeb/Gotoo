@@ -1413,7 +1413,79 @@
         }
       }
 
-      const res = await bridge.workspace.saveFile(payload);
+      let res;
+      try {
+        res = await bridge.workspace.saveFile(payload);
+      } catch (saveErr) {
+        const saveErrMsg =
+          saveErr && saveErr.message ? String(saveErr.message) : String(saveErr || "");
+        const saveErrCode = saveErr && saveErr.code ? String(saveErr.code) : "";
+        const isDirNotAuthorized =
+          !isInPlaceUpdate &&
+          !overrideDirectory &&
+          (saveErrCode === "directory_not_authorized" ||
+            saveErrMsg.includes("directory_not_authorized"));
+
+        if (!isDirNotAuthorized) {
+          throw saveErr;
+        }
+
+        if (state.followActiveDirectory) {
+          await refreshActiveWorkspaceDir();
+          const refreshedDir = state.activeWorkspaceDir;
+          if (refreshedDir) {
+            payload.directory = refreshedDir;
+          } else {
+            delete payload.directory;
+          }
+          res = await bridge.workspace.saveFile(payload);
+        } else if (typeof bridge.workspace.chooseFolder === "function") {
+          const chosen = await bridge.workspace.chooseFolder({
+            defaultPath: payload.directory || state.lastSaveDirectory || undefined,
+            title: "重新授权保存文件夹",
+          });
+          if (!chosen || chosen.cancelled || !chosen.path) {
+            await refreshActiveWorkspaceDir();
+            const fallbackDir = state.activeWorkspaceDir;
+            const cancelTip = fallbackDir
+              ? "上次保存目录尚未在本次会话授权，可改用当前目录保存"
+              : "上次保存目录尚未在本次会话授权，请重新选择保存文件夹";
+            showToast(cancelTip, {
+              isError: true,
+              actionLabel: fallbackDir ? "改用当前目录" : "选择文件夹",
+              duration: 7000,
+              onAction: () => {
+                hideToast();
+                if (fallbackDir) {
+                  state.followActiveDirectory = true;
+                  storageSet(STORAGE_KEYS.followActiveDirectory, "true");
+                  updateFolderPillUI();
+                  saveCurrentDocument();
+                } else {
+                  chooseFolder({ saveAfter: true });
+                }
+              },
+            });
+            notifyHostStatus(cancelTip, "warning");
+            return;
+          }
+          state.lastSaveDirectory = chosen.path;
+          state.followActiveDirectory = false;
+          await storageSet(STORAGE_KEYS.lastSaveDirectory, chosen.path);
+          await storageSet(STORAGE_KEYS.followActiveDirectory, "false");
+          updateFolderPillUI();
+          payload.directory = chosen.path;
+          res = await bridge.workspace.saveFile(payload);
+        } else {
+          await refreshActiveWorkspaceDir();
+          if (state.activeWorkspaceDir) {
+            payload.directory = state.activeWorkspaceDir;
+          } else {
+            delete payload.directory;
+          }
+          res = await bridge.workspace.saveFile(payload);
+        }
+      }
       if (res && res.saved) {
         const prevBoundPath = state.boundFile ? state.boundFile.path : null;
         const savedName = res.fileName || suggestedFileName;
@@ -1470,7 +1542,9 @@
       const isOverwriteBlocked =
         isInPlaceUpdate &&
         (errCode === "overwrite_not_authorized" ||
+          errCode === "directory_not_authorized" ||
           rawErrMsg.includes("overwrite_not_authorized") ||
+          rawErrMsg.includes("directory_not_authorized") ||
           rawErrMsg.includes("不可写") ||
           rawErrMsg.includes("只读"));
 

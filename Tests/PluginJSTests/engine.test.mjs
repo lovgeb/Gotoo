@@ -1040,4 +1040,57 @@ test("Document-bound mode behavioral flow: draft protection, dirtyBuffersByPath,
   // 9. File pill click reveals bound file in Gotoo middle pane
   filePill.click();
   assert.equal(revealCalls.at(-1), "/tmp/ro/只读账单.calc.md");
+
+  // 10. Stale persisted lastSaveDirectory triggering directory_not_authorized prompts chooseFolder and retries
+  elements.get("more-menu").dispatchEvent({
+    type: "click",
+    target: { closest: () => ({ dataset: { action: "clear-all" } }) },
+  });
+  editor.value = "重新授权测试\n100 + 200";
+  editor.dispatchEvent({ type: "input" });
+
+  let chooseFolderCalls = 0;
+  let lastChooseOpts = null;
+  let nextChooseResult = { path: "/tmp/reauthorized", cancelled: false };
+  sandbox.window.gotoo.workspace.chooseFolder = async (opts) => {
+    chooseFolderCalls += 1;
+    lastChooseOpts = opts;
+    return nextChooseResult;
+  };
+  nextSaveError = Object.assign(new Error("directory_not_authorized: 目录未授权"), {
+    code: "directory_not_authorized",
+  });
+  btnSave.click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(chooseFolderCalls, 1, "Should prompt chooseFolder on directory_not_authorized");
+  assert.equal(lastChooseOpts.defaultPath, "/tmp/other");
+  assert.equal(saveCalls.at(-1).directory, "/tmp/reauthorized");
+  assert.equal(storageMap.get("lastSaveDirectory"), "/tmp/reauthorized");
+  assert.equal(dirtyDot.hidden, true);
+  assert.ok(toastMsg.textContent.includes("已保存"));
+
+  // 11. Cancelling chooseFolder on directory_not_authorized does not write silently and offers active-dir fallback
+  elements.get("more-menu").dispatchEvent({
+    type: "click",
+    target: { closest: () => ({ dataset: { action: "clear-all" } }) },
+  });
+  editor.value = "取消授权测试\n50 + 50";
+  editor.dispatchEvent({ type: "input" });
+  const saveCountBeforeCancel = saveCalls.length;
+  nextChooseResult = { path: null, cancelled: true };
+  nextSaveError = new Error("directory_not_authorized: 目录未授权");
+  btnSave.click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(chooseFolderCalls, 2);
+  assert.equal(lastChooseOpts.defaultPath, "/tmp/reauthorized");
+  assert.equal(saveCalls.length, saveCountBeforeCancel + 1, "Cancelled re-auth must not retry saveFile silently");
+  assert.ok(toastMsg.textContent.includes("尚未在本次会话授权"));
+  assert.equal(toastAction.textContent, "改用当前目录");
+
+  // Clicking the fallback action switches to followActiveDirectory and saves to /tmp/work
+  toastAction.click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(saveCalls.at(-1).directory, "/tmp/work");
+  assert.equal(storageMap.get("followActiveDirectory"), "true");
+  assert.equal(dirtyDot.hidden, true);
 });
