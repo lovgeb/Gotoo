@@ -519,7 +519,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     private func beginEditingRule(_ rule: WatchRule) {
         editingRule = rule
         promptField.stringValue = rule.naturalPrompt
-        execModePop.selectItem(withTitle: rule.executionMode.rawValue)
+        execModePop.selectCase(rule.executionMode, in: RuleExecutionMode.allCases)
         updateEditingButtonState()
         promptTextChanged()
         window?.makeFirstResponder(promptField)
@@ -843,7 +843,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         try? engine.saveRule(updatedRule)
         if editingRule?.id == updatedRule.id {
             editingRule = updatedRule
-            execModePop.selectItem(withTitle: nextMode.rawValue)
+            execModePop.selectCase(nextMode, in: RuleExecutionMode.allCases)
         }
         reloadData()
         onRulesChanged?()
@@ -926,10 +926,14 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         applyInstallerPreset()
     }
 
+    internal var selectedExecutionModeForTesting: RuleExecutionMode? {
+        execModePop.selectedCase(from: RuleExecutionMode.allCases)
+    }
+    internal var selectedExecutionModeTitleForTesting: String? { execModePop.titleOfSelectedItem }
+
     internal func setPromptAndModeForTesting(prompt: String, mode: RuleExecutionMode) {
         promptField.stringValue = prompt
-        let idx = RuleExecutionMode.allCases.firstIndex(of: mode) ?? 0
-        execModePop.setItems(RuleExecutionMode.allCases.map(\.rawValue), selectedIndex: idx)
+        execModePop.setCases(RuleExecutionMode.allCases, selected: mode, title: \.localizedTitle)
         promptTextChanged()
     }
 
