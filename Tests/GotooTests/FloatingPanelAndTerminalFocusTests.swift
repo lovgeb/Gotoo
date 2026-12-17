@@ -286,7 +286,7 @@ struct FloatingPanelAndTerminalFocusTests {
         #expect(controller.window?.firstResponder !== controller.terminalPanel.canvasView)
     }
 
-    // MARK: - 5. FontPickerPopoverController & SidebarCompactFilterPopoverController focus capture and restoration
+    // MARK: - 5. FontPickerPopoverController & CompactSearchPopoverController focus capture and restoration
 
     @MainActor
     @Test("FontPickerPopoverController captures host focus, restores on Escape/cancel/Return/Cmd-Delete, and clears on resignKey")
@@ -370,8 +370,8 @@ struct FloatingPanelAndTerminalFocusTests {
     }
 
     @MainActor
-    @Test("SidebarCompactFilterPopoverController captures host focus, restores on cancelOperation, and clears on resignKey")
-    func sidebarFilterPopoverFocusLifecycle() throws {
+    @Test("CompactSearchPopoverController captures host focus, restores on cancelOperation, and clears on resignKey")
+    func compactSearchPopoverFocusLifecycle() throws {
         let hostWindow = makeHostWindow()
         defer { hostWindow.orderOut(nil) }
 
@@ -382,16 +382,18 @@ struct FloatingPanelAndTerminalFocusTests {
         hostWindow.contentView?.addSubview(secondaryControl)
         hostWindow.contentView?.addSubview(anchorView)
 
-        let popover = SidebarCompactFilterPopoverController()
+        let popover = CompactSearchPopoverController()
         defer { popover.closePopover(reason: .hostWindowEvent) }
 
         // 1. Interactive cancelOperation restores prior host responder
         hostWindow.makeFirstResponder(priorControl)
         popover.present(
             from: anchorView,
-            sidebarFrameInWindow: NSRect(x: 0, y: 0, width: 220, height: 640),
-            sections: [],
-            query: ""
+            placement: .beside(sidebarFrameInWindow: NSRect(x: 0, y: 0, width: 220, height: 640)),
+            query: "",
+            scope: .currentFolder,
+            matchContent: false,
+            isRemotePane: false
         )
         #expect(popover.isShown == true)
         let panel = try #require(popover.panelForTesting as? AccessibleFloatingPanel)
@@ -410,9 +412,11 @@ struct FloatingPanelAndTerminalFocusTests {
         hostWindow.makeFirstResponder(priorControl)
         popover.present(
             from: anchorView,
-            sidebarFrameInWindow: NSRect(x: 0, y: 0, width: 220, height: 640),
-            sections: [],
-            query: ""
+            placement: .beside(sidebarFrameInWindow: NSRect(x: 0, y: 0, width: 220, height: 640)),
+            query: "",
+            scope: .currentFolder,
+            matchContent: false,
+            isRemotePane: false
         )
         hostWindow.makeFirstResponder(secondaryControl)
         popover.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: panel))

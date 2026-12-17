@@ -315,32 +315,27 @@ struct SidebarAsyncCacheTests {
         state.sidebarFilter = ""
 
         let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 360))
-        sidebar.filterDebounceInterval = 0.05
+        sidebar.openSearchFromTriggerForTesting()
+        sidebar.searchDebounceInterval = 0.05
 
-        var appliedFilterValues: [String] = []
-        var lastObservedFilter = state.sidebarFilter
-        let obsID = state.observe(.sidebar) {
-            if state.sidebarFilter != lastObservedFilter {
-                lastObservedFilter = state.sidebarFilter
-                appliedFilterValues.append(lastObservedFilter)
-            }
+        var appliedSearchValues: [String] = []
+        sidebar.onSearch = { query, _ in
+            appliedSearchValues.append(query)
         }
-        defer { state.removeObserver(obsID) }
 
-        let field = sidebar.filterFieldForTesting
+        let field = sidebar.searchFieldForTesting
         field.stringValue = "下"
         sidebar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
         field.stringValue = "下载"
         sidebar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
 
-        // Debounced: AppState.sidebarFilter has not fired synchronously for every intermediate keystroke.
-        #expect(state.sidebarFilter == "")
-        #expect(appliedFilterValues.isEmpty)
+        // Debounced: onSearch has not fired synchronously for every intermediate keystroke.
+        #expect(appliedSearchValues.isEmpty)
 
         let debouncedApplied = await waitUntil(timeout: 0.5) {
-            state.sidebarFilter == "下载"
+            appliedSearchValues.last == "下载"
         }
         #expect(debouncedApplied == true)
-        #expect(appliedFilterValues == ["下载"])
+        #expect(appliedSearchValues == ["下载"])
     }
 }

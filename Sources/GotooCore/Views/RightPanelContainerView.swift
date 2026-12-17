@@ -1,8 +1,8 @@
 import AppKit
 
 /// 主窗口右侧栏容器：
-/// - 零已启用右栏插件或处于 `.terminal` 模式时隐藏顶部标签条（高度 0），全尺寸承载检查器或终端（100% 兼容既有布局断言）；
-/// - 存在已启用右栏插件且处于 `.preview`/`.plugin` 模式时，顶部展示 28pt `RightPanelTabBarView`（下留 6pt 间距），下方承载检查器或按 `(pluginID, revision)` 缓存的 `PluginWebViewHost`；
+/// - 由顶部工具栏按钮唯一切换检查器 / 终端 / 右栏插件，严禁在右侧栏内部再叠加任何分段选择器或标签栏；
+/// - 始终以 100% 尺寸承载检查器、内置终端或按 `(pluginID, revision)` 缓存的 `PluginWebViewHost`；
 /// - 插件总开关关闭或当前插件停用/卸载时，自动销毁对应 `PluginWebViewHost` 并优雅回退至下一个可用右栏插件或 `.preview`。
 @MainActor
 public final class RightPanelContainerView: NSView, TextScaleResponsive {
@@ -14,28 +14,22 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
 
     public let previewPanel: PreviewPanelView
     public let terminalPanel: EmbeddedTerminalPanelView
-    public let tabBar = RightPanelTabBarView(frame: .zero)
 
     public weak var pluginHostContext: (any PluginHostContext)?
     public var onModeChanged: ((RightPanelMode) -> Void)?
     public var onActivePluginChanged: ((String?) -> Void)?
-    public var onUserTabInteraction: (() -> Void)?
-    public var onReloadPluginsRequested: (() -> Void)?
 
     public private(set) var mode: RightPanelMode = .preview
     public private(set) var pluginTabs: [LoadedPlugin] = []
     public private(set) var activePluginID: String?
 
     private let contentContainer = NSView(frame: .zero)
-    private var tabBarHeightConstraint: NSLayoutConstraint?
-    private var contentTopConstraint: NSLayoutConstraint?
 
     private var cachedPluginHosts: [String: CachedPluginHost] = [:]
     private var currentPluginSettings: PluginSystemSettings = AppState.shared.settings.pluginSystem
     private var isContainerVisible: Bool = true
 
     internal var cachedPluginHostCountForTesting: Int { cachedPluginHosts.count }
-    internal var showsTabBarForTesting: Bool { !tabBar.isHidden && (tabBarHeightConstraint?.constant ?? 0) > 0 }
 
     public var activePluginWebViewHost: PluginWebViewHost? {
         guard mode == .plugin, let activePluginID else { return nil }
@@ -55,15 +49,6 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
         wantsLayer = true
         clipsToBounds = false
 
-        tabBar.translatesAutoresizingMaskIntoConstraints = false
-        tabBar.isHidden = true
-        tabBar.onSelectTarget = { [weak self] target in
-            self?.handleTabBarSelection(target)
-        }
-        tabBar.onReloadPlugins = { [weak self] in
-            self?.onReloadPluginsRequested?()
-        }
-
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.wantsLayer = true
         contentContainer.clipsToBounds = false
@@ -71,23 +56,12 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
         previewPanel.translatesAutoresizingMaskIntoConstraints = false
         terminalPanel.translatesAutoresizingMaskIntoConstraints = false
 
-        addSubview(tabBar)
         addSubview(contentContainer)
         contentContainer.addSubview(previewPanel)
         contentContainer.addSubview(terminalPanel)
 
-        let tabH = tabBar.heightAnchor.constraint(equalToConstant: 0)
-        let contentTop = contentContainer.topAnchor.constraint(equalTo: tabBar.bottomAnchor, constant: 0)
-        self.tabBarHeightConstraint = tabH
-        self.contentTopConstraint = contentTop
-
         NSLayoutConstraint.activate([
-            tabBar.topAnchor.constraint(equalTo: topAnchor),
-            tabBar.leadingAnchor.constraint(equalTo: leadingAnchor),
-            tabBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            tabH,
-
-            contentTop,
+            contentContainer.topAnchor.constraint(equalTo: topAnchor),
             contentContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             contentContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
             contentContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -105,16 +79,6 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
 
         setMode(.preview, notify: false)
         applyTheme()
-    }
-
-    private func handleTabBarSelection(_ target: RightPanelTabBarView.Target) {
-        onUserTabInteraction?()
-        switch target {
-        case .preview:
-            setMode(.preview, notify: true)
-        case .plugin(let pluginID):
-            _ = showPlugin(id: pluginID, notify: true)
-        }
     }
 
     /// 同步已启用的右栏插件列表与运行时配置：销毁已停用/卸载或旧 revision 宿主，必要时优雅回退。
@@ -244,15 +208,12 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
         }
     }
 
-    public func refreshShortcutTooltips() {
-        tabBar.refreshShortcutTooltips()
-    }
+    public func refreshShortcutTooltips() {}
 
     public func applyTheme() {
         layer?.backgroundColor = NSColor.clear.cgColor
         previewPanel.applyTheme()
         terminalPanel.applyTheme()
-        tabBar.applyTheme()
         applyTextScale()
         let theme = AppState.shared.resolvedTheme
         let settings = AppState.shared.settings
@@ -262,33 +223,12 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
     }
 
     public func applyTextScale() {
-        let shouldShowTabBar = !pluginTabs.isEmpty && (mode == .preview || mode == .plugin)
-        tabBarHeightConstraint?.constant = shouldShowTabBar ? RightPanelTabBarView.scaledBarHeight : 0
-        tabBar.needsLayout = true
-        tabBar.needsDisplay = true
         needsLayout = true
     }
 
     // MARK: - 内部视图与宿主管理
 
     private func updatePresentation() {
-        let shouldShowTabBar = !pluginTabs.isEmpty && (mode == .preview || mode == .plugin)
-        tabBar.isHidden = !shouldShowTabBar
-        tabBarHeightConstraint?.constant = shouldShowTabBar ? RightPanelTabBarView.scaledBarHeight : 0
-        contentTopConstraint?.constant = shouldShowTabBar ? 6 : 0
-
-        let tabTarget: RightPanelTabBarView.Target
-        if mode == .plugin, let activePluginID {
-            tabTarget = .plugin(activePluginID)
-        } else {
-            tabTarget = .preview
-        }
-        tabBar.configure(
-            plugins: pluginTabs,
-            selectedTarget: tabTarget,
-            developerModeEnabled: currentPluginSettings.developerModeEnabled
-        )
-
         previewPanel.isHidden = (mode != .preview)
         terminalPanel.isHidden = (mode != .terminal)
 

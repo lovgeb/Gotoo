@@ -311,72 +311,82 @@ struct SearchAndSmartFoldersTests {
     }
 
     @MainActor
-    @Test("ToolbarView removes scope button, fires focus immediately on empty field, and exits cleanly via clear and Esc")
+    @Test("ToolbarView removes search box and SidebarView bottom-left search supports expand, focus, clear, and Esc exit")
     func toolbarSearchBoxScopeRemovalFocusAndExit() throws {
         let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 960, height: DesignTokens.titleToolbarHeight))
+        #expect(!toolbar.subviews.contains(where: { $0 is NSTextField }))
+
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 320))
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 960, height: 120),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 360),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
         win.isReleasedWhenClosed = false
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 960, height: 120))
-        let otherField = NSTextField(frame: NSRect(x: 10, y: 10, width: 120, height: 24))
-        toolbar.frame = NSRect(x: 0, y: 80, width: 960, height: DesignTokens.titleToolbarHeight)
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 360))
+        let otherField = NSTextField(frame: NSRect(x: 240, y: 10, width: 120, height: 24))
+        root.addSubview(sidebar)
         root.addSubview(otherField)
-        root.addSubview(toolbar)
         win.contentView = root
-        toolbar.layoutSubtreeIfNeeded()
+        sidebar.layoutSubtreeIfNeeded()
         defer { win.orderOut(nil) }
 
-        // 1. Search container must no longer host a scope pill button
-        let container = toolbar.searchContainerForTesting
-        #expect(!container.subviews.contains(where: { $0 is GotooPillButton }))
-        #expect(toolbar.searchClearButtonFrameForTesting.width >= 24)
-        #expect(toolbar.searchClearButtonFrameForTesting.height >= 24)
+        // 1. Trigger starts collapsed; expanding reveals search box with ext:/kind:/-exclude syntax tooltip & >=24pt clear btn
+        #expect(sidebar.isSearchExpandedForTesting == false)
+        #expect(sidebar.searchContainerForTesting.isHidden == true)
 
         var focusEvents: [Bool] = []
         var exitCount = 0
-        toolbar.onSearchFocusChanged = { focusEvents.append($0) }
-        toolbar.onExitSearch = { exitCount += 1 }
+        sidebar.onSearchFocusChanged = { focusEvents.append($0) }
+        sidebar.onExitSearch = { exitCount += 1 }
 
-        // 2. Focusing empty searchField immediately signals focus = true; blurring signals false
-        win.makeFirstResponder(toolbar.searchFieldForTesting)
-        #expect(toolbar.isSearchFocused == true)
+        sidebar.openSearchFromTriggerForTesting()
+        sidebar.layoutSubtreeIfNeeded()
+        let container = sidebar.searchContainerForTesting
+        #expect(!container.isHidden)
+        #expect(!container.subviews.contains(where: { $0 is GotooPillButton }))
+        #expect(sidebar.searchClearButtonForTesting.frame.width >= 24)
+        #expect(sidebar.searchClearButtonForTesting.frame.height >= 24)
+        #expect((sidebar.searchFieldForTesting.toolTip ?? "").contains("ext:"))
+
+        // 2. Focusing searchField signals focus = true; blurring empty box collapses back & signals false
+        #expect(sidebar.isSearchFocusedForTesting == true)
         #expect(focusEvents == [true])
 
         win.makeFirstResponder(otherField)
-        #expect(toolbar.isSearchFocused == false)
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(sidebar.isSearchFocusedForTesting == false)
+        #expect(sidebar.isSearchExpandedForTesting == false)
         #expect(focusEvents == [true, false])
 
-        // 3. Clicking clear button triggers onExitSearch, clears text, hides clear button, and resigns focus
-        toolbar.setSearchQueryText("invoice", scope: .spotlight)
-        toolbar.layoutSubtreeIfNeeded()
-        #expect(!toolbar.searchClearButtonForTesting.isHidden)
-        win.makeFirstResponder(toolbar.searchFieldForTesting)
-        toolbar.searchClearButtonForTesting.onClick?()
+        // 3. Clicking clear button triggers onExitSearch, clears text, hides container, and resigns focus
+        sidebar.setSearchQueryText("invoice", scope: .spotlight)
+        sidebar.focusSearch()
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(!sidebar.searchClearButtonForTesting.isHidden)
+        sidebar.searchClearButtonForTesting.onClick?()
+        sidebar.layoutSubtreeIfNeeded()
         #expect(exitCount == 1)
-        #expect(toolbar.searchFieldForTesting.stringValue.isEmpty)
-        #expect(toolbar.searchClearButtonForTesting.isHidden)
-        #expect(toolbar.isSearchFocused == false)
+        #expect(sidebar.searchFieldForTesting.stringValue.isEmpty)
+        #expect(sidebar.isSearchFocusedForTesting == false)
 
         // 4. Pressing Esc (cancelOperation) in searchField also invokes onExitSearch
-        toolbar.setSearchQueryText("ext:pdf", scope: .currentFolder)
-        win.makeFirstResponder(toolbar.searchFieldForTesting)
-        if let editor = toolbar.searchFieldForTesting.currentEditor() as? NSTextView {
-            let handled = toolbar.control(
-                toolbar.searchFieldForTesting,
+        sidebar.setSearchQueryText("ext:pdf", scope: .currentFolder)
+        sidebar.focusSearch()
+        if let editor = sidebar.searchFieldForTesting.currentEditor() as? NSTextView {
+            let handled = sidebar.control(
+                sidebar.searchFieldForTesting,
                 textView: editor,
                 doCommandBy: #selector(NSResponder.cancelOperation(_:))
             )
             #expect(handled == true)
         } else {
-            toolbar.triggerSearchExitForTesting()
+            sidebar.triggerSearchExitForTesting()
         }
         #expect(exitCount == 2)
-        #expect(toolbar.searchFieldForTesting.stringValue.isEmpty)
-        #expect(toolbar.isSearchFocused == false)
+        #expect(sidebar.searchFieldForTesting.stringValue.isEmpty)
+        #expect(sidebar.isSearchFocusedForTesting == false)
     }
 
     @Test("PaneState.resetSearchState clears search flags while preserving scope by default")
@@ -427,8 +437,26 @@ struct SearchAndSmartFoldersTests {
         let origSettings = state.settings
         let origTabs = state.currentWorkspaceTabsSnapshot()
         let origActiveIdx = state.activeTabIndex ?? 0
+        state.updateSettings {
+            $0.showSidebar = true
+            $0.sidebarCompactRail = false
+            $0.sidebarWidth = Double(DesignTokens.sidebarDefaultWidth)
+        }
+
+        state.updateSettings {
+            $0.showSidebar = true
+            $0.sidebarCompactRail = false
+            $0.sidebarWidth = Double(DesignTokens.sidebarDefaultWidth)
+        }
+
+        state.updateSettings {
+            $0.showSidebar = true
+            $0.sidebarCompactRail = false
+            $0.sidebarWidth = Double(DesignTokens.sidebarDefaultWidth)
+        }
 
         let controller = MainWindowController()
+        controller.screenVisibleWidthOverrideForTesting = 1728
         controller.previewPanel.disableLiveQuickLookView = true
         let win = try #require(controller.window)
         let otherResponder = NSTextField(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
@@ -464,9 +492,9 @@ struct SearchAndSmartFoldersTests {
         #expect(state.activePane?.isSearchFilterBarVisible == false)
         #expect(try activeBrowserBar().isHidden)
 
-        // 2. Searching keeps bar visible after blur; toolbar exit hides bar immediately
+        // 2. Searching keeps bar visible after blur; sidebar exit hides bar immediately
         controller.focusSearchField()
-        controller.toolbarView.setSearchQueryText("ext:pdf", scope: .currentFolder)
+        controller.sidebarView.setSearchQueryText("ext:pdf", scope: .currentFolder)
         controller.performSearch(query: "ext:pdf", scope: .currentFolder, paneID: paneID)
         win.makeFirstResponder(otherResponder)
         win.contentView?.layoutSubtreeIfNeeded()
@@ -474,7 +502,7 @@ struct SearchAndSmartFoldersTests {
         #expect(state.activePane?.isSearchFilterBarVisible == true)
         #expect(try !activeBrowserBar().isHidden)
 
-        controller.toolbarView.triggerSearchExitForTesting()
+        controller.sidebarView.triggerSearchExitForTesting()
         win.contentView?.layoutSubtreeIfNeeded()
         #expect(state.activePane?.isSearching == false)
         #expect(state.activePane?.searchQuery.isEmpty == true)

@@ -41,7 +41,6 @@ struct TextScaleResponsiveTests {
         #expect(DesignTokens.scaledRowHeight(14) == 14)
         #expect(DesignTokens.scaledRowHeight(25) == 25)
         #expect(DesignTokens.scaledRowHeight(36) == 36)
-        #expect(RightPanelTabBarView.scaledBarHeight == RightPanelTabBarView.barHeight)
 
         #expect(DesignTokens.scaledDimension(26, for: 0.5) == 26)
         #expect(DesignTokens.scaledDimension(26, for: 1.5) == 39)
@@ -54,7 +53,6 @@ struct TextScaleResponsiveTests {
         #expect(DesignTokens.scaledDimension(26) == 52)
         #expect(DesignTokens.scaledDimension(28) == 56)
         #expect(DesignTokens.scaledRowHeight(32) == 64)
-        #expect(RightPanelTabBarView.scaledBarHeight == 56)
     }
 
     // MARK: - 2. All Seven Shared Controls in Reuse.swift

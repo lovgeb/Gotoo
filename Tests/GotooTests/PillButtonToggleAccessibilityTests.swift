@@ -121,7 +121,7 @@ struct PillButtonToggleAccessibilityTests {
         let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 640, height: DesignTokens.statusBarHeight))
         let statusPills: [GotooPillButton] = findViews(in: statusBar)
         let toggleableStatusPills = statusPills.filter(\.isToggleable)
-        #expect(toggleableStatusPills.count == 4)
+        #expect(toggleableStatusPills.count == 5)
         for pill in toggleableStatusPills {
             #expect(pill.accessibilitySubrole() == .toggle)
             #expect((pill.accessibilityValue() as? Int) == 0)
@@ -134,10 +134,10 @@ struct PillButtonToggleAccessibilityTests {
         #expect(organizePill.accessibilityValue() == nil)
 
         let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarMinWidth, height: 480))
-        let filterTrigger = try #require(sidebar.filterTriggerButtonForTesting as? GotooPillButton)
-        #expect(filterTrigger.isToggleable == true)
-        #expect(filterTrigger.accessibilitySubrole() == .toggle)
-        #expect((filterTrigger.accessibilityValue() as? Int) == 0)
+        let searchTrigger = sidebar.searchTriggerButtonForTesting
+        #expect(searchTrigger.isToggleable == true)
+        #expect(searchTrigger.accessibilitySubrole() == .toggle)
+        #expect((searchTrigger.accessibilityValue() as? Int) == 0)
 
         let completionPopup = TerminalCompletionPopupView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
         completionPopup.configure(mode: .historySearch, suggestions: [], limitToCurrentScope: true)

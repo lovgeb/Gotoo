@@ -3150,6 +3150,20 @@ public final class GotooFocusAwareTextField: NSTextField {
         VerticallyCenteredTextFieldCell.recenterActiveFieldEditor(in: self)
     }
 
+    public func setTruncatedPlaceholder(_ text: String, font: NSFont, color: NSColor) {
+        let para = NSMutableParagraphStyle()
+        para.alignment = .left
+        para.lineBreakMode = .byTruncatingTail
+        placeholderAttributedString = NSAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: color,
+                .paragraphStyle: para,
+            ]
+        )
+    }
+
     public override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         if ok {
@@ -7233,6 +7247,33 @@ internal enum FloatingPopoverPlacement: Sendable {
         return NSRect(x: round(x), y: round(y), width: size.width, height: size.height)
     }
 
+    /// 锚点上方弹出（支持左对齐/右对齐），顶部越界时翻转至锚点下方并裁剪至可见屏幕内。
+    static func frameAboveAnchor(
+        anchorOnScreen: NSRect,
+        size: NSSize,
+        visibleFrame: NSRect?,
+        alignment: HorizontalAlignment,
+        gap: CGFloat = 4,
+        screenMargin: CGFloat = 8
+    ) -> NSRect {
+        var x: CGFloat =
+            switch alignment {
+            case .leading:
+                anchorOnScreen.minX
+            case .trailing:
+                anchorOnScreen.maxX - size.width
+            }
+        var y = anchorOnScreen.maxY + gap
+
+        if let visible = visibleFrame {
+            x = max(visible.minX + screenMargin, min(x, visible.maxX - size.width - screenMargin))
+            if y + size.height > visible.maxY - screenMargin {
+                y = max(visible.minY + screenMargin, anchorOnScreen.minY - gap - size.height)
+            }
+        }
+        return NSRect(x: round(x), y: round(y), width: size.width, height: size.height)
+    }
+
     /// 锚点下方动态缩放时保留当前水平位置（裁剪至屏幕内）并按需翻转至锚点上方。
     static func resizedFrameBelowAnchor(
         currentFrame: NSRect,
@@ -7426,6 +7467,30 @@ internal final class FloatingPopoverPanelHost {
             return
         }
         let frame = FloatingPopoverPlacement.frameBelowAnchor(
+            anchorOnScreen: geometry.anchorOnScreen,
+            size: size,
+            visibleFrame: geometry.visibleFrame,
+            alignment: alignment,
+            gap: gap,
+            screenMargin: screenMargin
+        )
+        panel.setFrame(frame, display: true)
+    }
+
+    func positionAboveAnchor(
+        _ anchor: NSView,
+        size: NSSize,
+        alignment: FloatingPopoverPlacement.HorizontalAlignment,
+        gap: CGFloat = 4,
+        screenMargin: CGFloat = 8
+    ) {
+        guard let panel else { return }
+        guard let geometry = screenAnchorGeometry(for: anchor) else {
+            panel.setContentSize(size)
+            panel.center()
+            return
+        }
+        let frame = FloatingPopoverPlacement.frameAboveAnchor(
             anchorOnScreen: geometry.anchorOnScreen,
             size: size,
             visibleFrame: geometry.visibleFrame,

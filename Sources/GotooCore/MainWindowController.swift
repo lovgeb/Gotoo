@@ -66,6 +66,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         (startDate: Date, duration: TimeInterval, startH: CGFloat, targetH: CGFloat, startAlpha: CGFloat, targetAlpha: CGFloat, hidingOnComplete: Bool)?
     nonisolated(unsafe) private var bottomAIAnimTimer: DispatchSourceTimer?
     private var isCompactWindowMode: Bool = false
+    public private(set) var isAutoCompactSidebarMode: Bool = false
     public private(set) var currentTypographyTier: TypographyTier = .standard
     private var workspacePopover: WorkspacePopoverController?
     private var stashSmartClassifyRequestGeneration: Int = 0
@@ -164,9 +165,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     nonisolated(unsafe) private var folderBriefTasks: [UUID: Task<Void, Never>] = [:]
     private var lastFolderBriefKeyByPane: [UUID: PaneAIRequestKey] = [:]
     private var cachedFolderBriefByPane: [UUID: FolderBrief] = [:]
+    internal var screenVisibleWidthOverrideForTesting: CGFloat?
     nonisolated(unsafe) private var windowCloseObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var appDidBecomeActiveObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var filePromiseObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var screenParamsObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var archiveQuickLookTask: Task<Void, Never>?
     nonisolated(unsafe) private var remoteQuickLookTask: Task<Void, Never>?
     private var remoteQuickLookTaskItem: TaskQueue.TaskItem?
@@ -266,6 +269,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         if let filePromiseObserver {
             NotificationCenter.default.removeObserver(filePromiseObserver)
+        }
+        if let screenParamsObserver {
+            NotificationCenter.default.removeObserver(screenParamsObserver)
         }
         archiveQuickLookTask?.cancel()
         remoteQuickLookTask?.cancel()
@@ -372,6 +378,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         rightPanelContainer.setMode(rightPanelMode, notify: false)
         previewPanel.setPanelActive(isPreviewPanelActive)
         toolbarView.setSidebarVisible(sidebarVisible)
+        statusBar.setSidebarVisible(sidebarVisible)
 
         sidebarView.setNodes(state.sidebarNodes)
         window.setContentSize(DesignTokens.defaultWindowSize)
@@ -388,7 +395,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         updateResponsiveLayoutMode(windowSize: root.bounds.size)
         sidebarView.headerHeight = effectiveToolbarHeight
 
-        let wantCompact = state.settings.sidebarCompactRail || isCompactWindowMode
+        let wantCompact = state.settings.sidebarCompactRail || isAutoCompactSidebarMode
         isApplyingResponsiveLayout = true
         mainSplitView.frame = root.bounds
         let sw =
@@ -506,10 +513,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func windowDidMove(_ notification: Notification) {
+        if let rootSize = window?.contentView?.bounds.size {
+            updateResponsiveLayoutMode(windowSize: rootSize)
+        }
         syncDockedDialogs()
         if !isApplyingWorkspaceLayout {
             scheduleWorkspaceSwitcherSync()
         }
+    }
+
+    public func windowDidChangeScreen(_ notification: Notification) {
+        layoutWindowSubtree()
+    }
+
+    public func windowDidChangeScreenProfile(_ notification: Notification) {
+        layoutWindowSubtree()
     }
 
     public func windowDidEndLiveResize(_ notification: Notification) {
@@ -761,6 +779,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         bottomAIPanel.setTypographyTier(tier)
     }
 
+    private func currentScreenVisibleWidth() -> CGFloat {
+        if let override = screenVisibleWidthOverrideForTesting, override > 0 {
+            return override
+        }
+        if let screen = window?.screen ?? NSScreen.main ?? NSScreen.screens.first {
+            return screen.visibleFrame.width
+        }
+        return 1512
+    }
+
+    internal func autoCompactSidebarWidthThreshold() -> CGFloat {
+        max(756, ceil(currentScreenVisibleWidth() * 0.5))
+    }
+
     private func updateResponsiveLayoutMode(windowSize: NSSize) {
         let windowWidth = windowSize.width
         let windowHeight = windowSize.height
@@ -773,26 +805,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         let shouldBeCompact = windowWidth > 0 && windowWidth < DesignTokens.compactWindowWidthThreshold
-        guard shouldBeCompact != isCompactWindowMode else { return }
+        let shouldAutoCompactSidebar = windowWidth > 0 && windowWidth <= autoCompactSidebarWidthThreshold()
+        let compactWindowChanged = shouldBeCompact != isCompactWindowMode
+        let autoCompactSidebarChanged = shouldAutoCompactSidebar != isAutoCompactSidebarMode
+        guard compactWindowChanged || autoCompactSidebarChanged else { return }
+
         cancelSidebarSnapAnimation()
         isApplyingResponsiveLayout = true
         defer { isApplyingResponsiveLayout = false }
         isCompactWindowMode = shouldBeCompact
+        isAutoCompactSidebarMode = shouldAutoCompactSidebar
         if windowSize.width > 0, windowSize.height > 0, mainSplitView.frame.size != windowSize {
             mainSplitView.frame = NSRect(origin: .zero, size: windowSize)
         }
-        let wantCompactRail = shouldBeCompact || state.settings.sidebarCompactRail
-        if sidebarVisible {
-            let targetSidebarW =
-                wantCompactRail
-                ? DesignTokens.sidebarCompactRailWidth
-                : preferredExpandedSidebarWidth()
-            mainSplitView.setPosition(targetSidebarW, ofDividerAt: 0)
-            mainSplitView.layoutSubtreeIfNeeded()
+        if autoCompactSidebarChanged {
+            let wantCompactRail = shouldAutoCompactSidebar || state.settings.sidebarCompactRail
+            if sidebarVisible {
+                let targetSidebarW =
+                    wantCompactRail
+                    ? DesignTokens.sidebarCompactRailWidth
+                    : preferredExpandedSidebarWidth()
+                mainSplitView.setPosition(targetSidebarW, ofDividerAt: 0)
+                mainSplitView.layoutSubtreeIfNeeded()
+            }
+            sidebarView.setCompactRail(wantCompactRail)
+            sidebarView.layoutSubtreeIfNeeded()
         }
-        sidebarView.setCompactRail(wantCompactRail)
-        sidebarView.layoutSubtreeIfNeeded()
-        if !shouldBeCompact && previewVisible {
+        if compactWindowChanged && !shouldBeCompact && previewVisible {
+            if rightColumnView.bounds.width > 0,
+                abs(contentSplitView.frame.width - rightColumnView.bounds.width) > 0.5
+            {
+                contentSplitView.frame.size.width = rightColumnView.bounds.width
+            }
             let pw = CGFloat(max(Double(DesignTokens.previewMinWidth), state.settings.previewWidth))
             let divT = contentSplitView.dividerThickness
             contentSplitView.setPosition(max(DesignTokens.centerMinWidth, contentSplitView.bounds.width - divT - pw), ofDividerAt: 0)
@@ -871,6 +915,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if abs(prevContentW - w) > 0.5 || abs(prevContentH - bodyH) > 0.5 {
             contentSplitView.layoutSubtreeIfNeeded()
         }
+        if previewVisible,
+            !rightPanelContainer.isHidden,
+            !contentSplitView.isSubviewCollapsed(rightPanelContainer),
+            !isApplyingRightPanelLayout
+        {
+            let divT = contentSplitView.dividerThickness
+            let usableW = max(0, contentSplitView.bounds.width - divT)
+            let minRightW = effectivePreviewMinWidth
+            if usableW >= minRightW && rightPanelContainer.frame.width < minRightW - 0.5 {
+                let targetRightW = min(usableW, minRightW)
+                let centerW = max(0, usableW - targetRightW)
+                isApplyingRightPanelLayout = true
+                contentSplitView.setPosition(centerW, ofDividerAt: 0)
+                contentSplitView.layoutSubtreeIfNeeded()
+                isApplyingRightPanelLayout = false
+            }
+        }
         syncBarColumnSplitMetrics()
     }
 
@@ -913,20 +974,81 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     // MARK: - NSSplitViewDelegate（保证最小栏宽 & 记住用户拖拽宽度）
 
+    private func minWidthsForSplitConstraint() -> (center: CGFloat, preview: CGFloat) {
+        let winW = window?.contentView?.bounds.width ?? mainSplitView.bounds.width
+        let compact = winW > 0 ? (winW < DesignTokens.compactWindowWidthThreshold) : isCompactWindowMode
+        return compact
+            ? (DesignTokens.centerCompactMinWidth, DesignTokens.previewCompactMinWidth)
+            : (DesignTokens.centerMinWidth, DesignTokens.previewMinWidth)
+    }
+
     public func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
         if splitView === mainSplitView {
             return DesignTokens.sidebarCompactRailWidth
         }
-        return effectiveCenterMinWidth
+        return minWidthsForSplitConstraint().center
     }
 
     public func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        let mins = minWidthsForSplitConstraint()
         if splitView === mainSplitView {
-            let previewMin = previewVisible ? effectivePreviewMinWidth : 0
-            let available = splitView.bounds.width - effectiveCenterMinWidth - previewMin
+            let previewReserved = previewVisible ? (mins.preview + contentSplitView.dividerThickness) : 0
+            let available = splitView.bounds.width - splitView.dividerThickness - mins.center - previewReserved
             return min(DesignTokens.sidebarMaxWidth, max(DesignTokens.sidebarCompactRailWidth, available))
         }
-        return max(effectiveCenterMinWidth, splitView.bounds.width - splitView.dividerThickness - effectivePreviewMinWidth)
+        return max(mins.center, splitView.bounds.width - splitView.dividerThickness - mins.preview)
+    }
+
+    public func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
+        let bounds = splitView.bounds
+        guard bounds.width > 0 && bounds.height > 0 else {
+            splitView.adjustSubviews()
+            return
+        }
+        let divT = splitView.dividerThickness
+        let mins = minWidthsForSplitConstraint()
+        if splitView === mainSplitView {
+            if !sidebarVisible || sidebarView.isHidden || splitView.isSubviewCollapsed(sidebarView) {
+                sidebarView.frame = NSRect(x: 0, y: 0, width: 0, height: bounds.height)
+                rightColumnView.frame = bounds
+                return
+            }
+            let totalW = bounds.width
+            let previewReserved = previewVisible ? (mins.preview + contentSplitView.dividerThickness) : 0
+            let maxSidebarW = min(
+                DesignTokens.sidebarMaxWidth,
+                max(DesignTokens.sidebarCompactRailWidth, totalW - divT - mins.center - previewReserved)
+            )
+            let currentSidebarW =
+                sidebarView.frame.width > 0
+                ? sidebarView.frame.width
+                : preferredExpandedSidebarWidth()
+            let clampedSidebarW = min(maxSidebarW, max(DesignTokens.sidebarCompactRailWidth, currentSidebarW))
+            let rightW = max(0, totalW - divT - clampedSidebarW)
+            sidebarView.frame = NSRect(x: 0, y: 0, width: clampedSidebarW, height: bounds.height)
+            rightColumnView.frame = NSRect(x: clampedSidebarW + divT, y: 0, width: rightW, height: bounds.height)
+            return
+        }
+        if splitView === contentSplitView {
+            if !previewVisible || rightPanelContainer.isHidden || splitView.isSubviewCollapsed(rightPanelContainer) {
+                workspaceContainer.frame = bounds
+                rightPanelContainer.frame = NSRect(x: bounds.width, y: 0, width: 0, height: bounds.height)
+                return
+            }
+            let usableW = max(0, bounds.width - divT)
+            let currentRightW =
+                rightPanelContainer.frame.width > 0
+                ? rightPanelContainer.frame.width
+                : CGFloat(max(Double(mins.preview), state.settings.previewWidth))
+            let minRightW = min(usableW, mins.preview)
+            let maxRightW = min(DesignTokens.previewMaxWidth, max(minRightW, usableW - mins.center))
+            let clampedRightW = min(usableW, max(minRightW, min(maxRightW, currentRightW)))
+            let centerW = max(0, usableW - clampedRightW)
+            workspaceContainer.frame = NSRect(x: 0, y: 0, width: centerW, height: bounds.height)
+            rightPanelContainer.frame = NSRect(x: centerW + divT, y: 0, width: clampedRightW, height: bounds.height)
+            return
+        }
+        splitView.adjustSubviews()
     }
 
     public func splitView(_ splitView: NSSplitView, canCollapseSubview subview: NSView) -> Bool {
@@ -962,6 +1084,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if effectiveVisible != sidebarVisible {
                 sidebarVisible = effectiveVisible
                 toolbarView.setSidebarVisible(sidebarVisible)
+                statusBar.setSidebarVisible(sidebarVisible)
+                if !sidebarVisible {
+                    sidebarView.dismissCompactSearchPopoverIfNeeded()
+                }
                 syncWorkspace()
                 window?.invalidateCursorRects(for: mainSplitView)
             }
@@ -1026,6 +1152,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if effectiveVisible != sidebarVisible {
                 sidebarVisible = effectiveVisible
                 toolbarView.setSidebarVisible(sidebarVisible)
+                statusBar.setSidebarVisible(sidebarVisible)
+                if !sidebarVisible {
+                    sidebarView.dismissCompactSearchPopoverIfNeeded()
+                }
                 syncWorkspace()
                 window?.invalidateCursorRects(for: mainSplitView)
             }
@@ -1048,11 +1178,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && resizedSplit === mainSplitView && sidebarVisible != state.settings.showSidebar)
             ? sidebarVisible : nil
         let newSidebarW: Double? =
-            (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && sidebarVisible && !isCompactWindowMode && !sidebarView.isCompactRail
+            (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && sidebarVisible && !isCompactWindowMode && !isAutoCompactSidebarMode
+                && !sidebarView.isCompactRail
                 && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
             ? Double(sidebarView.bounds.width) : nil
         let newCompactRail: Bool? =
-            (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && sidebarVisible && !sidebarView.isHidden && sidebarView.bounds.width > 0
+            (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && !isAutoCompactSidebarMode && !isCompactWindowMode && sidebarVisible
+                && !sidebarView.isHidden && sidebarView.bounds.width > 0
                 && sidebarView.isCompactRail != state.settings.sidebarCompactRail)
             ? sidebarView.isCompactRail : nil
         let newPreviewW: Double? =
@@ -1110,6 +1242,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             sidebarVisible = false
             sidebarView.isHidden = true
             toolbarView.setSidebarVisible(false)
+            statusBar.setSidebarVisible(false)
+            sidebarView.dismissCompactSearchPopoverIfNeeded()
             state.updateSettings { $0.showSidebar = false }
             layoutWorkspaceSwitcher()
             toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
@@ -1159,6 +1293,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             sidebarVisible = true
             sidebarView.isHidden = false
             toolbarView.setSidebarVisible(true)
+            statusBar.setSidebarVisible(true)
             isApplyingResponsiveLayout = true
             mainSplitView.setPosition(DesignTokens.sidebarCompactRailWidth, ofDividerAt: 0)
             mainSplitView.layoutSubtreeIfNeeded()
@@ -1179,11 +1314,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         isApplyingResponsiveLayout = false
         sidebarVisible = true
         toolbarView.setSidebarVisible(true)
+        statusBar.setSidebarVisible(true)
 
         state.updateSettings { s in
             s.showSidebar = true
-            s.sidebarCompactRail = targetCompact
-            if !isCompactWindowMode && !targetCompact && targetW >= DesignTokens.sidebarMinWidth {
+            if !isAutoCompactSidebarMode {
+                s.sidebarCompactRail = targetCompact
+            }
+            if !isCompactWindowMode && !isAutoCompactSidebarMode && !targetCompact && targetW >= DesignTokens.sidebarMinWidth {
                 s.sidebarWidth = Double(targetW)
             }
         }
@@ -1321,20 +1459,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.onToggleDarkMode = { [weak self] in self?.state.toggleDarkMode() }
         toolbarView.onSelectAppearance = { [weak self] mode in self?.state.applyTheme(appearance: mode) }
         toolbarView.onSelectThemePreset = { [weak self] preset in self?.state.applyTheme(preset: preset) }
-        toolbarView.onSearch = { [weak self] q, scope in self?.performSearch(query: q, scope: scope) }
-        toolbarView.onExitSearch = { [weak self] in self?.exitSearch() }
-        toolbarView.onSearchFocusChanged = { [weak self] focused in
-            guard let self else { return }
-            if focused {
-                guard let pid = self.state.activePane?.id else { return }
-                self.state.updatePane(id: pid) { p in
-                    p.isSearchFilterBarVisible = true
-                }
-                self.syncWorkspace()
-            } else {
-                self.dismissInactiveSearchFilterBarsIfNeeded()
-            }
-        }
 
         tabBarView.onSelectTab = { [weak self] id in
             self?.state.selectTab(id: id)
@@ -1568,6 +1692,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.onNavigateRight = { [weak self] in
             self?.focusActivePaneFromSidebar()
         }
+        sidebarView.onSearch = { [weak self] q, scope in self?.performSearch(query: q, scope: scope) }
+        sidebarView.onExitSearch = { [weak self] in self?.exitSearch() }
+        sidebarView.onSearchFocusChanged = { [weak self] focused in
+            self?.handleSearchFocusChanged(focused)
+        }
+        sidebarView.onSearchScopeChanged = { [weak self] scope in
+            self?.handleSearchScopeChangedFromBar(scope)
+        }
+        sidebarView.onSearchMatchContentChanged = { [weak self] matchContent in
+            self?.handleSearchMatchContentChangedFromBar(matchContent)
+        }
 
         paneProxy.onActivated = { [weak self] pid in
             self?.state.setActivePane(id: pid)
@@ -1689,7 +1824,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             self.state.setActivePane(id: pid)
             let scope = self.state.activeTab?.panes.first(where: { $0.id == pid })?.searchScope ?? .currentFolder
-            self.toolbarView.setSearchQueryText(query, scope: scope)
+            self.syncSearchUI(query: query, scope: scope)
             self.performSearch(query: query, scope: scope, paneID: pid)
         }
         paneProxy.onSearchFilterScopeChanged = { [weak self] pid, scope in
@@ -1700,14 +1835,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.searchScope = scope
                 p.isSearchFilterBarVisible = true
             }
-            self.toolbarView.setSearchQueryText(currentQuery, scope: scope)
+            self.syncSearchUI(query: currentQuery, scope: scope)
             if !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 self.performSearch(query: currentQuery, scope: scope, paneID: pid)
             } else {
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
-                if !self.toolbarView.isSearchFocused {
-                    self.toolbarView.focusSearch()
+                if !self.isSearchInputFocused {
+                    self.focusSearchField()
                 }
             }
         }
@@ -1718,7 +1853,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let currentQuery = pane?.searchQuery ?? ""
             let scope = pane?.searchScope ?? .currentFolder
             let hasQuery = !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let keepVisible = matchContent || hasQuery || (pane?.activeSmartFolderID != nil) || self.toolbarView.isSearchFocused
+            let keepVisible = matchContent || hasQuery || (pane?.activeSmartFolderID != nil) || self.isSearchInputFocused
             self.state.updatePane(id: pid) { p in
                 p.searchMatchContent = matchContent
                 p.isSearchFilterBarVisible = keepVisible
@@ -1749,9 +1884,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         previewPanel.onDownloadForPreview = { [weak self] entry in self?.downloadForPreview(entry: entry) }
 
         rightPanelContainer.pluginHostContext = self
-        rightPanelContainer.onUserTabInteraction = { [weak self] in
-            self?.rightPanelAutoOpenedFromFileSelection = false
-        }
         rightPanelContainer.onModeChanged = { [weak self] mode in
             self?.handleRightPanelModeChanged(mode)
         }
@@ -1762,9 +1894,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.updateSettings { $0.pluginSystem.activeRightPanelPluginID = pluginID }
             }
             self.syncToolbarAndStatus()
-        }
-        rightPanelContainer.onReloadPluginsRequested = { [weak self] in
-            self?.reloadAllPlugins()
         }
         terminalPanel.onOpenInExternalTerminal = { [weak self] dir in
             self?.openExternalTerminal(in: dir)
@@ -1901,6 +2030,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         statusBar.onOpenTasks = { [weak self] in self?.showTaskList() }
         statusBar.onOpenTaskError = { [weak self] taskID in self?.showTaskList(selecting: taskID) }
         statusBar.onTasksInspected = { [weak self] in self?.state.markRemoteTransfersSeen() }
+        statusBar.onSearch = { [weak self] q, scope in self?.performSearch(query: q, scope: scope) }
+        statusBar.onExitSearch = { [weak self] in self?.exitSearch() }
+        statusBar.onSearchFocusChanged = { [weak self] focused in
+            self?.handleSearchFocusChanged(focused)
+        }
+        statusBar.onSearchScopeChanged = { [weak self] scope in
+            self?.handleSearchScopeChangedFromBar(scope)
+        }
+        statusBar.onSearchMatchContentChanged = { [weak self] matchContent in
+            self?.handleSearchMatchContentChangedFromBar(matchContent)
+        }
 
         palette.onCommand = { [weak self] cmd in self?.executePaletteCommand(cmd) }
         palette.onStashFile = { [weak self] url in
@@ -2233,6 +2373,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.reloadVisiblePanesWithPermissionErrors()
+            }
+        }
+        screenParamsObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.layoutWindowSubtree()
             }
         }
     }
@@ -2698,6 +2847,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let pane = state.activePane
         let tab = state.activeTab
         toolbarView.setSidebarVisible(sidebarVisible)
+        statusBar.setSidebarVisible(sidebarVisible)
         toolbarView.sync(
             pane: pane,
             tab: tab,
@@ -2710,10 +2860,48 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             activeRightPanelPluginID: rightPanelContainer.activePluginID ?? state.settings.pluginSystem.activeRightPanelPluginID
         )
         if let pane {
+            let searchQuery = pane.searchQuery
+            let searchScope = pane.searchScope
+            let isSearching = pane.isSearching
+            let searchMatchContent = pane.searchMatchContent
+            let hasActiveSmartFolder = pane.activeSmartFolderID != nil
+            let isRemotePane = pane.activeServerID != nil
+            sidebarView.syncSearchState(
+                query: searchQuery,
+                scope: searchScope,
+                isSearching: isSearching,
+                matchContent: searchMatchContent,
+                hasActiveSmartFolder: hasActiveSmartFolder,
+                isRemotePane: isRemotePane
+            )
+            statusBar.syncSearchState(
+                query: searchQuery,
+                scope: searchScope,
+                isSearching: isSearching,
+                matchContent: searchMatchContent,
+                hasActiveSmartFolder: hasActiveSmartFolder,
+                isRemotePane: isRemotePane
+            )
             let highlightKey = pane.currentURL.isFileURL ? pane.currentURL.path : pane.currentURL.absoluteString
             sidebarView.highlightMatching(path: highlightKey)
             window?.title = resolvedWindowTitle(for: pane)
         } else {
+            sidebarView.syncSearchState(
+                query: "",
+                scope: .currentFolder,
+                isSearching: false,
+                matchContent: false,
+                hasActiveSmartFolder: false,
+                isRemotePane: false
+            )
+            statusBar.syncSearchState(
+                query: "",
+                scope: .currentFolder,
+                isSearching: false,
+                matchContent: false,
+                hasActiveSmartFolder: false,
+                isRemotePane: false
+            )
             window?.title = "Gotoo"
         }
         syncWorkspaceSwitcher()
@@ -4089,6 +4277,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             mainSplitView.setPosition(targetW, ofDividerAt: 0)
         }
         toolbarView.setSidebarVisible(sidebarVisible)
+        statusBar.setSidebarVisible(sidebarVisible)
+        if !sidebarVisible {
+            sidebarView.dismissCompactSearchPopoverIfNeeded()
+        }
         layoutWorkspaceSwitcher()
         toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
         layoutRightColumn()
@@ -4105,6 +4297,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             !mainSplitView.isSubviewCollapsed(sidebarView),
             !sidebarView.isCompactRail,
             !isCompactWindowMode,
+            !isAutoCompactSidebarMode,
             !isDraggingSidebarDivider,
             !isSnappingSidebarWidth,
             !isApplyingResponsiveLayout,
@@ -4153,6 +4346,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.updateSettings { $0.showSidebar = true }
             sidebarView.isHidden = false
             toolbarView.setSidebarVisible(true)
+            statusBar.setSidebarVisible(true)
             targetW = canExpandToFull ? idealFull : DesignTokens.sidebarCompactRailWidth
         } else if sidebarView.isCompactRail || abs(sidebarView.bounds.width - idealFull) > 8 {
             targetW = canExpandToFull ? idealFull : DesignTokens.sidebarCompactRailWidth
@@ -4169,8 +4363,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         isApplyingResponsiveLayout = false
 
         state.updateSettings { s in
-            s.sidebarCompactRail = targetCompact
-            if !isCompactWindowMode && !targetCompact && targetW >= DesignTokens.sidebarMinWidth {
+            if !isAutoCompactSidebarMode {
+                s.sidebarCompactRail = targetCompact
+            }
+            if !isCompactWindowMode && !isAutoCompactSidebarMode && !targetCompact && targetW >= DesignTokens.sidebarMinWidth {
                 s.sidebarWidth = Double(targetW)
             }
         }
@@ -4648,7 +4844,74 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     // MARK: - 搜索
 
-    public func focusSearchField() { toolbarView.focusSearch() }
+    private var isSearchInputFocused: Bool {
+        sidebarView.isSearchFocused || statusBar.isSearchFocused
+    }
+
+    private func syncSearchUI(query: String, scope: SearchScope? = nil) {
+        sidebarView.setSearchQueryText(query, scope: scope)
+        statusBar.setSearchQueryText(query, scope: scope)
+    }
+
+    private func resignAllSearchFocus() {
+        sidebarView.resignSearchFocusIfNeeded()
+        statusBar.resignSearchFocusIfNeeded()
+    }
+
+    private func handleSearchFocusChanged(_ focused: Bool) {
+        if focused {
+            guard let pid = state.activePane?.id else { return }
+            state.updatePane(id: pid) { p in
+                p.isSearchFilterBarVisible = true
+            }
+            syncWorkspace()
+        } else {
+            dismissInactiveSearchFilterBarsIfNeeded()
+        }
+    }
+
+    private func handleSearchScopeChangedFromBar(_ scope: SearchScope) {
+        guard let pid = state.activePane?.id else { return }
+        let currentQuery = state.activeTab?.panes.first(where: { $0.id == pid })?.searchQuery ?? ""
+        state.updatePane(id: pid) { p in
+            p.searchScope = scope
+            p.isSearchFilterBarVisible = true
+        }
+        syncSearchUI(query: currentQuery, scope: scope)
+        if !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            performSearch(query: currentQuery, scope: scope, paneID: pid)
+        } else {
+            syncWorkspace()
+            syncToolbarAndStatus()
+        }
+    }
+
+    private func handleSearchMatchContentChangedFromBar(_ matchContent: Bool) {
+        guard let pane = state.activePane else { return }
+        let pid = pane.id
+        let currentQuery = pane.searchQuery
+        let scope = pane.searchScope
+        let hasQuery = !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let keepVisible = matchContent || hasQuery || (pane.activeSmartFolderID != nil) || isSearchInputFocused
+        state.updatePane(id: pid) { p in
+            p.searchMatchContent = matchContent
+            p.isSearchFilterBarVisible = keepVisible
+        }
+        if hasQuery {
+            performSearch(query: currentQuery, scope: scope, matchContent: matchContent, paneID: pid)
+        } else {
+            syncWorkspace()
+            syncToolbarAndStatus()
+        }
+    }
+
+    public func focusSearchField() {
+        if sidebarVisible && !sidebarView.isHidden && !mainSplitView.isSubviewCollapsed(sidebarView) {
+            sidebarView.focusSearch()
+        } else {
+            statusBar.focusSearch()
+        }
+    }
     public func focusPathEditor() {
         statusBar.beginPathEditing()
     }
@@ -4673,8 +4936,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func clearToolbarSearchIfNeeded(for paneID: UUID, hadSearchState: Bool) {
         guard hadSearchState, paneID == state.activePane?.id else { return }
-        toolbarView.resignSearchFocusIfNeeded()
-        toolbarView.setSearchQueryText("")
+        resignAllSearchFocus()
+        syncSearchUI(query: "")
     }
 
     private func isInteractingWithSearchFilterBar(paneID: UUID) -> Bool {
@@ -4711,7 +4974,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 {
                     continue
                 }
-                if (pane.id == state.activePane?.id && toolbarView.isSearchFocused)
+                if (pane.id == state.activePane?.id && isSearchInputFocused)
                     || isInteractingWithSearchFilterBar(paneID: pane.id)
                 {
                     continue
@@ -4736,8 +4999,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.loadState = .idle
         }
         if pid == state.activePane?.id {
-            toolbarView.resignSearchFocusIfNeeded()
-            toolbarView.setSearchQueryText("")
+            resignAllSearchFocus()
+            syncSearchUI(query: "")
         }
         syncTabBar()
         syncWorkspace()
@@ -4768,7 +5031,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let effectiveMatchContent = matchContent ?? pane.searchMatchContent
 
         if trimmed.isEmpty {
-            let keepFilterBar = (pid == state.activePane?.id && toolbarView.isSearchFocused) || effectiveMatchContent
+            let keepFilterBar = (pid == state.activePane?.id && isSearchInputFocused) || effectiveMatchContent
             spotlightSession.stop()
             directorySearchCancellation?.cancel()
             directorySearchToken = UUID()
@@ -5065,7 +5328,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.selection = []
                 p.resolvedSelectedEntries = []
             }
-            toolbarView.setSearchQueryText(smartFolder.query, scope: .spotlight)
+            syncSearchUI(query: smartFolder.query, scope: .spotlight)
             syncTabBar()
             syncWorkspace()
             syncToolbarAndStatus()
@@ -5104,7 +5367,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             }
         }
-        toolbarView.setSearchQueryText(smartFolder.query, scope: smartFolder.scope)
+        syncSearchUI(query: smartFolder.query, scope: smartFolder.scope)
         performSearch(
             query: smartFolder.query,
             scope: smartFolder.scope,
@@ -11349,10 +11612,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncPreviewPanel()
         stashShelf.isHidden = !stashVisible
         toolbarView.setSidebarVisible(sidebarVisible)
+        statusBar.setSidebarVisible(sidebarVisible)
+        if !sidebarVisible {
+            sidebarView.dismissCompactSearchPopoverIfNeeded()
+        }
 
         layoutWindowSubtree()
 
-        let finalCompact = layout.sidebarCompactRail || isCompactWindowMode
+        let finalCompact = layout.sidebarCompactRail || isAutoCompactSidebarMode
         isApplyingResponsiveLayout = true
         if sidebarVisible {
             let appliedW =

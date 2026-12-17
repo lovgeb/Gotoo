@@ -2102,7 +2102,7 @@ struct GotooTests {
     }
 
     @MainActor
-    @Test("Toolbar removes sidebar toggle button and positions preview button to the right of search")
+    @Test("Toolbar removes sidebar toggle button and search box while right-aligning preview beside terminal")
     func toolbarButtonOrderAndNoSidebarToggle() {
         let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 1000, height: 44))
         toolbar.setSidebarVisible(false)
@@ -2110,15 +2110,14 @@ struct GotooTests {
 
         let buttons = toolbar.subviews.compactMap { $0 as? IconToolButton }
         #expect(!buttons.contains(where: { $0.symbolName == "sidebar.left" }))
+        #expect(!toolbar.subviews.contains(where: { $0 is NSTextField }))
 
+        let terminalBtn = buttons.first { $0.symbolName == "terminal" }
         let previewBtn = buttons.first { $0.symbolName == "sidebar.right" }
-        let searchContainer = toolbar.subviews
-            .compactMap { $0 as? BackgroundView }
-            .first { bg in bg.subviews.contains(where: { $0 is NSTextField }) }
+        #expect(terminalBtn != nil)
         #expect(previewBtn != nil)
-        #expect(searchContainer != nil)
-        if let previewBtn, let searchContainer {
-            #expect(previewBtn.frame.minX > searchContainer.frame.maxX)
+        if let previewBtn, let terminalBtn {
+            #expect(previewBtn.frame.minX > terminalBtn.frame.maxX)
         }
     }
 
@@ -2186,10 +2185,6 @@ struct GotooTests {
         let stashBtn = try #require(buttons.first { $0.symbolName == "tray.and.arrow.down" })
         let appearanceBtn = try #require(buttons.first { $0.symbolName == "moon" || $0.symbolName == "sun.max" })
         let overflowBtn = try #require(buttons.first { $0.symbolName == "ellipsis" })
-        let searchContainer = try #require(
-            toolbar.subviews.compactMap { $0 as? BackgroundView }.first { bg in
-                bg.subviews.contains { $0 is NSTextField }
-            })
         let terminalBtn = try #require(buttons.first { $0.symbolName == "terminal" })
         let previewBtn = try #require(buttons.first { $0.symbolName == "sidebar.right" })
 
@@ -2199,18 +2194,19 @@ struct GotooTests {
         #expect(syncBtn.isHidden == true)
 
         #expect(!toolbar.subviews.contains(where: { $0 is PathBarView }))
+        #expect(!toolbar.subviews.contains(where: { $0 is NSTextField }))
 
         let orderedViews: [NSView] = [
             backBtn, forwardBtn, upBtn,
             viewModeSeg, sortBtn, layoutBtn, stashBtn, appearanceBtn,
-            searchContainer, terminalBtn, previewBtn,
+            terminalBtn, previewBtn,
         ]
         for pair in zip(orderedViews, orderedViews.dropFirst()) {
             #expect(pair.0.frame.maxX <= pair.1.frame.minX)
         }
         #expect(upBtn.frame.maxX < viewModeSeg.frame.minX)
-        #expect(terminalBtn.frame.minX > searchContainer.frame.maxX)
-        #expect(previewBtn.frame.minX > searchContainer.frame.maxX)
+        #expect(terminalBtn.frame.minX > appearanceBtn.frame.maxX)
+        #expect(previewBtn.frame.minX > terminalBtn.frame.maxX)
     }
 
     @MainActor
@@ -2247,8 +2243,8 @@ struct GotooTests {
             #expect(pair.0.frame.maxX <= pair.1.frame.minX)
         }
 
-        // Tier 2: 500pt multi-pane -> 视图模式折叠为单按钮，工作区完整保留
-        let toolbar2 = ToolbarView(frame: NSRect(x: 0, y: 0, width: 500, height: DesignTokens.titleToolbarHeight))
+        // Tier 2: 400pt multi-pane -> 视图模式折叠为单按钮，工作区完整保留
+        let toolbar2 = ToolbarView(frame: NSRect(x: 0, y: 0, width: 400, height: DesignTokens.titleToolbarHeight))
         toolbar2.sync(pane: panes[0], tab: tab, sidebarVisible: true, previewVisible: true, stashVisible: false, stashCount: 2)
         toolbar2.layoutSubtreeIfNeeded()
 
@@ -2267,8 +2263,8 @@ struct GotooTests {
             #expect(pair.0.frame.maxX <= pair.1.frame.minX)
         }
 
-        // Tier 3: 430pt multi-pane -> 次要工具折叠入更多按钮并同步徽章数量
-        let toolbar3 = ToolbarView(frame: NSRect(x: 0, y: 0, width: 430, height: DesignTokens.titleToolbarHeight))
+        // Tier 3: 330pt multi-pane -> 次要工具折叠入更多按钮并同步徽章数量
+        let toolbar3 = ToolbarView(frame: NSRect(x: 0, y: 0, width: 330, height: DesignTokens.titleToolbarHeight))
         toolbar3.sync(pane: panes[0], tab: tab, sidebarVisible: true, previewVisible: true, stashVisible: false, stashCount: 3)
         toolbar3.layoutSubtreeIfNeeded()
 
@@ -4436,6 +4432,7 @@ struct GotooTests {
         }
 
         let controller = MainWindowController()
+        controller.screenVisibleWidthOverrideForTesting = 1728
         let window = try #require(controller.window)
         #expect(window.minSize.width <= 720)
         #expect(window.minSize.height <= 450)
@@ -4916,6 +4913,7 @@ struct GotooTests {
         }
 
         let controller = MainWindowController()
+        controller.screenVisibleWidthOverrideForTesting = 1728
         let window = try #require(controller.window)
         window.layoutIfNeeded()
         controller.layoutWindowSubtree()
@@ -4951,13 +4949,10 @@ struct GotooTests {
         #expect(abs(controller.sidebarView.frame.width - DesignTokens.sidebarCompactRailWidth) <= 2)
         #expect(controller.sidebarZoomButton.toolTip == "展开侧栏 (⌥⌘S)")
 
-        // 3. 桌面 1240×780 下先拖窄至 150pt（提示“最佳宽度”），点按自动缩放至最佳宽度（提示“收起侧栏”），再点按收起并持久化
+        // 3. 桌面 1240×780 下自动还原展开态（不覆盖桌面偏好）；先拖窄至 150pt（提示“最佳宽度”），点按自动缩放至最佳宽度（提示“收起侧栏”），再点按收起并持久化
         window.setContentSize(NSSize(width: 1240, height: 780))
         window.layoutIfNeeded()
         controller.layoutWindowSubtree()
-        // 小屏点击收起已持久化，放大回桌面仍保持紧凑图标栏，先点击展开至最佳宽度
-        #expect(controller.sidebarView.isCompactRail == true)
-        controller.sidebarZoomButton.onClick?()
         #expect(controller.sidebarView.isCompactRail == false)
         #expect(controller.sidebarZoomButton.toolTip == "收起侧栏 (⌥⌘S)")
 
@@ -5052,6 +5047,7 @@ struct GotooTests {
         }
 
         let controller = MainWindowController()
+        controller.screenVisibleWidthOverrideForTesting = 1728
         let window = try #require(controller.window)
         window.layoutIfNeeded()
         controller.layoutWindowSubtree()
@@ -7552,11 +7548,10 @@ struct GotooTests {
                 to: nil
             )
 
-            // 顶栏中栏控件严格位于中栏区间内
+            // 顶栏中栏控件严格位于中栏区间内（顶部无常驻搜索框）
             let tbButtons = controller.toolbarView.subviews.compactMap { $0 as? IconToolButton }
-            let navBg = try #require(controller.toolbarView.subviews.compactMap { $0 as? BackgroundView }.first { !$0.subviews.contains { $0 is NSTextField } })
-            let searchBox = try #require(
-                controller.toolbarView.subviews.compactMap { $0 as? BackgroundView }.first { $0.subviews.contains { $0 is NSTextField } })
+            #expect(!controller.toolbarView.subviews.contains(where: { $0 is NSTextField }))
+            let navBg = try #require(controller.toolbarView.subviews.compactMap { $0 as? BackgroundView }.first)
             let terminalBtn = try #require(tbButtons.first { $0.symbolName == "terminal" })
             let previewBtn = try #require(tbButtons.first { $0.symbolName == "sidebar.right" })
             let appearanceBtn = try #require(tbButtons.first { $0.symbolName == "moon" || $0.symbolName == "sun.max" })
@@ -7566,12 +7561,11 @@ struct GotooTests {
             #expect(abs(navInWin.minX - centerBoundsInWin.minX) <= 1.5)
             #expect(appearanceInWin.maxX <= centerBoundsInWin.maxX + 1.0)
 
-            // 顶栏右栏控件严格位于右栏区间内（搜索框左对齐右栏起点，检查器右对齐右栏终点）
-            let searchInWin = controller.toolbarView.convert(searchBox.frame, to: nil)
+            // 顶栏右栏控件严格位于右栏区间内（右对齐右栏终点且不越界到中栏）
             let terminalInWin = controller.toolbarView.convert(terminalBtn.frame, to: nil)
             let previewInWin = controller.toolbarView.convert(previewBtn.frame, to: nil)
-            #expect(abs(searchInWin.minX - rightCardBoundsInWin.minX) <= 1.5)
-            #expect(searchInWin.maxX < terminalInWin.minX)
+            #expect(terminalInWin.minX >= rightCardBoundsInWin.minX - 1.5)
+            #expect(terminalInWin.maxX < previewInWin.minX)
             #expect(abs(previewInWin.maxX - rightCardBoundsInWin.maxX) <= 1.5)
 
             // 窗格底栏左侧展示统计简报、右侧展示「AI 整理」，窗口底栏左侧展示路径栏、右侧展示 AI 三按钮
@@ -11119,7 +11113,7 @@ struct GotooTests {
             return view.subviews.contains { containsSegmentedPill(in: $0) }
         }
 
-        // 1. Default zero-plugin RightPanelContainerView keeps zero regression geometry & zero GotooSegmentedPill
+        // 1. Default zero-plugin RightPanelContainerView keeps 100%-height content & zero GotooSegmentedPill/tab bar
         let preview = PreviewPanelView(frame: .zero)
         preview.disableLiveQuickLookView = true
         let terminal = EmbeddedTerminalPanelView(frame: .zero)
@@ -11130,33 +11124,33 @@ struct GotooTests {
         )
         container.layoutSubtreeIfNeeded()
         #expect(!containsSegmentedPill(in: container))
-        #expect(container.showsTabBarForTesting == false)
         #expect(preview.frame == container.bounds)
         #expect(terminal.frame == container.bounds)
 
-        // 2. Syncing enabled right-panel plugins reveals 28pt tab bar + 6pt spacing & caches PluginWebViewHost on activation
+        // 2. Syncing enabled right-panel plugins keeps zero internal tab bar & caches PluginWebViewHost on activation
         var modeEvents: [RightPanelMode] = []
         container.onModeChanged = { modeEvents.append($0) }
         container.syncPlugins([calcPlugin], pluginSystemSettings: isolatedSettings)
         container.layoutSubtreeIfNeeded()
         #expect(!containsSegmentedPill(in: container))
-        #expect(container.showsTabBarForTesting == true)
-        #expect(container.tabBar.frame.height == RightPanelTabBarView.barHeight)
-        #expect(abs(preview.frame.height - (container.bounds.height - RightPanelTabBarView.barHeight - 6)) <= 0.5)
+        #expect(preview.frame == container.bounds)
         #expect(container.cachedPluginHostCountForTesting == 0)
 
         let opened = container.showPlugin(id: calcPlugin.id, notify: true)
+        container.layoutSubtreeIfNeeded()
         #expect(opened == true)
         #expect(container.mode == .plugin)
         #expect(container.activePluginID == calcPlugin.id)
         #expect(container.cachedPluginHostCountForTesting == 1)
-        #expect(container.activePluginWebViewHost != nil)
+        let hostView = try #require(container.activePluginWebViewHost)
+        #expect(hostView.frame == container.bounds)
+        #expect(!containsSegmentedPill(in: container))
         #expect(preview.isHidden == true)
 
-        // 3. Terminal mode hides tab bar and restores full container bounds
+        // 3. Terminal mode keeps zero internal tab bar and full container bounds
         container.setMode(.terminal, notify: false)
         container.layoutSubtreeIfNeeded()
-        #expect(container.showsTabBarForTesting == false)
+        #expect(!containsSegmentedPill(in: container))
         #expect(terminal.frame == container.bounds)
 
         // 4. Switching back to plugin reuses cached host; disabling tears down host and falls back to .preview
@@ -11167,7 +11161,6 @@ struct GotooTests {
         #expect(container.mode == .preview)
         #expect(container.activePluginID == nil)
         #expect(container.cachedPluginHostCountForTesting == 0)
-        #expect(container.showsTabBarForTesting == false)
         #expect(preview.frame == container.bounds)
         #expect(modeEvents.last == .preview)
 
@@ -11355,11 +11348,11 @@ struct GotooTests {
         #expect(freshController.rightPanelContainer.mode == .plugin)
         #expect(freshController.rightPanelContainer.activePluginID == "com.gotoo.calculator")
 
-        // 4. Clicking Inspector tab from .plugin clears firstResponder off hidden PluginWebViewHost
+        // 4. Clicking Inspector toolbar button from .plugin clears firstResponder off hidden PluginWebViewHost
         freshController.window?.makeKeyAndOrderFront(nil)
         let activeWebHost = try #require(freshController.rightPanelContainer.activePluginWebViewHost)
         freshController.window?.makeFirstResponder(activeWebHost.webView)
-        freshController.rightPanelContainer.tabBar.clickTabForTesting(at: 0)
+        freshController.toolbarView.previewButtonForTesting.onClick?()
         #expect(freshController.rightPanelContainer.mode == .preview)
         if let responderAfter = freshController.window?.firstResponder as? NSView {
             #expect(AppDelegate.isResponderInsideVisiblePluginWebView(responderAfter) == false)
@@ -11523,14 +11516,12 @@ struct GotooTests {
         #expect(controller.rightPanelContainer.mode == .plugin)
         #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == false)
 
-        // 4) 自动打开后若用户手动点击右栏插件 Tab 固定，离开不再自动切回
+        // 4) 自动打开后若用户手动从顶部工具栏切换或固定右栏插件，离开不再自动切回
         controller.togglePreview()
         #expect(controller.rightPanelContainer.mode == .preview)
         controller.handleSelectionChangedForTesting(paneID: paneID, entries: [calcEntry])
         #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == true)
-        if let tabIdx = controller.rightPanelContainer.pluginTabs.firstIndex(where: { $0.id == "com.gotoo.test.calcassoc" }) {
-            controller.rightPanelContainer.tabBar.clickTabForTesting(at: tabIdx + 1)
-        }
+        controller.toolbarView.onSelectRightPlugin?("com.gotoo.test.calcassoc")
         #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == false)
         controller.handleSelectionChangedForTesting(paneID: paneID, entries: [imageEntry])
         #expect(controller.rightPanelContainer.mode == .plugin)

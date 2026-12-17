@@ -607,7 +607,34 @@ public final class StatusBarView: NSView {
     public var onOpenAIDedupe: (() -> Void)?
     public var onOpenAITimeline: (() -> Void)?
     public var onTasksInspected: (() -> Void)?
+    public var onSearch: ((String, SearchScope) -> Void)?
+    public var onExitSearch: (() -> Void)?
+    public var onSearchFocusChanged: ((Bool) -> Void)?
+    public var onSearchScopeChanged: ((SearchScope) -> Void)?
+    public var onSearchMatchContentChanged: ((Bool) -> Void)?
 
+    private let searchTriggerBtn = GotooPillButton(
+        title: "",
+        symbol: "magnifyingglass",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "搜索文件",
+        isToggleable: true
+    )
+    private let searchClearBtn = SidebarSearchClearButton(
+        symbol: "xmark.circle.fill",
+        pointSize: 10.5,
+        weight: .medium,
+        tooltip: "清除搜索"
+    )
+    private var compactSearchPopover: CompactSearchPopoverController?
+    private var isSidebarVisible: Bool = true
+    private var currentSearchQuery: String = ""
+    private var currentSearchScope: SearchScope = .currentFolder
+    private var currentIsSearching: Bool = false
+    private var currentSearchMatchContent: Bool = false
+    private var currentHasActiveSmartFolder: Bool = false
+    private var currentIsRemotePane: Bool = false
     private let summaryLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11))
     private let pathBarView = StatusBarPathView(frame: .zero)
     private let messageIconView = NSImageView(frame: .zero)
@@ -690,10 +717,11 @@ public final class StatusBarView: NSView {
         let taskFont = DesignTokens.fontMonoDigits(tier == .standard ? 10.5 : scale.microSize, weight: .medium)
         messageActionButton.font = btnFont
         taskButton.font = taskFont
-        for btn in [aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
+        for btn in [searchTriggerBtn, aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
             btn.font = btnFont
             btn.needsDisplay = true
         }
+        compactSearchPopover?.setTypographyTier(tier)
         pathBarView.setTypographyTier(tier)
         messageActionButton.needsDisplay = true
         taskButton.needsDisplay = true
@@ -721,6 +749,18 @@ public final class StatusBarView: NSView {
     public var visibleMessageTextForTesting: String { messageLabel.stringValue }
     public var visibleTaskButtonFrame: NSRect { taskButton.frame }
     public var visibleFreeSpaceFrame: NSRect { freeSpaceLabel.isHidden ? .zero : freeSpaceLabel.frame }
+    public var visibleSearchTriggerFrame: NSRect { searchTriggerBtn.isHidden ? .zero : searchTriggerBtn.frame }
+    public var searchTriggerButtonForTesting: GotooPillButton { searchTriggerBtn }
+    public var searchClearButtonForTesting: NSView { searchClearBtn }
+    internal var compactSearchPopoverForTesting: CompactSearchPopoverController? { compactSearchPopover }
+    public var isCompactSearchPopoverShownForTesting: Bool { compactSearchPopover?.isShown == true }
+    public var isSearchFocused: Bool { compactSearchPopover?.isShown == true }
+    private var hasActiveSearch: Bool {
+        !currentSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || currentIsSearching
+            || currentSearchMatchContent
+            || currentHasActiveSmartFolder
+    }
     public var visibleAIInboxButtonFrame: NSRect { aiInboxBtn.isHidden ? .zero : aiInboxBtn.frame }
     public var visibleAIDedupeButtonFrame: NSRect { aiDedupeBtn.isHidden ? .zero : aiDedupeBtn.frame }
     public var visibleAITimelineButtonFrame: NSRect { aiTimelineBtn.isHidden ? .zero : aiTimelineBtn.frame }
@@ -854,8 +894,25 @@ public final class StatusBarView: NSView {
             btn.target = self
             btn.action = sel
         }
+        searchTriggerBtn.font = DesignTokens.fontMicro(10.5)
+        searchTriggerBtn.cornerRadius = DesignTokens.radiusControl
+        searchTriggerBtn.compactIconOnly = true
+        searchTriggerBtn.horizontalPadding = 5
+        searchTriggerBtn.verticalPadding = 2
+        searchTriggerBtn.symbolPointSize = 10.5
+        searchTriggerBtn.setAccessibilityLabel("搜索文件")
+        searchTriggerBtn.isHidden = true
+        searchTriggerBtn.target = self
+        searchTriggerBtn.action = #selector(searchTriggerClicked)
+
+        searchClearBtn.isHidden = true
+        searchClearBtn.onClick = { [weak self] in
+            self?.exitSearchFromStatusBar()
+        }
+
         aiClusterSep.isHidden = true
         for v: NSView in [
+            searchTriggerBtn, searchClearBtn,
             summaryLabel, pathBarView, messageIconView, messageLabel, messageActionButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn,
             aiClusterSep, taskProgress, taskButton, freeSpaceLabel,
         ] {
@@ -863,6 +920,169 @@ public final class StatusBarView: NSView {
         }
         applyTheme()
         refreshShortcutTooltips()
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            compactSearchPopover?.closePopover()
+        }
+    }
+
+    public override func viewDidHide() {
+        super.viewDidHide()
+        compactSearchPopover?.closePopover()
+    }
+
+    public func setSidebarVisible(_ visible: Bool) {
+        if visible, compactSearchPopover?.isShown == true {
+            compactSearchPopover?.closePopover(reason: .hostWindowEvent)
+        }
+        guard isSidebarVisible != visible else { return }
+        isSidebarVisible = visible
+        needsLayout = true
+    }
+
+    public func syncSearchState(
+        query: String,
+        scope: SearchScope,
+        isSearching: Bool,
+        matchContent: Bool,
+        hasActiveSmartFolder: Bool,
+        isRemotePane: Bool
+    ) {
+        currentSearchQuery = query
+        currentSearchScope = scope
+        currentIsSearching = isSearching
+        currentSearchMatchContent = matchContent
+        currentHasActiveSmartFolder = hasActiveSmartFolder
+        currentIsRemotePane = isRemotePane
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.updateState(
+                query: query,
+                scope: scope,
+                matchContent: matchContent,
+                isRemotePane: isRemotePane
+            )
+        }
+        applyCompactButtonAppearance()
+        refreshShortcutTooltips()
+        needsLayout = true
+    }
+
+    public func setSearchQueryText(_ text: String, scope: SearchScope? = nil) {
+        currentSearchQuery = text
+        if let scope {
+            currentSearchScope = scope
+        }
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.updateState(
+                query: text,
+                scope: currentSearchScope,
+                matchContent: currentSearchMatchContent,
+                isRemotePane: currentIsRemotePane
+            )
+        }
+        applyCompactButtonAppearance()
+        refreshShortcutTooltips()
+        needsLayout = true
+    }
+
+    public func focusSearch() {
+        guard !isSidebarVisible else { return }
+        openSearchPopover()
+    }
+
+    public func resignSearchFocusIfNeeded() {
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.closePopover(reason: .hostWindowEvent)
+        }
+    }
+
+    @objc private func searchTriggerClicked() {
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.closePopover(reason: .userKeyboard)
+            return
+        }
+        if compactSearchPopover?.recentlyDismissed == true {
+            return
+        }
+        openSearchPopover()
+    }
+
+    private func ensureCompactSearchPopover() -> CompactSearchPopoverController {
+        if let existing = compactSearchPopover {
+            return existing
+        }
+        let pop = CompactSearchPopoverController()
+        pop.setTypographyTier(typographyTier)
+        pop.onQueryChanged = { [weak self] q, scope in
+            guard let self else { return }
+            self.setSearchQueryText(q, scope: scope)
+            self.onSearch?(q, scope)
+        }
+        pop.onSubmitSearch = { [weak self] q, scope in
+            guard let self else { return }
+            self.setSearchQueryText(q, scope: scope)
+            self.onSearch?(q, scope)
+        }
+        pop.onExitSearch = { [weak self] in
+            self?.exitSearchFromStatusBar()
+        }
+        pop.onScopeChanged = { [weak self] scope in
+            guard let self else { return }
+            self.currentSearchScope = scope
+            self.onSearchScopeChanged?(scope)
+        }
+        pop.onMatchContentChanged = { [weak self] matchContent in
+            guard let self else { return }
+            self.currentSearchMatchContent = matchContent
+            self.onSearchMatchContentChanged?(matchContent)
+        }
+        pop.onFocusChanged = { [weak self] focused in
+            guard let self, !self.isSidebarVisible else { return }
+            self.onSearchFocusChanged?(focused)
+        }
+        pop.onPopoverClosed = { [weak self] in
+            guard let self else { return }
+            self.applyCompactButtonAppearance()
+            self.needsLayout = true
+        }
+        compactSearchPopover = pop
+        return pop
+    }
+
+    private func openSearchPopover() {
+        let pop = ensureCompactSearchPopover()
+        pop.setTypographyTier(typographyTier)
+        pop.present(
+            from: searchTriggerBtn,
+            placement: .above,
+            query: currentSearchQuery,
+            scope: currentSearchScope,
+            matchContent: currentSearchMatchContent,
+            isRemotePane: currentIsRemotePane
+        )
+        applyCompactButtonAppearance()
+        needsLayout = true
+    }
+
+    private func exitSearchFromStatusBar() {
+        currentSearchQuery = ""
+        currentIsSearching = false
+        currentSearchMatchContent = false
+        currentHasActiveSmartFolder = false
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.closePopover(reason: .userKeyboard)
+        }
+        applyCompactButtonAppearance()
+        refreshShortcutTooltips()
+        needsLayout = true
+        if let onExitSearch {
+            onExitSearch()
+        } else {
+            onSearch?("", currentSearchScope)
+        }
     }
 
     public func applyTheme() {
@@ -873,6 +1093,14 @@ public final class StatusBarView: NSView {
         freeSpaceLabel.textColor = theme.inkSecondary
         aiClusterSep.lineColor = theme.hairline
         pathBarView.applyTheme()
+        if let pop = compactSearchPopover {
+            pop.applyTheme()
+            if let popView = pop.viewIfLoaded {
+                DesignTokens.refreshFonts(in: popView)
+            }
+        }
+        searchTriggerBtn.needsDisplay = true
+        searchClearBtn.needsDisplay = true
         messageActionButton.needsDisplay = true
         aiInboxBtn.needsDisplay = true
         aiDedupeBtn.needsDisplay = true
@@ -949,11 +1177,14 @@ public final class StatusBarView: NSView {
     }
 
     private func applyCompactButtonAppearance() {
-        for btn in [taskButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
+        for btn in [searchTriggerBtn, taskButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
             btn.compactIconOnly = true
             btn.horizontalPadding = 5
             btn.title = ""
         }
+        searchTriggerBtn.isToggledOn = hasActiveSearch || (compactSearchPopover?.isShown == true)
+        searchClearBtn.isHidden = isSidebarVisible || !hasActiveSearch
+        searchClearBtn.needsDisplay = true
         aiInboxBtn.style = (activeAIMode != .inbox && (lastPendingInboxCount > 0 || lastUnreadAIInboxErrorCount > 0)) ? .neutral : .ghost
         aiInboxBtn.isToggledOn = (activeAIMode == .inbox)
         if lastUnreadAIInboxErrorCount > 0 {
@@ -1216,6 +1447,26 @@ public final class StatusBarView: NSView {
             }
         }
 
+        func layoutBottomLeftSearch(at baseLeftEdge: CGFloat) -> CGFloat {
+            guard !isSidebarVisible else {
+                searchTriggerBtn.isHidden = true
+                searchTriggerBtn.frame = .zero
+                searchClearBtn.isHidden = true
+                searchClearBtn.frame = .zero
+                return baseLeftEdge
+            }
+            searchTriggerBtn.isHidden = false
+            searchTriggerBtn.frame = NSRect(x: baseLeftEdge, y: btnY, width: iconBtnW, height: itemH)
+            if hasActiveSearch {
+                searchClearBtn.isHidden = false
+                searchClearBtn.frame = NSRect(x: searchTriggerBtn.frame.maxX + 2, y: btnY, width: iconBtnW, height: itemH)
+                return searchClearBtn.frame.maxX + 6
+            }
+            searchClearBtn.isHidden = true
+            searchClearBtn.frame = .zero
+            return searchTriggerBtn.frame.maxX + 6
+        }
+
         if let m = columnSplitMetrics, m.hasRightColumn, let rightMinX = m.rightMinX, let rightMaxX = m.rightMaxX {
             let centerMinX = floor(m.centerMinX)
             let centerMaxX = floor(m.centerMaxX)
@@ -1229,7 +1480,8 @@ public final class StatusBarView: NSView {
 
             super.layout()
 
-            layoutCenterContent(leftEdge: centerMinX, rightEdge: centerMaxX)
+            let effectiveLeftEdge = layoutBottomLeftSearch(at: centerMinX)
+            layoutCenterContent(leftEdge: effectiveLeftEdge, rightEdge: centerMaxX)
 
             // 右栏：左端对齐任务队列纯图标按钮，右端对齐磁盘可用空间
             taskButton.frame = NSRect(x: rMinX, y: btnY, width: min(rightW, iconBtnW), height: itemH)
@@ -1280,7 +1532,8 @@ public final class StatusBarView: NSView {
         }
 
         let clusterRightEdge = taskX - 10 - (progW > 0 ? progW + 4 : 0)
-        layoutCenterContent(leftEdge: leftEdge, rightEdge: clusterRightEdge)
+        let effectiveLeftEdge = layoutBottomLeftSearch(at: leftEdge)
+        layoutCenterContent(leftEdge: effectiveLeftEdge, rightEdge: clusterRightEdge)
     }
 
     public func update(
@@ -1427,6 +1680,13 @@ public final class StatusBarView: NSView {
 
     public func refreshShortcutTooltips() {
         pathBarView.refreshShortcutTooltips()
+        let trimmedQuery = currentSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedQuery.isEmpty {
+            searchTriggerBtn.toolTip = "搜索中：「\(trimmedQuery)」· 点击编辑"
+        } else {
+            searchTriggerBtn.toolTip = GotooTooltipController.tooltipText("搜索文件", action: .focusSearch)
+        }
+        searchClearBtn.toolTip = "清除搜索 (Esc)"
         if lastActiveTasks > 0 {
             let base = lastActiveTaskTooltipSummary ?? "进行中任务 (\(lastActiveTasks))"
             let text = lastFailedTasks > 0 ? "\(base) · \(lastFailedTasks) 项失败" : base

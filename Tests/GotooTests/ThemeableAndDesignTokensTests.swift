@@ -250,7 +250,7 @@ struct ThemeableAndDesignTokensTests {
     }
 
     @MainActor
-    @Test("Toolbar nav capsule, search bar, and capsule search field keep subtle hairline borders when Increase Contrast is off")
+    @Test("Toolbar nav capsule, sidebar search box, and capsule search field keep subtle hairline borders when Increase Contrast is off")
     func toolbarAndSearchControlsKeepSubtleHairlineBordersInDefaultMode() {
         let prevPreset = AppState.shared.settings.themePreset
         let prevAppearance = AppState.shared.settings.appearanceMode
@@ -261,15 +261,17 @@ struct ThemeableAndDesignTokensTests {
         AppState.shared.applyTheme(preset: .classic, appearance: .light)
         let theme = AppState.shared.resolvedTheme
         let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 800, height: 38))
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 380))
+        sidebar.openSearchFromTriggerForTesting()
         let capsule = GotooCapsuleSearchField(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
 
         if !theme.isIncreasedContrast {
             #expect(toolbar.navGroupBgForTesting.borderWidth == DesignTokens.strokeHairline)
-            #expect(toolbar.searchContainerForTesting.borderWidth == DesignTokens.strokeHairline)
+            #expect(sidebar.searchContainerForTesting.borderWidth == DesignTokens.strokeHairline)
             #expect(capsule.bgView.borderWidth == DesignTokens.strokeHairline)
         } else {
             #expect(toolbar.navGroupBgForTesting.borderWidth == DesignTokens.strokeHairline)
-            #expect(toolbar.searchContainerForTesting.borderWidth == DesignTokens.strokeRegular)
+            #expect(sidebar.searchContainerForTesting.borderWidth == DesignTokens.strokeRegular)
             #expect(capsule.bgView.borderWidth == DesignTokens.strokeRegular)
         }
     }

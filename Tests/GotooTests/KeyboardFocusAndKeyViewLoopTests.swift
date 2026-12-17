@@ -177,7 +177,7 @@ struct KeyboardFocusAndKeyViewLoopTests {
         var statusCardClicks = 0
         statusCard.onClick = { statusCardClicks += 1 }
 
-        let clearBtn = SidebarFilterClearButton(tooltip: "清除")
+        let clearBtn = SidebarSearchClearButton(tooltip: "清除")
         var clearClicks = 0
         clearBtn.onClick = { clearClicks += 1 }
 
@@ -999,18 +999,19 @@ struct KeyboardFocusAndKeyViewLoopTests {
         #expect(capsuleWin.makeFirstResponder(nil))
         #expect(capsule.bgView.borderWidth == expectedHairlineWidth)
 
-        // 2. ToolbarView.searchField
-        let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 800, height: 38))
-        let toolbarWin = makeTestWindow(contentView: toolbar)
-        var toolbarFocusStates: [Bool] = []
-        toolbar.onSearchFocusChanged = { toolbarFocusStates.append($0) }
-        #expect(toolbarWin.makeFirstResponder(toolbar.searchFieldForTesting))
-        #expect(toolbar.searchContainerForTesting.borderWidth == 1.5)
-        #expect(toolbar.searchContainerForTesting.borderColor == expectedAccentBorder)
-        #expect(toolbarFocusStates == [true])
-        #expect(toolbarWin.makeFirstResponder(nil))
-        #expect(toolbar.searchContainerForTesting.borderWidth == expectedToolbarUnfocusedWidth)
-        #expect(toolbarFocusStates == [true, false])
+        // 2. SidebarView.searchField
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 380))
+        let sidebarWin = makeTestWindow(contentView: sidebar)
+        var sidebarFocusStates: [Bool] = []
+        sidebar.onSearchFocusChanged = { sidebarFocusStates.append($0) }
+        sidebar.openSearchFromTriggerForTesting()
+        #expect(sidebar.isSearchFocusedForTesting)
+        #expect(sidebar.searchContainerForTesting.borderWidth == 1.5)
+        #expect(sidebar.searchContainerForTesting.borderColor == expectedAccentBorder)
+        #expect(sidebarFocusStates == [true])
+        #expect(sidebarWin.makeFirstResponder(nil))
+        #expect(sidebar.searchContainerForTesting.borderWidth == expectedToolbarUnfocusedWidth)
+        #expect(sidebarFocusStates == [true, false])
 
         // 3. CommandPaletteView.searchField
         let palette = CommandPaletteView()

@@ -166,6 +166,8 @@ public final class PreviewPanelView: NSView {
         return frames
     }
     public var isActionBarCompactIconOnly: Bool { hashBtn.compactIconOnly && similarBtn.compactIconOnly }
+    public var isDownloadButtonCompactIconOnlyForTesting: Bool { downloadPreviewBtn.compactIconOnly }
+    public var isClearTagButtonCompactIconOnlyForTesting: Bool { clearTagBtn.compactIconOnly }
     public var tagBarFittingMaxX: CGFloat { tagBar.frame.maxX }
     internal var tagDotFramesForTesting: [NSRect] { dotButtons.map { $0.button.frame } }
     internal private(set) var backgroundTaskSpawnCountForTesting: Int = 0
@@ -1033,6 +1035,9 @@ public final class PreviewPanelView: NSView {
             clearTagBtn.compactIconOnly = true
             clearTagBtn.horizontalPadding = 4
 
+            downloadPreviewBtn.compactIconOnly = true
+            downloadPreviewBtn.horizontalPadding = 8
+
             actionBar.distribution = .fillEqually
             for btn in [hashBtn, similarBtn] {
                 btn.compactIconOnly = true
@@ -1043,12 +1048,17 @@ public final class PreviewPanelView: NSView {
             clearTagBtn.compactIconOnly = false
             clearTagBtn.horizontalPadding = 6
 
+            downloadPreviewBtn.compactIconOnly = false
+            downloadPreviewBtn.horizontalPadding = 12
+
             actionBar.distribution = .fillEqually
             for btn in [hashBtn, similarBtn] {
                 btn.compactIconOnly = false
                 btn.horizontalPadding = 8
             }
         }
+        downloadPreviewBtn.invalidateIntrinsicContentSize()
+        downloadPreviewBtn.needsDisplay = true
         applyVerticalAdaptiveLayout(availableCardHeight: currentCardHeight())
     }
 

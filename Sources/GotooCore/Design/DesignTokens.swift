@@ -428,10 +428,10 @@ public enum DesignTokens {
 
     public static let previewDefaultWidth: CGFloat = 280
     public static let previewMinWidth: CGFloat = 220
-    public static let previewCompactMinWidth: CGFloat = 196
+    public static let previewCompactMinWidth: CGFloat = 208
     public static let previewMaxWidth: CGFloat = 460
     public static let centerMinWidth: CGFloat = 420
-    public static let centerCompactMinWidth: CGFloat = 300
+    public static let centerCompactMinWidth: CGFloat = 288
 
     // MARK: - 无障碍非色彩视觉提示令牌（WCAG 2.2 SC 1.4.1）
 
