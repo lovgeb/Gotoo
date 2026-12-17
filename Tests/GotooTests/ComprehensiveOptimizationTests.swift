@@ -646,27 +646,32 @@ struct ComprehensiveOptimizationTests {
             }
         }
 
-        // 1. StatusBarView keeps 4 core buttons icon-only across 580pt/800pt/1000pt without hidden-files button, and places simplified brief + "AI 整理" right-aligned
+        // 1. StatusBarView keeps 4 core buttons icon-only across 580pt/800pt/1000pt without hidden-files button, places path bar left-aligned, and AI 3 icons right-aligned
         state.setShortcut(KeyBinding(key: "j", modifiers: [.command, .option]), for: .aiAutoInbox)
         state.cachedPendingInboxCount = 3
 
+        let navPane = PaneState(currentURL: URL(fileURLWithPath: "/tmp"), viewMode: .list)
         let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 580, height: 26))
-        bar.update(pane: nil, statusText: "", activeTasks: 0, totalTasks: 0, showHidden: false)
+        bar.update(pane: navPane, statusText: "", activeTasks: 0, totalTasks: 0, showHidden: false)
         bar.layoutSubtreeIfNeeded()
         let pillBtns = bar.subviews.compactMap { $0 as? GotooPillButton }.filter { $0 !== bar.statusActionButtonForTesting }
-        #expect(pillBtns.count == 5)
+        #expect(pillBtns.count == 4)
         #expect(!pillBtns.contains { ($0.toolTip ?? "").contains("隐藏文件") })
-        let iconOnlyBtns = pillBtns.filter { ($0.toolTip ?? "").contains("AI 整理") == false }
-        #expect(iconOnlyBtns.count == 4)
+        let iconOnlyBtns = pillBtns
         let inboxBtn = try #require(iconOnlyBtns.first { ($0.toolTip ?? "").contains("AI 智能收件箱") })
         #expect((inboxBtn.toolTip ?? "").contains("3 待审"))
         #expect((inboxBtn.toolTip ?? "").contains("⌥⌘J"))
         #expect(iconOnlyBtns.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
+        #expect(bar.visiblePathBarFrame.width > 0)
+        #expect(bar.visiblePathBarFrame.maxX < bar.visibleAIInboxButtonFrame.minX)
+        #expect(bar.visibleAITimelineButtonFrame.maxX < bar.visibleTaskButtonFrame.minX)
 
         for width: CGFloat in [800, 1000, 780] {
             bar.frame = NSRect(x: 0, y: 0, width: width, height: 26)
             bar.layoutSubtreeIfNeeded()
             #expect(iconOnlyBtns.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
+            #expect(bar.visiblePathBarFrame.maxX < bar.visibleAIInboxButtonFrame.minX)
+            #expect(bar.visibleAITimelineButtonFrame.maxX < bar.visibleTaskButtonFrame.minX)
         }
 
         let sampleBrief = FolderBrief(
@@ -677,12 +682,24 @@ struct ComprehensiveOptimizationTests {
             visualDuplicateHintCount: 0,
             topCategories: [("文档", 12)]
         )
-        bar.updateFolderBrief(sampleBrief)
-        bar.layoutSubtreeIfNeeded()
-        #expect(bar.visibleAIBriefTextForTesting == "12 项 · 近 7 天 4 项")
-        #expect(bar.visibleAIOrganizeButtonFrame.width >= 60)
-        #expect(bar.visibleAIBriefLabelFrame.maxX < bar.visibleAIOrganizeButtonFrame.minX)
-        #expect(bar.visibleAIOrganizeButtonFrame.maxX < bar.visibleTaskButtonFrame.minX)
+        let paneHeader = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 580, height: DesignTokens.paneHeaderHeight))
+        paneHeader.configure(
+            url: URL(fileURLWithPath: "/tmp"),
+            canBack: false,
+            canForward: false,
+            isActive: true,
+            isMultiPane: false,
+            isMaximized: false,
+            syncOn: false,
+            hasSelection: false,
+            itemSummary: "12 项",
+            canShowAIOrganize: true
+        )
+        paneHeader.updateFolderBrief(sampleBrief)
+        paneHeader.layoutSubtreeIfNeeded()
+        #expect(paneHeader.visibleStatsTextForTesting == "12 项 · 近 7 天 4 项")
+        #expect(paneHeader.visibleAIOrganizeButtonFrame.width >= 60)
+        #expect(paneHeader.visibleStatsLabelFrame.maxX < paneHeader.visibleAIOrganizeButtonFrame.minX)
 
         // 2. MainWindowController embeds all 3 AI tools in bottomAIPanel without spawning extra windows
         let controller = MainWindowController()
@@ -829,6 +846,7 @@ struct ComprehensiveOptimizationTests {
             let sidebarTrig = controller.sidebarView.subviews.compactMap { $0 as? GotooPillButton }.first
             let sidebarTrigInWin = sidebarTrig.map { controller.sidebarView.convert($0.frame, to: nil) }
             for btnFrame in [
+                controller.statusBar.visiblePathBarFrame,
                 controller.statusBar.visibleAIInboxButtonFrame,
                 controller.statusBar.visibleTaskButtonFrame,
             ] {
@@ -849,6 +867,7 @@ struct ComprehensiveOptimizationTests {
         // When AI bottom panel is expanded, StatusBarView remains centered beneath BottomAIPanelView card and paneGutter separates pane card from AI card
         let aiCardInWin = controller.bottomAIPanel.convert(controller.bottomAIPanel.cardContainerFrameInPanel, to: nil)
         for btnFrame in [
+            controller.statusBar.visiblePathBarFrame,
             controller.statusBar.visibleAIInboxButtonFrame,
             controller.statusBar.visibleTaskButtonFrame,
         ] {
@@ -1254,25 +1273,15 @@ struct ComprehensiveOptimizationTests {
             try assertPillButtonAligned(btn)
         }
 
-        // 4. Composite StatusBarView full-row alignment (1040×26, 2-col & 3-col): 4 icon buttons + simplified AI brief + AI 整理 + messageLabel + freeSpaceLabel share optical midline <= 1.0px
+        // 4. Composite StatusBarView full-row alignment (1040×26, 2-col & 3-col): pathBarView + messageLabel + 4 icon buttons + freeSpaceLabel share optical midline <= 1.0px
         let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 1040, height: 26))
+        let statusPane = PaneState(currentURL: URL(fileURLWithPath: "/tmp"), viewMode: .list)
         bar.setFreeSpaceTextForTesting("可用 245.6 GB")
-        bar.updateFolderBrief(
-            FolderBrief(
-                directoryURL: URL(fileURLWithPath: "/tmp"),
-                summaryText: "含 19 个文件夹 · 近 7 天更新 9 项",
-                totalCount: 19,
-                recentCount: 9,
-                visualDuplicateHintCount: 0,
-                topCategories: [("文件夹", 19)]
-            ))
-        bar.update(pane: nil, statusText: "已切换到工作区「1/4」", activeTasks: 0, totalTasks: 0, showHidden: false)
+        bar.update(pane: statusPane, statusText: "已切换到工作区「1/4」", activeTasks: 0, totalTasks: 0, showHidden: false)
         bar.layoutSubtreeIfNeeded()
         let barButtons = bar.subviews.compactMap { $0 as? GotooPillButton }.filter { $0 !== bar.statusActionButtonForTesting }
-        #expect(barButtons.count == 5)
-        let barIconButtons = barButtons.filter { ($0.toolTip ?? "").contains("AI 整理") == false }
-        #expect(barIconButtons.count == 4)
-        #expect(barIconButtons.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
+        #expect(barButtons.count == 4)
+        #expect(barButtons.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
 
         func assertStatusBarRowAligned(_ statusBar: StatusBarView, label: String) throws {
             let rep = try renderComposite2x(statusBar)
@@ -1302,9 +1311,8 @@ struct ComprehensiveOptimizationTests {
                 }
             }
             for textFrame in [
+                statusBar.visiblePathBarFrame,
                 statusBar.visibleMessageFrame,
-                statusBar.visibleAIBriefLabelFrame,
-                statusBar.visibleAIOrganizeButtonFrame,
                 statusBar.visibleFreeSpaceFrame,
             ] {
                 #expect(textFrame.width > 0)
@@ -1321,7 +1329,7 @@ struct ComprehensiveOptimizationTests {
                 if let box = mergeTextClusters(tAnalysis.clusters) {
                     rowCenterYs.append(Double(box.minY + box.maxY) / 2.0)
                 } else {
-                    Issue.record("Expected ink clusters in StatusBarView label (\(label))")
+                    Issue.record("Expected ink clusters in StatusBarView element (\(label))")
                 }
             }
             if let loMid = rowCenterYs.min(), let hiMid = rowCenterYs.max() {
@@ -2443,25 +2451,21 @@ struct ComprehensiveOptimizationTests {
         let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 756, height: DesignTokens.statusBarHeight + 2))
         statusBar.setTypographyTier(.compact)
         statusBar.setFreeSpaceTextForTesting("可用 245.6 GB")
-        statusBar.updateFolderBrief(
-            FolderBrief(
-                directoryURL: URL(fileURLWithPath: "/tmp"),
-                summaryText: "含 8 个文件夹 · 近 7 天更新 3 项",
-                totalCount: 8,
-                recentCount: 3,
-                visualDuplicateHintCount: 0,
-                topCategories: [("文件夹", 8)]
-            ))
-        statusBar.update(pane: nil, statusText: "1/4 屏紧凑字体", activeTasks: 0, totalTasks: 0, showHidden: false)
+        statusBar.update(
+            pane: PaneState(currentURL: URL(fileURLWithPath: "/tmp"), viewMode: .list),
+            statusText: "1/4 屏紧凑字体",
+            activeTasks: 0,
+            totalTasks: 0,
+            showHidden: false
+        )
         statusBar.layoutSubtreeIfNeeded()
         let sbRep = try renderComposite2x(statusBar)
         var sbMids: [Double] = []
         for frame in [
+            statusBar.visiblePathBarFrame,
             statusBar.visibleAIInboxButtonFrame,
             statusBar.visibleAIDedupeButtonFrame,
             statusBar.visibleAITimelineButtonFrame,
-            statusBar.visibleAIBriefLabelFrame,
-            statusBar.visibleAIOrganizeButtonFrame,
             statusBar.visibleTaskButtonFrame,
             statusBar.visibleMessageFrame,
             statusBar.visibleFreeSpaceFrame,
@@ -4274,71 +4278,85 @@ struct ComprehensiveOptimizationTests {
         browser.layoutSubtreeIfNeeded()
         #expect(browser.listView.frame.minY == 30)
 
-        // 3b. StatusBarView places simplified AI brief + "AI 整理" right-aligned at centerMaxX in 3-col mode and fires onOrganizeFolder
-        let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 1000, height: DesignTokens.statusBarHeight + 2))
-        statusBar.setColumnSplitMetrics(ColumnBarSplitMetrics(centerMinX: 4, centerMaxX: 680, rightMinX: 688, rightMaxX: 990))
-        statusBar.updateFolderBrief(brief)
-        statusBar.update(pane: pane, statusText: "", activeTasks: 0, totalTasks: 0)
-        statusBar.layoutSubtreeIfNeeded()
-        #expect(statusBar.visibleAIBriefTextForTesting == "2 项 · 近 7 天 2 项")
-        #expect(abs(statusBar.visibleAIOrganizeButtonFrame.maxX - 680) <= 1.0)
-        #expect(statusBar.visibleAIBriefLabelFrame.maxX < statusBar.visibleAIOrganizeButtonFrame.minX)
-        var organizeCalled = false
-        statusBar.onOrganizeFolder = { organizeCalled = true }
-        let orgBtn = try #require(statusBar.subviews.compactMap { $0 as? GotooPillButton }.first { $0.title == "AI 整理" })
-        _ = orgBtn.accessibilityPerformPress()
-        #expect(organizeCalled == true)
-
-        // 3c. When showFolderBrief is off (brief == nil), StatusBarView hides aiBriefLabel while keeping "AI 整理" visible
-        statusBar.updateFolderBrief(nil)
-        statusBar.update(pane: pane, statusText: "", activeTasks: 0, totalTasks: 0)
-        statusBar.layoutSubtreeIfNeeded()
-        #expect(statusBar.visibleAIBriefTextForTesting.isEmpty)
-        #expect(statusBar.visibleAIBriefLabelFrame == .zero)
-        #expect(statusBar.visibleAIOrganizeButtonFrame.width > 0)
-        #expect(abs(statusBar.visibleAIOrganizeButtonFrame.maxX - 680) <= 1.0)
-
-        // 4. PaneView always displays PaneHeaderBar at the bottom with live path and updates on navigation
+        // 3b. PaneHeaderBar places left-aligned folder stats/brief and right-aligned "AI 整理", and fires onOrganizeFolder
         let pv = PaneView(paneID: pane.id)
         pv.frame = NSRect(x: 0, y: 0, width: 680, height: 400)
-        pv.configure(pane: pane, isActive: true, showHeader: false, isMultiPane: false, isMaximized: false, syncOn: false)
+        var loadedPane = PaneState(
+            id: pane.id,
+            currentURL: dir,
+            viewMode: .list
+        )
+        loadedPane.entries = FileService.loadEntries(at: dir)
+        pv.configure(pane: loadedPane, isActive: true, showHeader: false, isMultiPane: false, isMaximized: false, syncOn: false)
+        pv.updateFolderBrief(brief)
         pv.layoutSubtreeIfNeeded()
         #expect(pv.header.isHidden == false)
         #expect(pv.header.frame.minY == 0)
         #expect(pv.browserView.frame.minY == pv.header.frame.maxY)
         #expect(pv.browserView.frame.maxY == pv.bounds.height)
-        #expect(pv.header.currentDisplayPath == dir.standardizedFileURL.path)
-        #expect(pv.header.shortcutHintText == "⌘L")
+        #expect(pv.header.visibleStatsTextForTesting == "2 项 · 近 7 天 2 项")
+        #expect(abs(pv.header.visibleStatsLabelFrame.minX - (DesignTokens.listPillInset + DesignTokens.listInnerPadding)) <= 1.0)
+        #expect(abs(pv.header.visibleAIOrganizeButtonFrame.maxX - (pv.header.bounds.width - 10)) <= 1.0)
+        #expect(pv.header.visibleStatsLabelFrame.maxX < pv.header.visibleAIOrganizeButtonFrame.minX)
+
+        var organizeCalled = false
+        pv.onOrganizeFolder = { _ in organizeCalled = true }
+        _ = pv.header.aiOrganizeButtonForTesting.accessibilityPerformPress()
+        #expect(organizeCalled == true)
+
+        // 3c. When showFolderBrief is off (brief == nil), PaneHeaderBar falls back to basic item count while keeping "AI 整理" visible, and updates on selection
+        pv.updateFolderBrief(nil)
+        pv.layoutSubtreeIfNeeded()
+        #expect(pv.header.visibleStatsTextForTesting == "2 项")
+        #expect(pv.header.visibleAIOrganizeButtonFrame.width > 0)
+        #expect(abs(pv.header.visibleAIOrganizeButtonFrame.maxX - (pv.header.bounds.width - 10)) <= 1.0)
+
+        let selSummary = PaneItemCountFormatter.format(totalCount: loadedPane.entries.count, selectedEntries: Array(loadedPane.entries.prefix(1)))
+        pv.header.updateSelectionSummary(selSummary, hasSelection: true)
+        pv.layoutSubtreeIfNeeded()
+        #expect(pv.header.visibleStatsTextForTesting.contains("已选 1 项"))
+
+        // 4. StatusBarView displays active pane path left-aligned with ⌘L hint and updates on navigation, while AI 3 icons align right
+        let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 1000, height: DesignTokens.statusBarHeight + 2))
+        statusBar.setColumnSplitMetrics(ColumnBarSplitMetrics(centerMinX: 4, centerMaxX: 680, rightMinX: 688, rightMaxX: 990))
+        statusBar.update(pane: pane, statusText: "", activeTasks: 0, totalTasks: 0)
+        statusBar.layoutSubtreeIfNeeded()
+        #expect(statusBar.currentDisplayPath == dir.standardizedFileURL.path)
+        #expect(statusBar.shortcutHintText == "⌘L")
+        #expect(abs(statusBar.visiblePathBarFrame.minX - 4) <= 1.0)
+        #expect(statusBar.visiblePathBarFrame.maxX < statusBar.visibleAIInboxButtonFrame.minX)
+        #expect(abs(statusBar.visibleAITimelineButtonFrame.maxX - 680) <= 1.0)
 
         let paneB = PaneState(id: pane.id, currentURL: subB, viewMode: .list)
-        pv.configure(pane: paneB, isActive: true, showHeader: false, isMultiPane: false, isMaximized: false, syncOn: false)
-        pv.layoutSubtreeIfNeeded()
-        #expect(pv.header.currentDisplayPath == subB.standardizedFileURL.path)
+        statusBar.update(pane: paneB, statusText: "", activeTasks: 0, totalTasks: 0)
+        statusBar.layoutSubtreeIfNeeded()
+        #expect(statusBar.currentDisplayPath == subB.standardizedFileURL.path)
 
-        // 5. Clicking any region of PaneHeaderBar (hitTest returns header) enters edit mode, Tab completes, Enter navigates, Esc cancels
+        // 5. Clicking any region of StatusBarPathView (hitTest returns pathBarViewForTesting) enters edit mode, Tab completes, Enter navigates, Esc cancels
         let hostWin = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 720, height: 440),
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 120),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
         let rootContent = try #require(hostWin.contentView)
-        rootContent.addSubview(pv)
-        pv.frame = rootContent.bounds
-        pv.layoutSubtreeIfNeeded()
+        rootContent.addSubview(statusBar)
+        statusBar.frame = NSRect(x: 0, y: 0, width: 1000, height: DesignTokens.statusBarHeight + 2)
+        statusBar.layoutSubtreeIfNeeded()
 
         var navigatedURL: URL?
-        pv.onNavigate = { _, url in
+        statusBar.onNavigate = { url in
             navigatedURL = url
         }
 
-        let centerPt = pv.convert(NSPoint(x: pv.header.bounds.midX, y: pv.header.bounds.midY), from: pv.header)
-        #expect(pv.header.hitTest(centerPt) === pv.header)
+        let pathBar = statusBar.pathBarViewForTesting
+        let centerPt = statusBar.convert(NSPoint(x: pathBar.bounds.midX, y: pathBar.bounds.midY), from: pathBar)
+        #expect(pathBar.hitTest(centerPt) === pathBar)
 
         let clickEvt = try #require(
             NSEvent.mouseEvent(
                 with: .leftMouseDown,
-                location: pv.header.convert(NSPoint(x: 120, y: pv.header.bounds.midY), to: nil),
+                location: pathBar.convert(NSPoint(x: min(80, pathBar.bounds.midX), y: pathBar.bounds.midY), to: nil),
                 modifierFlags: [],
                 timestamp: 0,
                 windowNumber: hostWin.windowNumber,
@@ -4347,43 +4365,43 @@ struct ComprehensiveOptimizationTests {
                 clickCount: 1,
                 pressure: 1
             ))
-        pv.header.mouseDown(with: clickEvt)
-        #expect(pv.header.isEditingPath == true)
-        #expect(pv.header.pathEditorText == subB.standardizedFileURL.path)
+        pathBar.mouseDown(with: clickEvt)
+        #expect(statusBar.isEditingPath == true)
+        #expect(pathBar.pathEditorText == subB.standardizedFileURL.path)
 
         // Esc cancels
-        _ = pv.header.control(
-            pv.header.pathTextFieldForTesting,
+        _ = pathBar.control(
+            pathBar.pathTextFieldForTesting,
             textView: NSTextView(),
             doCommandBy: #selector(NSResponder.cancelOperation(_:))
         )
-        #expect(pv.header.isEditingPath == false)
+        #expect(statusBar.isEditingPath == false)
 
         // beginPathEditing + Tab completion + Enter navigation
-        pv.beginPathEditing()
-        #expect(pv.header.isEditingPath == true)
-        pv.header.pathTextFieldForTesting.stringValue = dir.appendingPathComponent("Alp").path
-        _ = pv.header.control(
-            pv.header.pathTextFieldForTesting,
+        statusBar.beginPathEditing()
+        #expect(statusBar.isEditingPath == true)
+        pathBar.pathTextFieldForTesting.stringValue = dir.appendingPathComponent("Alp").path
+        _ = pathBar.control(
+            pathBar.pathTextFieldForTesting,
             textView: NSTextView(),
             doCommandBy: #selector(NSResponder.insertTab(_:))
         )
-        #expect(pv.header.pathEditorText == subA.path + "/")
+        #expect(pathBar.pathEditorText == subA.path + "/")
 
-        _ = pv.header.control(
-            pv.header.pathTextFieldForTesting,
+        _ = pathBar.control(
+            pathBar.pathTextFieldForTesting,
             textView: NSTextView(),
             doCommandBy: #selector(NSResponder.insertNewline(_:))
         )
-        #expect(pv.header.isEditingPath == false)
+        #expect(statusBar.isEditingPath == false)
         #expect(navigatedURL?.standardizedFileURL.path == subA.standardizedFileURL.path)
 
         // ~ expansion on Enter
-        pv.beginPathEditing()
-        pv.header.submitEditedPath("~")
+        statusBar.beginPathEditing()
+        pathBar.submitEditedPath("~")
         #expect(navigatedURL?.standardizedFileURL.path == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path)
 
-        // 6. MainWindowController.focusPathEditor activates inline path editing, and custom shortcut updates hint
+        // 6. MainWindowController.focusPathEditor activates inline path editing on StatusBarView, and custom shortcut updates hint
         let origShortcuts = AppState.shared.settings.customShortcuts
         let origTabs = AppState.shared.currentWorkspaceTabsSnapshot()
         let origActiveIdx = AppState.shared.activeTabIndex ?? 0
@@ -4404,15 +4422,14 @@ struct ComprehensiveOptimizationTests {
         controller.window?.layoutIfNeeded()
         controller.layoutWindowSubtree()
         controller.focusPathEditor()
-        let activePV = try #require(controller.workspaceGrid.activePaneView(for: AppState.shared.activeTab))
-        #expect(activePV.header.isEditingPath == true)
+        #expect(controller.statusBar.isEditingPath == true)
 
         AppState.shared.setShortcut(KeyBinding(key: "p", modifiers: [.command, .option]), for: .focusPath)
-        #expect(activePV.header.shortcutHintText == "⌥⌘P")
+        #expect(controller.statusBar.shortcutHintText == "⌥⌘P")
     }
 
     @MainActor
-    @Test("PaneHeaderBar path status bar preserves Retina 2x optical alignment in standard, compact, and edit modes")
+    @Test("PaneHeaderBar and StatusBarPathView preserve Retina 2x optical alignment in standard, compact, and edit modes")
     func paneHeaderBarRetina2xOpticalAlignment() throws {
         let state = AppState.shared
         let orig = state.settings
@@ -4460,12 +4477,13 @@ struct ComprehensiveOptimizationTests {
             return (normLo, normHi, (normLo + normHi) / 2.0)
         }
 
-        let bar = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 520, height: DesignTokens.paneHeaderHeight))
+        // 1. PaneHeaderBar (left stats + right "AI 整理") optical alignment
+        let headerBar = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 520, height: DesignTokens.paneHeaderHeight))
         let testURL = URL(fileURLWithPath: "/Users/tester/Documents/Reports")
 
         for tier in [TypographyTier.standard, TypographyTier.compact] {
-            bar.setTypographyTier(tier)
-            bar.configure(
+            headerBar.setTypographyTier(tier)
+            headerBar.configure(
                 url: testURL,
                 canBack: false,
                 canForward: false,
@@ -4473,50 +4491,98 @@ struct ComprehensiveOptimizationTests {
                 isMultiPane: false,
                 isMaximized: false,
                 syncOn: false,
-                displayPath: "文档工作区 2026"
+                hasSelection: false,
+                itemSummary: "18 项",
+                canShowAIOrganize: true
             )
-            bar.layoutSubtreeIfNeeded()
+            headerBar.updateFolderBrief(
+                FolderBrief(
+                    directoryURL: testURL,
+                    summaryText: "含 18 个文档 · 近 7 天更新 5 项",
+                    totalCount: 18,
+                    recentCount: 5,
+                    visualDuplicateHintCount: 0,
+                    topCategories: [("文档", 18)]
+                ))
+            headerBar.layoutSubtreeIfNeeded()
 
-            let win = NSWindow(contentRect: bar.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
-            win.contentView = bar
-            bar.layoutSubtreeIfNeeded()
+            let win = NSWindow(contentRect: headerBar.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            win.contentView = headerBar
+            headerBar.layoutSubtreeIfNeeded()
 
-            let rep = try #require(bar.bitmapImageRepForCachingDisplay(in: bar.bounds))
-            bar.cacheDisplay(in: bar.bounds, to: rep)
+            let rep = try #require(headerBar.bitmapImageRepForCachingDisplay(in: headerBar.bounds))
+            headerBar.cacheDisplay(in: headerBar.bounds, to: rep)
 
-            let iconLeft = DesignTokens.listPillInset + DesignTokens.listInnerPadding
-            let textX = iconLeft + 14 + 6
-            let iconSpan = try verticalSpan2x(in: rep, xMinPt: iconLeft - 1, xMaxPt: iconLeft + 15, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
-            let pathSpan = try verticalSpan2x(in: rep, xMinPt: textX, xMaxPt: 430, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
-            let hintSpan = try verticalSpan2x(in: rep, xMinPt: 465, xMaxPt: 506, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
+            let statsF = headerBar.visibleStatsLabelFrame
+            let orgF = headerBar.visibleAIOrganizeButtonFrame
+            let statsSpan = try verticalSpan2x(in: rep, xMinPt: statsF.minX, xMaxPt: statsF.maxX, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
+            let orgSpan = try verticalSpan2x(in: rep, xMinPt: orgF.minX + 3, xMaxPt: orgF.maxX - 3, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
+            #expect(abs(statsSpan.midY - orgSpan.midY) <= 1.0)
+        }
+
+        // 2. StatusBarPathView display & edit modes alignment
+        let pathBar = StatusBarPathView(frame: NSRect(x: 0, y: 0, width: 420, height: 22))
+        let pathInfo = PanePathDisplayInfo(
+            url: testURL,
+            displayPath: "文档工作区 2026",
+            editablePath: testURL.path,
+            locationSymbol: "folder"
+        )
+
+        for tier in [TypographyTier.standard, TypographyTier.compact] {
+            pathBar.setTypographyTier(tier)
+            pathBar.configure(with: pathInfo)
+            pathBar.frame = NSRect(x: 0, y: 0, width: 420, height: 22)
+
+            let host = BackgroundView(frame: pathBar.bounds)
+            host.backgroundColor = state.resolvedTheme.windowBackground
+            host.addSubview(pathBar)
+            let win = NSWindow(contentRect: host.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            win.contentView = host
+            host.layoutSubtreeIfNeeded()
+
+            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+
+            let iconLeft: CGFloat = 6
+            let textX = iconLeft + 14 + 5
+            let iconSpan = try verticalSpan2x(in: rep, xMinPt: iconLeft - 1, xMaxPt: iconLeft + 15, yPadPt: 3, bgPt: NSPoint(x: 2, y: 11))
+            let pathSpan = try verticalSpan2x(in: rep, xMinPt: textX, xMaxPt: 350, yPadPt: 3, bgPt: NSPoint(x: 2, y: 11))
+            let hintSpan = try verticalSpan2x(in: rep, xMinPt: 375, xMaxPt: 414, yPadPt: 3, bgPt: NSPoint(x: 2, y: 11))
             #expect(abs(iconSpan.midY - pathSpan.midY) <= 1.0)
             #expect(abs(hintSpan.midY - pathSpan.midY) <= 1.0)
         }
 
         // Unfocused & focused inline edit mode alignment
-        bar.setTypographyTier(.standard)
-        bar.beginPathEditing()
-        bar.pathTextFieldForTesting.stringValue = "测试路径Abc"
-        let editWin = NSWindow(contentRect: bar.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
-        editWin.contentView = bar
+        pathBar.setTypographyTier(.standard)
+        pathBar.frame = NSRect(x: 0, y: 0, width: 420, height: 22)
+        pathBar.beginPathEditing()
+        pathBar.pathTextFieldForTesting.stringValue = "测试路径Abc"
+        let editHost = BackgroundView(frame: pathBar.bounds)
+        editHost.backgroundColor = state.resolvedTheme.windowBackground
+        editHost.addSubview(pathBar)
+        let editWin = NSWindow(contentRect: editHost.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        editWin.contentView = editHost
         editWin.makeFirstResponder(nil)
-        bar.layoutSubtreeIfNeeded()
+        editHost.layoutSubtreeIfNeeded()
 
-        let iconLeft = DesignTokens.listPillInset + DesignTokens.listInnerPadding
-        let textX = iconLeft + 14 + 6
+        let iconLeft: CGFloat = 6
+        let textX = iconLeft + 14 + 5
 
-        let repUnfocusedEdit = try #require(bar.bitmapImageRepForCachingDisplay(in: bar.bounds))
-        bar.cacheDisplay(in: bar.bounds, to: repUnfocusedEdit)
-        let unfocusedIconSpan = try verticalSpan2x(in: repUnfocusedEdit, xMinPt: iconLeft - 1, xMaxPt: iconLeft + 15, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
-        let unfocusedTextSpan = try verticalSpan2x(in: repUnfocusedEdit, xMinPt: textX + 2, xMaxPt: 480, yPadPt: 5, bgPt: NSPoint(x: 420, y: 15))
+        let repUnfocusedEdit = try #require(editHost.bitmapImageRepForCachingDisplay(in: editHost.bounds))
+        editHost.cacheDisplay(in: editHost.bounds, to: repUnfocusedEdit)
+        let unfocusedIconSpan = try verticalSpan2x(
+            in: repUnfocusedEdit, xMinPt: iconLeft - 1, xMaxPt: iconLeft + 15, yPadPt: 3, bgPt: NSPoint(x: 2, y: 11))
+        let unfocusedTextSpan = try verticalSpan2x(
+            in: repUnfocusedEdit, xMinPt: textX + 2, xMaxPt: 390, yPadPt: 3, bgPt: NSPoint(x: 340, y: 11))
         #expect(abs(unfocusedIconSpan.midY - unfocusedTextSpan.midY) <= 1.0)
 
-        editWin.makeFirstResponder(bar.pathTextFieldForTesting)
-        bar.layoutSubtreeIfNeeded()
-        let editRep = try #require(bar.bitmapImageRepForCachingDisplay(in: bar.bounds))
-        bar.cacheDisplay(in: bar.bounds, to: editRep)
-        let editIconSpan = try verticalSpan2x(in: editRep, xMinPt: iconLeft - 1, xMaxPt: iconLeft + 15, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
-        let editTextSpan = try verticalSpan2x(in: editRep, xMinPt: textX + 2, xMaxPt: 480, yPadPt: 5, bgPt: NSPoint(x: 420, y: 15))
+        editWin.makeFirstResponder(pathBar.pathTextFieldForTesting)
+        editHost.layoutSubtreeIfNeeded()
+        let editRep = try #require(editHost.bitmapImageRepForCachingDisplay(in: editHost.bounds))
+        editHost.cacheDisplay(in: editHost.bounds, to: editRep)
+        let editIconSpan = try verticalSpan2x(in: editRep, xMinPt: iconLeft - 1, xMaxPt: iconLeft + 15, yPadPt: 3, bgPt: NSPoint(x: 2, y: 11))
+        let editTextSpan = try verticalSpan2x(in: editRep, xMinPt: textX + 2, xMaxPt: 390, yPadPt: 3, bgPt: NSPoint(x: 340, y: 11))
         #expect(abs(editIconSpan.midY - editTextSpan.midY) <= 2.0)
     }
 

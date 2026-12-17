@@ -4456,9 +4456,46 @@ struct GotooTests {
         #expect(preview.isActionBarCompactIconOnly == true)
         #expect(preview.tagBarFittingMaxX <= preview.cardContainerWidth - 10)
 
-        // 4. 窄版底部状态栏 (580×26)：AI 三按钮左顶格，右侧显示简化目录简报与 AI 整理，各区块互不重叠
+        // 4. 窄版底部状态栏 (580×26)：路径栏左顶格，AI 三按钮右对齐于任务按钮左侧，各区块互不重叠；窗格底栏左侧显示目录简报，右侧显示 AI 整理
+        let activePane = state.activePane ?? PaneState(currentURL: URL(fileURLWithPath: "/tmp"), viewMode: .list)
         let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 580, height: 26))
-        statusBar.updateFolderBrief(
+        statusBar.update(pane: activePane, statusText: "已保存工作区「1/4」", activeTasks: 0, totalTasks: 0, showHidden: false)
+        statusBar.layoutSubtreeIfNeeded()
+        #expect(statusBar.visibleSummaryFrame == .zero)
+        let pathF = statusBar.visiblePathBarFrame
+        let aiClusterF = statusBar.visibleAIClusterFrame
+        let msgF = statusBar.visibleMessageFrame
+        let taskF = statusBar.visibleTaskButtonFrame
+        let spaceF = statusBar.visibleFreeSpaceFrame
+        #expect(pathF.width > 0)
+        #expect(pathF.minX <= 10)
+        #expect(statusBar.visibleAIInboxButtonFrame.maxX < statusBar.visibleAIDedupeButtonFrame.minX)
+        #expect(statusBar.visibleAIDedupeButtonFrame.maxX < statusBar.visibleAITimelineButtonFrame.minX)
+        if msgF.width > 0 {
+            #expect(pathF.maxX < msgF.minX)
+            #expect(msgF.maxX < aiClusterF.minX)
+        } else {
+            #expect(pathF.maxX < aiClusterF.minX)
+        }
+        #expect(aiClusterF.maxX < taskF.minX)
+        if spaceF.width > 0 {
+            #expect(taskF.maxX < spaceF.minX)
+        }
+
+        let paneHeader = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 580, height: DesignTokens.paneHeaderHeight))
+        paneHeader.configure(
+            url: URL(fileURLWithPath: "/tmp"),
+            canBack: false,
+            canForward: false,
+            isActive: true,
+            isMultiPane: false,
+            isMaximized: false,
+            syncOn: false,
+            hasSelection: false,
+            itemSummary: "5 项",
+            canShowAIOrganize: true
+        )
+        paneHeader.updateFolderBrief(
             FolderBrief(
                 directoryURL: URL(fileURLWithPath: "/tmp"),
                 summaryText: "含 5 个文件 · 近 7 天更新 2 项",
@@ -4467,33 +4504,9 @@ struct GotooTests {
                 visualDuplicateHintCount: 0,
                 topCategories: [("文档", 5)]
             ))
-        statusBar.update(pane: state.activePane, statusText: "已保存工作区「1/4」", activeTasks: 0, totalTasks: 0, showHidden: false)
-        statusBar.layoutSubtreeIfNeeded()
-        #expect(statusBar.visibleSummaryFrame == .zero)
-        let aiClusterF = statusBar.visibleAIClusterFrame
-        let msgF = statusBar.visibleMessageFrame
-        let briefF = statusBar.visibleAIBriefLabelFrame
-        let orgF = statusBar.visibleAIOrganizeButtonFrame
-        let taskF = statusBar.visibleTaskButtonFrame
-        let spaceF = statusBar.visibleFreeSpaceFrame
-        #expect(aiClusterF.minX <= 10)
-        #expect(statusBar.visibleAIInboxButtonFrame.maxX < statusBar.visibleAIDedupeButtonFrame.minX)
-        #expect(statusBar.visibleAIDedupeButtonFrame.maxX < statusBar.visibleAITimelineButtonFrame.minX)
-        if msgF.width > 0 {
-            #expect(aiClusterF.maxX < msgF.minX)
-            if briefF.width > 0 {
-                #expect(msgF.maxX < briefF.minX)
-            } else {
-                #expect(msgF.maxX < orgF.minX)
-            }
-        }
-        if briefF.width > 0 {
-            #expect(briefF.maxX < orgF.minX)
-        }
-        #expect(orgF.maxX < taskF.minX)
-        if spaceF.width > 0 {
-            #expect(taskF.maxX < spaceF.minX)
-        }
+        paneHeader.layoutSubtreeIfNeeded()
+        #expect(paneHeader.visibleStatsTextForTesting == "5 项 · 近 7 天 2 项")
+        #expect(paneHeader.visibleStatsLabelFrame.maxX < paneHeader.visibleAIOrganizeButtonFrame.minX)
     }
 
     @MainActor
@@ -7217,20 +7230,31 @@ struct GotooTests {
         #expect(paneView.accessibilityPerformPress())
         #expect(activatedPaneID == paneID)
 
-        let headerBar = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
+        let headerBar = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 360, height: 30))
         headerBar.configure(
-            url: URL(fileURLWithPath: "/tmp"), canBack: false, canForward: false, isActive: true, isMultiPane: false, isMaximized: false, syncOn: false)
+            url: URL(fileURLWithPath: "/tmp"), canBack: false, canForward: false, isActive: true, isMultiPane: false, isMaximized: false, syncOn: false,
+            itemSummary: "3 项", canShowAIOrganize: true)
+        headerBar.layoutSubtreeIfNeeded()
         #expect(headerBar.isAccessibilityElement())
         #expect(headerBar.accessibilityRole() == .group)
-        #expect(!headerBar.isEditingPath)
-        let headerChildren = (headerBar.accessibilityChildren() ?? []).compactMap { $0 as? GotooAccessibilityProxyElement }
-        #expect(headerChildren.count == 1)
-        #expect(headerChildren[0].accessibilityPerformPress())
-        #expect(headerBar.isEditingPath)
-        headerBar.endPathEditing()
-        #expect(!headerBar.isEditingPath)
-        #expect(headerBar.accessibilityPerformPress())
-        #expect(headerBar.isEditingPath)
+        #expect(headerBar.accessibilityLabel() == "窗格状态栏")
+        #expect(headerBar.visibleStatsTextForTesting == "3 项")
+        #expect(headerBar.aiOrganizeButtonForTesting.accessibilityLabel()?.contains("AI 整理") == true)
+
+        let statusPathBar = StatusBarPathView(frame: NSRect(x: 0, y: 0, width: 360, height: 22))
+        statusPathBar.configure(
+            with: PanePathDisplayInfo(url: URL(fileURLWithPath: "/tmp"), displayPath: "/tmp", editablePath: "/tmp", locationSymbol: "folder"))
+        #expect(statusPathBar.isAccessibilityElement())
+        #expect(statusPathBar.accessibilityRole() == .group)
+        #expect(!statusPathBar.isEditingPath)
+        let pathChildren = (statusPathBar.accessibilityChildren() ?? []).compactMap { $0 as? GotooAccessibilityProxyElement }
+        #expect(pathChildren.count == 1)
+        #expect(pathChildren[0].accessibilityPerformPress())
+        #expect(statusPathBar.isEditingPath)
+        statusPathBar.endPathEditing()
+        #expect(!statusPathBar.isEditingPath)
+        #expect(statusPathBar.accessibilityPerformPress())
+        #expect(statusPathBar.isEditingPath)
 
         // 13. TerminalCanvasView
         let terminalCanvas = TerminalCanvasView(frame: NSRect(x: 0, y: 0, width: 480, height: 240))
@@ -7516,8 +7540,8 @@ struct GotooTests {
             #expect(searchInWin.maxX < terminalInWin.minX)
             #expect(abs(previewInWin.maxX - rightCardBoundsInWin.maxX) <= 1.5)
 
-            // 底栏 AI 三按钮左顶格对齐中栏起点，简化简报与「AI 整理」右对齐中栏终点
-            controller.statusBar.updateFolderBrief(
+            // 窗格底栏左侧展示统计简报、右侧展示「AI 整理」，窗口底栏左侧展示路径栏、右侧展示 AI 三按钮
+            paneView.updateFolderBrief(
                 FolderBrief(
                     directoryURL: URL(fileURLWithPath: "/tmp"),
                     summaryText: "含 6 个文档 · 近 7 天更新 2 项",
@@ -7526,23 +7550,25 @@ struct GotooTests {
                     visualDuplicateHintCount: 0,
                     topCategories: [("文档", 6)]
                 ))
+            paneView.header.layoutSubtreeIfNeeded()
             controller.statusBar.layoutSubtreeIfNeeded()
 
+            let statsInWin = paneView.header.convert(paneView.header.visibleStatsLabelFrame, to: nil)
+            let organizeInWin = paneView.header.convert(paneView.header.visibleAIOrganizeButtonFrame, to: nil)
+            #expect(statsInWin.width > 0)
+            #expect(organizeInWin.width > 0)
+            #expect(statsInWin.maxX < organizeInWin.minX)
+            #expect(organizeInWin.maxX <= centerBoundsInWin.maxX + 1.0)
+
+            let pathInWin = controller.statusBar.convert(controller.statusBar.visiblePathBarFrame, to: nil)
             let inboxInWin = controller.statusBar.convert(controller.statusBar.visibleAIInboxButtonFrame, to: nil)
             let dedupeInWin = controller.statusBar.convert(controller.statusBar.visibleAIDedupeButtonFrame, to: nil)
             let timelineInWin = controller.statusBar.convert(controller.statusBar.visibleAITimelineButtonFrame, to: nil)
-            let briefInWin = controller.statusBar.convert(controller.statusBar.visibleAIBriefLabelFrame, to: nil)
-            let organizeInWin = controller.statusBar.convert(controller.statusBar.visibleAIOrganizeButtonFrame, to: nil)
-            #expect(abs(inboxInWin.minX - centerBoundsInWin.minX) <= 1.5)
+            #expect(abs(pathInWin.minX - centerBoundsInWin.minX) <= 1.5)
+            #expect(pathInWin.maxX < inboxInWin.minX)
             #expect(inboxInWin.maxX < dedupeInWin.minX)
             #expect(dedupeInWin.maxX < timelineInWin.minX)
-            if briefInWin.width > 0 {
-                #expect(timelineInWin.maxX < briefInWin.minX)
-                #expect(briefInWin.maxX < organizeInWin.minX)
-            } else {
-                #expect(timelineInWin.maxX < organizeInWin.minX)
-            }
-            #expect(abs(organizeInWin.maxX - centerBoundsInWin.maxX) <= 1.5)
+            #expect(abs(timelineInWin.maxX - centerBoundsInWin.maxX) <= 1.5)
 
             // 底栏右栏控件严格位于右栏区间内（任务左对齐右栏起点，磁盘可用空间右对齐右栏终点）
             let taskInWin = controller.statusBar.convert(controller.statusBar.visibleTaskButtonFrame, to: nil)
@@ -7563,7 +7589,7 @@ struct GotooTests {
         controller.contentSplitView.layoutSubtreeIfNeeded()
         try assertThreeColumnBoundaries()
 
-        // 4. 关闭右栏后（双栏回退），AI 三按钮仍左顶格对齐中栏起点且所有控件无重叠
+        // 4. 关闭右栏后（双栏回退），路径栏仍左顶格对齐中栏起点，AI 三按钮位于任务按钮左侧且所有控件无重叠
         controller.togglePreview()
         window.layoutIfNeeded()
         controller.layoutWindowSubtree()
@@ -7572,11 +7598,13 @@ struct GotooTests {
 
         let activePVAfterHide = try #require(controller.workspaceGrid.activePaneView(for: state.activeTab))
         let centerWinAfterHide = activePVAfterHide.convert(activePVAfterHide.bounds, to: nil)
+        let pathAfterHide = controller.statusBar.convert(controller.statusBar.visiblePathBarFrame, to: nil)
         let inboxAfterHide = controller.statusBar.convert(controller.statusBar.visibleAIInboxButtonFrame, to: nil)
+        let timelineAfterHide = controller.statusBar.convert(controller.statusBar.visibleAITimelineButtonFrame, to: nil)
         let taskAfterHide = controller.statusBar.convert(controller.statusBar.visibleTaskButtonFrame, to: nil)
-        let organizeAfterHide = controller.statusBar.convert(controller.statusBar.visibleAIOrganizeButtonFrame, to: nil)
-        #expect(abs(inboxAfterHide.minX - centerWinAfterHide.minX) <= 1.5)
-        #expect(organizeAfterHide.maxX < taskAfterHide.minX)
+        #expect(abs(pathAfterHide.minX - centerWinAfterHide.minX) <= 1.5)
+        #expect(pathAfterHide.maxX < inboxAfterHide.minX)
+        #expect(timelineAfterHide.maxX < taskAfterHide.minX)
     }
 
     @MainActor

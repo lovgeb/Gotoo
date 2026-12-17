@@ -121,14 +121,16 @@ struct AccessibilityTargetSizeTests {
         )
         bar.layoutSubtreeIfNeeded()
 
+        let orgF = bar.visibleAIOrganizeButtonFrame
         let copyF = bar.copyOtherButtonFrameForTesting
         let moveF = bar.moveOtherButtonFrameForTesting
         let maxF = bar.maxButtonFrameForTesting
 
-        for frame in [copyF, moveF, maxF] {
+        for frame in [orgF, copyF, moveF, maxF] {
             #expect(frame.width >= 24)
             #expect(frame.height >= 24)
         }
+        #expect(copyF.minX - orgF.maxX >= 2)
         #expect(moveF.minX - copyF.maxX >= 2)
         #expect(maxF.minX - moveF.maxX >= 2)
     }

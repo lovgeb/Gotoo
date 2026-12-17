@@ -126,7 +126,9 @@ struct PillButtonToggleAccessibilityTests {
             #expect(pill.accessibilitySubrole() == .toggle)
             #expect((pill.accessibilityValue() as? Int) == 0)
         }
-        let organizePill = try #require(statusPills.first { $0.title == "AI 整理" })
+        let paneHeader = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 420, height: DesignTokens.paneHeaderHeight))
+        let headerPills: [GotooPillButton] = findViews(in: paneHeader)
+        let organizePill = try #require(headerPills.first { $0.title == "AI 整理" })
         #expect(organizePill.isToggleable == false)
         #expect(organizePill.accessibilitySubrole() == nil)
         #expect(organizePill.accessibilityValue() == nil)

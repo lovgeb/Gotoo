@@ -5,7 +5,627 @@ public enum StatusBarHoverTrigger: Equatable, Hashable, Sendable {
     case tasks
 }
 
-/// 底部状态栏（26pt 高，融入画布底色）：项目统计、选中大小、隐藏文件开关、任务队列状态、磁盘可用空间。
+/// 窗格当前位置在底栏路径条中展示与编辑所需的解析结果。
+@MainActor
+public struct PanePathDisplayInfo: Equatable {
+    public let url: URL
+    public let displayPath: String
+    public let editablePath: String
+    public let locationSymbol: String
+    public let locationColorHex: String?
+    public let isExternalOrRemote: Bool
+    public let isReadOnlyArchive: Bool
+    public let activeServerID: UUID?
+
+    public init(
+        url: URL,
+        displayPath: String,
+        editablePath: String,
+        locationSymbol: String,
+        locationColorHex: String? = nil,
+        isExternalOrRemote: Bool = false,
+        isReadOnlyArchive: Bool = false,
+        activeServerID: UUID? = nil
+    ) {
+        self.url = url
+        self.displayPath = displayPath
+        self.editablePath = editablePath
+        self.locationSymbol = locationSymbol
+        self.locationColorHex = locationColorHex
+        self.isExternalOrRemote = isExternalOrRemote
+        self.isReadOnlyArchive = isReadOnlyArchive
+        self.activeServerID = activeServerID
+    }
+
+    public static func resolve(for pane: PaneState, state: AppState = .shared) -> PanePathDisplayInfo {
+        let cloudProvider = pane.activeCloudAccountID.flatMap { state.cloudAccount(id: $0)?.provider }
+        let locationSymbol: String
+        let displayPath: String
+        let editablePath: String
+        if pane.activeCloudAccountID != nil {
+            locationSymbol = cloudProvider?.symbolName ?? "icloud.fill"
+            let crumbs = pane.cloudBreadcrumbs.map(\.name)
+            displayPath = crumbs.isEmpty ? pane.currentURL.absoluteString : crumbs.joined(separator: " / ")
+            editablePath = pane.currentURL.absoluteString
+        } else if let sid = pane.activeServerID {
+            locationSymbol = "server.rack"
+            let server = state.settings.savedServers.first(where: { $0.id == sid })
+            let serverTitle = (server?.name.isEmpty == false ? server!.name : nil)
+            let remotePath = pane.remotePath ?? "/"
+            displayPath = serverTitle.map { "\($0):\(remotePath)" } ?? remotePath
+            editablePath = remotePath
+        } else if let archiveURL = pane.activeArchiveURL {
+            locationSymbol = "doc.zipper"
+            let archiveName = archiveURL.lastPathComponent
+            displayPath = pane.archiveInternalPath.isEmpty ? archiveName : "\(archiveName) / \(pane.archiveInternalPath)"
+            editablePath = pane.currentURL.absoluteString
+        } else {
+            locationSymbol = "folder"
+            displayPath =
+                pane.currentURL.isFileURL
+                ? pane.currentURL.standardizedFileURL.path
+                : pane.currentURL.absoluteString
+            editablePath = displayPath
+        }
+
+        let locKey = state.locationKey(forPane: pane)
+        let colorHex = locKey.flatMap { state.locationColorHex(forLocationKey: $0) }
+        return PanePathDisplayInfo(
+            url: pane.currentURL,
+            displayPath: displayPath,
+            editablePath: editablePath,
+            locationSymbol: locationSymbol,
+            locationColorHex: colorHex,
+            isExternalOrRemote: locKey != nil,
+            isReadOnlyArchive: pane.isBrowsingArchive,
+            activeServerID: pane.activeServerID
+        )
+    }
+}
+
+/// 窗口底栏左侧实时路径状态栏（支持点击或 ⌘L 原地编辑路径、Tab 补全、拖拽目录直达）。
+@MainActor
+public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
+
+    public var onNavigate: ((URL) -> Void)?
+    public var onPathEditingEnded: (() -> Void)?
+    public var onEditingStateChanged: ((Bool) -> Void)?
+
+    private let locationIconView = GotooCenteredSymbolView(
+        symbol: "folder",
+        pointSize: 11.0,
+        weight: .medium,
+        accessibilityLabel: "当前路径"
+    )
+    private let pathLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontSmall(11.5),
+        lineBreakMode: .byTruncatingMiddle
+    )
+    private let pathEditor = NSTextField(frame: .zero)
+    private let shortcutHintLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.typography(for: .standard).microFont,
+        alignment: .right
+    )
+
+    private var currentURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    private var editablePathString: String = FileManager.default.homeDirectoryForCurrentUser.path
+    private var activeServerID: UUID?
+    private var typographyTier: TypographyTier = .standard
+    private var pathTooltipText: String = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
+    private var isPathHovered = false
+    private var isDropHighlighted = false
+    private var isReadOnlyArchive = false
+    private var isStartingPathEdit = false
+    public private(set) var isEditingPath = false
+    public private(set) var locationColorHex: String?
+    public private(set) var isExternalOrRemoteLocation: Bool = false
+
+    public var currentDisplayPath: String { pathLabel.stringValue }
+    public var pathEditorText: String { pathEditor.stringValue }
+    public var shortcutHintText: String { shortcutHintLabel.stringValue }
+    public var pathTextFieldForTesting: NSTextField { pathEditor }
+    public var hasConfiguredPath: Bool { !pathLabel.stringValue.isEmpty || isEditingPath }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setup() {
+        wantsLayer = true
+        clipsToBounds = true
+        registerForDraggedTypes([.fileURL])
+
+        pathLabel.lineBreakMode = .byTruncatingMiddle
+        pathLabel.setAccessibilityLabel("当前工作路径")
+
+        pathEditor.cell = VerticallyCenteredTextFieldCell(textCell: "")
+        pathEditor.isEditable = true
+        pathEditor.isSelectable = true
+        pathEditor.isBordered = false
+        pathEditor.drawsBackground = false
+        pathEditor.focusRingType = .none
+        pathEditor.cell?.lineBreakMode = .byTruncatingHead
+        pathEditor.font = DesignTokens.fontSmall(11.5)
+        pathEditor.isHidden = true
+        pathEditor.delegate = self
+        pathEditor.setAccessibilityLabel("工作路径输入框")
+
+        shortcutHintLabel.font = DesignTokens.typography(for: .standard).microFont
+
+        for v: NSView in [locationIconView, pathLabel, pathEditor, shortcutHintLabel] {
+            addSubview(v)
+        }
+        refreshShortcutTooltips()
+    }
+
+    public override var isKeyboardFocusable: Bool { !isEditingPath }
+    public override var focusRingCornerRadius: CGFloat { DesignTokens.radiusControl }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        guard !isEditingPath else { return false }
+        beginPathEditing()
+        return true
+    }
+
+    public func refreshShortcutTooltips() {
+        pathTooltipText = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
+        shortcutHintLabel.stringValue = AppState.shared.binding(for: .focusPath).displayString
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func applyTheme() {
+        let scale = DesignTokens.typography(for: typographyTier)
+        let textFont = DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
+        pathLabel.font = textFont
+        pathEditor.font = textFont
+        shortcutHintLabel.font = scale.microFont
+        locationIconView.pointSize = (typographyTier == .standard) ? 11.0 : 10.0
+        if isEditingPath {
+            pathEditor.textColor = AppState.shared.resolvedTheme.inkPrimary
+        }
+        locationIconView.needsDisplay = true
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        applyTheme()
+    }
+
+    public func configure(with info: PanePathDisplayInfo) {
+        currentURL = info.url
+        editablePathString = info.editablePath
+        activeServerID = info.activeServerID
+        locationColorHex = info.locationColorHex
+        isExternalOrRemoteLocation = info.isExternalOrRemote
+        isReadOnlyArchive = info.isReadOnlyArchive
+
+        pathLabel.stringValue = info.displayPath
+        locationIconView.symbolName = info.locationSymbol
+        pathTooltipText = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
+        shortcutHintLabel.stringValue = AppState.shared.binding(for: .focusPath).displayString
+
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func clearPath() {
+        guard !isEditingPath else { return }
+        if !pathLabel.stringValue.isEmpty {
+            pathLabel.stringValue = ""
+            needsLayout = true
+            needsDisplay = true
+        }
+    }
+
+    public func idealDisplayWidth(maxWidth: CGFloat) -> CGFloat {
+        let clampedMax = max(0, floor(maxWidth))
+        guard clampedMax > 0 else { return 0 }
+        let leftPad: CGFloat = 6
+        let iconW: CGFloat = 14
+        let iconGap: CGFloat = 5
+        let rightPad: CGFloat = 6
+        let hintGap: CGFloat = 8
+        let pathFont = pathLabel.font ?? DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
+        let measuredTextW = ceil((pathLabel.stringValue as NSString).size(withAttributes: [.font: pathFont]).width) + 4
+        let textW = max(24, max(measuredTextW, ceil(pathLabel.intrinsicContentSize.width)))
+
+        let hint = shortcutHintLabel.stringValue
+        var hintW: CGFloat = 0
+        if !hint.isEmpty {
+            let hintFont = shortcutHintLabel.font ?? DesignTokens.typography(for: typographyTier).microFont
+            hintW = ceil((hint as NSString).size(withAttributes: [.font: hintFont]).width) + 4
+        }
+
+        let fullWithHint = leftPad + iconW + iconGap + textW + (hintW > 0 ? hintGap + hintW : 0) + rightPad
+        if hintW > 0 && (clampedMax >= 140 || (clampedMax >= 72 && fullWithHint <= clampedMax)) {
+            return min(clampedMax, fullWithHint)
+        }
+        let withoutHint = leftPad + iconW + iconGap + textW + rightPad
+        return min(clampedMax, max(min(clampedMax, 68), withoutHint))
+    }
+
+    public func beginPathEditing() {
+        isStartingPathEdit = true
+        defer { isStartingPathEdit = false }
+        GotooTooltipController.shared.hide(for: self)
+        isEditingPath = true
+        isPathHovered = false
+        pathLabel.isHidden = true
+        shortcutHintLabel.isHidden = true
+        pathEditor.isHidden = false
+        pathEditor.stringValue = editablePathString
+        let textFont = DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
+        pathEditor.font = textFont
+        pathEditor.textColor = AppState.shared.resolvedTheme.inkPrimary
+        onEditingStateChanged?(true)
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+        if let window {
+            window.makeFirstResponder(pathEditor)
+            if let editor = pathEditor.currentEditor() {
+                editor.selectAll(nil)
+            } else {
+                pathEditor.selectText(nil)
+            }
+        }
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    public func endPathEditing(restoreBrowserFocus: Bool = false) {
+        isEditingPath = false
+        pathEditor.isHidden = true
+        pathLabel.isHidden = false
+        onEditingStateChanged?(false)
+        needsLayout = true
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+        if restoreBrowserFocus {
+            onPathEditingEnded?()
+        }
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    // MARK: - NSAccessibility
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    public override func accessibilityLabel() -> String? { "路径栏" }
+
+    public override func accessibilityPerformPress() -> Bool {
+        guard !isEditingPath else { return false }
+        beginPathEditing()
+        return true
+    }
+
+    public override func accessibilityChildren() -> [Any]? {
+        var children = super.accessibilityChildren() ?? []
+        if !isEditingPath {
+            let editTrigger = GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .button,
+                localFrame: { [weak self] in
+                    guard let self else { return .zero }
+                    return self.bounds
+                },
+                label: { [weak self] in
+                    guard let self else { return "编辑路径" }
+                    let path = self.currentDisplayPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return path.isEmpty ? "编辑路径" : "编辑路径：\(path)"
+                },
+                help: { [weak self] in self?.pathTooltipText },
+                onPress: { [weak self] in
+                    guard let self, !self.isEditingPath else { return false }
+                    self.beginPathEditing()
+                    return true
+                }
+            )
+            children.append(editTrigger)
+        }
+        return children
+    }
+
+    public func submitEditedPath(_ rawInput: String) {
+        let raw = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        endPathEditing(restoreBrowserFocus: true)
+        guard !raw.isEmpty else { return }
+
+        if raw.hasPrefix("\(CloudLocationURL.scheme)://"), let cloudURL = URL(string: raw) {
+            onNavigate?(cloudURL)
+        } else if raw.hasPrefix("\(RemoteLocationURL.scheme)://"), let remoteURL = URL(string: raw) {
+            onNavigate?(remoteURL)
+        } else if raw.hasPrefix("\(ArchiveLocationURL.scheme)://"), let archiveURL = URL(string: raw) {
+            onNavigate?(archiveURL)
+        } else if let serverID = activeServerID, raw.hasPrefix("/") {
+            onNavigate?(RemoteLocationURL.make(serverID: serverID, remotePath: raw))
+        } else {
+            let expanded = (raw as NSString).expandingTildeInPath
+            guard !expanded.isEmpty else { return }
+            let targetURL: URL
+            if expanded.hasPrefix("/") {
+                targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
+            } else if currentURL.isFileURL {
+                targetURL = currentURL.appendingPathComponent(expanded).standardizedFileURL
+            } else {
+                targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
+            }
+            onNavigate?(targetURL)
+        }
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === pathEditor else { return false }
+        if commandSelector == #selector(NSResponder.insertTab(_:)) {
+            if let completed = PathBarView.completePathPrefix(pathEditor.stringValue) {
+                pathEditor.stringValue = completed
+                if let editor = window?.fieldEditor(false, for: pathEditor) {
+                    editor.selectedRange = NSRange(location: (completed as NSString).length, length: 0)
+                }
+            }
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            submitEditedPath(pathEditor.stringValue)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            endPathEditing(restoreBrowserFocus: true)
+            return true
+        }
+        return false
+    }
+
+    public func controlTextDidEndEditing(_ obj: Notification) {
+        if (obj.object as? NSTextField) === pathEditor, isEditingPath, !isStartingPathEdit {
+            endPathEditing(restoreBrowserFocus: false)
+        }
+    }
+
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, let superview else { return nil }
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
+        if isEditingPath {
+            return super.hitTest(point)
+        }
+        return self
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
+        GotooTooltipController.shared.hide(for: self)
+        if !isEditingPath {
+            beginPathEditing()
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
+    }
+
+    public override func resetCursorRects() {
+        super.resetCursorRects()
+        if !isEditingPath && bounds.width > 0 && bounds.height > 0 {
+            addCursorRect(bounds, cursor: .iBeam)
+        }
+    }
+
+    public override func mouseEntered(with event: NSEvent) {
+        updateHoverState(for: convert(event.locationInWindow, from: nil))
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        updateHoverState(for: convert(event.locationInWindow, from: nil))
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        if isPathHovered {
+            isPathHovered = false
+            needsDisplay = true
+        }
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
+    }
+
+    private func updateHoverState(for point: NSPoint) {
+        let nextHover = !isEditingPath && bounds.contains(point)
+        if isPathHovered != nextHover {
+            isPathHovered = nextHover
+            needsDisplay = true
+            if nextHover {
+                GotooTooltipController.shared.schedule(text: pathTooltipText, for: self, anchorRect: bounds)
+            } else {
+                GotooTooltipController.shared.scheduleHoverHide(for: self)
+            }
+        }
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            isPathHovered = false
+            GotooTooltipController.shared.hide(for: self)
+        }
+    }
+
+    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        validateFolderDrop(sender)
+    }
+
+    public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        validateFolderDrop(sender)
+    }
+
+    public override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    public override func draggingEnded(_ sender: any NSDraggingInfo) {
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    public override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        isDropHighlighted = false
+        needsDisplay = true
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+            urls.count == 1,
+            let dir = urls.first
+        else {
+            return false
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
+            return false
+        }
+        onNavigate?(dir)
+        return true
+    }
+
+    private func validateFolderDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+            urls.count == 1,
+            let first = urls.first
+        else {
+            isDropHighlighted = false
+            needsDisplay = true
+            return []
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: first.path, isDirectory: &isDir), isDir.boolValue else {
+            isDropHighlighted = false
+            needsDisplay = true
+            return []
+        }
+        if !isDropHighlighted {
+            isDropHighlighted = true
+            needsDisplay = true
+        }
+        return .link
+    }
+
+    public override func layout() {
+        super.layout()
+        let h = bounds.height
+        let leftPad: CGFloat = 6
+        let rightPad: CGFloat = 6
+        let iconW: CGFloat = 14
+        let iconGap: CGFloat = 5
+        locationIconView.frame = NSRect(x: leftPad, y: 0, width: iconW, height: h)
+        let textX = leftPad + iconW + iconGap
+
+        if isEditingPath {
+            pathLabel.isHidden = true
+            shortcutHintLabel.isHidden = true
+            pathEditor.isHidden = false
+            pathEditor.frame = NSRect(x: textX, y: 0, width: max(40, bounds.width - textX - rightPad), height: h)
+        } else {
+            pathEditor.isHidden = true
+            pathLabel.isHidden = false
+
+            let hint = shortcutHintLabel.stringValue
+            let hintGap: CGFloat = 8
+            var showHint = false
+            var hintW: CGFloat = 0
+            if !hint.isEmpty {
+                let hintFont = shortcutHintLabel.font ?? DesignTokens.typography(for: typographyTier).microFont
+                hintW = ceil((hint as NSString).size(withAttributes: [.font: hintFont]).width) + 4
+                let maxTextBeforeHint = bounds.width - rightPad - textX - hintGap - hintW
+                let pathFont = pathLabel.font ?? DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
+                let measuredTextW = ceil((pathLabel.stringValue as NSString).size(withAttributes: [.font: pathFont]).width) + 2
+                if bounds.width >= 140 {
+                    showHint = maxTextBeforeHint >= 48
+                } else if bounds.width >= 72 {
+                    showHint = maxTextBeforeHint >= measuredTextW
+                }
+            }
+            shortcutHintLabel.isHidden = !showHint
+            if showHint {
+                let hintX = bounds.width - rightPad - hintW
+                shortcutHintLabel.frame = NSRect(x: hintX, y: 0, width: hintW, height: h)
+                pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, hintX - textX - hintGap), height: h)
+            } else {
+                shortcutHintLabel.frame = .zero
+                pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, bounds.width - textX - rightPad), height: h)
+            }
+        }
+        window?.invalidateCursorRects(for: self)
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        if bounds.width > 2 && bounds.height > 2 {
+            let capsule = NSBezierPath(
+                roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+                xRadius: DesignTokens.radiusControl,
+                yRadius: DesignTokens.radiusControl
+            )
+            if isEditingPath {
+                theme.surfaceRaised.setFill()
+                capsule.fill()
+                theme.accent.setStroke()
+                capsule.lineWidth = 1.2
+                capsule.stroke()
+            } else if isDropHighlighted {
+                theme.accent.withAlphaComponent(0.16).setFill()
+                capsule.fill()
+                theme.accent.setStroke()
+                capsule.lineWidth = 1.2
+                capsule.stroke()
+            } else if isPathHovered {
+                theme.controlHover.setFill()
+                capsule.fill()
+            }
+        }
+
+        pathLabel.textColor = theme.inkPrimary
+        shortcutHintLabel.textColor = theme.inkTertiary
+
+        let baseAccent =
+            locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
+            ?? theme.accent.withAlphaComponent(0.85)
+        if isEditingPath {
+            locationIconView.tintColor = theme.accent
+        } else if isReadOnlyArchive {
+            locationIconView.tintColor = theme.warning.withAlphaComponent(0.95)
+        } else if isExternalOrRemoteLocation {
+            locationIconView.tintColor = baseAccent.withAlphaComponent(0.95)
+        } else {
+            locationIconView.tintColor = theme.inkSecondary
+        }
+
+        if !isEditingPath {
+            drawKeyboardFocusRingIfNeeded()
+        }
+    }
+}
+
+/// 底部状态栏（26pt 高，融入画布底色）：左侧交互路径栏、中间瞬态消息与操作胶囊、右侧 AI 三按钮、右栏任务队列与磁盘可用空间。
 @MainActor
 public final class StatusBarView: NSView {
 
@@ -26,7 +646,12 @@ public final class StatusBarView: NSView {
         }
     }
 
-    public var onOrganizeFolder: (() -> Void)?
+    public var onNavigate: ((URL) -> Void)? {
+        didSet { pathBarView.onNavigate = onNavigate }
+    }
+    public var onPathEditingEnded: (() -> Void)? {
+        didSet { pathBarView.onPathEditingEnded = onPathEditingEnded }
+    }
     public var onOpenTasks: (() -> Void)?
     public var onOpenTaskError: ((UUID) -> Void)?
     public var onOpenAIInbox: (() -> Void)?
@@ -35,14 +660,13 @@ public final class StatusBarView: NSView {
     public var onTasksInspected: (() -> Void)?
 
     private let summaryLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11))
+    private let pathBarView = StatusBarPathView(frame: .zero)
     private let messageIconView = NSImageView(frame: .zero)
     private let messageLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .center)
     private let messageActionButton = GotooPillButton(title: "", style: .neutral)
     private var inlineActionTitle: String?
     private var inlineActionTooltip: String?
     private var inlineActionHandler: (() -> Void)?
-    private let aiBriefLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .right)
-    private let aiOrganizeBtn = GotooPillButton(title: "AI 整理", symbol: "sparkles", style: .ghost, compactIconOnly: false, tooltip: "AI 整理当前目录 (⌥⌘O)")
     private let taskProgress = NSProgressIndicator(frame: .zero)
     private let taskButton = GotooPillButton(
         title: "",
@@ -78,8 +702,6 @@ public final class StatusBarView: NSView {
         isToggleable: true
     )
     private let aiClusterSep = HairlineView(frame: .zero)
-    private var currentBrief: FolderBrief?
-    private var canShowAIOrganize: Bool = false
     private var lastPendingInboxCount = 0
     private var lastUnreadAIAutoActionCount = 0
     private var lastUnreadAIInboxErrorCount = 0
@@ -111,20 +733,19 @@ public final class StatusBarView: NSView {
         let tier = typographyTier
         let scale = DesignTokens.typography(for: tier)
         let labelFont = DesignTokens.fontMonoDigits(tier == .standard ? 11.0 : 10.0)
-        for l in [summaryLabel, messageLabel, aiBriefLabel, freeSpaceLabel] {
+        for l in [summaryLabel, messageLabel, freeSpaceLabel] {
             l.font = labelFont
             l.needsDisplay = true
         }
         let btnFont = (tier == .standard) ? DesignTokens.fontMicro(10.5) : scale.microFont
         let taskFont = DesignTokens.fontMonoDigits(tier == .standard ? 10.5 : scale.microSize, weight: .medium)
-        aiOrganizeBtn.font = btnFont
         messageActionButton.font = btnFont
         taskButton.font = taskFont
         for btn in [aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
             btn.font = btnFont
             btn.needsDisplay = true
         }
-        aiOrganizeBtn.needsDisplay = true
+        pathBarView.setTypographyTier(tier)
         messageActionButton.needsDisplay = true
         taskButton.needsDisplay = true
         updateMessageAppearance()
@@ -133,6 +754,11 @@ public final class StatusBarView: NSView {
     }
 
     public var visibleSummaryFrame: NSRect { .zero }
+    public var pathBarViewForTesting: StatusBarPathView { pathBarView }
+    public var visiblePathBarFrame: NSRect { pathBarView.isHidden ? .zero : pathBarView.frame }
+    public var currentDisplayPath: String { pathBarView.currentDisplayPath }
+    public var shortcutHintText: String { pathBarView.shortcutHintText }
+    public var isEditingPath: Bool { pathBarView.isEditingPath }
     public var visibleMessageIconFrame: NSRect { messageIconView.isHidden ? .zero : messageIconView.frame }
     public var visibleMessageFrame: NSRect { messageLabel.isHidden ? .zero : messageLabel.frame }
     public var statusActionButtonForTesting: GotooPillButton { messageActionButton }
@@ -144,9 +770,6 @@ public final class StatusBarView: NSView {
     public var visibleMessageIconSymbolNameForTesting: String { messageIconView.isHidden ? "" : currentMessageSymbolName }
     public var visibleMessageIconAccessibilityLabelForTesting: String? { messageIconView.accessibilityLabel() }
     public var visibleMessageTextForTesting: String { messageLabel.stringValue }
-    public var visibleAIBriefLabelFrame: NSRect { aiBriefLabel.isHidden ? .zero : aiBriefLabel.frame }
-    public var visibleAIOrganizeButtonFrame: NSRect { aiOrganizeBtn.isHidden ? .zero : aiOrganizeBtn.frame }
-    public var visibleAIBriefTextForTesting: String { aiBriefLabel.stringValue }
     public var visibleTaskButtonFrame: NSRect { taskButton.frame }
     public var visibleFreeSpaceFrame: NSRect { freeSpaceLabel.isHidden ? .zero : freeSpaceLabel.frame }
     public var visibleAIInboxButtonFrame: NSRect { aiInboxBtn.isHidden ? .zero : aiInboxBtn.frame }
@@ -184,12 +807,24 @@ public final class StatusBarView: NSView {
         wantsLayer = true
         clipsToBounds = true
 
-        for l in [summaryLabel, messageLabel, aiBriefLabel, freeSpaceLabel] {
+        for l in [summaryLabel, messageLabel, freeSpaceLabel] {
             l.font = DesignTokens.fontMonoDigits(11)
             l.lineBreakMode = .byTruncatingMiddle
         }
         summaryLabel.isHidden = true
         summaryLabel.setAccessibilityLabel("目录项目统计")
+        pathBarView.isHidden = true
+        pathBarView.onNavigate = { [weak self] url in
+            self?.onNavigate?(url)
+        }
+        pathBarView.onPathEditingEnded = { [weak self] in
+            self?.onPathEditingEnded?()
+        }
+        pathBarView.onEditingStateChanged = { [weak self] _ in
+            guard let self else { return }
+            self.needsLayout = true
+            self.layoutSubtreeIfNeeded()
+        }
         messageIconView.imageScaling = .scaleProportionallyDown
         messageIconView.isHidden = true
         messageIconView.setAccessibilityElement(true)
@@ -205,21 +840,8 @@ public final class StatusBarView: NSView {
         messageActionButton.isHidden = true
         messageActionButton.target = self
         messageActionButton.action = #selector(triggerStatusAction)
-        aiBriefLabel.alignment = .right
-        aiBriefLabel.lineBreakMode = .byTruncatingTail
-        aiBriefLabel.isHidden = true
         freeSpaceLabel.alignment = .right
         freeSpaceLabel.setAccessibilityLabel("磁盘可用空间")
-
-        aiOrganizeBtn.font = DesignTokens.fontMicro(10.5)
-        aiOrganizeBtn.cornerRadius = DesignTokens.radiusControl
-        aiOrganizeBtn.compactIconOnly = false
-        aiOrganizeBtn.horizontalPadding = 6
-        aiOrganizeBtn.verticalPadding = 2
-        aiOrganizeBtn.symbolPointSize = 10
-        aiOrganizeBtn.isHidden = true
-        aiOrganizeBtn.target = self
-        aiOrganizeBtn.action = #selector(organizeFolder)
 
         taskProgress.style = .bar
         taskProgress.controlSize = .small
@@ -285,7 +907,7 @@ public final class StatusBarView: NSView {
         }
         aiClusterSep.isHidden = true
         for v: NSView in [
-            summaryLabel, messageIconView, messageLabel, messageActionButton, aiBriefLabel, aiOrganizeBtn, aiInboxBtn, aiDedupeBtn, aiTimelineBtn,
+            summaryLabel, pathBarView, messageIconView, messageLabel, messageActionButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn,
             aiClusterSep, taskProgress, taskButton, freeSpaceLabel,
         ] {
             addSubview(v)
@@ -299,10 +921,9 @@ public final class StatusBarView: NSView {
         layer?.backgroundColor = NSColor.clear.cgColor
         refreshFontsForCurrentTier()
         summaryLabel.textColor = theme.inkSecondary
-        aiBriefLabel.textColor = theme.inkSecondary
         freeSpaceLabel.textColor = theme.inkSecondary
         aiClusterSep.lineColor = theme.hairline
-        aiOrganizeBtn.needsDisplay = true
+        pathBarView.applyTheme()
         messageActionButton.needsDisplay = true
         aiInboxBtn.needsDisplay = true
         aiDedupeBtn.needsDisplay = true
@@ -312,6 +933,17 @@ public final class StatusBarView: NSView {
         updateMessageAppearance()
         needsLayout = true
         needsDisplay = true
+    }
+
+    public func beginPathEditing() {
+        pathBarView.isHidden = false
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        pathBarView.beginPathEditing()
+    }
+
+    public func endPathEditing(restoreBrowserFocus: Bool = false) {
+        pathBarView.endPathEditing(restoreBrowserFocus: restoreBrowserFocus)
     }
 
     public func dismissHoverMenus() {
@@ -428,21 +1060,6 @@ public final class StatusBarView: NSView {
         return "\(brief.totalCount) 项"
     }
 
-    public func updateFolderBrief(_ brief: FolderBrief?) {
-        if let brief, brief.totalCount > 0 {
-            currentBrief = brief
-            aiBriefLabel.stringValue = Self.compactBriefText(for: brief)
-            aiBriefLabel.toolTip = brief.summaryText
-        } else {
-            currentBrief = nil
-            aiBriefLabel.stringValue = ""
-            aiBriefLabel.toolTip = nil
-        }
-        refreshShortcutTooltips()
-        needsLayout = true
-        needsDisplay = true
-    }
-
     private func syncUnifiedActionButton() {
         if inlineActionHandler != nil, let title = inlineActionTitle, !title.isEmpty {
             messageActionButton.title = title
@@ -505,48 +1122,11 @@ public final class StatusBarView: NSView {
         let scaledBaseH = max(20, ceil(20 * DesignTokens.activeTextScale))
         let itemH = min(max(20, h - 2), max(scaledBaseH, fontLineH + 4))
         let btnY = floor((h - itemH) / 2)
+        let pathExtraPad = min(1, btnY)
+        let pathY = btnY - pathExtraPad
+        let pathH = itemH + pathExtraPad * 2
         let iconBtnW: CGFloat = max(24, ceil(24 * DesignTokens.activeTextScale))
         let aiGap: CGFloat = 4
-
-        func layoutAIBriefCluster(minX: CGFloat, rightEdge: CGFloat, btnY: CGFloat) -> CGFloat {
-            let avail = rightEdge - minX
-            let shouldShowOrganize = canShowAIOrganize || currentBrief != nil
-            guard shouldShowOrganize, avail >= iconBtnW else {
-                aiOrganizeBtn.isHidden = true
-                aiOrganizeBtn.frame = .zero
-                aiBriefLabel.isHidden = true
-                aiBriefLabel.frame = .zero
-                return rightEdge
-            }
-
-            aiOrganizeBtn.compactIconOnly = false
-            aiOrganizeBtn.horizontalPadding = 6
-            aiOrganizeBtn.title = "AI 整理"
-            let fullBtnW = max(62, ceil(aiOrganizeBtn.intrinsicContentSize.width))
-            if avail >= fullBtnW {
-                aiOrganizeBtn.isHidden = false
-                aiOrganizeBtn.frame = NSRect(x: rightEdge - fullBtnW, y: btnY, width: fullBtnW, height: itemH)
-            } else {
-                aiOrganizeBtn.compactIconOnly = true
-                aiOrganizeBtn.horizontalPadding = 5
-                aiOrganizeBtn.title = ""
-                aiOrganizeBtn.isHidden = false
-                aiOrganizeBtn.frame = NSRect(x: rightEdge - iconBtnW, y: btnY, width: iconBtnW, height: itemH)
-            }
-
-            let maxBriefW = aiOrganizeBtn.frame.minX - 6 - minX
-            if !aiBriefLabel.stringValue.isEmpty && maxBriefW >= 54 {
-                let desiredBriefW = min(max(180, ceil(180 * DesignTokens.activeTextScale)), ceil(aiBriefLabel.intrinsicContentSize.width) + 2)
-                let briefW = min(maxBriefW, desiredBriefW)
-                aiBriefLabel.isHidden = false
-                aiBriefLabel.frame = NSRect(x: aiOrganizeBtn.frame.minX - 6 - briefW, y: btnY, width: briefW, height: itemH)
-                return aiBriefLabel.frame.minX
-            } else {
-                aiBriefLabel.isHidden = true
-                aiBriefLabel.frame = .zero
-                return aiOrganizeBtn.frame.minX
-            }
-        }
 
         func layoutStatusMessage(msgX: CGFloat, msgMaxW: CGFloat, btnY: CGFloat) {
             let hasInlineAction = (inlineActionHandler != nil) && !(inlineActionTitle?.isEmpty ?? true)
@@ -601,6 +1181,92 @@ public final class StatusBarView: NSView {
             }
         }
 
+        func hideStatusMessage() {
+            messageIconView.isHidden = true
+            messageIconView.frame = .zero
+            messageLabel.isHidden = true
+            messageLabel.frame = .zero
+            messageActionButton.isHidden = true
+            messageActionButton.frame = .zero
+        }
+
+        func layoutCenterContent(leftEdge: CGFloat, rightEdge: CGFloat) {
+            // AI 三纯图标按钮右对齐至中栏右端，从左到右保持 收件箱 → 去重 → 时间轴
+            aiTimelineBtn.frame = NSRect(x: rightEdge - iconBtnW, y: btnY, width: iconBtnW, height: itemH)
+            aiDedupeBtn.frame = NSRect(x: aiTimelineBtn.frame.minX - aiGap - iconBtnW, y: btnY, width: iconBtnW, height: itemH)
+            aiInboxBtn.frame = NSRect(x: aiDedupeBtn.frame.minX - aiGap - iconBtnW, y: btnY, width: iconBtnW, height: itemH)
+
+            let contentMaxX = aiInboxBtn.frame.minX - 8
+            let availW = max(0, contentMaxX - leftEdge)
+
+            if pathBarView.isEditingPath {
+                hideStatusMessage()
+                pathBarView.isHidden = false
+                pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: max(80, availW), height: pathH)
+                return
+            }
+
+            let hasInlineAction = (inlineActionHandler != nil) && !(inlineActionTitle?.isEmpty ?? true)
+            let hasStatusAction = !rawStatusText.isEmpty && (currentStatusAction != nil) && !(currentStatusAction?.title.isEmpty ?? true)
+            let hasAction = (hasInlineAction || hasStatusAction) && !messageActionButton.title.isEmpty
+            let actionW: CGFloat = hasAction ? max(40, ceil(messageActionButton.intrinsicContentSize.width)) : 0
+            let actionGap: CGFloat = hasAction ? 6 : 0
+            let hasText = !messageLabel.stringValue.isEmpty
+            let hasMsgContent = hasText || hasInlineAction
+
+            if !pathBarView.hasConfiguredPath {
+                pathBarView.isHidden = true
+                pathBarView.frame = .zero
+                layoutStatusMessage(msgX: leftEdge, msgMaxW: availW, btnY: btnY)
+                return
+            }
+
+            if !hasMsgContent {
+                hideStatusMessage()
+                let pathW = pathBarView.idealDisplayWidth(maxWidth: availW)
+                if availW >= 40 && pathW > 0 {
+                    pathBarView.isHidden = false
+                    pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: pathW, height: pathH)
+                } else {
+                    pathBarView.isHidden = true
+                    pathBarView.frame = .zero
+                }
+                return
+            }
+
+            let desiredMsgW: CGFloat
+            let minMsgW: CGFloat
+            if hasText {
+                let iconW: CGFloat = 14
+                let iconGap: CGFloat = 3
+                let reservedActionW = hasAction ? (actionGap + actionW) : 0
+                desiredMsgW = iconW + iconGap + ceil(messageLabel.intrinsicContentSize.width) + 8 + reservedActionW
+                minMsgW = max(56, hasAction ? (iconW + iconGap + 36 + actionGap + actionW) : 56)
+            } else {
+                desiredMsgW = actionW
+                minMsgW = actionW
+            }
+
+            let idealPathW = pathBarView.idealDisplayWidth(maxWidth: availW)
+            if idealPathW + 8 + desiredMsgW <= availW {
+                pathBarView.isHidden = false
+                pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: idealPathW, height: pathH)
+                let msgX = pathBarView.frame.maxX + 8
+                layoutStatusMessage(msgX: msgX, msgMaxW: contentMaxX - msgX, btnY: btnY)
+            } else if availW >= 96 + 8 + minMsgW {
+                let msgAllocW = min(desiredMsgW, max(minMsgW, floor((availW - 8) * 0.48)))
+                let pathAllocW = pathBarView.idealDisplayWidth(maxWidth: availW - 8 - msgAllocW)
+                pathBarView.isHidden = false
+                pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: pathAllocW, height: pathH)
+                let msgX = pathBarView.frame.maxX + 8
+                layoutStatusMessage(msgX: msgX, msgMaxW: contentMaxX - msgX, btnY: btnY)
+            } else {
+                pathBarView.isHidden = true
+                pathBarView.frame = .zero
+                layoutStatusMessage(msgX: leftEdge, msgMaxW: availW, btnY: btnY)
+            }
+        }
+
         if let m = columnSplitMetrics, m.hasRightColumn, let rightMinX = m.rightMinX, let rightMaxX = m.rightMaxX {
             let centerMinX = floor(m.centerMinX)
             let centerMaxX = floor(m.centerMaxX)
@@ -614,16 +1280,7 @@ public final class StatusBarView: NSView {
 
             super.layout()
 
-            // 中栏：AI 三纯图标按钮左顶格对齐，右侧放置简化目录简报与「AI 整理」，中间留给状态消息
-            aiInboxBtn.frame = NSRect(x: centerMinX, y: btnY, width: iconBtnW, height: itemH)
-            aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
-            aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
-
-            let msgX = aiTimelineBtn.frame.maxX + 8
-            let msgReserved: CGFloat = messageLabel.stringValue.isEmpty ? 0 : 72
-            let clusterLeftX = layoutAIBriefCluster(minX: msgX + msgReserved, rightEdge: centerMaxX, btnY: btnY)
-            let msgMaxW = clusterLeftX - 8 - msgX
-            layoutStatusMessage(msgX: msgX, msgMaxW: msgMaxW, btnY: btnY)
+            layoutCenterContent(leftEdge: centerMinX, rightEdge: centerMaxX)
 
             // 右栏：左端对齐任务队列纯图标按钮，右端对齐磁盘可用空间
             taskButton.frame = NSRect(x: rMinX, y: btnY, width: min(rightW, iconBtnW), height: itemH)
@@ -647,15 +1304,11 @@ public final class StatusBarView: NSView {
             return
         }
 
-        // 双栏或独立模式：AI 三纯图标按钮依然左顶格对齐，简化 AI 简报 + 整理按钮右对齐于任务按钮左侧
+        // 双栏或独立模式：右侧保留任务队列与可用空间，AI 三纯图标按钮右对齐于任务按钮左侧，路径栏左顶格对齐
         let leftEdge = floor(columnSplitMetrics?.centerMinX ?? 4)
         let rightEdge = floor(columnSplitMetrics?.centerMaxX ?? (w - DesignTokens.windowEdgeMargin))
         let compactBar = w > 0 && w < 680
         super.layout()
-
-        aiInboxBtn.frame = NSRect(x: leftEdge, y: btnY, width: iconBtnW, height: itemH)
-        aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
-        aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
 
         let showFreeSpace = w >= 420 && !freeSpaceLabel.stringValue.isEmpty
         freeSpaceLabel.isHidden = !showFreeSpace
@@ -677,13 +1330,8 @@ public final class StatusBarView: NSView {
             taskProgress.frame = NSRect(x: taskX - 52, y: floor((h - 10) / 2), width: 46, height: 10)
         }
 
-        let clusterRightEdge = taskX - 6 - (progW > 0 ? progW + 4 : 0)
-        let msgX = aiTimelineBtn.frame.maxX + 8
-        let msgReserved: CGFloat = messageLabel.stringValue.isEmpty ? 0 : 72
-        let clusterLeftX = layoutAIBriefCluster(minX: msgX + msgReserved, rightEdge: clusterRightEdge, btnY: btnY)
-
-        let msgMaxW = clusterLeftX - 8 - msgX
-        layoutStatusMessage(msgX: msgX, msgMaxW: msgMaxW, btnY: btnY)
+        let clusterRightEdge = taskX - 10 - (progW > 0 ? progW + 4 : 0)
+        layoutCenterContent(leftEdge: leftEdge, rightEdge: clusterRightEdge)
     }
 
     public func update(
@@ -695,11 +1343,7 @@ public final class StatusBarView: NSView {
         statusAction: StatusAction? = nil
     ) {
         if let pane {
-            canShowAIOrganize =
-                !pane.isSearching
-                && pane.activeServerID == nil
-                && pane.activeCloudAccountID == nil
-                && pane.currentURL.isFileURL
+            pathBarView.configure(with: PanePathDisplayInfo.resolve(for: pane, state: windowState))
             if let readError = pane.localLoadError {
                 lastPaneSummaryText = readError.shortReason
             } else {
@@ -757,7 +1401,7 @@ public final class StatusBarView: NSView {
                 }
             }
         } else {
-            canShowAIOrganize = false
+            pathBarView.clearPath()
         }
         let isRedundantSummary = AccessibilityAnnouncementService.isRedundantItemCountSummary(
             statusText,
@@ -833,7 +1477,7 @@ public final class StatusBarView: NSView {
     }
 
     public func refreshShortcutTooltips() {
-        aiOrganizeBtn.toolTip = GotooTooltipController.tooltipText("AI 整理当前目录", action: .aiOrganize)
+        pathBarView.refreshShortcutTooltips()
         if lastActiveTasks > 0 {
             let base = lastActiveTaskTooltipSummary ?? "进行中任务 (\(lastActiveTasks))"
             let text = lastFailedTasks > 0 ? "\(base) · \(lastFailedTasks) 项失败" : base
@@ -868,7 +1512,6 @@ public final class StatusBarView: NSView {
         )
     }
 
-    @objc private func organizeFolder() { onOrganizeFolder?() }
     @objc private func openAIInbox() { onOpenAIInbox?() }
     @objc private func openAIDedupe() { onOpenAIDedupe?() }
     @objc private func openAITimeline() { onOpenAITimeline?() }
@@ -1223,7 +1866,6 @@ public final class StatusBarView: NSView {
 
     public func simulateNonHoverButtonHoverForTesting(_ id: String) {
         switch id {
-        case "aiOrganize": aiOrganizeBtn.onHoverChanged?(true)
         case "aiInbox": aiInboxBtn.onHoverChanged?(true)
         case "aiDedupe": aiDedupeBtn.onHoverChanged?(true)
         case "aiTimeline": aiTimelineBtn.onHoverChanged?(true)

@@ -451,6 +451,17 @@ struct KeyboardFocusAndKeyViewLoopTests {
         #expect(win.makeFirstResponder(pane.header))
         #expect(activatedPane == paneID)
 
+        // StatusBarPathView supports keyboard focus and enters path editing on primary action
+        let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 640, height: DesignTokens.statusBarHeight + 2))
+        statusBar.update(pane: PaneState(id: paneID, currentURL: URL(fileURLWithPath: "/tmp")), statusText: "", activeTasks: 0, totalTasks: 0)
+        statusBar.layoutSubtreeIfNeeded()
+        container.addSubview(statusBar)
+        let statusPath = statusBar.pathBarViewForTesting
+        #expect(statusPath.canBecomeKeyView)
+        #expect(win.makeFirstResponder(statusPath))
+        #expect(statusPath.handleKeyboardPrimaryAction() == true)
+        #expect(statusPath.isEditingPath == true)
+
         // BottomPanelResizeBar Up/Down/Shift-Up/Return
         let resizeBar = bottomPanel.resizeBarForTesting
         #expect(resizeBar.canBecomeKeyView)

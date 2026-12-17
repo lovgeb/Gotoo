@@ -2507,6 +2507,11 @@ struct CloudAndDrivesTests {
         paneView.layoutSubtreeIfNeeded()
         #expect(paneView.header.isHidden == false)
         #expect(paneView.header.currentDisplayPath == "我的云端硬盘 / Reports")
+
+        let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 720, height: DesignTokens.statusBarHeight + 2))
+        statusBar.update(pane: subPane, statusText: "", activeTasks: 0, totalTasks: 0)
+        statusBar.layoutSubtreeIfNeeded()
+        #expect(statusBar.currentDisplayPath == "我的云端硬盘 / Reports")
     }
 
     // MARK: - 7. Gate 2 Regression Tests

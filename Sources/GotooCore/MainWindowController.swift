@@ -158,11 +158,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var pluginManagerObserverID: UUID?
     internal var chooseFolderOverrideForTesting: ((URL?, String?) -> URL?)?
     private var lastForegroundResyncAt: Date = .distantPast
-    private var folderBriefGeneration: UInt64 = 0
+    private var folderBriefGenerationByPane: [UUID: UInt64] = [:]
     nonisolated(unsafe) private var spatialClusterTasks: [UUID: Task<Void, Never>] = [:]
     private var lastSpatialClusterKeyByPane: [UUID: PaneAIRequestKey] = [:]
     nonisolated(unsafe) private var folderBriefTasks: [UUID: Task<Void, Never>] = [:]
     private var lastFolderBriefKeyByPane: [UUID: PaneAIRequestKey] = [:]
+    private var cachedFolderBriefByPane: [UUID: FolderBrief] = [:]
     nonisolated(unsafe) private var windowCloseObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var appDidBecomeActiveObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var filePromiseObserver: (any NSObjectProtocol)?
@@ -606,6 +607,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             task.cancel()
         }
         directoryLoadTaskByPane.removeAll()
+        for task in folderBriefTasks.values {
+            task.cancel()
+        }
+        folderBriefTasks.removeAll()
+        lastFolderBriefKeyByPane.removeAll()
+        cachedFolderBriefByPane.removeAll()
         for task in syncBrowseTaskByPane.values {
             task.cancel()
         }
@@ -1657,7 +1664,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             TabDragCoordinator.shared.cancelDrag()
         }
         paneProxy.onDirectoryChangedExternally = { [weak self] pid in self?.reloadPane(pid) }
-        paneProxy.onOrganizeFolder = { [weak self] _ in self?.promptAIOrganizeActiveFolder() }
+        paneProxy.onOrganizeFolder = { [weak self] pid in
+            guard let self else { return }
+            self.state.setActivePane(id: pid)
+            self.promptAIOrganizeActiveFolder()
+        }
         paneProxy.onDedupeFolder = { [weak self] _ in self?.showDedupeStudio() }
         paneProxy.onStashEntries = { [weak self] ents in
             self?.recordStashUserInteraction()
@@ -1880,7 +1891,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.loadSmartClassifyHoverController(anchoredTo: anchor, pinned: pinned, onReady: onReady)
         }
 
-        statusBar.onOrganizeFolder = { [weak self] in self?.promptAIOrganizeActiveFolder() }
+        statusBar.onNavigate = { [weak self] url in
+            self?.navigate(to: url)
+        }
+        statusBar.onPathEditingEnded = { [weak self] in
+            guard let self else { return }
+            self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView.focusContentView()
+        }
         statusBar.onOpenTasks = { [weak self] in self?.showTaskList() }
         statusBar.onOpenTaskError = { [weak self] taskID in self?.showTaskList(selecting: taskID) }
         statusBar.onTasksInspected = { [weak self] in self?.state.markRemoteTransfersSeen() }
@@ -2583,65 +2600,85 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func refreshFolderBriefForVisiblePanes(tab: WindowTab) {
-        guard state.settings.ai.showFolderBrief,
-            let pane = tab.activePane,
-            !pane.isSearching,
-            pane.activeServerID == nil,
-            pane.activeCloudAccountID == nil,
-            pane.currentURL.isFileURL,
-            !pane.entries.isEmpty
-        else {
+        let visiblePanes = tab.visiblePanes
+        guard state.settings.ai.showFolderBrief else {
             for task in folderBriefTasks.values {
                 task.cancel()
                 folderBriefTaskCancelCountForTesting += 1
             }
             folderBriefTasks.removeAll()
             lastFolderBriefKeyByPane.removeAll()
-            folderBriefGeneration &+= 1
-            statusBar.updateFolderBrief(nil)
+            cachedFolderBriefByPane.removeAll()
+            for pid in folderBriefGenerationByPane.keys {
+                folderBriefGenerationByPane[pid, default: 0] &+= 1
+            }
+            for pane in visiblePanes {
+                workspaceGrid.paneView(for: pane.id)?.updateFolderBrief(nil)
+            }
             return
         }
 
-        let pid = pane.id
-        for otherID in Array(folderBriefTasks.keys) where otherID != pid {
+        let eligiblePanes = visiblePanes.filter { pane in
+            !pane.isSearching
+                && pane.activeServerID == nil
+                && pane.activeCloudAccountID == nil
+                && pane.currentURL.isFileURL
+                && !pane.entries.isEmpty
+        }
+        let eligibleIDs = Set(eligiblePanes.map(\.id))
+
+        for otherID in Array(folderBriefTasks.keys) where !eligibleIDs.contains(otherID) {
             if let task = folderBriefTasks.removeValue(forKey: otherID) {
                 task.cancel()
                 folderBriefTaskCancelCountForTesting += 1
             }
         }
-        for otherID in Array(lastFolderBriefKeyByPane.keys) where otherID != pid {
+        for otherID in Array(lastFolderBriefKeyByPane.keys) where !eligibleIDs.contains(otherID) {
             lastFolderBriefKeyByPane.removeValue(forKey: otherID)
+            cachedFolderBriefByPane.removeValue(forKey: otherID)
+            folderBriefGenerationByPane[otherID, default: 0] &+= 1
+        }
+        for pane in visiblePanes where !eligibleIDs.contains(pane.id) {
+            workspaceGrid.paneView(for: pane.id)?.updateFolderBrief(nil)
         }
 
-        let dir = pane.currentURL
-        let key = PaneAIRequestKey(directory: dir, entries: pane.entries)
-        if lastFolderBriefKeyByPane[pid] == key {
-            return
-        }
+        for pane in eligiblePanes {
+            let pid = pane.id
+            let dir = pane.currentURL
+            let key = PaneAIRequestKey(directory: dir, entries: pane.entries)
+            if lastFolderBriefKeyByPane[pid] == key {
+                if let cached = cachedFolderBriefByPane[pid] {
+                    workspaceGrid.paneView(for: pid)?.updateFolderBrief(cached)
+                }
+                continue
+            }
 
-        if let existing = folderBriefTasks.removeValue(forKey: pid) {
-            existing.cancel()
-            folderBriefTaskCancelCountForTesting += 1
-        }
-        lastFolderBriefKeyByPane[pid] = key
-        folderBriefGeneration &+= 1
-        let gen = folderBriefGeneration
-        let urls = pane.entries.map(\.url)
-        folderBriefTaskSpawnCountForTesting += 1
-        folderBriefTasks[pid] = Task { [weak self] in
-            guard let self, !Task.isCancelled else { return }
-            let brief = await self.state.aiCoordinator.computeFolderBrief(for: dir, urls: urls)
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard !Task.isCancelled,
-                    self.folderBriefGeneration == gen,
-                    self.lastFolderBriefKeyByPane[pid] == key,
-                    let active = self.state.activePane,
-                    active.id == pid,
-                    active.currentURL.standardizedFileURL.path == key.directoryPath
-                else { return }
-                self.folderBriefTasks.removeValue(forKey: pid)
-                self.statusBar.updateFolderBrief(brief)
+            if let existing = folderBriefTasks.removeValue(forKey: pid) {
+                existing.cancel()
+                folderBriefTaskCancelCountForTesting += 1
+            }
+            cachedFolderBriefByPane.removeValue(forKey: pid)
+            workspaceGrid.paneView(for: pid)?.updateFolderBrief(nil)
+            lastFolderBriefKeyByPane[pid] = key
+            folderBriefGenerationByPane[pid, default: 0] &+= 1
+            let gen = folderBriefGenerationByPane[pid, default: 0]
+            let urls = pane.entries.map(\.url)
+            folderBriefTaskSpawnCountForTesting += 1
+            folderBriefTasks[pid] = Task { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                let brief = await self.state.aiCoordinator.computeFolderBrief(for: dir, urls: urls)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard !Task.isCancelled,
+                        self.folderBriefGenerationByPane[pid] == gen,
+                        self.lastFolderBriefKeyByPane[pid] == key,
+                        let currentPane = self.state.activeTab?.panes.first(where: { $0.id == pid }),
+                        currentPane.currentURL.standardizedFileURL.path == key.directoryPath
+                    else { return }
+                    self.folderBriefTasks.removeValue(forKey: pid)
+                    self.cachedFolderBriefByPane[pid] = brief
+                    self.workspaceGrid.paneView(for: pid)?.updateFolderBrief(brief)
+                }
             }
         }
     }
@@ -4602,7 +4639,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func focusSearchField() { toolbarView.focusSearch() }
     public func focusPathEditor() {
-        workspaceGrid.activePaneView(for: state.activeTab)?.beginPathEditing()
+        statusBar.beginPathEditing()
     }
 
     public override func cancelOperation(_ sender: Any?) {
@@ -5201,6 +5238,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.updatePane(id: paneID) {
             $0.selection = Set(entries.map(\.url))
             $0.resolvedSelectedEntries = entries
+        }
+        if let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
+            let pv = workspaceGrid.paneView(for: paneID)
+        {
+            let summary =
+                pane.localLoadError?.shortReason
+                ?? PaneItemCountFormatter.format(totalCount: pane.entries.count, selectedEntries: entries)
+            pv.header.updateSelectionSummary(summary, hasSelection: !entries.isEmpty)
         }
         if paneID == state.activePane?.id {
             syncPreviewPanel(
