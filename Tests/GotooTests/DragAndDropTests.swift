@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 @testable import GotooCore
 
 @Suite("Drag and Drop Tests")
@@ -12,9 +13,15 @@ struct DragAndDropTests {
         private let operationMask: NSDragOperation
         private let location: NSPoint
 
-        init(urls: [URL], mask: NSDragOperation = [.copy, .move, .link], location: NSPoint = .zero) {
+        convenience init(urls: [URL], mask: NSDragOperation = [.copy, .move, .link], location: NSPoint = .zero) {
+            self.init(objects: urls as [NSURL], mask: mask, location: location)
+        }
+
+        init(objects: [any NSPasteboardWriting], mask: NSDragOperation = [.copy, .move, .link], location: NSPoint = .zero) {
             let pb = NSPasteboard.withUniqueName()
-            pb.writeObjects(urls as [NSURL])
+            if !objects.isEmpty {
+                pb.writeObjects(objects)
+            }
             self.ownedPasteboard = pb
             self.operationMask = mask
             self.location = location
@@ -58,6 +65,21 @@ struct DragAndDropTests {
             using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
         ) {}
         func resetSpringLoading() {}
+    }
+
+    private final class StubPromiseDelegate: NSObject, NSFilePromiseProviderDelegate, @unchecked Sendable {
+        func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
+            "promised.txt"
+        }
+
+        func filePromiseProvider(
+            _ filePromiseProvider: NSFilePromiseProvider,
+            writePromiseTo url: URL,
+            completionHandler: @escaping (Error?) -> Void
+        ) {
+            try? Data("promised".utf8).write(to: url)
+            completionHandler(nil)
+        }
     }
 
     private func makeTempDir() throws -> URL {
@@ -116,6 +138,251 @@ struct DragAndDropTests {
         let normalInfo = MockDraggingInfo(urls: [file], mask: [.copy, .move])
         #expect(FileDragDrop.isCopyForced(info: normalInfo, modifierFlags: []) == false)
         #expect(FileDragDrop.isCopyForced(info: normalInfo, modifierFlags: [.option]) == true)
+    }
+
+    @Test("FileDragDrop stateless helpers validate and accept hovered folders, fallbacks, remote/archive entries, and promises")
+    func statelessDropValidationAndAcceptance() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let srcDir = root.appendingPathComponent("Source", isDirectory: true)
+        let fallbackDir = root.appendingPathComponent("Fallback", isDirectory: true)
+        let hoveredFolderURL = fallbackDir.appendingPathComponent("TargetFolder", isDirectory: true)
+        let hoveredFileURL = fallbackDir.appendingPathComponent("plain.txt")
+        let draggedFileURL = srcDir.appendingPathComponent("payload.txt")
+        let archiveFileURL = root.appendingPathComponent("bundle.zip")
+
+        try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: hoveredFolderURL, withIntermediateDirectories: true)
+        try Data("plain".utf8).write(to: hoveredFileURL)
+        try Data("payload".utf8).write(to: draggedFileURL)
+
+        let localFolderEntry = FileEntry(url: hoveredFolderURL, isDirectory: true)
+        let localFileEntry = FileEntry(url: hoveredFileURL, isDirectory: false)
+        let remoteFolderEntry = FileEntry(
+            url: URL(string: "sftp://example.com/shared/folder")!,
+            name: "folder",
+            isDirectory: true,
+            isRemote: true
+        )
+        let archiveFolderURL = ArchiveLocationURL.make(archiveURL: archiveFileURL, internalPath: "docs")
+        let archiveFolderEntry = FileEntry(url: archiveFolderURL, name: "docs", isDirectory: true)
+
+        // 1. Folder eligibility
+        #expect(FileDragDrop.canDropIntoEntry(localFolderEntry) == true)
+        #expect(FileDragDrop.canDropIntoEntry(localFileEntry) == false)
+        #expect(FileDragDrop.canDropIntoEntry(remoteFolderEntry) == false)
+        #expect(FileDragDrop.canDropIntoEntry(archiveFolderEntry) == false)
+
+        // 2. Hovered local folder target (move & Option-copy)
+        let moveInfo = MockDraggingInfo(urls: [draggedFileURL], mask: [.copy, .move])
+        let hoveredMove = FileDragDrop.validateDrop(
+            info: moveInfo,
+            hoveredEntry: localFolderEntry,
+            fallbackDirectory: fallbackDir,
+            allowPromises: true,
+            modifierFlags: [],
+            sameVolumeMove: true
+        )
+        #expect(hoveredMove.operation == .move)
+        #expect(hoveredMove.destination?.standardizedFileURL.path == hoveredFolderURL.standardizedFileURL.path)
+        #expect(hoveredMove.targetsHoveredEntry == true)
+
+        let hoveredCopy = FileDragDrop.validateDrop(
+            info: moveInfo,
+            hoveredEntry: localFolderEntry,
+            fallbackDirectory: fallbackDir,
+            allowPromises: true,
+            modifierFlags: [.option],
+            sameVolumeMove: true
+        )
+        #expect(hoveredCopy.operation == .copy)
+        #expect(hoveredCopy.destination?.standardizedFileURL.path == hoveredFolderURL.standardizedFileURL.path)
+        #expect(hoveredCopy.targetsHoveredEntry == true)
+
+        var dropped: ([URL], URL, Bool)?
+        let acceptedHovered = FileDragDrop.acceptDrop(
+            info: moveInfo,
+            hoveredEntry: localFolderEntry,
+            fallbackDirectory: fallbackDir,
+            allowPromises: true,
+            modifierFlags: [.option],
+            sameVolumeMove: true
+        ) { urls, dest, isCopy in
+            dropped = (urls, dest, isCopy)
+        }
+        #expect(acceptedHovered == true)
+        #expect(dropped?.0.map(\.standardizedFileURL.path) == [draggedFileURL.standardizedFileURL.path])
+        #expect(dropped?.1.standardizedFileURL.path == hoveredFolderURL.standardizedFileURL.path)
+        #expect(dropped?.2 == true)
+
+        // 3. Fallback directory when hovered entry is nil, a file, remote, or archive member
+        for entry: FileEntry? in [nil, localFileEntry, remoteFolderEntry, archiveFolderEntry] {
+            let fallbackValidation = FileDragDrop.validateDrop(
+                info: moveInfo,
+                hoveredEntry: entry,
+                fallbackDirectory: fallbackDir,
+                allowPromises: true,
+                modifierFlags: [],
+                sameVolumeMove: true
+            )
+            #expect(fallbackValidation.operation == .move)
+            #expect(fallbackValidation.destination?.standardizedFileURL.path == fallbackDir.standardizedFileURL.path)
+            #expect(fallbackValidation.targetsHoveredEntry == false)
+        }
+
+        dropped = nil
+        let acceptedFallback = FileDragDrop.acceptDrop(
+            info: moveInfo,
+            hoveredEntry: remoteFolderEntry,
+            fallbackDirectory: fallbackDir,
+            allowPromises: true,
+            modifierFlags: [],
+            sameVolumeMove: true
+        ) { urls, dest, isCopy in
+            dropped = (urls, dest, isCopy)
+        }
+        #expect(acceptedFallback == true)
+        #expect(dropped?.1.standardizedFileURL.path == fallbackDir.standardizedFileURL.path)
+        #expect(dropped?.2 == false)
+
+        // 4. Invalid drops: empty payload, nil fallback with ineligible entry, or dropping folder onto itself
+        let emptyInfo = MockDraggingInfo(objects: [], mask: [.copy, .move])
+        #expect(
+            FileDragDrop.validateDrop(
+                info: emptyInfo,
+                hoveredEntry: localFolderEntry,
+                fallbackDirectory: fallbackDir,
+                allowPromises: true,
+                modifierFlags: [],
+                sameVolumeMove: true
+            ) == FileDragDrop.DropValidation(operation: [], destination: nil, targetsHoveredEntry: false)
+        )
+        #expect(
+            FileDragDrop.acceptDrop(
+                info: emptyInfo,
+                hoveredEntry: localFolderEntry,
+                fallbackDirectory: fallbackDir,
+                allowPromises: true,
+                modifierFlags: [],
+                sameVolumeMove: true,
+                onDropURLs: nil
+            ) == false
+        )
+
+        #expect(
+            FileDragDrop.validateDrop(
+                info: moveInfo,
+                hoveredEntry: archiveFolderEntry,
+                fallbackDirectory: nil,
+                allowPromises: true,
+                modifierFlags: [],
+                sameVolumeMove: true
+            ).operation.isEmpty
+        )
+
+        let selfDropInfo = MockDraggingInfo(urls: [hoveredFolderURL], mask: [.copy, .move])
+        #expect(
+            FileDragDrop.validateDrop(
+                info: selfDropInfo,
+                hoveredEntry: localFolderEntry,
+                fallbackDirectory: fallbackDir,
+                allowPromises: true,
+                modifierFlags: [],
+                sameVolumeMove: true
+            ).operation.isEmpty
+        )
+
+        // 5. File promise payloads: honored when allowPromises is true, skipped when false, rejected for archive destinations
+        let promiseDelegate = StubPromiseDelegate()
+        let promiseProvider = NSFilePromiseProvider(fileType: UTType.plainText.identifier, delegate: promiseDelegate)
+        let promiseInfo = MockDraggingInfo(objects: [promiseProvider], mask: .copy)
+
+        let promiseHovered = FileDragDrop.validateDrop(
+            info: promiseInfo,
+            hoveredEntry: localFolderEntry,
+            fallbackDirectory: fallbackDir,
+            allowPromises: true,
+            modifierFlags: [],
+            sameVolumeMove: true
+        )
+        #expect(promiseHovered.operation == .copy)
+        #expect(promiseHovered.destination?.standardizedFileURL.path == hoveredFolderURL.standardizedFileURL.path)
+        #expect(promiseHovered.targetsHoveredEntry == true)
+
+        let promiseFallback = FileDragDrop.validateDrop(
+            info: promiseInfo,
+            hoveredEntry: nil,
+            fallbackDirectory: fallbackDir,
+            allowPromises: true,
+            modifierFlags: [],
+            sameVolumeMove: true
+        )
+        #expect(promiseFallback.operation == .copy)
+        #expect(promiseFallback.destination?.standardizedFileURL.path == fallbackDir.standardizedFileURL.path)
+        #expect(promiseFallback.targetsHoveredEntry == false)
+
+        let promiseDisallowed = FileDragDrop.validateDrop(
+            info: promiseInfo,
+            hoveredEntry: nil,
+            fallbackDirectory: fallbackDir,
+            allowPromises: false,
+            modifierFlags: [],
+            sameVolumeMove: true
+        )
+        #expect(promiseDisallowed.operation.isEmpty)
+        #expect(promiseDisallowed.destination == nil)
+        #expect(promiseDisallowed.targetsHoveredEntry == false)
+
+        let promiseIntoArchive = FileDragDrop.validateDrop(
+            info: promiseInfo,
+            hoveredEntry: nil,
+            fallbackDirectory: archiveFolderURL,
+            allowPromises: true,
+            modifierFlags: [],
+            sameVolumeMove: true
+        )
+        #expect(promiseIntoArchive.operation.isEmpty)
+
+        var urlHandlerCalled = false
+        let acceptedPromiseDisallowed = FileDragDrop.acceptDrop(
+            info: promiseInfo,
+            hoveredEntry: nil,
+            fallbackDirectory: fallbackDir,
+            allowPromises: false,
+            modifierFlags: [],
+            sameVolumeMove: true
+        ) { _, _, _ in
+            urlHandlerCalled = true
+        }
+        #expect(acceptedPromiseDisallowed == false)
+        #expect(urlHandlerCalled == false)
+
+        let acceptedPromiseArchive = FileDragDrop.acceptDrop(
+            info: promiseInfo,
+            hoveredEntry: nil,
+            fallbackDirectory: archiveFolderURL,
+            allowPromises: true,
+            modifierFlags: [],
+            sameVolumeMove: true
+        ) { _, _, _ in
+            urlHandlerCalled = true
+        }
+        #expect(acceptedPromiseArchive == false)
+        #expect(urlHandlerCalled == false)
+
+        let acceptedPromise = FileDragDrop.acceptDrop(
+            info: promiseInfo,
+            hoveredEntry: localFolderEntry,
+            fallbackDirectory: fallbackDir,
+            allowPromises: true,
+            modifierFlags: [],
+            sameVolumeMove: true
+        ) { _, _, _ in
+            urlHandlerCalled = true
+        }
+        #expect(acceptedPromise == true)
+        #expect(urlHandlerCalled == false)
     }
 
     @Test("EmptyFolderView passes hit-testing through for drops into empty folders")

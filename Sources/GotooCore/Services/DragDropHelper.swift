@@ -600,4 +600,112 @@ public enum FileDragDrop {
 
         return useMove ? .move : .copy
     }
+
+    /// 单次拖放验证的结果：包含计算出的操作类型、解析后的目标目录以及是否命中悬停文件夹。
+    public struct DropValidation: Equatable, Sendable {
+        public let operation: NSDragOperation
+        public let destination: URL?
+        public let targetsHoveredEntry: Bool
+
+        public init(operation: NSDragOperation, destination: URL?, targetsHoveredEntry: Bool) {
+            self.operation = operation
+            self.destination = destination
+            self.targetsHoveredEntry = targetsHoveredEntry
+        }
+    }
+
+    /// 判断文件条目是否可作为拖放目标文件夹（仅本地非归档目录）。
+    nonisolated public static func canDropIntoEntry(_ entry: FileEntry) -> Bool {
+        entry.isDirectory && !entry.isRemote && !entry.isArchiveMember
+    }
+
+    nonisolated private static func resolveDropTarget(
+        hoveredEntry: FileEntry?,
+        fallbackDirectory: URL?
+    ) -> (destination: URL?, targetsHoveredEntry: Bool) {
+        if let hoveredEntry, canDropIntoEntry(hoveredEntry) {
+            return (hoveredEntry.url, true)
+        }
+        return (fallbackDirectory, false)
+    }
+
+    /// 校验拖放载荷与目标目录：优先读取本地文件 URL，仅在无 URL 且允许 Promise 时读取 `NSFilePromiseReceiver`。
+    @MainActor
+    public static func validateDrop(
+        info: NSDraggingInfo,
+        hoveredEntry: FileEntry?,
+        fallbackDirectory: URL?,
+        allowPromises: Bool = true,
+        modifierFlags: NSEvent.ModifierFlags = NSEvent.modifierFlags,
+        sameVolumeMove: Bool = AppState.shared.settings.sameVolumeMove
+    ) -> DropValidation {
+        let urls = fileURLs(from: info)
+        let promises = (urls.isEmpty && allowPromises) ? filePromiseReceivers(from: info) : []
+        guard !urls.isEmpty || !promises.isEmpty else {
+            return DropValidation(operation: [], destination: nil, targetsHoveredEntry: false)
+        }
+
+        let target = resolveDropTarget(hoveredEntry: hoveredEntry, fallbackDirectory: fallbackDirectory)
+        guard let destination = target.destination else {
+            return DropValidation(operation: [], destination: nil, targetsHoveredEntry: false)
+        }
+
+        let operation: NSDragOperation
+        if !urls.isEmpty {
+            let isCopy = isCopyForced(info: info, modifierFlags: modifierFlags)
+            operation = resolveDropOperation(
+                urls: urls,
+                destination: destination,
+                forceCopy: isCopy,
+                sameVolumeMove: sameVolumeMove
+            )
+        } else {
+            operation = (destination.isFileURL && !ArchiveLocationURL.isArchiveURL(destination)) ? .copy : []
+        }
+
+        guard !operation.isEmpty else {
+            return DropValidation(operation: [], destination: nil, targetsHoveredEntry: false)
+        }
+        return DropValidation(
+            operation: operation,
+            destination: destination,
+            targetsHoveredEntry: target.targetsHoveredEntry
+        )
+    }
+
+    /// 执行拖放接收：重新校验载荷与目标目录，本地 URL 交由 `onDropURLs` 回调处理，FilePromise 交由 `receiveFilePromises(_:to:)` 处理。
+    @MainActor
+    public static func acceptDrop(
+        info: NSDraggingInfo,
+        hoveredEntry: FileEntry?,
+        fallbackDirectory: URL?,
+        allowPromises: Bool = true,
+        modifierFlags: NSEvent.ModifierFlags = NSEvent.modifierFlags,
+        sameVolumeMove: Bool = AppState.shared.settings.sameVolumeMove,
+        onDropURLs: (([URL], URL, Bool) -> Void)?
+    ) -> Bool {
+        let urls = fileURLs(from: info)
+        let promises = (urls.isEmpty && allowPromises) ? filePromiseReceivers(from: info) : []
+        guard !urls.isEmpty || !promises.isEmpty else { return false }
+
+        let target = resolveDropTarget(hoveredEntry: hoveredEntry, fallbackDirectory: fallbackDirectory)
+        guard let destination = target.destination else { return false }
+
+        if !urls.isEmpty {
+            let isCopy = isCopyForced(info: info, modifierFlags: modifierFlags)
+            guard
+                !resolveDropOperation(
+                    urls: urls,
+                    destination: destination,
+                    forceCopy: isCopy,
+                    sameVolumeMove: sameVolumeMove
+                ).isEmpty
+            else {
+                return false
+            }
+            onDropURLs?(urls, destination, isCopy)
+            return true
+        }
+        return receiveFilePromises(promises, to: destination)
+    }
 }
