@@ -248,7 +248,6 @@ struct LocalizationAndEnumCompatibilityTests {
     func wave2GotooL10nResolvesBothLocales() {
         let pairs: [(key: String, en: String, zhHans: String)] = [
             ("errorMapper.fallback.operationIncomplete", "The operation could not be completed", "操作未能完成"),
-            ("onboarding.fullDiskAccess.title", "Enable Full Disk Access", "开启完全磁盘访问权限"),
             ("shortcuts.category.file", "File", "文件"),
             ("prefs.page.serviceHub.title", "Service Hub", "服务中枢"),
             ("contextMenu.open", "Open", "打开"),
@@ -294,21 +293,6 @@ struct LocalizationAndEnumCompatibilityTests {
         for descriptor in ShortcutRegistry.allDescriptors {
             #expect(!descriptor.title.isEmpty)
             #expect(!descriptor.category.isEmpty)
-        }
-    }
-
-    @MainActor
-    @Test("Wave 2 PermissionOnboardingSheet lays out without clipping controls")
-    func wave2PermissionOnboardingSheetDoesNotClip() {
-        let sheet = PermissionOnboardingSheetController()
-        sheet.window?.contentView?.layoutSubtreeIfNeeded()
-        if let content = sheet.window?.contentView {
-            let buttons = findSubviews(of: GotooPillButton.self, in: content)
-            #expect(buttons.count == 2)
-            for button in buttons {
-                #expect(button.frame.width >= button.fittingSize.width - 1)
-                #expect(button.frame.maxX <= content.bounds.maxX + 1)
-            }
         }
     }
 

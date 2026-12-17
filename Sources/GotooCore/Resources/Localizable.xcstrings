@@ -3185,13 +3185,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "macOS privacy protection or folder permissions prevented Gotoo from reading \"%@\". Grant Full Disk Access in System Settings › Privacy & Security and try again."
+            "value": "macOS privacy protection or folder permissions prevented Gotoo from reading \"%@\". Grant Full Disk Access in System Settings › Privacy & Security, then return to Gotoo to refresh automatically."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "macOS 隐私保护或目录权限限制了 Gotoo 读取「%@」。请在“系统设置 › 隐私与安全性”中授予完全磁盘访问权限后重试。"
+            "value": "macOS 隐私保护或目录权限限制了 Gotoo 读取「%@」。请在“系统设置 › 隐私与安全性”中授予完全磁盘访问权限，返回 Gotoo 后将自动刷新。"
           }
         }
       }
@@ -10063,134 +10063,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "缩放"
-          }
-        }
-      }
-    },
-    "onboarding.fullDiskAccess.accessibility.icon": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Full Disk Access"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "完全磁盘访问权限"
-          }
-        }
-      }
-    },
-    "onboarding.fullDiskAccess.body": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "macOS privacy protection prevents unauthorized file managers from reading protected folders such as Desktop, Documents, Downloads, and ~/Library/Mail, so their contents cannot be displayed.\n\nClick the button below to open \"System Settings → Privacy & Security → Full Disk Access\", enable Gotoo, and return to the app to refresh automatically.\n\nTip: After rebuilding the app with a local or ad-hoc signature, macOS may reset the authorization state and require enabling it again."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "macOS 隐私保护会阻止未授权的文件管理器读取桌面、文稿、下载以及 ~/Library/Mail 等受保护目录，导致这些目录无法正常显示内容。\n\n点击下方按钮前往“系统设置 → 隐私与安全性 → 完全磁盘访问权限”，勾选 Gotoo 后返回应用即可自动刷新。\n\n提示：本地或 ad-hoc 签名重新构建应用后，macOS 可能会重置授权状态，届时需重新开启一次。"
-          }
-        }
-      }
-    },
-    "onboarding.fullDiskAccess.button.later": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Set Up Later"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "稍后设置"
-          }
-        }
-      }
-    },
-    "onboarding.fullDiskAccess.button.openSettings": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open System Settings"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开系统设置"
-          }
-        }
-      }
-    },
-    "onboarding.fullDiskAccess.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enable Full Disk Access"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开启完全磁盘访问权限"
-          }
-        }
-      }
-    },
-    "onboarding.fullDiskAccess.tooltip.later": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Skip onboarding and continue using Gotoo (Esc)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "跳过引导并继续使用 Gotoo (Esc)"
-          }
-        }
-      }
-    },
-    "onboarding.fullDiskAccess.tooltip.openSettings": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open macOS Full Disk Access settings"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "前往 macOS 完全磁盘访问权限设置"
-          }
-        }
-      }
-    },
-    "onboarding.fullDiskAccess.windowTitle": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Permission Setup"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "权限引导"
           }
         }
       }

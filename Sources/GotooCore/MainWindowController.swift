@@ -122,7 +122,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var timelineWindow: TransactionTimelineWindowController?
     private var dedupeWindow: DedupeStudioWindowController?
     private var autoInboxWindow: AutoInboxRulesWindowController?
-    private var permissionOnboardingSheet: PermissionOnboardingSheetController?
     nonisolated(unsafe) private var activeAIIntentTask: Task<Void, Never>?
     private var aiIntentGeneration: UInt64 = 0
     private var indexActivityObserverID: UUID?
@@ -2430,22 +2429,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    public func presentPermissionOnboardingSheet(onOpenSystemSettings: (() -> Void)? = nil) {
-        guard permissionOnboardingSheet == nil, let parentWindow = window else { return }
-        let controller = PermissionOnboardingSheetController(
-            onOpenSystemSettings: onOpenSystemSettings ?? {
-                FileService.openFullDiskAccessSettings()
-            },
-            onDismiss: { [weak self] in
-                guard let self else { return }
-                self.state.updateSettings { $0.hasCompletedPermissionOnboarding = true }
-                self.permissionOnboardingSheet = nil
-            }
-        )
-        permissionOnboardingSheet = controller
-        controller.present(asSheetOn: parentWindow)
-    }
-
     public func reloadVisiblePanesWithPermissionErrors() {
         guard let tab = state.activeTab else { return }
         for pane in tab.visiblePanes {
@@ -2550,7 +2533,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         palette.applyTheme()
         mainSplitView.needsDisplay = true
         contentSplitView.needsDisplay = true
-        permissionOnboardingSheet?.applyTheme()
         executionErrorSheet?.applyTheme()
         terminalPanel.applyFont(
             familyName: state.settings.terminalFontFamily,
@@ -2573,7 +2555,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let paletteRoot = palette.contentView {
             refreshedRoots.insert(ObjectIdentifier(paletteRoot))
         }
-        for win in [permissionOnboardingSheet?.window, executionErrorSheet?.window].compactMap({ $0 }) {
+        if let win = executionErrorSheet?.window {
             if let root = win.contentView, refreshedRoots.insert(ObjectIdentifier(root)).inserted {
                 DesignTokens.refreshFonts(in: root)
             }
@@ -3035,8 +3017,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     internal var onOpenSystemSettingsURLForTesting: ((URL) -> Bool)?
 
     public func openPrivacyAndSecuritySettings() {
-        let primaryURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
-        let fallbackURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy")
+        let primaryURL = FileService.fullDiskAccessSettingsURL
+        let fallbackURL = FileService.privacySettingsFallbackURL
         let openURL: (URL) -> Bool = onOpenSystemSettingsURLForTesting ?? { NSWorkspace.shared.open($0) }
         if let primaryURL, openURL(primaryURL) {
             return
