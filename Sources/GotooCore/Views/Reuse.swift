@@ -597,6 +597,7 @@ public final class VerticallyCenteredSecureTextFieldCell: NSSecureTextFieldCell 
 @MainActor
 public final class OpticallyCenteredTextFieldCell: NSTextFieldCell {
 
+    public var centerByInkContent: Bool = false
     private var isEditingOrSelecting = false
 
     public override var usesSingleLineMode: Bool {
@@ -627,10 +628,14 @@ public final class OpticallyCenteredTextFieldCell: NSTextFieldCell {
 
     private func shiftedRect(for rect: NSRect, clampTop: Bool = false, forEditor: Bool = false) -> NSRect {
         let activeFont = self.font ?? DesignTokens.fontBody(13)
-        let offset =
-            forEditor
-            ? GotooTextMetrics.editorOpticalCenterOffsetFromTop(for: activeFont)
-            : GotooTextMetrics.cellOpticalCenterOffsetFromTop(for: activeFont)
+        let offset: CGFloat =
+            if forEditor {
+                GotooTextMetrics.editorOpticalCenterOffsetFromTop(for: activeFont)
+            } else if centerByInkContent {
+                GotooTextMetrics.cellOpticalCenterOffsetFromTop(for: activeFont, text: stringValue)
+            } else {
+                GotooTextMetrics.cellOpticalCenterOffsetFromTop(for: activeFont)
+            }
         let rawTop = floor((rect.midY - offset) * 2.0 + 0.5 - 1e-6) / 2.0
         let topY = clampTop ? max(rect.origin.y, rawTop) : rawTop
         let lineH = ceil(
@@ -681,12 +686,14 @@ extension NSTextField {
         font: NSFont? = nil,
         textColor: NSColor? = nil,
         alignment: NSTextAlignment = .left,
-        lineBreakMode: NSLineBreakMode = .byTruncatingTail
+        lineBreakMode: NSLineBreakMode = .byTruncatingTail,
+        centerByInkContent: Bool = false
     ) -> NSTextField {
         let field = NSTextField(frame: .zero)
         let cell = OpticallyCenteredTextFieldCell(textCell: text)
         cell.alignment = alignment
         cell.lineBreakMode = lineBreakMode
+        cell.centerByInkContent = centerByInkContent
         field.cell = cell
         field.stringValue = text
         field.alignment = alignment
@@ -988,6 +995,7 @@ public enum GotooTextMetrics {
     private static var offsetFromTopCache: [FontMetricsKey: CGFloat] = [:]
     private static var textOffsetFromTopCache: [TextMetricsKey: CGFloat] = [:]
     private static var cellOffsetFromTopCache: [FontMetricsKey: CGFloat] = [:]
+    private static var cellTextOffsetFromTopCache: [TextMetricsKey: CGFloat] = [:]
     private static var inputCellOffsetFromTopCache: [FontMetricsKey: CGFloat] = [:]
     private static var editorOffsetFromTopCache: [FontMetricsKey: CGFloat] = [:]
 
@@ -1031,6 +1039,35 @@ public enum GotooTextMetrics {
         }
         let result = measureCellOpticalCenterOffsetFromTop(for: font, sample: "去重时间轴H0", singleLineMode: false)
         cellOffsetFromTopCache[key] = result
+        return result
+    }
+
+    /// 针对纯西文/数字独立单行标签测量具体文案的 cell 光学墨迹中心偏移，避免无 CJK 字符的降部文案相对混合参考串下沉；含 CJK 文案统一使用混合参考串以保证同排基线稳定。
+    public static func cellOpticalCenterOffsetFromTop(for font: NSFont, text: String) -> CGFloat {
+        guard !text.isEmpty else {
+            return cellOpticalCenterOffsetFromTop(for: font)
+        }
+        let sample = text.count <= 32 ? text : String(text.prefix(32))
+        let hasCJK = sample.unicodeScalars.contains { scalar in
+            (0x4E00...0x9FFF).contains(scalar.value)
+        }
+        if hasCJK {
+            return cellOpticalCenterOffsetFromTop(for: font)
+        }
+        let key = TextMetricsKey(font: fontMetricsKey(for: font), text: sample)
+        if let hit = cellTextOffsetFromTopCache[key] {
+            return hit
+        }
+        if cellTextOffsetFromTopCache.count >= 512 {
+            cellTextOffsetFromTopCache.removeAll(keepingCapacity: true)
+        }
+        let result = measureCellOpticalCenterOffsetFromTop(
+            for: font,
+            sample: sample,
+            singleLineMode: false,
+            alphaThreshold: 16
+        )
+        cellTextOffsetFromTopCache[key] = result
         return result
     }
 
@@ -1095,7 +1132,12 @@ public enum GotooTextMetrics {
         return opticalCenterOffsetFromTop(for: font)
     }
 
-    private static func measureCellOpticalCenterOffsetFromTop(for font: NSFont, sample: String, singleLineMode: Bool) -> CGFloat {
+    private static func measureCellOpticalCenterOffsetFromTop(
+        for font: NSFont,
+        sample: String,
+        singleLineMode: Bool,
+        alphaThreshold: UInt8 = 60
+    ) -> CGFloat {
         let attrs: [NSAttributedString.Key: Any] = [.font: font]
         let sz = (sample as NSString).size(withAttributes: attrs)
         let wPt = max(32, ceil(sz.width) + 12)
@@ -1148,7 +1190,7 @@ public enum GotooTextMetrics {
             let spp = rep.samplesPerPixel
             for y in 0..<ph {
                 let row = data.advanced(by: y * bpr)
-                for x in 0..<pw where row[x * spp + (spp - 1)] > 60 {
+                for x in 0..<pw where row[x * spp + (spp - 1)] > alphaThreshold {
                     if y < lo { lo = y }
                     if y > hi { hi = y }
                 }

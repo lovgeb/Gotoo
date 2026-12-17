@@ -975,7 +975,8 @@ public final class PrefsServiceStatusCard: GotooFocusableView {
     )
     private let statusLabel = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("prefs.serviceHub.statusReady", defaultValue: "Local services ready"),
-        font: DesignTokens.fontSmall(11)
+        font: DesignTokens.fontSmall(11),
+        centerByInkContent: true
     )
     private var isHovered = false
 

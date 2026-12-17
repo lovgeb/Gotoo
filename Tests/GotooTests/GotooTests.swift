@@ -5337,7 +5337,14 @@ struct GotooTests {
         let tagIcon = try #require(tagVisibleIcons.first)
         #expect(tagIcon.frame.minX >= 0 && tagIcon.frame.maxX <= DesignTokens.sidebarCompactRailWidth)
         #expect(tagIcon.frame.maxY <= 28)
-        #expect(tagCell.compactSectionTooltip == "标签 · 3 项")
+        #expect(
+            tagCell.compactSectionTooltip
+                == String(
+                    format: GotooL10n.text("sidebar.section.compactTooltip", defaultValue: "%@ · %lld items"),
+                    secTag.title,
+                    Int64(3)
+                )
+        )
 
         // 5. 悬浮到折叠分组后自动展开其子项，且分组行转为分割线
         sidebar.handleCompactHoverRow(tagRow, immediate: true)
@@ -6688,9 +6695,9 @@ struct GotooTests {
         #expect(moreSortTitles.contains(SortKey.created.localizedTitle))
         #expect(moreSortTitles.contains(SortKey.dateAdded.localizedTitle))
         #expect(moreSortTitles.contains(SortKey.tag.localizedTitle))
-        #expect(moreSortTitles.contains("按文件夹记住排序"))
-        #expect(moreSortTitles.contains("将当前排序设为全局默认"))
-        #expect(moreSortTitles.contains("恢复此目录为默认排序"))
+        #expect(moreSortTitles.contains(GotooL10n.text("contextMenu.rememberFolderSort", defaultValue: "Remember Sort per Folder")))
+        #expect(moreSortTitles.contains(GotooL10n.text("contextMenu.saveSortAsDefault", defaultValue: "Set Current Sort as Global Default")))
+        #expect(moreSortTitles.contains(GotooL10n.text("contextMenu.resetFolderSort", defaultValue: "Reset Folder to Default Sort")))
     }
 
     private func srgbLuminance(_ color: NSColor) -> Double {
@@ -9705,7 +9712,7 @@ struct GotooTests {
         // Preferences renders the cursor blink toggle in embedded mode and cross-page search finds it.
         let cursorBlinkTitle = GotooL10n.text("prefs.terminal.cursorBlinkTitle", defaultValue: "Built-in Terminal Cursor Blink")
         let prefs = PreferencesWindowController(restoreLastCategory: false)
-        prefs.applySettingsSearchForTesting(cursorBlinkTitle)
+        prefs.applySettingsSearchForTesting("blink")
         #expect(prefs.searchResultPageIDsForTesting.contains(.terminal))
         prefs.showPage(.terminal)
         #expect(prefs.renderedTextsInBodyForTesting.contains(cursorBlinkTitle))

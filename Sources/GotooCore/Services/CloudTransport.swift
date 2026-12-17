@@ -535,7 +535,7 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async -> OpResult {
         if Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
         }
         guard let url = request.url else {
             return .failure(FileOpError(message: "无效的下载 URL"))
@@ -559,7 +559,7 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
             return .failure(FileOpError.from(error))
         }
         if Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
         }
         let taskBox = LockedTaskBox()
         let allowLoopback = allowLoopbackForTesting
@@ -618,7 +618,7 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async -> Result<(Data, HTTPURLResponse), FileOpError> {
         if Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
         }
         guard let url = request.url else {
             return .failure(FileOpError(message: "无效的上传 URL"))
@@ -642,7 +642,7 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
             return .failure(FileOpError.from(error))
         }
         if Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
+            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
         }
         if let fileURL, !FileManager.default.fileExists(atPath: fileURL.path) {
             return .failure(FileOpError(message: "待上传文件不存在：\(fileURL.lastPathComponent)"))
@@ -966,7 +966,7 @@ internal final class CloudTransferGuard<Value>: @unchecked Sendable {
         if let redirectErr = currentRedirectRejectionError { return redirectErr }
         guard let error else { return nil }
         return (error as NSError).code == NSURLErrorCancelled
-            ? FileOpError(message: "任务已取消")
+            ? FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled"))
             : FileOpError.from(error)
     }
 }

@@ -3379,7 +3379,7 @@ struct ComprehensiveOptimizationTests {
             let prefs = PreferencesWindowController(restoreLastCategory: false)
             defer { prefs.close() }
             prefs.showPage(.general)
-            prefs.settingsSearchFieldForTesting.stringValue = "终端"
+            prefs.settingsSearchFieldForTesting.stringValue = GotooL10n.text("prefs.page.terminal.title", defaultValue: "Terminal")
 
             let content = try #require(prefs.window?.contentView)
             content.layoutSubtreeIfNeeded()
@@ -3527,7 +3527,7 @@ struct ComprehensiveOptimizationTests {
             #expect(checkedCells >= 8)
 
             // 4. Verify search hit cells render crisp SF Symbols inside bounds
-            prefs.applySettingsSearchForTesting("终端")
+            prefs.applySettingsSearchForTesting(GotooL10n.text("prefs.page.terminal.title", defaultValue: "Terminal"))
             content.layoutSubtreeIfNeeded()
             let searchRep = try makeExact2xRep(for: content)
             let searchSymbols: [GotooCenteredSymbolView] = findViews(in: sidebarTable)

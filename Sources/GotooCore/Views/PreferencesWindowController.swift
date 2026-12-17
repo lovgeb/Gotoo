@@ -5784,7 +5784,7 @@ internal final class ThemeSwatchButton: GotooFocusableView {
 @MainActor
 private final class PrefsSidebarCell: NSTableCellView {
     private let iconView = GotooCenteredSymbolView(symbol: "gearshape", pointSize: 13.5, weight: .medium)
-    private let titleLbl = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontBody(13))
+    private let titleLbl = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontBody(13), centerByInkContent: true)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -5817,8 +5817,8 @@ private final class PrefsSidebarCell: NSTableCellView {
 @MainActor
 private final class PrefsSearchHitCell: NSTableCellView {
     private let iconView = GotooCenteredSymbolView(symbol: "gearshape", pointSize: 13.0, weight: .medium)
-    private let titleLbl = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMedium(12))
-    private let pathLbl = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5))
+    private let titleLbl = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMedium(12), centerByInkContent: true)
+    private let pathLbl = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5), centerByInkContent: true)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
