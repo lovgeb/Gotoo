@@ -564,7 +564,7 @@ private final class DedupeHeaderCell: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let lblH = DesignTokens.scaledDimension(17)
+        let lblH = min(bounds.height, max(17, ceil(titleLbl.intrinsicContentSize.height)))
         titleLbl.frame = NSRect(x: 12, y: floor((bounds.height - lblH) / 2), width: max(80, bounds.width - 24), height: lblH)
     }
 
@@ -616,10 +616,13 @@ private final class DedupeItemCell: NSTableCellView {
         badge.frame = NSRect(x: w - 12 - badgeW, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
         let textX: CGFloat = 38 + thumbSz + 10
         let textW = max(100, badge.frame.minX - textX - 10)
-        let nameH = DesignTokens.scaledDimension(16)
-        let metaH = DesignTokens.scaledDimension(14)
-        nameLbl.frame = NSRect(x: textX, y: floor(h * 0.5), width: textW, height: nameH)
-        metaLbl.frame = NSRect(x: textX, y: 4, width: textW, height: metaH)
+        let nameH = max(16, ceil(nameLbl.intrinsicContentSize.height))
+        let metaH = max(14, ceil(metaLbl.intrinsicContentSize.height))
+        let gap: CGFloat = 2
+        let totalTextH = nameH + gap + metaH
+        let bottomY = max(2, floor((h - totalTextH) / 2))
+        metaLbl.frame = NSRect(x: textX, y: bottomY, width: textW, height: metaH)
+        nameLbl.frame = NSRect(x: textX, y: bottomY + metaH + gap, width: textW, height: nameH)
         divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 12), height: 0.5)
     }
 

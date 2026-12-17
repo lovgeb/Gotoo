@@ -352,7 +352,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         tableView.headerView = nil
         tableView.backgroundColor = .clear
-        tableView.rowHeight = DesignTokens.scaledRowHeight(rowHeight)
+        DesignTokens.configureScaledRowHeight(rowHeight, for: tableView)
         tableView.selectionHighlightStyle = .none
         tableView.dataSource = self
         tableView.delegate = self
@@ -1015,12 +1015,22 @@ private final class InboxPendingCell: NSTableCellView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        let btnY = floor((h - 22) / 2)
-        reviewBtn.frame = NSRect(x: w - 86, y: btnY, width: 74, height: 22)
-        skipBtn.frame = NSRect(x: reviewBtn.frame.minX - 54, y: btnY, width: 48, height: 22)
+        let reviewSize = reviewBtn.intrinsicContentSize
+        let reviewW = max(74, ceil(reviewSize.width))
+        let reviewH = min(h - 4, max(22, ceil(reviewSize.height)))
+        reviewBtn.frame = NSRect(x: w - 12 - reviewW, y: floor((h - reviewH) / 2), width: reviewW, height: reviewH)
+        let skipSize = skipBtn.intrinsicContentSize
+        let skipW = max(48, ceil(skipSize.width))
+        let skipH = min(h - 4, max(22, ceil(skipSize.height)))
+        skipBtn.frame = NSRect(x: reviewBtn.frame.minX - 6 - skipW, y: floor((h - skipH) / 2), width: skipW, height: skipH)
         let textW = max(80, skipBtn.frame.minX - 20)
-        titleLbl.frame = NSRect(x: 12, y: floor(h * 0.5), width: textW, height: 15)
-        subLbl.frame = NSRect(x: 12, y: 3, width: textW, height: 14)
+        let titleH = max(15, ceil(titleLbl.intrinsicContentSize.height))
+        let subH = max(14, ceil(subLbl.intrinsicContentSize.height))
+        let gap: CGFloat = 2
+        let totalTextH = titleH + gap + subH
+        let bottomY = max(2, floor((h - totalTextH) / 2))
+        subLbl.frame = NSRect(x: 12, y: bottomY, width: textW, height: subH)
+        titleLbl.frame = NSRect(x: 12, y: bottomY + subH + gap, width: textW, height: titleH)
         divider.frame = NSRect(x: 12, y: 0, width: max(0, w - 24), height: 0.5)
     }
 
@@ -1085,11 +1095,24 @@ private final class InboxRuleCell: NSTableCellView {
         toggle.frame = NSRect(x: 12, y: floor((h - 19) / 2), width: 34, height: 19)
         deleteBtn.frame = NSRect(x: w - 36, y: iconBtnY, width: 24, height: 24)
         editBtn.frame = NSRect(x: deleteBtn.frame.minX - 28, y: iconBtnY, width: 24, height: 24)
-        titleLbl.frame = NSRect(x: 54, y: floor(h * 0.5), width: max(80, editBtn.frame.minX - 62), height: 15)
-        let badgeW = max(72, ceil(modeBtn.intrinsicContentSize.width))
-        modeBtn.frame = NSRect(x: 54, y: 2, width: badgeW, height: 18)
+        let titleH = max(15, ceil(titleLbl.intrinsicContentSize.height))
+        let modeSize = modeBtn.intrinsicContentSize
+        let badgeW = max(72, ceil(modeSize.width))
+        let modeH = max(18, ceil(modeSize.height))
+        let astH = max(14, ceil(astLbl.intrinsicContentSize.height))
+        let bottomRowH = max(modeH, astH)
+        let gap: CGFloat = 2
+        let totalTextH = titleH + gap + bottomRowH
+        let bottomY = max(2, floor((h - totalTextH) / 2))
+        modeBtn.frame = NSRect(x: 54, y: bottomY + floor((bottomRowH - modeH) / 2), width: badgeW, height: modeH)
         let astX = modeBtn.frame.maxX + 6
-        astLbl.frame = NSRect(x: astX, y: 4, width: max(60, editBtn.frame.minX - astX - 8), height: 14)
+        astLbl.frame = NSRect(
+            x: astX,
+            y: bottomY + floor((bottomRowH - astH) / 2),
+            width: max(60, editBtn.frame.minX - astX - 8),
+            height: astH
+        )
+        titleLbl.frame = NSRect(x: 54, y: bottomY + bottomRowH + gap, width: max(80, editBtn.frame.minX - 62), height: titleH)
         divider.frame = NSRect(x: 54, y: 0, width: max(0, w - 66), height: 0.5)
     }
 

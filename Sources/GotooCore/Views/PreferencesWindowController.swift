@@ -6080,9 +6080,9 @@ private final class PrefsSearchHitCell: NSTableCellView {
         iconView.frame = NSRect(x: 16, y: 0, width: 22, height: h)
         let textX: CGFloat = 45
         let textW = max(60, bounds.width - textX - 12)
-        let titleH: CGFloat = 18
-        let pathH: CGFloat = 16
-        let bottomY = round(((h - (titleH + pathH)) / 2) * 2) / 2
+        let titleH = max(18, ceil(titleLbl.intrinsicContentSize.height))
+        let pathH = max(16, ceil(pathLbl.intrinsicContentSize.height))
+        let bottomY = max(1, round(((h - (titleH + pathH)) / 2) * 2) / 2)
         pathLbl.frame = NSRect(x: textX, y: bottomY, width: textW, height: pathH)
         titleLbl.frame = NSRect(x: textX, y: bottomY + pathH, width: textW, height: titleH)
     }
@@ -6161,8 +6161,11 @@ private final class ShortcutRowCell: NSTableCellView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        let pillW = min(136, max(38, ceil(pillBtn.intrinsicContentSize.width) + 2))
-        pillBtn.frame = NSRect(x: w - 12 - pillW, y: round(((h - 22) / 2) * 2) / 2, width: pillW, height: 22)
+        let pillSize = pillBtn.intrinsicContentSize
+        let maxPillW = max(136, floor(w * 0.45))
+        let pillW = min(maxPillW, max(38, ceil(pillSize.width) + 2))
+        let pillH = min(h - 4, max(22, ceil(pillSize.height)))
+        pillBtn.frame = NSRect(x: w - 12 - pillW, y: round(((h - pillH) / 2) * 2) / 2, width: pillW, height: pillH)
         titleLabel.frame = NSRect(x: 14, y: 0, width: max(80, pillBtn.frame.minX - 24), height: h)
         dividerLine.frame = NSRect(x: 14, y: 0, width: max(40, w - 28), height: 0.5)
     }

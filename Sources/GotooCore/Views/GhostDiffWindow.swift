@@ -585,7 +585,7 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         table.headerView = nil
         table.backgroundColor = .clear
-        table.rowHeight = DesignTokens.scaledRowHeight(54)
+        DesignTokens.configureScaledRowHeight(54, for: table)
         table.intercellSpacing = .zero
         table.allowsMultipleSelection = false
         table.selectionHighlightStyle = .none
@@ -943,16 +943,27 @@ private final class GhostDiffRowCell: NSTableCellView {
     override func layout() {
         super.layout()
         let w = bounds.width
+        let h = bounds.height
         let checkSize = DesignTokens.minPointerTarget
-        check.frame = NSRect(x: 11, y: floor((bounds.height - checkSize) / 2), width: checkSize, height: checkSize)
-        iconView.frame = NSRect(x: 40, y: 15, width: 24, height: 24)
-        confLabel.frame = NSRect(x: w - 14 - 36, y: 20, width: 36, height: 14)
-        let badgeW = max(54, kindBadge.intrinsicContentSize.width)
-        kindBadge.frame = NSRect(x: confLabel.frame.minX - 8 - badgeW, y: 18, width: badgeW, height: 18)
+        check.frame = NSRect(x: 11, y: floor((h - checkSize) / 2), width: checkSize, height: checkSize)
+        iconView.frame = NSRect(x: 40, y: floor((h - 24) / 2), width: 24, height: 24)
+        let confSize = confLabel.intrinsicContentSize
+        let confW = max(36, ceil(confSize.width) + 2)
+        let confH = max(14, ceil(confSize.height))
+        confLabel.frame = NSRect(x: w - 14 - confW, y: floor((h - confH) / 2), width: confW, height: confH)
+        let badgeSize = kindBadge.intrinsicContentSize
+        let badgeW = max(54, ceil(badgeSize.width))
+        let badgeH = max(18, ceil(badgeSize.height))
+        kindBadge.frame = NSRect(x: confLabel.frame.minX - 8 - badgeW, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
         let textX: CGFloat = 74
         let textW = max(120, kindBadge.frame.minX - textX - 12)
-        pathLabel.frame = NSRect(x: textX, y: 28, width: textW, height: 18)
-        rationaleLabel.frame = NSRect(x: textX, y: 9, width: textW, height: 15)
+        let pathH = max(18, ceil(pathLabel.intrinsicContentSize.height))
+        let rationaleH = max(15, ceil(rationaleLabel.intrinsicContentSize.height))
+        let gap: CGFloat = 4
+        let totalTextH = pathH + gap + rationaleH
+        let bottomY = max(2, floor((h - totalTextH) / 2))
+        rationaleLabel.frame = NSRect(x: textX, y: bottomY, width: textW, height: rationaleH)
+        pathLabel.frame = NSRect(x: textX, y: bottomY + rationaleH + gap, width: textW, height: pathH)
         divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 14), height: 0.5)
     }
 

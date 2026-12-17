@@ -250,7 +250,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         tableView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         tableView.headerView = nil
         tableView.backgroundColor = .clear
-        tableView.rowHeight = DesignTokens.scaledRowHeight(36)
+        DesignTokens.configureScaledRowHeight(36, for: tableView)
         tableView.allowsMultipleSelection = true
         tableView.dataSource = self
         tableView.delegate = self
