@@ -224,7 +224,10 @@ final class AccessibilityHelpersAndFormsTests: XCTestCase {
         let prefs = PreferencesWindowController(restoreLastCategory: false)
         defer { prefs.close() }
 
-        XCTAssertEqual(prefs.sidebarTableForTesting.accessibilityLabel(), "设置分类列表")
+        XCTAssertEqual(
+            prefs.sidebarTableForTesting.accessibilityLabel(),
+            GotooL10n.text("prefs.accessibility.categoryList", defaultValue: "Settings Categories")
+        )
 
         for page in PreferencesPageID.allCases {
             prefs.showPage(page)

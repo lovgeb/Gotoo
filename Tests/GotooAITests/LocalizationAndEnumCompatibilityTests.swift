@@ -134,4 +134,25 @@ struct GotooAIL10nEnumCompatibilityTests {
             #expect(!kind.localizedTitle.isEmpty)
         }
     }
+
+    @Test("Wave 2 UserFacingErrorCore resolves English and Simplified Chinese translations")
+    func wave2UserFacingErrorCoreResolvesBothLocales() {
+        let pairs: [(key: String, en: String, zhHans: String)] = [
+            ("error.url.offline.message", "Not connected to the internet", "当前未连接到互联网"),
+            ("error.url.timedOut.message", "The network request timed out", "网络请求超时"),
+            ("error.volumeReadOnly.message", "The destination volume is read-only and cannot be modified", "目标磁盘处于只读状态，无法写入更改"),
+            ("error.format.inlineSummary", "%@. %@", "%@。%@"),
+        ]
+
+        for pair in pairs {
+            #expect(GotooAIL10n.text(pair.key, localeIdentifier: "en") == pair.en)
+            #expect(GotooAIL10n.text(pair.key, localeIdentifier: "zh-Hans") == pair.zhHans)
+        }
+
+        let mapped = UserFacingErrorCore.map(URLError(.notConnectedToInternet), action: "Sync")
+        #expect(!mapped.message.isEmpty)
+        #expect(mapped.recoverySuggestion?.isEmpty == false)
+        #expect(!mapped.inlineSummary.contains("%@"))
+        #expect(!mapped.alertInformativeText.contains("%@"))
+    }
 }

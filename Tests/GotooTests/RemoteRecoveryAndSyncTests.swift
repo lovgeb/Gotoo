@@ -503,8 +503,10 @@ struct RemoteRecoveryAndSyncTests {
             isCloudDirectory: false
         )
         let remoteTitles = remoteMenu.items.map(\.title)
-        #expect(remoteTitles.contains("下载 2 项到本地…"))
-        #expect(remoteTitles.contains("删除 2 个远程项目…"))
+        #expect(
+            remoteTitles.contains(String(format: GotooL10n.text("contextMenu.remoteDownloadMultiple", defaultValue: "Download %lld Items to Local…"), Int64(2)))
+        )
+        #expect(remoteTitles.contains(String(format: GotooL10n.text("contextMenu.remoteDeleteMultiple", defaultValue: "Delete %lld Remote Items…"), Int64(2))))
 
         let cloudID = UUID()
         let cloudFolder = FileEntry(
@@ -523,8 +525,8 @@ struct RemoteRecoveryAndSyncTests {
             isCloudDirectory: true
         )
         let cloudTitles = cloudMenu.items.map(\.title)
-        #expect(cloudTitles.contains("立即下载到本地"))
-        #expect(cloudTitles.contains("制作副本"))
+        #expect(cloudTitles.contains(GotooL10n.text("contextMenu.cloudDownloadNow", defaultValue: "Download Now")))
+        #expect(cloudTitles.contains(GotooL10n.text("contextMenu.duplicate", defaultValue: "Duplicate")))
     }
 
     // MARK: - 8. Recursive SFTP Post-Order Directory Deletion

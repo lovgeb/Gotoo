@@ -53,7 +53,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         symbol: "line.3.horizontal.decrease",
         style: .ghost,
         compactIconOnly: true,
-        tooltip: "筛选侧栏",
+        tooltip: GotooL10n.text("sidebar.filter.tooltip", defaultValue: "Filter Sidebar"),
         isToggleable: true
     )
     private let addIntegrationBtn = GotooPillButton(
@@ -61,7 +61,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         symbol: "plus",
         style: .ghost,
         compactIconOnly: true,
-        tooltip: "添加工作区、云盘或远程连接"
+        tooltip: GotooL10n.text("sidebar.addIntegration.tooltip", defaultValue: "Add Workspace, Cloud Drive, or Remote Connection")
     )
     private let filterContainer = BackgroundView(frame: .zero)
     private let filterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease", pointSize: 10.5, weight: .medium)
@@ -75,13 +75,13 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         symbol: "xmark",
         pointSize: 9.5,
         weight: .semibold,
-        tooltip: "关闭筛选 (Esc)"
+        tooltip: GotooL10n.text("sidebar.filter.closeTooltip", defaultValue: "Close Filter (Esc)")
     )
     private let compactFilterClearBtn = SidebarFilterClearButton(
         symbol: "xmark.circle.fill",
         pointSize: 10.5,
         weight: .medium,
-        tooltip: "清除筛选"
+        tooltip: GotooL10n.text("sidebar.filter.clear", defaultValue: "Clear Filter")
     )
     private let filterEmptyStateView = SidebarFilterEmptyStateView(frame: .zero)
     private var compactFilterPopover: SidebarCompactFilterPopoverController?
@@ -233,7 +233,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         addIntegrationBtn.cornerRadius = 5
         addIntegrationBtn.horizontalPadding = 5
         addIntegrationBtn.verticalPadding = 2
-        addIntegrationBtn.setAccessibilityLabel("添加侧栏集成")
+        addIntegrationBtn.setAccessibilityLabel(
+            GotooL10n.text("sidebar.addIntegration.title", defaultValue: "Add Sidebar Integration")
+        )
         addIntegrationBtn.target = self
         addIntegrationBtn.action = #selector(addIntegrationClicked)
 
@@ -455,12 +457,28 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     }
 
     private func buildAddIntegrationMenu() -> NSMenu {
-        let menu = NSMenu(title: "添加侧栏集成")
+        let menu = NSMenu(title: GotooL10n.text("sidebar.addIntegration.title", defaultValue: "Add Sidebar Integration"))
         let entries: [(title: String, symbol: String, action: Selector)] = [
-            ("新建工作区…", "square.stack.3d.up", #selector(footerAddWorkspace)),
-            ("添加云端存储…", "icloud.and.arrow.up", #selector(footerAddCloudDrive)),
-            ("连接远程服务器…", "server.rack", #selector(footerAddRemoteServer)),
-            ("配置 Tailscale…", "bolt.horizontal.circle", #selector(footerAddTailscale)),
+            (
+                GotooL10n.text("sidebar.addIntegration.newWorkspace", defaultValue: "New Workspace…"),
+                "square.stack.3d.up",
+                #selector(footerAddWorkspace)
+            ),
+            (
+                GotooL10n.text("sidebar.addIntegration.addCloudDrive", defaultValue: "Add Cloud Storage…"),
+                "icloud.and.arrow.up",
+                #selector(footerAddCloudDrive)
+            ),
+            (
+                GotooL10n.text("sidebar.addIntegration.connectServer", defaultValue: "Connect Remote Server…"),
+                "server.rack",
+                #selector(footerAddRemoteServer)
+            ),
+            (
+                GotooL10n.text("sidebar.addIntegration.configureTailscale", defaultValue: "Configure Tailscale…"),
+                "bolt.horizontal.circle",
+                #selector(footerAddTailscale)
+            ),
         ]
         for entry in entries {
             let item = NSMenuItem(title: entry.title, action: entry.action, keyEquivalent: "")
@@ -690,14 +708,14 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             filterClearBtn.symbolName = "xmark.circle.fill"
             filterClearBtn.symbolPointSize = 11
             filterClearBtn.symbolWeight = .medium
-            filterClearBtn.toolTip = "清除筛选 (Esc)"
+            filterClearBtn.toolTip = GotooL10n.text("sidebar.filter.clearTooltip", defaultValue: "Clear Filter (Esc)")
             filterCountLabel.stringValue = "\(matchCount)"
             filterCountLabel.textColor = matchCount == 0 ? theme.warning : theme.inkTertiary
         } else {
             filterClearBtn.symbolName = "xmark"
             filterClearBtn.symbolPointSize = 9.5
             filterClearBtn.symbolWeight = .semibold
-            filterClearBtn.toolTip = "关闭筛选 (Esc)"
+            filterClearBtn.toolTip = GotooL10n.text("sidebar.filter.closeTooltip", defaultValue: "Close Filter (Esc)")
             filterCountLabel.stringValue = ""
         }
         filterClearBtn.needsDisplay = true
@@ -706,13 +724,17 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             filterTriggerBtn.isToggledOn = active || (compactFilterPopover?.isShown == true)
             filterTriggerBtn.toolTip =
                 active
-                ? "筛选中：「\(query)」（\(matchCount) 项）· 点击编辑"
-                : "筛选侧栏"
+                ? String(
+                    format: GotooL10n.text("sidebar.filter.activeTooltip", defaultValue: "Filtering: \"%@\" (%lld items) · Click to edit"),
+                    query,
+                    Int64(matchCount)
+                )
+                : GotooL10n.text("sidebar.filter.tooltip", defaultValue: "Filter Sidebar")
             compactFilterClearBtn.isHidden = !active
             compactFilterClearBtn.needsDisplay = true
         } else {
             filterTriggerBtn.isToggledOn = false
-            filterTriggerBtn.toolTip = "筛选侧栏"
+            filterTriggerBtn.toolTip = GotooL10n.text("sidebar.filter.tooltip", defaultValue: "Filter Sidebar")
             compactFilterClearBtn.isHidden = true
         }
         filterTriggerBtn.needsDisplay = true
@@ -725,7 +747,10 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
         let theme = AppState.shared.resolvedTheme
         let filterFont = DesignTokens.typography(for: typographyTier).controlFont
-        let text = fieldW >= 132 ? "筛选位置、工作区、标签…" : "筛选侧栏…"
+        let text =
+            fieldW >= 132
+            ? GotooL10n.text("sidebar.filter.placeholderLong", defaultValue: "Filter locations, workspaces, tags…")
+            : GotooL10n.text("sidebar.filter.placeholderShort", defaultValue: "Filter sidebar…")
         let color = theme.inkTertiary
         if !force,
             lastPlaceholderText == text,
@@ -1913,15 +1938,27 @@ extension SidebarView: NSMenuDelegate {
     internal func populateContextMenu(_ menu: NSMenu, for node: SidebarNode?) {
         menu.removeAllItems()
         guard let node else {
-            let addCloud = NSMenuItem(title: "连接云盘…", action: #selector(ctxAddCloudDrive), keyEquivalent: "")
+            let addCloud = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.connectCloud", defaultValue: "Connect Cloud Drive…"),
+                action: #selector(ctxAddCloudDrive),
+                keyEquivalent: ""
+            )
             addCloud.target = self
             addCloud.applyShortcut(.connectCloudDrive)
             menu.addItem(addCloud)
-            let addSrv = NSMenuItem(title: "连接服务器…", action: #selector(ctxAddServer), keyEquivalent: "")
+            let addSrv = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.connectServerEllipsis", defaultValue: "Connect Server…"),
+                action: #selector(ctxAddServer),
+                keyEquivalent: ""
+            )
             addSrv.target = self
             addSrv.applyShortcut(.connectServer)
             menu.addItem(addSrv)
-            let saveWs = NSMenuItem(title: "保存当前工作区…", action: #selector(ctxSaveWorkspace), keyEquivalent: "")
+            let saveWs = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.saveWorkspaceEllipsis", defaultValue: "Save Current Workspace…"),
+                action: #selector(ctxSaveWorkspace),
+                keyEquivalent: ""
+            )
             saveWs.target = self
             menu.addItem(saveWs)
             menu.addItem(.separator())
@@ -1936,31 +1973,51 @@ extension SidebarView: NSMenuDelegate {
         switch node.kind {
         case .bookmark:
             if let bid = node.bookmarkID {
-                let rm = NSMenuItem(title: "移除书签", action: #selector(ctxRemoveBookmark(_:)), keyEquivalent: "")
+                let rm = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.removeBookmark", defaultValue: "Remove Bookmark"),
+                    action: #selector(ctxRemoveBookmark(_:)),
+                    keyEquivalent: ""
+                )
                 rm.target = self
                 rm.representedObject = bid
                 menu.addItem(rm)
             }
             if let path = node.path {
-                let reveal = NSMenuItem(title: "在访达中显示", action: #selector(ctxRevealPath(_:)), keyEquivalent: "")
+                let reveal = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"),
+                    action: #selector(ctxRevealPath(_:)),
+                    keyEquivalent: ""
+                )
                 reveal.target = self
                 reveal.representedObject = path
                 menu.addItem(reveal)
             }
         case .workspace:
             if let wid = node.workspaceID {
-                let del = NSMenuItem(title: "删除工作区", action: #selector(ctxDeleteWorkspace(_:)), keyEquivalent: "")
+                let del = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.deleteWorkspace", defaultValue: "Delete Workspace"),
+                    action: #selector(ctxDeleteWorkspace(_:)),
+                    keyEquivalent: ""
+                )
                 del.target = self
                 del.representedObject = wid
                 menu.addItem(del)
             }
         case .smartFolder:
-            let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenNode(_:)), keyEquivalent: "")
+            let openItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.open", defaultValue: "Open"),
+                action: #selector(ctxOpenNode(_:)),
+                keyEquivalent: ""
+            )
             openItem.target = self
             openItem.representedObject = node
             menu.addItem(openItem)
 
-            let openTabItem = NSMenuItem(title: "在新标签页中打开", action: #selector(ctxOpenInNewTab(_:)), keyEquivalent: "")
+            let openTabItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"),
+                action: #selector(ctxOpenInNewTab(_:)),
+                keyEquivalent: ""
+            )
             openTabItem.target = self
             openTabItem.representedObject = node
             menu.addItem(openTabItem)
@@ -1968,58 +2025,98 @@ extension SidebarView: NSMenuDelegate {
             menu.addItem(.separator())
             if let sf = node.smartFolder {
                 if sf.isReadOnly {
-                    let dup = NSMenuItem(title: "复制为 Gotoo 智能文件夹", action: #selector(ctxDuplicateSmartFolder(_:)), keyEquivalent: "")
+                    let dup = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.duplicateAsGotooSmartFolder", defaultValue: "Duplicate as Gotoo Smart Folder"),
+                        action: #selector(ctxDuplicateSmartFolder(_:)),
+                        keyEquivalent: ""
+                    )
                     dup.target = self
                     dup.representedObject = sf
                     menu.addItem(dup)
                     if let sourcePath = sf.sourceFilePath ?? node.path {
-                        let reveal = NSMenuItem(title: "在访达中显示", action: #selector(ctxRevealPath(_:)), keyEquivalent: "")
+                        let reveal = NSMenuItem(
+                            title: GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"),
+                            action: #selector(ctxRevealPath(_:)),
+                            keyEquivalent: ""
+                        )
                         reveal.target = self
                         reveal.representedObject = sourcePath
                         menu.addItem(reveal)
                     }
                 } else {
-                    let rename = NSMenuItem(title: "重命名…", action: #selector(ctxRenameSmartFolder(_:)), keyEquivalent: "")
+                    let rename = NSMenuItem(
+                        title: GotooL10n.text("contextMenu.renameEllipsis", defaultValue: "Rename…"),
+                        action: #selector(ctxRenameSmartFolder(_:)),
+                        keyEquivalent: ""
+                    )
                     rename.target = self
                     rename.representedObject = sf.id
                     menu.addItem(rename)
 
-                    let edit = NSMenuItem(title: "编辑搜索条件…", action: #selector(ctxEditSmartFolder(_:)), keyEquivalent: "")
+                    let edit = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.editSearchCriteria", defaultValue: "Edit Search Criteria…"),
+                        action: #selector(ctxEditSmartFolder(_:)),
+                        keyEquivalent: ""
+                    )
                     edit.target = self
                     edit.representedObject = sf.id
                     menu.addItem(edit)
 
-                    let dup = NSMenuItem(title: "制作副本", action: #selector(ctxDuplicateSmartFolder(_:)), keyEquivalent: "")
+                    let dup = NSMenuItem(
+                        title: GotooL10n.text("contextMenu.duplicate", defaultValue: "Duplicate"),
+                        action: #selector(ctxDuplicateSmartFolder(_:)),
+                        keyEquivalent: ""
+                    )
                     dup.target = self
                     dup.representedObject = sf
                     menu.addItem(dup)
 
                     menu.addItem(.separator())
-                    let del = NSMenuItem(title: "删除智能文件夹", action: #selector(ctxDeleteSmartFolder(_:)), keyEquivalent: "")
+                    let del = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.deleteSmartFolder", defaultValue: "Delete Smart Folder"),
+                        action: #selector(ctxDeleteSmartFolder(_:)),
+                        keyEquivalent: ""
+                    )
                     del.target = self
                     del.representedObject = sf.id
                     menu.addItem(del)
                 }
             }
         case .volume:
-            let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenNode(_:)), keyEquivalent: "")
+            let openItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.open", defaultValue: "Open"),
+                action: #selector(ctxOpenNode(_:)),
+                keyEquivalent: ""
+            )
             openItem.target = self
             openItem.representedObject = node
             menu.addItem(openItem)
 
-            let openTabItem = NSMenuItem(title: "在新标签页中打开", action: #selector(ctxOpenInNewTab(_:)), keyEquivalent: "")
+            let openTabItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"),
+                action: #selector(ctxOpenInNewTab(_:)),
+                keyEquivalent: ""
+            )
             openTabItem.target = self
             openTabItem.representedObject = node
             menu.addItem(openTabItem)
 
             if node.isEjectable, let volURL = node.volumeInfo?.url ?? node.path.map({ URL(fileURLWithPath: $0) }) {
-                let ejectItem = NSMenuItem(title: "推出", action: #selector(ctxEjectVolume(_:)), keyEquivalent: "")
+                let ejectItem = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.eject", defaultValue: "Eject"),
+                    action: #selector(ctxEjectVolume(_:)),
+                    keyEquivalent: ""
+                )
                 ejectItem.target = self
                 ejectItem.representedObject = volURL
                 menu.addItem(ejectItem)
             }
 
-            let ejectAllItem = NSMenuItem(title: "推出临时磁盘", action: #selector(ctxEjectAllAppDiskImages), keyEquivalent: "")
+            let ejectAllItem = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.ejectTempDisks", defaultValue: "Eject Temporary Disks"),
+                action: #selector(ctxEjectAllAppDiskImages),
+                keyEquivalent: ""
+            )
             ejectAllItem.target = self
             ejectAllItem.applyShortcut(.ejectAllAppDiskImages)
             menu.addItem(ejectAllItem)
@@ -2031,7 +2128,11 @@ extension SidebarView: NSMenuDelegate {
 
             if let volURL = node.volumeInfo?.url ?? node.path.map({ URL(fileURLWithPath: $0) }) {
                 menu.addItem(.separator())
-                let infoItem = NSMenuItem(title: "显示简介", action: #selector(ctxShowVolumeInfo(_:)), keyEquivalent: "")
+                let infoItem = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.showInfo", defaultValue: "Get Info"),
+                    action: #selector(ctxShowVolumeInfo(_:)),
+                    keyEquivalent: ""
+                )
                 infoItem.target = self
                 infoItem.applyShortcut(.showInfo)
                 infoItem.representedObject = volURL
@@ -2046,24 +2147,40 @@ extension SidebarView: NSMenuDelegate {
 
         case .cloudAccount:
             guard let accID = node.cloudAccountID else { break }
-            let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenCloudAccount(_:)), keyEquivalent: "")
+            let openItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.open", defaultValue: "Open"),
+                action: #selector(ctxOpenCloudAccount(_:)),
+                keyEquivalent: ""
+            )
             openItem.target = self
             openItem.representedObject = node
             menu.addItem(openItem)
 
-            let openTabItem = NSMenuItem(title: "在新标签页中打开", action: #selector(ctxOpenInNewTab(_:)), keyEquivalent: "")
+            let openTabItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"),
+                action: #selector(ctxOpenInNewTab(_:)),
+                keyEquivalent: ""
+            )
             openTabItem.target = self
             openTabItem.representedObject = node
             menu.addItem(openTabItem)
 
             menu.addItem(.separator())
 
-            let quotaItem = NSMenuItem(title: "刷新配额", action: #selector(ctxRefreshCloudQuota(_:)), keyEquivalent: "")
+            let quotaItem = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.refreshQuota", defaultValue: "Refresh Quota"),
+                action: #selector(ctxRefreshCloudQuota(_:)),
+                keyEquivalent: ""
+            )
             quotaItem.target = self
             quotaItem.representedObject = accID
             menu.addItem(quotaItem)
 
-            let reconnectItem = NSMenuItem(title: "重新连接…", action: #selector(ctxReconnectCloudAccount(_:)), keyEquivalent: "")
+            let reconnectItem = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.reconnect", defaultValue: "Reconnect…"),
+                action: #selector(ctxReconnectCloudAccount(_:)),
+                keyEquivalent: ""
+            )
             reconnectItem.target = self
             reconnectItem.representedObject = accID
             menu.addItem(reconnectItem)
@@ -2073,7 +2190,11 @@ extension SidebarView: NSMenuDelegate {
             menu.addItem(makeLocationColorMenuItem(locationKey: locKey, currentHex: node.locationColorHex))
 
             menu.addItem(.separator())
-            let signOutItem = NSMenuItem(title: "退出并移除", action: #selector(ctxSignOutCloudAccount(_:)), keyEquivalent: "")
+            let signOutItem = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.signOutAndRemove", defaultValue: "Sign Out & Remove"),
+                action: #selector(ctxSignOutCloudAccount(_:)),
+                keyEquivalent: ""
+            )
             signOutItem.target = self
             signOutItem.representedObject = accID
             menu.addItem(signOutItem)
@@ -2089,33 +2210,57 @@ extension SidebarView: NSMenuDelegate {
             if let sid = node.serverID {
                 let srv = AppState.shared.settings.savedServers.first(where: { $0.id == sid })
                 if srv?.kind == .ssh {
-                    let sshItem = NSMenuItem(title: "在内置终端中 SSH 连接", action: #selector(ctxConnectServerSSH(_:)), keyEquivalent: "")
+                    let sshItem = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.sshInEmbeddedTerminal", defaultValue: "Connect SSH in Built-in Terminal"),
+                        action: #selector(ctxConnectServerSSH(_:)),
+                        keyEquivalent: ""
+                    )
                     sshItem.target = self
                     sshItem.representedObject = sid
                     menu.addItem(sshItem)
 
-                    let extItem = NSMenuItem(title: "在外部终端中 SSH 连接", action: #selector(ctxOpenExternalSSHForServer(_:)), keyEquivalent: "")
+                    let extItem = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.sshInExternalTerminal", defaultValue: "Connect SSH in External Terminal"),
+                        action: #selector(ctxOpenExternalSSHForServer(_:)),
+                        keyEquivalent: ""
+                    )
                     extItem.target = self
                     extItem.representedObject = sid
                     menu.addItem(extItem)
 
-                    let sftpItem = NSMenuItem(title: "以 SFTP 浏览文件", action: #selector(ctxConnectServerSFTP(_:)), keyEquivalent: "")
+                    let sftpItem = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.browseSFTP", defaultValue: "Browse Files via SFTP"),
+                        action: #selector(ctxConnectServerSFTP(_:)),
+                        keyEquivalent: ""
+                    )
                     sftpItem.target = self
                     sftpItem.representedObject = sid
                     menu.addItem(sftpItem)
                 } else {
-                    let conn = NSMenuItem(title: "连接服务器", action: #selector(ctxConnectServer(_:)), keyEquivalent: "")
+                    let conn = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.connectServer", defaultValue: "Connect Server"),
+                        action: #selector(ctxConnectServer(_:)),
+                        keyEquivalent: ""
+                    )
                     conn.target = self
                     conn.representedObject = sid
                     menu.addItem(conn)
 
                     if srv?.kind == .sftp {
-                        let sshItem = NSMenuItem(title: "在内置终端中 SSH 连接", action: #selector(ctxConnectServerSSH(_:)), keyEquivalent: "")
+                        let sshItem = NSMenuItem(
+                            title: GotooL10n.text("sidebar.menu.sshInEmbeddedTerminal", defaultValue: "Connect SSH in Built-in Terminal"),
+                            action: #selector(ctxConnectServerSSH(_:)),
+                            keyEquivalent: ""
+                        )
                         sshItem.target = self
                         sshItem.representedObject = sid
                         menu.addItem(sshItem)
 
-                        let extItem = NSMenuItem(title: "在外部终端中 SSH 连接", action: #selector(ctxOpenExternalSSHForServer(_:)), keyEquivalent: "")
+                        let extItem = NSMenuItem(
+                            title: GotooL10n.text("sidebar.menu.sshInExternalTerminal", defaultValue: "Connect SSH in External Terminal"),
+                            action: #selector(ctxOpenExternalSSHForServer(_:)),
+                            keyEquivalent: ""
+                        )
                         extItem.target = self
                         extItem.representedObject = sid
                         menu.addItem(extItem)
@@ -2126,7 +2271,11 @@ extension SidebarView: NSMenuDelegate {
                 menu.addItem(makeLocationColorMenuItem(locationKey: locKey, currentHex: node.locationColorHex))
 
                 menu.addItem(.separator())
-                let del = NSMenuItem(title: "删除服务器配置", action: #selector(ctxDeleteServer(_:)), keyEquivalent: "")
+                let del = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.deleteServer", defaultValue: "Delete Server Configuration"),
+                    action: #selector(ctxDeleteServer(_:)),
+                    keyEquivalent: ""
+                )
                 del.target = self
                 del.representedObject = sid
                 menu.addItem(del)
@@ -2139,18 +2288,30 @@ extension SidebarView: NSMenuDelegate {
             menu.addItem(makeSidebarSectionsSubmenu())
         case .sshConfigHost:
             if let alias = node.sshConfigAlias {
-                let sshItem = NSMenuItem(title: "在内置终端中 SSH 连接", action: #selector(ctxConnectSSHConfig(_:)), keyEquivalent: "")
+                let sshItem = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.sshInEmbeddedTerminal", defaultValue: "Connect SSH in Built-in Terminal"),
+                    action: #selector(ctxConnectSSHConfig(_:)),
+                    keyEquivalent: ""
+                )
                 sshItem.target = self
                 sshItem.representedObject = alias
                 menu.addItem(sshItem)
 
-                let sftpItem = NSMenuItem(title: "以 SFTP 浏览文件", action: #selector(ctxOpenSFTPForSSHConfig(_:)), keyEquivalent: "")
+                let sftpItem = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.browseSFTP", defaultValue: "Browse Files via SFTP"),
+                    action: #selector(ctxOpenSFTPForSSHConfig(_:)),
+                    keyEquivalent: ""
+                )
                 sftpItem.target = self
                 sftpItem.representedObject = alias
                 menu.addItem(sftpItem)
 
                 menu.addItem(.separator())
-                let copyItem = NSMenuItem(title: "复制主机别名", action: #selector(ctxCopyString(_:)), keyEquivalent: "")
+                let copyItem = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.copyHostAlias", defaultValue: "Copy Host Alias"),
+                    action: #selector(ctxCopyString(_:)),
+                    keyEquivalent: ""
+                )
                 copyItem.target = self
                 copyItem.representedObject = alias
                 menu.addItem(copyItem)
@@ -2166,23 +2327,38 @@ extension SidebarView: NSMenuDelegate {
                 let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid })
             {
                 if node.isLocalMachine {
-                    let openHome = NSMenuItem(title: "打开本地主目录", action: #selector(ctxOpenLocalForTailscaleNode(_:)), keyEquivalent: "")
+                    let openHome = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.openLocalHome", defaultValue: "Open Local Home Folder"),
+                        action: #selector(ctxOpenLocalForTailscaleNode(_:)),
+                        keyEquivalent: ""
+                    )
                     openHome.target = self
                     openHome.representedObject = tid
                     menu.addItem(openHome)
 
-                    let openTerm = NSMenuItem(title: "打开本地终端", action: #selector(ctxConnectTailscalePrimary(_:)), keyEquivalent: "")
+                    let openTerm = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.openLocalTerminal", defaultValue: "Open Local Terminal"),
+                        action: #selector(ctxConnectTailscalePrimary(_:)),
+                        keyEquivalent: ""
+                    )
                     openTerm.target = self
                     openTerm.representedObject = tid
                     menu.addItem(openTerm)
 
-                    let forceSSH = NSMenuItem(title: "仍通过 SSH 连接本机（调试）", action: #selector(ctxForceSSHTailscaleNode(_:)), keyEquivalent: "")
+                    let forceSSH = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.forceSSHLocal", defaultValue: "Still Connect via SSH to Local Machine (Debug)"),
+                        action: #selector(ctxForceSSHTailscaleNode(_:)),
+                        keyEquivalent: ""
+                    )
                     forceSSH.target = self
                     forceSSH.representedObject = tid
                     forceSSH.isEnabled = tsNode.isOnline
                     menu.addItem(forceSSH)
                 } else {
-                    let primaryTitle = tsNode.supportsTailscaleSSH ? "Tailscale SSH 终端连接" : "在内置终端中 SSH 连接"
+                    let primaryTitle =
+                        tsNode.supportsTailscaleSSH
+                        ? GotooL10n.text("sidebar.menu.tailscaleSSH", defaultValue: "Connect via Tailscale SSH Terminal")
+                        : GotooL10n.text("sidebar.menu.sshInEmbeddedTerminal", defaultValue: "Connect SSH in Built-in Terminal")
                     let primaryItem = NSMenuItem(title: primaryTitle, action: #selector(ctxConnectTailscalePrimary(_:)), keyEquivalent: "")
                     primaryItem.target = self
                     primaryItem.representedObject = tid
@@ -2190,14 +2366,22 @@ extension SidebarView: NSMenuDelegate {
                     menu.addItem(primaryItem)
 
                     if tsNode.supportsTailscaleSSH {
-                        let stdSSH = NSMenuItem(title: "使用标准 OpenSSH 连接", action: #selector(ctxConnectTailscaleOpenSSH(_:)), keyEquivalent: "")
+                        let stdSSH = NSMenuItem(
+                            title: GotooL10n.text("sidebar.menu.standardOpenSSH", defaultValue: "Connect via Standard OpenSSH"),
+                            action: #selector(ctxConnectTailscaleOpenSSH(_:)),
+                            keyEquivalent: ""
+                        )
                         stdSSH.target = self
                         stdSSH.representedObject = tid
                         stdSSH.isEnabled = tsNode.isOnline
                         menu.addItem(stdSSH)
                     }
 
-                    let sftpItem = NSMenuItem(title: "以 SFTP 浏览文件", action: #selector(ctxConnectTailscaleSFTP(_:)), keyEquivalent: "")
+                    let sftpItem = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.browseSFTP", defaultValue: "Browse Files via SFTP"),
+                        action: #selector(ctxConnectTailscaleSFTP(_:)),
+                        keyEquivalent: ""
+                    )
                     sftpItem.target = self
                     sftpItem.representedObject = tid
                     sftpItem.isEnabled = tsNode.isOnline
@@ -2205,7 +2389,11 @@ extension SidebarView: NSMenuDelegate {
 
                     let osLower = tsNode.os.lowercased()
                     if osLower.contains("mac") || osLower.contains("darwin") || osLower.contains("windows") {
-                        let smbItem = NSMenuItem(title: "以 SMB 挂载共享", action: #selector(ctxConnectTailscaleSMB(_:)), keyEquivalent: "")
+                        let smbItem = NSMenuItem(
+                            title: GotooL10n.text("sidebar.menu.mountSMB", defaultValue: "Mount Share via SMB"),
+                            action: #selector(ctxConnectTailscaleSMB(_:)),
+                            keyEquivalent: ""
+                        )
                         smbItem.target = self
                         smbItem.representedObject = tid
                         smbItem.isEnabled = tsNode.isOnline
@@ -2219,19 +2407,31 @@ extension SidebarView: NSMenuDelegate {
 
                 menu.addItem(.separator())
                 if let ip = tsNode.ipv4, !ip.isEmpty {
-                    let copyIP = NSMenuItem(title: "复制 Tailscale IP (\(ip))", action: #selector(ctxCopyString(_:)), keyEquivalent: "")
+                    let copyIP = NSMenuItem(
+                        title: String(format: GotooL10n.text("sidebar.menu.copyTailscaleIP", defaultValue: "Copy Tailscale IP (%@)"), ip),
+                        action: #selector(ctxCopyString(_:)),
+                        keyEquivalent: ""
+                    )
                     copyIP.target = self
                     copyIP.representedObject = ip
                     menu.addItem(copyIP)
                 }
                 if !tsNode.dnsName.isEmpty {
-                    let copyDNS = NSMenuItem(title: "复制 MagicDNS 域名", action: #selector(ctxCopyString(_:)), keyEquivalent: "")
+                    let copyDNS = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.copyMagicDNS", defaultValue: "Copy MagicDNS Domain"),
+                        action: #selector(ctxCopyString(_:)),
+                        keyEquivalent: ""
+                    )
                     copyDNS.target = self
                     copyDNS.representedObject = tsNode.dnsName
                     menu.addItem(copyDNS)
                 }
                 if !node.isLocalMachine {
-                    let saveItem = NSMenuItem(title: "保存为服务器配置…", action: #selector(ctxSaveTailscaleAsServer(_:)), keyEquivalent: "")
+                    let saveItem = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.saveAsServer", defaultValue: "Save as Server Configuration…"),
+                        action: #selector(ctxSaveTailscaleAsServer(_:)),
+                        keyEquivalent: ""
+                    )
                     saveItem.target = self
                     saveItem.representedObject = tid
                     menu.addItem(saveItem)
@@ -2244,16 +2444,28 @@ extension SidebarView: NSMenuDelegate {
             menu.addItem(makeHideSectionMenuItem(.tailscale))
             menu.addItem(makeSidebarSectionsSubmenu())
         case .tailscaleStatus:
-            let cfgTS = NSMenuItem(title: "Tailscale 设置…", action: #selector(ctxOpenTailscaleSettings), keyEquivalent: "")
+            let cfgTS = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.tailscaleSettings", defaultValue: "Tailscale Settings…"),
+                action: #selector(ctxOpenTailscaleSettings),
+                keyEquivalent: ""
+            )
             cfgTS.target = self
             menu.addItem(cfgTS)
-            let refreshTS = NSMenuItem(title: "刷新 Tailscale 状态", action: #selector(ctxRefreshTailscale), keyEquivalent: "")
+            let refreshTS = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.refreshTailscaleStatus", defaultValue: "Refresh Tailscale Status"),
+                action: #selector(ctxRefreshTailscale),
+                keyEquivalent: ""
+            )
             refreshTS.target = self
             menu.addItem(refreshTS)
             if TailscaleService.discoverCLIPath(
                 customPath: AppState.shared.settings.customTailscaleCLIPath.isEmpty ? nil : AppState.shared.settings.customTailscaleCLIPath) != nil
             {
-                let openTS = NSMenuItem(title: "打开系统 Tailscale 应用", action: #selector(ctxOpenTailscaleApp), keyEquivalent: "")
+                let openTS = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.openSystemTailscale", defaultValue: "Open System Tailscale App"),
+                    action: #selector(ctxOpenTailscaleApp),
+                    keyEquivalent: ""
+                )
                 openTS.target = self
                 menu.addItem(openTS)
             }
@@ -2265,18 +2477,30 @@ extension SidebarView: NSMenuDelegate {
             menu.addItem(makeHideSectionMenuItem(.tailscale))
             menu.addItem(makeSidebarSectionsSubmenu())
         case .trash:
-            let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenNode(_:)), keyEquivalent: "")
+            let openItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.open", defaultValue: "Open"),
+                action: #selector(ctxOpenNode(_:)),
+                keyEquivalent: ""
+            )
             openItem.target = self
             openItem.representedObject = node
             menu.addItem(openItem)
 
-            let openTabItem = NSMenuItem(title: "在新标签页中打开", action: #selector(ctxOpenInNewTab(_:)), keyEquivalent: "")
+            let openTabItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"),
+                action: #selector(ctxOpenInNewTab(_:)),
+                keyEquivalent: ""
+            )
             openTabItem.target = self
             openTabItem.representedObject = node
             menu.addItem(openTabItem)
 
             menu.addItem(.separator())
-            let emptyItem = NSMenuItem(title: "清倒废纸篓…", action: #selector(ctxEmptyTrash), keyEquivalent: "")
+            let emptyItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.emptyTrash", defaultValue: "Empty Trash…"),
+                action: #selector(ctxEmptyTrash),
+                keyEquivalent: ""
+            )
             emptyItem.target = self
             emptyItem.applyShortcut(.emptyTrash)
             emptyItem.isEnabled = FileService.hasTrashItems()
@@ -2284,12 +2508,20 @@ extension SidebarView: NSMenuDelegate {
 
         case .location, .cloud, .recent:
             if node.kind == .location {
-                let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenNode(_:)), keyEquivalent: "")
+                let openItem = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.open", defaultValue: "Open"),
+                    action: #selector(ctxOpenNode(_:)),
+                    keyEquivalent: ""
+                )
                 openItem.target = self
                 openItem.representedObject = node
                 menu.addItem(openItem)
 
-                let openTabItem = NSMenuItem(title: "在新标签页中打开", action: #selector(ctxOpenInNewTab(_:)), keyEquivalent: "")
+                let openTabItem = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"),
+                    action: #selector(ctxOpenInNewTab(_:)),
+                    keyEquivalent: ""
+                )
                 openTabItem.target = self
                 openTabItem.representedObject = node
                 menu.addItem(openTabItem)
@@ -2297,7 +2529,11 @@ extension SidebarView: NSMenuDelegate {
                 menu.addItem(.separator())
             }
             if let path = node.path {
-                let reveal = NSMenuItem(title: "在访达中显示", action: #selector(ctxRevealPath(_:)), keyEquivalent: "")
+                let reveal = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"),
+                    action: #selector(ctxRevealPath(_:)),
+                    keyEquivalent: ""
+                )
                 reveal.target = self
                 reveal.representedObject = path
                 menu.addItem(reveal)
@@ -2321,7 +2557,11 @@ extension SidebarView: NSMenuDelegate {
         case .section:
             switch node.id {
             case "sec-cloud":
-                let addCloud = NSMenuItem(title: "连接云盘…", action: #selector(ctxAddCloudDrive), keyEquivalent: "")
+                let addCloud = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.connectCloud", defaultValue: "Connect Cloud Drive…"),
+                    action: #selector(ctxAddCloudDrive),
+                    keyEquivalent: ""
+                )
                 addCloud.target = self
                 addCloud.applyShortcut(.connectCloudDrive)
                 menu.addItem(addCloud)
@@ -2330,7 +2570,11 @@ extension SidebarView: NSMenuDelegate {
                 if let restoreAll = makeUnhideAllMenuItem() { menu.addItem(restoreAll) }
                 menu.addItem(makeHideSectionMenuItem(.cloud))
             case "sec-vol":
-                let ejectAllItem = NSMenuItem(title: "推出临时磁盘", action: #selector(ctxEjectAllAppDiskImages), keyEquivalent: "")
+                let ejectAllItem = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.ejectTempDisks", defaultValue: "Eject Temporary Disks"),
+                    action: #selector(ctxEjectAllAppDiskImages),
+                    keyEquivalent: ""
+                )
                 ejectAllItem.target = self
                 ejectAllItem.applyShortcut(.ejectAllAppDiskImages)
                 menu.addItem(ejectAllItem)
@@ -2339,7 +2583,11 @@ extension SidebarView: NSMenuDelegate {
                 if let restoreAll = makeUnhideAllMenuItem() { menu.addItem(restoreAll) }
                 menu.addItem(makeHideSectionMenuItem(.volumes))
             case "sec-srv", "sec-loc":
-                let addSrv = NSMenuItem(title: "连接服务器…", action: #selector(ctxAddServer), keyEquivalent: "")
+                let addSrv = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.connectServerEllipsis", defaultValue: "Connect Server…"),
+                    action: #selector(ctxAddServer),
+                    keyEquivalent: ""
+                )
                 addSrv.target = self
                 addSrv.applyShortcut(.connectServer)
                 menu.addItem(addSrv)
@@ -2348,13 +2596,25 @@ extension SidebarView: NSMenuDelegate {
                 if let restoreAll = makeUnhideAllMenuItem() { menu.addItem(restoreAll) }
                 menu.addItem(makeHideSectionMenuItem(.remoteServers))
             case "sec-tailscale":
-                let cfgTS = NSMenuItem(title: "Tailscale 设置…", action: #selector(ctxOpenTailscaleSettings), keyEquivalent: "")
+                let cfgTS = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.tailscaleSettings", defaultValue: "Tailscale Settings…"),
+                    action: #selector(ctxOpenTailscaleSettings),
+                    keyEquivalent: ""
+                )
                 cfgTS.target = self
                 menu.addItem(cfgTS)
-                let refreshTS = NSMenuItem(title: "刷新 Tailscale 节点", action: #selector(ctxRefreshTailscale), keyEquivalent: "")
+                let refreshTS = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.refreshTailscaleNodes", defaultValue: "Refresh Tailscale Nodes"),
+                    action: #selector(ctxRefreshTailscale),
+                    keyEquivalent: ""
+                )
                 refreshTS.target = self
                 menu.addItem(refreshTS)
-                let openTS = NSMenuItem(title: "打开系统 Tailscale 应用", action: #selector(ctxOpenTailscaleApp), keyEquivalent: "")
+                let openTS = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.openSystemTailscale", defaultValue: "Open System Tailscale App"),
+                    action: #selector(ctxOpenTailscaleApp),
+                    keyEquivalent: ""
+                )
                 openTS.target = self
                 menu.addItem(openTS)
                 menu.addItem(.separator())
@@ -2376,7 +2636,9 @@ extension SidebarView: NSMenuDelegate {
         let payload = SidebarHideItemPayload(key: key, title: node.title)
         let isHidden = node.isHiddenItem || AppState.shared.isSidebarItemHidden(key: key)
         let item = NSMenuItem(
-            title: isHidden ? "取消隐藏「\(node.title)」" : "隐藏「\(node.title)」",
+            title: isHidden
+                ? String(format: GotooL10n.text("sidebar.menu.unhideItem", defaultValue: "Unhide \"%@\""), node.title)
+                : String(format: GotooL10n.text("sidebar.menu.hideItem", defaultValue: "Hide \"%@\""), node.title),
             action: isHidden ? #selector(ctxUnhideSidebarItem(_:)) : #selector(ctxHideSidebarItem(_:)),
             keyEquivalent: ""
         )
@@ -2387,7 +2649,10 @@ extension SidebarView: NSMenuDelegate {
 
     private func makeShowHiddenItemsMenuItem(in section: SidebarToggleableSection? = nil) -> NSMenuItem {
         let count = AppState.shared.hiddenSidebarItemCount(in: section)
-        let title = count > 0 ? "显示隐藏项 (\(count))" : "显示隐藏项"
+        let title =
+            count > 0
+            ? String(format: GotooL10n.text("sidebar.menu.showHiddenItemsCount", defaultValue: "Show Hidden Items (%lld)"), Int64(count))
+            : GotooL10n.text("sidebar.menu.showHiddenItems", defaultValue: "Show Hidden Items")
         let item = NSMenuItem(
             title: title,
             action: #selector(ctxToggleShowHiddenSidebarItems),
@@ -2402,7 +2667,7 @@ extension SidebarView: NSMenuDelegate {
         let total = AppState.shared.settings.hiddenSidebarItemIDs.count
         guard total > 0 else { return nil }
         let item = NSMenuItem(
-            title: "恢复全部隐藏项 (\(total))",
+            title: String(format: GotooL10n.text("sidebar.menu.restoreAllHidden", defaultValue: "Restore All Hidden Items (%lld)"), Int64(total)),
             action: #selector(ctxUnhideAllSidebarItems),
             keyEquivalent: ""
         )
@@ -2412,7 +2677,7 @@ extension SidebarView: NSMenuDelegate {
 
     private func makeHideSectionMenuItem(_ section: SidebarToggleableSection) -> NSMenuItem {
         let item = NSMenuItem(
-            title: "隐藏「\(section.displayTitle)」分组",
+            title: String(format: GotooL10n.text("sidebar.menu.hideSection", defaultValue: "Hide \"%@\" Section"), section.displayTitle),
             action: #selector(ctxHideSidebarSection(_:)),
             keyEquivalent: ""
         )
@@ -2422,8 +2687,9 @@ extension SidebarView: NSMenuDelegate {
     }
 
     private func makeSidebarSectionsSubmenu() -> NSMenuItem {
-        let root = NSMenuItem(title: "侧栏分组", action: nil, keyEquivalent: "")
-        let sub = NSMenu(title: "侧栏分组")
+        let sectionsTitle = GotooL10n.text("sidebar.menu.sections", defaultValue: "Sidebar Sections")
+        let root = NSMenuItem(title: sectionsTitle, action: nil, keyEquivalent: "")
+        let sub = NSMenu(title: sectionsTitle)
         for sec in SidebarToggleableSection.allCases {
             let item = NSMenuItem(
                 title: sec.displayTitle,
@@ -2445,8 +2711,9 @@ extension SidebarView: NSMenuDelegate {
     }
 
     private func makeLocationColorMenuItem(locationKey: String, currentHex: String?) -> NSMenuItem {
-        let root = NSMenuItem(title: "位置颜色", action: nil, keyEquivalent: "")
-        let sub = NSMenu(title: "位置颜色")
+        let colorTitle = GotooL10n.text("sidebar.menu.locationColor", defaultValue: "Location Color")
+        let root = NSMenuItem(title: colorTitle, action: nil, keyEquivalent: "")
+        let sub = NSMenu(title: colorTitle)
         for opt in LocationColorPalette.options {
             let item = NSMenuItem(title: opt.name, action: #selector(ctxPickLocationColor(_:)), keyEquivalent: "")
             item.target = self
@@ -2460,7 +2727,11 @@ extension SidebarView: NSMenuDelegate {
             sub.addItem(item)
         }
         sub.addItem(.separator())
-        let clearItem = NSMenuItem(title: "默认/清除", action: #selector(ctxPickLocationColor(_:)), keyEquivalent: "")
+        let clearItem = NSMenuItem(
+            title: GotooL10n.text("sidebar.menu.defaultClearColor", defaultValue: "Default / Clear"),
+            action: #selector(ctxPickLocationColor(_:)),
+            keyEquivalent: ""
+        )
         clearItem.target = self
         clearItem.representedObject = LocationColorPayload(locationKey: locationKey, hex: nil)
         if currentHex == nil {
@@ -2675,7 +2946,16 @@ extension SidebarView: NSMenuDelegate {
             let section = SidebarToggleableSection(rawValue: raw)
         else { return }
         AppState.shared.setSidebarSectionVisible(section, visible: false)
-        AppState.shared.setStatus("已隐藏侧栏「\(section.displayTitle)」分组（可在「显示 › 侧栏分组」或侧栏右键重新开启）", severity: .info)
+        AppState.shared.setStatus(
+            String(
+                format: GotooL10n.text(
+                    "sidebar.status.sectionHiddenHint",
+                    defaultValue: "Hidden sidebar section \"%@\" (re-enable via View › Sidebar Sections or sidebar context menu)"
+                ),
+                section.displayTitle
+            ),
+            severity: .info
+        )
     }
 
     @objc private func ctxToggleSidebarSection(_ s: NSMenuItem) {
@@ -2683,8 +2963,11 @@ extension SidebarView: NSMenuDelegate {
             let section = SidebarToggleableSection(rawValue: raw)
         else { return }
         let visible = AppState.shared.toggleSidebarSection(section)
-        let actionWord = visible ? "已显示" : "已隐藏"
-        AppState.shared.setStatus("\(actionWord)侧栏「\(section.displayTitle)」分组", severity: .info)
+        let message =
+            visible
+            ? String(format: GotooL10n.text("sidebar.status.sectionShown", defaultValue: "Shown sidebar section \"%@\""), section.displayTitle)
+            : String(format: GotooL10n.text("sidebar.status.sectionHidden", defaultValue: "Hidden sidebar section \"%@\""), section.displayTitle)
+        AppState.shared.setStatus(message, severity: .info)
     }
 
     @objc private func ctxHideSidebarItem(_ s: NSMenuItem) {
@@ -2882,7 +3165,10 @@ public final class SidebarCellView: NSTableCellView {
 
         actionBtn.isBordered = false
         actionBtn.title = ""
-        if let plusImg = NSImage(systemSymbolName: "plus", accessibilityDescription: "添加") {
+        if let plusImg = NSImage(
+            systemSymbolName: "plus",
+            accessibilityDescription: GotooL10n.text("sidebar.action.add", defaultValue: "Add")
+        ) {
             let cfg = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
             let styled = plusImg.withSymbolConfiguration(cfg) ?? plusImg
             styled.isTemplate = true
@@ -2899,9 +3185,10 @@ public final class SidebarCellView: NSTableCellView {
         ejectBtn.isBordered = false
         ejectBtn.target = self
         ejectBtn.action = #selector(ejectTapped)
-        ejectBtn.toolTip = "推出"
+        let ejectTitle = GotooL10n.text("sidebar.menu.eject", defaultValue: "Eject")
+        ejectBtn.toolTip = ejectTitle
         ejectBtn.isHidden = true
-        if let img = NSImage(systemSymbolName: "eject.fill", accessibilityDescription: "推出") {
+        if let img = NSImage(systemSymbolName: "eject.fill", accessibilityDescription: ejectTitle) {
             let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
             let styled = img.withSymbolConfiguration(cfg) ?? img
             styled.isTemplate = true
@@ -2959,7 +3246,9 @@ public final class SidebarCellView: NSTableCellView {
             pointSize: 9.5,
             weight: .semibold,
             canvasSize: NSSize(width: 11, height: 11),
-            accessibilityDescription: expanded ? "收起分组" : "展开分组"
+            accessibilityDescription: expanded
+                ? GotooL10n.text("sidebar.section.collapse", defaultValue: "Collapse Section")
+                : GotooL10n.text("sidebar.section.expand", defaultValue: "Expand Section")
         )
         disclosureView.contentTintColor = AppState.shared.resolvedTheme.inkTertiary
     }
@@ -3037,7 +3326,11 @@ public final class SidebarCellView: NSTableCellView {
 
     private func compactTooltipText(for node: SidebarNode) -> String {
         if node.kind == .section {
-            return "\(node.title) · \(node.children.count) 项"
+            return String(
+                format: GotooL10n.text("sidebar.section.compactTooltip", defaultValue: "%@ · %lld items"),
+                node.title,
+                Int64(node.children.count)
+            )
         }
         if node.kind == .tag {
             return FileService.finderTagAccessibilityLabel(for: node.title)
@@ -3261,50 +3554,55 @@ public final class SidebarCellView: NSTableCellView {
             actionBtn.contentTintColor = theme.inkTertiary
             switch node.id {
             case "sec-ws":
+                let saveWsTitle = GotooL10n.text("sidebar.action.saveWorkspace", defaultValue: "Save Workspace")
                 actionBtn.image = GotooSymbolMetrics.opticallyCenteredTemplateImage(
                     "plus",
                     pointSize: 10.5,
                     weight: .semibold,
                     canvasSize: NSSize(width: 14, height: 14),
-                    accessibilityDescription: "保存工作区"
+                    accessibilityDescription: saveWsTitle
                 )
-                actionBtn.toolTip = "保存工作区"
+                actionBtn.toolTip = saveWsTitle
             case "sec-cloud":
+                let addCloudTitle = GotooL10n.text("sidebar.action.addCloudDrive", defaultValue: "Add Cloud Drive")
                 actionBtn.image = GotooSymbolMetrics.opticallyCenteredTemplateImage(
                     "plus",
                     pointSize: 10.5,
                     weight: .semibold,
                     canvasSize: NSSize(width: 14, height: 14),
-                    accessibilityDescription: "添加云盘"
+                    accessibilityDescription: addCloudTitle
                 )
-                actionBtn.toolTip = GotooTooltipController.tooltipText("添加云盘", action: .connectCloudDrive)
+                actionBtn.toolTip = GotooTooltipController.tooltipText(addCloudTitle, action: .connectCloudDrive)
             case "sec-vol":
+                let ejectDisksTitle = GotooL10n.text("sidebar.menu.ejectTempDisks", defaultValue: "Eject Temporary Disks")
                 actionBtn.image = GotooSymbolMetrics.opticallyCenteredTemplateImage(
                     "eject.circle",
                     pointSize: 11.0,
                     weight: .medium,
                     canvasSize: NSSize(width: 14, height: 14),
-                    accessibilityDescription: "推出临时磁盘"
+                    accessibilityDescription: ejectDisksTitle
                 )
-                actionBtn.toolTip = GotooTooltipController.tooltipText("推出临时磁盘", action: .ejectAllAppDiskImages)
+                actionBtn.toolTip = GotooTooltipController.tooltipText(ejectDisksTitle, action: .ejectAllAppDiskImages)
             case "sec-tailscale":
+                let refreshNodesTitle = GotooL10n.text("sidebar.menu.refreshTailscaleNodes", defaultValue: "Refresh Tailscale Nodes")
                 actionBtn.image = GotooSymbolMetrics.opticallyCenteredTemplateImage(
                     "arrow.clockwise",
                     pointSize: 10.0,
                     weight: .medium,
                     canvasSize: NSSize(width: 14, height: 14),
-                    accessibilityDescription: "刷新 Tailscale 节点"
+                    accessibilityDescription: refreshNodesTitle
                 )
-                actionBtn.toolTip = "刷新 Tailscale 节点"
+                actionBtn.toolTip = refreshNodesTitle
             default:
+                let connectSrvTitle = GotooL10n.text("sidebar.menu.connectServer", defaultValue: "Connect Server")
                 actionBtn.image = GotooSymbolMetrics.opticallyCenteredTemplateImage(
                     "plus",
                     pointSize: 10.5,
                     weight: .semibold,
                     canvasSize: NSSize(width: 14, height: 14),
-                    accessibilityDescription: "连接服务器"
+                    accessibilityDescription: connectSrvTitle
                 )
-                actionBtn.toolTip = GotooTooltipController.tooltipText("连接服务器", action: .connectServer)
+                actionBtn.toolTip = GotooTooltipController.tooltipText(connectSrvTitle, action: .connectServer)
             }
             let showDisclosure = !node.children.isEmpty
             disclosureView.isHidden = !showDisclosure
@@ -3714,17 +4012,17 @@ private final class SidebarFilterEmptyStateView: NSView {
         symbol: "line.3.horizontal.decrease.circle",
         pointSize: 22,
         weight: .regular,
-        accessibilityLabel: "无匹配项"
+        accessibilityLabel: GotooL10n.text("sidebar.filter.noMatches", defaultValue: "No Matches")
     )
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel(
-        "无匹配项",
+        GotooL10n.text("sidebar.filter.noMatches", defaultValue: "No Matches"),
         font: DesignTokens.fontMedium(12),
         alignment: .center
     )
     private let clearBtn = GotooPillButton(
-        title: "清除筛选",
+        title: GotooL10n.text("sidebar.filter.clear", defaultValue: "Clear Filter"),
         style: .ghost,
-        tooltip: "清除筛选 (Esc)"
+        tooltip: GotooL10n.text("sidebar.filter.clearTooltip", defaultValue: "Clear Filter (Esc)")
     )
 
     override init(frame frameRect: NSRect) {

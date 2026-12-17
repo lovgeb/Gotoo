@@ -6,19 +6,30 @@ import Testing
 @Suite("UserFacingErrorMapper & AI Status Tests")
 struct UserFacingErrorMapperTests {
 
+    private func expectedActionMessage(action: String, reason: String) -> String {
+        String(
+            format: GotooAIL10n.text("error.format.actionFailedReason", defaultValue: "%@ failed: %@"),
+            action,
+            reason
+        )
+    }
+
     @Test("Maps permission denied errors to plain copy with recovery guidance")
     func mapsPermissionDenied() {
         let cocoaErr = CocoaError(.fileReadNoPermission)
         let mappedCocoa = UserFacingErrorMapper.map(cocoaErr, action: "打开文件")
-        #expect(mappedCocoa.message.contains("打开文件失败"))
-        #expect(mappedCocoa.message.contains("权限"))
+        let permissionDeniedReason = GotooAIL10n.text(
+            "error.permissionDenied.message",
+            defaultValue: "You do not have permission to access or modify this item"
+        )
+        #expect(mappedCocoa.message == expectedActionMessage(action: "打开文件", reason: permissionDeniedReason))
         #expect(!mappedCocoa.message.contains("NSCocoaErrorDomain"))
         #expect(mappedCocoa.recoverySuggestion?.isEmpty == false)
         #expect(mappedCocoa.technicalDetail?.contains("NSCocoaErrorDomain") == true)
 
         let posixErr = POSIXError(.EACCES)
         let mappedPOSIX = UserFacingErrorMapper.map(posixErr)
-        #expect(mappedPOSIX.message.contains("权限"))
+        #expect(mappedPOSIX.message == permissionDeniedReason)
         #expect(!mappedPOSIX.message.contains("NSPOSIXErrorDomain"))
         #expect(mappedPOSIX.recoverySuggestion?.isEmpty == false)
         #expect(mappedPOSIX.technicalDetail?.contains("NSPOSIXErrorDomain") == true)
@@ -28,18 +39,34 @@ struct UserFacingErrorMapperTests {
     func mapsFileLockedAndReadOnly() {
         let lockedErr = CocoaError(.fileLocking)
         let mappedLocked = UserFacingErrorMapper.map(lockedErr, action: "重命名文件")
-        #expect(mappedLocked.message.contains("锁定") || mappedLocked.message.contains("占用"))
+        let lockedReason = GotooAIL10n.text(
+            "error.cocoa.fileLocked.message",
+            defaultValue: "The file is currently locked or in use by another app"
+        )
+        #expect(mappedLocked.message == expectedActionMessage(action: "重命名文件", reason: lockedReason))
         #expect(!mappedLocked.message.contains("NSCocoaErrorDomain"))
         #expect(mappedLocked.recoverySuggestion?.isEmpty == false)
 
         let readOnlyErr = CocoaError(.fileWriteVolumeReadOnly)
         let mappedRO = UserFacingErrorMapper.map(readOnlyErr)
-        #expect(mappedRO.message.contains("只读"))
+        #expect(
+            mappedRO.message
+                == GotooAIL10n.text(
+                    "error.volumeReadOnly.message",
+                    defaultValue: "The destination volume is read-only and cannot be modified"
+                )
+        )
         #expect(mappedRO.recoverySuggestion?.isEmpty == false)
 
         let busyErr = POSIXError(.EBUSY)
         let mappedBusy = UserFacingErrorMapper.map(busyErr)
-        #expect(mappedBusy.message.contains("占用"))
+        #expect(
+            mappedBusy.message
+                == GotooAIL10n.text(
+                    "error.posix.busy.message",
+                    defaultValue: "The file or volume is in use by another app"
+                )
+        )
         #expect(mappedBusy.recoverySuggestion?.isEmpty == false)
     }
 
@@ -47,13 +74,23 @@ struct UserFacingErrorMapperTests {
     func mapsDiskFull() {
         let cocoaFull = CocoaError(.fileWriteOutOfSpace)
         let mappedCocoa = UserFacingErrorMapper.map(cocoaFull, action: "复制文件")
-        #expect(mappedCocoa.message.contains("空间不足"))
+        let outOfSpaceReason = GotooAIL10n.text(
+            "error.outOfSpace.message",
+            defaultValue: "Not enough free disk space"
+        )
+        #expect(mappedCocoa.message == expectedActionMessage(action: "复制文件", reason: outOfSpaceReason))
         #expect(!mappedCocoa.message.contains("NSCocoaErrorDomain"))
-        #expect(mappedCocoa.recoverySuggestion?.contains("释放") == true || mappedCocoa.recoverySuggestion?.contains("清理") == true)
+        #expect(
+            mappedCocoa.recoverySuggestion
+                == GotooAIL10n.text(
+                    "error.outOfSpace.recovery",
+                    defaultValue: "Empty the Trash or free up some storage space, then try again."
+                )
+        )
 
         let posixFull = POSIXError(.ENOSPC)
         let mappedPOSIX = UserFacingErrorMapper.map(posixFull)
-        #expect(mappedPOSIX.message.contains("空间不足"))
+        #expect(mappedPOSIX.message == outOfSpaceReason)
         #expect(mappedPOSIX.recoverySuggestion?.isEmpty == false)
     }
 
@@ -61,13 +98,17 @@ struct UserFacingErrorMapperTests {
     func mapsMissingFile() {
         let cocoaMissing = CocoaError(.fileReadNoSuchFile)
         let mappedCocoa = UserFacingErrorMapper.map(cocoaMissing, action: "读取文件")
-        #expect(mappedCocoa.message.contains("找不到"))
+        let notFoundReason = GotooAIL10n.text(
+            "error.notFound.message",
+            defaultValue: "The target file or folder could not be found"
+        )
+        #expect(mappedCocoa.message == expectedActionMessage(action: "读取文件", reason: notFoundReason))
         #expect(!mappedCocoa.message.contains("NSCocoaErrorDomain"))
         #expect(mappedCocoa.recoverySuggestion?.isEmpty == false)
 
         let posixMissing = POSIXError(.ENOENT)
         let mappedPOSIX = UserFacingErrorMapper.map(posixMissing)
-        #expect(mappedPOSIX.message.contains("找不到"))
+        #expect(mappedPOSIX.message == notFoundReason)
         #expect(mappedPOSIX.recoverySuggestion?.isEmpty == false)
     }
 
@@ -75,9 +116,19 @@ struct UserFacingErrorMapperTests {
     func mapsOfflineURLError() {
         let offline = URLError(.notConnectedToInternet)
         let mapped = UserFacingErrorMapper.map(offline, action: "连接云盘")
-        #expect(mapped.message.contains("未连接到互联网"))
+        let offlineReason = GotooAIL10n.text(
+            "error.url.offline.message",
+            defaultValue: "Not connected to the internet"
+        )
+        #expect(mapped.message == expectedActionMessage(action: "连接云盘", reason: offlineReason))
         #expect(!mapped.message.contains("NSURLErrorDomain"))
-        #expect(mapped.recoverySuggestion?.contains("网络") == true)
+        #expect(
+            mapped.recoverySuggestion
+                == GotooAIL10n.text(
+                    "error.url.offline.recovery",
+                    defaultValue: "Check your Wi-Fi or wired network connection and try again."
+                )
+        )
         #expect(mapped.technicalDetail?.contains("NSURLErrorDomain") == true)
     }
 
@@ -90,8 +141,11 @@ struct UserFacingErrorMapperTests {
         #expect(legacy.inlineSummary == "自定义错误")
 
         let wrapped = FileOpError.from(URLError(.timedOut), action: "下载文件")
-        #expect(wrapped.message.contains("下载文件失败"))
-        #expect(wrapped.message.contains("超时"))
+        let timedOutReason = GotooAIL10n.text(
+            "error.url.timedOut.message",
+            defaultValue: "The network request timed out"
+        )
+        #expect(wrapped.message == expectedActionMessage(action: "下载文件", reason: timedOutReason))
         #expect(wrapped.recoverySuggestion?.isEmpty == false)
         #expect(wrapped.technicalDetail?.contains("NSURLErrorDomain") == true)
         #expect(wrapped.inlineSummary.contains(wrapped.message))

@@ -125,38 +125,65 @@ public final class FileContextMenu: NSObject {
 
         if effectiveCloudDir {
             if hasSel {
-                let openTitle = (single && entries[0].isDirectory) ? "打开云端文件夹" : "打开"
+                let openTitle =
+                    (single && entries[0].isDirectory)
+                    ? GotooL10n.text("contextMenu.openCloudFolder", defaultValue: "Open Cloud Folder")
+                    : GotooL10n.text("contextMenu.open", defaultValue: "Open")
                 add(menu, openTitle, #selector(actOpen), enabled: true, actionID: .openSelected)
 
                 let canDownloadNow = entries.contains { $0.isDirectory || $0.cloudSyncState != .materialized }
                 let canRemoveDownload = entries.contains { !$0.isDirectory && $0.cloudSyncState == .materialized }
                 if canDownloadNow {
-                    add(menu, "立即下载到本地", #selector(actCloudDownloadNow), enabled: true)
+                    add(menu, GotooL10n.text("contextMenu.cloudDownloadNow", defaultValue: "Download Now"), #selector(actCloudDownloadNow), enabled: true)
                 }
                 if canRemoveDownload {
-                    add(menu, "移除本地下载", #selector(actCloudRemoveDownload), enabled: true)
+                    add(
+                        menu,
+                        GotooL10n.text("contextMenu.cloudRemoveDownload", defaultValue: "Remove Download"),
+                        #selector(actCloudRemoveDownload),
+                        enabled: true
+                    )
                 }
 
                 menu.addItem(.separator())
-                add(menu, "重命名…", #selector(actCloudRename), enabled: single)
-                add(menu, "制作副本", #selector(actCloudDuplicate), enabled: true, actionID: .duplicate)
-                let cloudTrashItem = add(menu, "移到云端废纸篓", #selector(actCloudTrash), enabled: true)
-                let cloudDeleteItem = add(menu, "永久删除…", #selector(actCloudDelete), enabled: true)
+                add(menu, GotooL10n.text("contextMenu.renameEllipsis", defaultValue: "Rename…"), #selector(actCloudRename), enabled: single)
+                add(menu, GotooL10n.text("contextMenu.duplicate", defaultValue: "Duplicate"), #selector(actCloudDuplicate), enabled: true, actionID: .duplicate)
+                let cloudTrashItem = add(
+                    menu,
+                    GotooL10n.text("contextMenu.cloudTrash", defaultValue: "Move to Cloud Trash"),
+                    #selector(actCloudTrash),
+                    enabled: true
+                )
+                let cloudDeleteItem = add(
+                    menu,
+                    GotooL10n.text("contextMenu.deletePermanentlyEllipsis", defaultValue: "Delete Permanently…"),
+                    #selector(actCloudDelete),
+                    enabled: true
+                )
                 configureOptionAlternate(cloudDeleteItem, for: cloudTrashItem)
 
                 menu.addItem(.separator())
-                let copyPathItem = NSMenuItem(title: "复制路径", action: nil, keyEquivalent: "")
+                let copyPathItem = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.copyPath", defaultValue: "Copy Path"),
+                    action: nil,
+                    keyEquivalent: ""
+                )
                 let copyPathSub = NSMenu()
                 copyPathSub.autoenablesItems = false
-                add(copyPathSub, "复制文件名", #selector(actCopyFilename), enabled: true)
-                add(copyPathSub, "复制云端 URL", #selector(actCopyURL), enabled: true)
+                add(copyPathSub, GotooL10n.text("contextMenu.copyFilename", defaultValue: "Copy Filename"), #selector(actCopyFilename), enabled: true)
+                add(copyPathSub, GotooL10n.text("contextMenu.copyCloudURL", defaultValue: "Copy Cloud URL"), #selector(actCopyURL), enabled: true)
                 copyPathItem.submenu = copyPathSub
                 menu.addItem(copyPathItem)
                 menu.addItem(.separator())
             }
-            add(menu, "上传文件到此云端文件夹…", #selector(actCloudUpload), enabled: true)
-            add(menu, "新建云端文件夹…", #selector(actCloudNewFolder), enabled: true)
-            add(menu, "刷新", #selector(actRefresh), enabled: true, actionID: .refresh)
+            add(
+                menu,
+                GotooL10n.text("contextMenu.cloudUpload", defaultValue: "Upload Files to This Cloud Folder…"),
+                #selector(actCloudUpload),
+                enabled: true
+            )
+            add(menu, GotooL10n.text("contextMenu.cloudNewFolder", defaultValue: "New Cloud Folder…"), #selector(actCloudNewFolder), enabled: true)
+            add(menu, GotooL10n.text("contextMenu.refresh", defaultValue: "Refresh"), #selector(actRefresh), enabled: true, actionID: .refresh)
             sanitizeSeparators(in: menu)
             return menu
         }
@@ -164,70 +191,166 @@ public final class FileContextMenu: NSObject {
         if isRemoteContext {
             if hasSel {
                 if single && entries[0].isDirectory {
-                    add(menu, "打开远程目录", #selector(actOpen), enabled: true, actionID: .openSelected)
+                    add(
+                        menu,
+                        GotooL10n.text("contextMenu.openRemoteFolder", defaultValue: "Open Remote Folder"),
+                        #selector(actOpen),
+                        enabled: true,
+                        actionID: .openSelected
+                    )
                 }
-                add(menu, "打开所在文件夹", #selector(actOpenEnclosingFolder), enabled: single)
-                let downloadTitle = entries.count > 1 ? "下载 \(entries.count) 项到本地…" : "下载到本地…"
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.openEnclosingFolder", defaultValue: "Open Enclosing Folder"),
+                    #selector(actOpenEnclosingFolder),
+                    enabled: single
+                )
+                let downloadTitle =
+                    entries.count > 1
+                    ? String(
+                        format: GotooL10n.text("contextMenu.remoteDownloadMultiple", defaultValue: "Download %lld Items to Local…"),
+                        Int64(entries.count)
+                    )
+                    : GotooL10n.text("contextMenu.remoteDownload", defaultValue: "Download to Local…")
                 add(menu, downloadTitle, #selector(actRemoteDownload), enabled: true)
-                add(menu, "重命名远程项目…", #selector(actRemoteRename), enabled: single)
-                let deleteTitle = entries.count > 1 ? "删除 \(entries.count) 个远程项目…" : "删除远程项目…"
+                add(menu, GotooL10n.text("contextMenu.remoteRename", defaultValue: "Rename Remote Item…"), #selector(actRemoteRename), enabled: single)
+                let deleteTitle =
+                    entries.count > 1
+                    ? String(
+                        format: GotooL10n.text("contextMenu.remoteDeleteMultiple", defaultValue: "Delete %lld Remote Items…"),
+                        Int64(entries.count)
+                    )
+                    : GotooL10n.text("contextMenu.remoteDelete", defaultValue: "Delete Remote Item…")
                 add(menu, deleteTitle, #selector(actRemoteDelete), enabled: true)
                 menu.addItem(.separator())
             }
-            add(menu, "上传本地文件到此远程目录…", #selector(actRemoteUpload), enabled: true)
-            add(menu, "新建远程文件夹…", #selector(actRemoteNewFolder), enabled: true)
-            add(menu, "刷新", #selector(actRefresh), enabled: true, actionID: .refresh)
+            add(
+                menu,
+                GotooL10n.text("contextMenu.remoteUpload", defaultValue: "Upload Local Files to This Remote Folder…"),
+                #selector(actRemoteUpload),
+                enabled: true
+            )
+            add(menu, GotooL10n.text("contextMenu.remoteNewFolder", defaultValue: "New Remote Folder…"), #selector(actRemoteNewFolder), enabled: true)
+            add(menu, GotooL10n.text("contextMenu.refresh", defaultValue: "Refresh"), #selector(actRefresh), enabled: true, actionID: .refresh)
             sanitizeSeparators(in: menu)
             return menu
         }
 
         if isArchiveContext {
             if hasSel {
-                let openTitle = entries.count > 1 ? "打开 \(entries.count) 个项目" : "打开"
+                let openTitle =
+                    entries.count > 1
+                    ? String(
+                        format: GotooL10n.text("contextMenu.openMultiple", defaultValue: "Open %lld Items"),
+                        Int64(entries.count)
+                    )
+                    : GotooL10n.text("contextMenu.open", defaultValue: "Open")
                 add(menu, openTitle, #selector(actOpen), enabled: true, actionID: .openSelected)
-                add(menu, "快速查看", #selector(actQuickLook), enabled: true, actionID: .quickLook)
+                add(menu, GotooL10n.text("contextMenu.quickLook", defaultValue: "Quick Look"), #selector(actQuickLook), enabled: true, actionID: .quickLook)
                 menu.addItem(.separator())
-                add(menu, "解压所选到此处", #selector(actArchiveExtractSelectedHere), enabled: true)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.archiveExtractSelectedHere", defaultValue: "Extract Selected Here"),
+                    #selector(actArchiveExtractSelectedHere),
+                    enabled: true
+                )
                 if hasOtherPane {
-                    add(menu, "解压到另一窗格", #selector(actArchiveExtractToOtherPane), enabled: true)
+                    add(
+                        menu,
+                        GotooL10n.text("contextMenu.archiveExtractToOtherPane", defaultValue: "Extract to Other Pane"),
+                        #selector(actArchiveExtractToOtherPane),
+                        enabled: true
+                    )
                 }
-                add(menu, "解压到指定文件夹…", #selector(actArchiveExtractToFolder), enabled: true)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.archiveExtractToFolder", defaultValue: "Extract to Folder…"),
+                    #selector(actArchiveExtractToFolder),
+                    enabled: true
+                )
                 menu.addItem(.separator())
-                let copyPathItem = NSMenuItem(title: "复制路径", action: nil, keyEquivalent: "")
+                let copyPathItem = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.copyPath", defaultValue: "Copy Path"),
+                    action: nil,
+                    keyEquivalent: ""
+                )
                 let copyPathSub = NSMenu()
                 copyPathSub.autoenablesItems = false
-                add(copyPathSub, "复制归档内路径", #selector(actArchiveCopyInternalPath), enabled: true)
-                add(copyPathSub, "复制文件名", #selector(actCopyFilename), enabled: true)
+                add(
+                    copyPathSub,
+                    GotooL10n.text("contextMenu.archiveCopyInternalPath", defaultValue: "Copy Archive Path"),
+                    #selector(actArchiveCopyInternalPath),
+                    enabled: true
+                )
+                add(copyPathSub, GotooL10n.text("contextMenu.copyFilename", defaultValue: "Copy Filename"), #selector(actCopyFilename), enabled: true)
                 copyPathItem.submenu = copyPathSub
                 menu.addItem(copyPathItem)
                 menu.addItem(.separator())
-                add(menu, "重命名", #selector(actRename), enabled: false)
-                add(menu, "移到废纸篓", #selector(actTrash), enabled: false, actionID: .moveToTrash)
-                add(menu, "立即删除…", #selector(actDeleteDirect), enabled: false, actionID: .deleteDirectly)
+                add(menu, GotooL10n.text("contextMenu.rename", defaultValue: "Rename"), #selector(actRename), enabled: false)
+                add(menu, GotooL10n.text("contextMenu.moveToTrash", defaultValue: "Move to Trash"), #selector(actTrash), enabled: false, actionID: .moveToTrash)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…"),
+                    #selector(actDeleteDirect),
+                    enabled: false,
+                    actionID: .deleteDirectly
+                )
             } else {
-                add(menu, "新建文件夹", #selector(actNewFolder), enabled: false, actionID: .newFolder)
-                add(menu, "粘贴", #selector(actPaste), enabled: false, actionID: .paste)
+                add(menu, GotooL10n.text("contextMenu.newFolder", defaultValue: "New Folder"), #selector(actNewFolder), enabled: false, actionID: .newFolder)
+                add(menu, GotooL10n.text("contextMenu.paste", defaultValue: "Paste"), #selector(actPaste), enabled: false, actionID: .paste)
                 menu.addItem(.separator())
-                add(menu, "解压全部到此处", #selector(actArchiveExtractSelectedHere), enabled: true)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.archiveExtractAllHere", defaultValue: "Extract All Here"),
+                    #selector(actArchiveExtractSelectedHere),
+                    enabled: true
+                )
                 if hasOtherPane {
-                    add(menu, "解压全部到另一窗格", #selector(actArchiveExtractToOtherPane), enabled: true)
+                    add(
+                        menu,
+                        GotooL10n.text("contextMenu.archiveExtractAllToOtherPane", defaultValue: "Extract All to Other Pane"),
+                        #selector(actArchiveExtractToOtherPane),
+                        enabled: true
+                    )
                 }
-                add(menu, "解压全部到指定文件夹…", #selector(actArchiveExtractToFolder), enabled: true)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.archiveExtractAllToFolder", defaultValue: "Extract All to Folder…"),
+                    #selector(actArchiveExtractToFolder),
+                    enabled: true
+                )
                 menu.addItem(.separator())
-                add(menu, "刷新", #selector(actRefresh), enabled: true, actionID: .refresh)
+                add(menu, GotooL10n.text("contextMenu.refresh", defaultValue: "Refresh"), #selector(actRefresh), enabled: true, actionID: .refresh)
             }
             sanitizeSeparators(in: menu)
             return menu
         }
 
         if hasSel {
-            let openTitle = entries.count > 1 ? "打开 \(entries.count) 个项目" : "打开"
+            let openTitle =
+                entries.count > 1
+                ? String(
+                    format: GotooL10n.text("contextMenu.openMultiple", defaultValue: "Open %lld Items"),
+                    Int64(entries.count)
+                )
+                : GotooL10n.text("contextMenu.open", defaultValue: "Open")
             add(menu, openTitle, #selector(actOpen), enabled: true, actionID: .openSelected)
             if single && entries[0].isPackage {
-                add(menu, "显示包内容", #selector(actShowPackageContents), enabled: true)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.showPackageContents", defaultValue: "Show Package Contents"),
+                    #selector(actShowPackageContents),
+                    enabled: true
+                )
             }
             if single && (entries[0].isSymlink || FileService.isAliasFile(at: entries[0].url)) {
-                add(menu, "显示原身", #selector(actShowOriginal), enabled: true, actionID: .showOriginal)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.showOriginal", defaultValue: "Show Original"),
+                    #selector(actShowOriginal),
+                    enabled: true,
+                    actionID: .showOriginal
+                )
             }
             let hasInstallablePackage = entries.contains { entry in
                 guard !entry.isRemote, entry.url.isFileURL else { return false }
@@ -240,30 +363,43 @@ public final class FileContextMenu: NSObject {
                 return true
             }
             if hasInstallablePackage {
-                add(menu, "自动安装到「应用程序」", #selector(actInstallToApplications), enabled: true)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.installToApplications", defaultValue: "Auto-Install to Applications"),
+                    #selector(actInstallToApplications),
+                    enabled: true
+                )
             }
             if single && entries[0].isDirectory {
-                add(menu, "在新标签页中打开", #selector(actOpenNewTab), enabled: true)
+                add(menu, GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"), #selector(actOpenNewTab), enabled: true)
             }
-            add(menu, "快速查看", #selector(actQuickLook), enabled: true, actionID: .quickLook)
+            add(menu, GotooL10n.text("contextMenu.quickLook", defaultValue: "Quick Look"), #selector(actQuickLook), enabled: true, actionID: .quickLook)
 
             let hasCloudOnly = entries.contains { !$0.isRemote && $0.cloudSyncState == .cloudOnly }
             let hasMaterialized = entries.contains { !$0.isRemote && $0.cloudSyncState == .materialized }
             if hasCloudOnly {
-                add(menu, "立即下载到本地", #selector(actCloudDownloadNow), enabled: true)
+                add(menu, GotooL10n.text("contextMenu.cloudDownloadNow", defaultValue: "Download Now"), #selector(actCloudDownloadNow), enabled: true)
             }
             if hasMaterialized {
-                add(menu, "移除本地下载", #selector(actCloudRemoveDownload), enabled: true)
+                add(menu, GotooL10n.text("contextMenu.cloudRemoveDownload", defaultValue: "Remove Download"), #selector(actCloudRemoveDownload), enabled: true)
             }
 
             let canOpenWith = entries.allSatisfy { !$0.isEffectiveFolder && !$0.isRemote }
             if canOpenWith {
-                let openWithItem = NSMenuItem(title: "打开方式", action: nil, keyEquivalent: "")
+                let openWithItem = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.openWith", defaultValue: "Open With"),
+                    action: nil,
+                    keyEquivalent: ""
+                )
                 let sub = NSMenu()
                 sub.autoenablesItems = false
                 let appURLs = commonApplicationsToOpen(entries)
                 if appURLs.isEmpty {
-                    let none = NSMenuItem(title: "无推荐应用", action: nil, keyEquivalent: "")
+                    let none = NSMenuItem(
+                        title: GotooL10n.text("contextMenu.noRecommendedApps", defaultValue: "No Recommended Apps"),
+                        action: nil,
+                        keyEquivalent: ""
+                    )
                     none.isEnabled = false
                     sub.addItem(none)
                 } else {
@@ -279,32 +415,69 @@ public final class FileContextMenu: NSObject {
                     }
                 }
                 sub.addItem(.separator())
-                add(sub, "其他应用…", #selector(actOpenWithOther), enabled: true)
+                add(sub, GotooL10n.text("contextMenu.otherAppEllipsis", defaultValue: "Other…"), #selector(actOpenWithOther), enabled: true)
                 openWithItem.submenu = sub
                 menu.addItem(openWithItem)
             }
 
             menu.addItem(.separator())
-            add(menu, "重命名", #selector(actRename), enabled: single, key: "\r", mods: [])
+            add(menu, GotooL10n.text("contextMenu.rename", defaultValue: "Rename"), #selector(actRename), enabled: single, key: "\r", mods: [])
             if entries.count > 1 {
-                add(menu, "批量重命名…", #selector(actBatchRename), enabled: true, actionID: .batchRename)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.batchRename", defaultValue: "Batch Rename…"),
+                    #selector(actBatchRename),
+                    enabled: true,
+                    actionID: .batchRename
+                )
             }
-            add(menu, "拷贝", #selector(actCopy), enabled: true, actionID: .copy)
-            add(menu, "剪切", #selector(actCut), enabled: true, actionID: .cut)
-            add(menu, "制作副本", #selector(actDuplicate), enabled: true, actionID: .duplicate)
-            add(menu, single ? "显示简介" : "显示多项简介 (\(entries.count))", #selector(actShowInfo), enabled: true, actionID: .showInfo)
+            add(menu, GotooL10n.text("contextMenu.copy", defaultValue: "Copy"), #selector(actCopy), enabled: true, actionID: .copy)
+            add(menu, GotooL10n.text("contextMenu.cut", defaultValue: "Cut"), #selector(actCut), enabled: true, actionID: .cut)
+            add(menu, GotooL10n.text("contextMenu.duplicate", defaultValue: "Duplicate"), #selector(actDuplicate), enabled: true, actionID: .duplicate)
+            add(
+                menu,
+                single
+                    ? GotooL10n.text("contextMenu.showInfo", defaultValue: "Get Info")
+                    : String(
+                        format: GotooL10n.text("contextMenu.showMultipleInfo", defaultValue: "Get Info (%lld Items)"),
+                        Int64(entries.count)
+                    ),
+                #selector(actShowInfo),
+                enabled: true,
+                actionID: .showInfo
+            )
 
             menu.addItem(.separator())
             let isTrashSelection =
                 (directory.map { FileService.isTrashDirectory($0) } ?? false)
                 || entries.allSatisfy { !$0.isRemote && FileService.isTrashDirectory($0.url.deletingLastPathComponent()) }
             if isTrashSelection {
-                add(menu, "放回原处", #selector(actPutBack), enabled: true, actionID: .putBack)
-                add(menu, "立即删除…", #selector(actDeleteDirect), enabled: true, actionID: .deleteDirectly)
-                add(menu, "清倒废纸篓…", #selector(actEmptyTrash), enabled: true, actionID: .emptyTrash)
+                add(menu, GotooL10n.text("contextMenu.putBack", defaultValue: "Put Back"), #selector(actPutBack), enabled: true, actionID: .putBack)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…"),
+                    #selector(actDeleteDirect),
+                    enabled: true,
+                    actionID: .deleteDirectly
+                )
+                add(
+                    menu, GotooL10n.text("contextMenu.emptyTrash", defaultValue: "Empty Trash…"), #selector(actEmptyTrash), enabled: true, actionID: .emptyTrash
+                )
             } else {
-                let trashItem = add(menu, "移到废纸篓", #selector(actTrash), enabled: true, actionID: .moveToTrash)
-                let deleteItem = add(menu, "立即删除…", #selector(actDeleteDirect), enabled: true, actionID: .deleteDirectly)
+                let trashItem = add(
+                    menu,
+                    GotooL10n.text("contextMenu.moveToTrash", defaultValue: "Move to Trash"),
+                    #selector(actTrash),
+                    enabled: true,
+                    actionID: .moveToTrash
+                )
+                let deleteItem = add(
+                    menu,
+                    GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…"),
+                    #selector(actDeleteDirect),
+                    enabled: true,
+                    actionID: .deleteDirectly
+                )
                 configureOptionAlternate(deleteItem, for: trashItem)
             }
 
@@ -319,19 +492,42 @@ public final class FileContextMenu: NSObject {
             addAISmartSubmenu(to: menu, entries: entries, single: single, enabled: true)
             addMoreActionsSubmenu(to: menu, entries: entries, single: single, hasOtherPane: hasOtherPane)
         } else {
-            add(menu, "新建文件夹", #selector(actNewFolder), enabled: directory != nil, actionID: .newFolder)
+            add(
+                menu, GotooL10n.text("contextMenu.newFolder", defaultValue: "New Folder"), #selector(actNewFolder), enabled: directory != nil,
+                actionID: .newFolder)
             addNewFileSubmenu(to: menu, enabled: directory != nil)
-            add(menu, "粘贴", #selector(actPaste), enabled: directory != nil && hasClipboard, actionID: .paste)
+            add(
+                menu, GotooL10n.text("contextMenu.paste", defaultValue: "Paste"), #selector(actPaste), enabled: directory != nil && hasClipboard,
+                actionID: .paste)
             if let dir = directory, FileService.isTrashDirectory(dir) {
-                add(menu, "清倒废纸篓…", #selector(actEmptyTrash), enabled: true, actionID: .emptyTrash)
+                add(
+                    menu, GotooL10n.text("contextMenu.emptyTrash", defaultValue: "Empty Trash…"), #selector(actEmptyTrash), enabled: true, actionID: .emptyTrash
+                )
             }
 
             menu.addItem(.separator())
             addSortSubmenu(to: menu, directory: directory, pane: pane)
-            add(menu, "刷新", #selector(actRefresh), enabled: true, actionID: .refresh)
-            add(menu, "切换多窗格布局", #selector(actToggleDualPane), enabled: true, actionID: .cycleLayout)
-            add(menu, "反向选择", #selector(actInvertSelection), enabled: directory != nil, actionID: .invertSelection)
-            add(menu, "添加当前目录到书签", #selector(actAddBookmark), enabled: directory != nil)
+            add(menu, GotooL10n.text("contextMenu.refresh", defaultValue: "Refresh"), #selector(actRefresh), enabled: true, actionID: .refresh)
+            add(
+                menu,
+                GotooL10n.text("contextMenu.cycleLayout", defaultValue: "Cycle Pane Layout"),
+                #selector(actToggleDualPane),
+                enabled: true,
+                actionID: .cycleLayout
+            )
+            add(
+                menu,
+                GotooL10n.text("contextMenu.invertSelection", defaultValue: "Invert Selection"),
+                #selector(actInvertSelection),
+                enabled: directory != nil,
+                actionID: .invertSelection
+            )
+            add(
+                menu,
+                GotooL10n.text("contextMenu.addBookmark", defaultValue: "Add Current Folder to Bookmarks"),
+                #selector(actAddBookmark),
+                enabled: directory != nil
+            )
 
             menu.addItem(.separator())
             addDeveloperToolsSubmenu(
@@ -448,35 +644,95 @@ public final class FileContextMenu: NSObject {
         isBackground: Bool,
         enabled: Bool
     ) {
-        let devItem = NSMenuItem(title: "开发者工具", action: nil, keyEquivalent: "")
+        let devItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.developerTools", defaultValue: "Developer Tools"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let devSub = NSMenu()
         devSub.autoenablesItems = false
         let embeddedMode = AppState.shared.settings.terminalLaunchMode == .embedded
 
         if isBackground {
-            add(devSub, "在终端中打开当前目录", #selector(actOpenTerminal), enabled: enabled, actionID: .openTerminal)
+            add(
+                devSub,
+                GotooL10n.text("contextMenu.openCurrentInTerminal", defaultValue: "Open Current Folder in Terminal"),
+                #selector(actOpenTerminal),
+                enabled: enabled,
+                actionID: .openTerminal
+            )
             if embeddedMode {
-                add(devSub, "在外部终端中打开当前目录", #selector(actOpenExternalTerminal), enabled: enabled)
+                add(
+                    devSub,
+                    GotooL10n.text("contextMenu.openCurrentInExternalTerminal", defaultValue: "Open Current Folder in External Terminal"),
+                    #selector(actOpenExternalTerminal),
+                    enabled: enabled
+                )
             } else {
-                add(devSub, "在右栏内置终端打开当前目录", #selector(actOpenEmbeddedTerminal), enabled: enabled, actionID: .toggleRightTerminal)
+                add(
+                    devSub,
+                    GotooL10n.text("contextMenu.openCurrentInEmbeddedTerminal", defaultValue: "Open Current Folder in Right Terminal"),
+                    #selector(actOpenEmbeddedTerminal),
+                    enabled: enabled,
+                    actionID: .toggleRightTerminal
+                )
             }
-            add(devSub, "在编辑器中打开当前目录", #selector(actOpenEditor), enabled: enabled)
+            add(
+                devSub,
+                GotooL10n.text("contextMenu.openCurrentInEditor", defaultValue: "Open Current Folder in Editor"),
+                #selector(actOpenEditor),
+                enabled: enabled
+            )
         } else if isDirectoryTarget {
-            add(devSub, "在终端中打开", #selector(actOpenTerminal), enabled: enabled, actionID: .openTerminal)
+            add(
+                devSub,
+                GotooL10n.text("contextMenu.openInTerminal", defaultValue: "Open in Terminal"),
+                #selector(actOpenTerminal),
+                enabled: enabled,
+                actionID: .openTerminal
+            )
             if embeddedMode {
-                add(devSub, "在外部终端中打开", #selector(actOpenExternalTerminal), enabled: enabled)
+                add(
+                    devSub,
+                    GotooL10n.text("contextMenu.openInExternalTerminal", defaultValue: "Open in External Terminal"),
+                    #selector(actOpenExternalTerminal),
+                    enabled: enabled
+                )
             } else {
-                add(devSub, "在右栏内置终端打开", #selector(actOpenEmbeddedTerminal), enabled: enabled, actionID: .toggleRightTerminal)
+                add(
+                    devSub,
+                    GotooL10n.text("contextMenu.openInEmbeddedTerminal", defaultValue: "Open in Right Terminal"),
+                    #selector(actOpenEmbeddedTerminal),
+                    enabled: enabled,
+                    actionID: .toggleRightTerminal
+                )
             }
-            add(devSub, "在编辑器中打开", #selector(actOpenEditor), enabled: enabled)
+            add(devSub, GotooL10n.text("contextMenu.openInEditor", defaultValue: "Open in Editor"), #selector(actOpenEditor), enabled: enabled)
         } else {
-            add(devSub, "在终端中打开所在目录", #selector(actOpenTerminal), enabled: enabled, actionID: .openTerminal)
+            add(
+                devSub,
+                GotooL10n.text("contextMenu.openEnclosingInTerminal", defaultValue: "Open Enclosing Folder in Terminal"),
+                #selector(actOpenTerminal),
+                enabled: enabled,
+                actionID: .openTerminal
+            )
             if embeddedMode {
-                add(devSub, "在外部终端中打开所在目录", #selector(actOpenExternalTerminal), enabled: enabled)
+                add(
+                    devSub,
+                    GotooL10n.text("contextMenu.openEnclosingInExternalTerminal", defaultValue: "Open Enclosing Folder in External Terminal"),
+                    #selector(actOpenExternalTerminal),
+                    enabled: enabled
+                )
             } else {
-                add(devSub, "在右栏内置终端打开所在目录", #selector(actOpenEmbeddedTerminal), enabled: enabled, actionID: .toggleRightTerminal)
+                add(
+                    devSub,
+                    GotooL10n.text("contextMenu.openEnclosingInEmbeddedTerminal", defaultValue: "Open Enclosing Folder in Right Terminal"),
+                    #selector(actOpenEmbeddedTerminal),
+                    enabled: enabled,
+                    actionID: .toggleRightTerminal
+                )
             }
-            add(devSub, "在编辑器中打开", #selector(actOpenEditor), enabled: enabled)
+            add(devSub, GotooL10n.text("contextMenu.openInEditor", defaultValue: "Open in Editor"), #selector(actOpenEditor), enabled: enabled)
         }
 
         let beforeQuickLaunch = devSub.items.count
@@ -490,71 +746,147 @@ public final class FileContextMenu: NSObject {
     }
 
     private func addArchiveSubmenu(to menu: NSMenu, entries: [FileEntry], single: Bool) {
-        let archiveItem = NSMenuItem(title: "归档与压缩", action: nil, keyEquivalent: "")
+        let archiveItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.archive", defaultValue: "Archive & Compress"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let archiveSub = NSMenu()
         archiveSub.autoenablesItems = false
-        add(archiveSub, "压缩为 ZIP", #selector(actCompress), enabled: true)
-        add(archiveSub, "压缩选项…", #selector(actCompressOpts), enabled: true)
+        add(archiveSub, GotooL10n.text("contextMenu.compressToZip", defaultValue: "Compress to ZIP"), #selector(actCompress), enabled: true)
+        add(archiveSub, GotooL10n.text("contextMenu.compressOptions", defaultValue: "Compression Options…"), #selector(actCompressOpts), enabled: true)
         if single && entries[0].isArchive {
             archiveSub.addItem(.separator())
             add(
                 archiveSub,
-                "浏览压缩包内容…",
+                GotooL10n.text("contextMenu.browseArchive", defaultValue: "Browse Archive Contents…"),
                 #selector(actBrowseArchive),
                 enabled: !entries[0].isRemote && ArchiveBrowseService.isSupportedArchive(entries[0].url)
             )
             add(
                 archiveSub,
-                "用系统归档工具打开",
+                GotooL10n.text("contextMenu.openArchiveWithSystem", defaultValue: "Open with System Archive Utility"),
                 #selector(actOpenArchiveWithSystem),
                 enabled: !entries[0].isRemote
             )
-            add(archiveSub, "解压到此处", #selector(actExtract), enabled: true)
-            add(archiveSub, "解压到指定文件夹…", #selector(actExtractToFolder), enabled: true)
+            add(archiveSub, GotooL10n.text("contextMenu.extractHere", defaultValue: "Extract Here"), #selector(actExtract), enabled: true)
+            add(
+                archiveSub,
+                GotooL10n.text("contextMenu.archiveExtractToFolder", defaultValue: "Extract to Folder…"),
+                #selector(actExtractToFolder),
+                enabled: true
+            )
         }
         archiveItem.submenu = archiveSub
         menu.addItem(archiveItem)
     }
 
     private func addAISmartSubmenu(to menu: NSMenu, entries: [FileEntry], single: Bool, enabled: Bool) {
-        let aiItem = NSMenuItem(title: "AI 智能", action: nil, keyEquivalent: "")
+        let aiItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.aiSmart", defaultValue: "AI Intelligence"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let aiSub = NSMenu()
         aiSub.autoenablesItems = false
         if entries.isEmpty {
-            add(aiSub, "AI 整理当前目录…", #selector(actAIOrganize), enabled: enabled, actionID: .aiOrganize)
-            add(aiSub, "视觉与字节去重工作室…", #selector(actAIDedupe), enabled: enabled, actionID: .aiDedupe)
-            add(aiSub, "立即更新当前目录语义索引", #selector(actAIIndexFolder), enabled: enabled)
+            add(
+                aiSub,
+                GotooL10n.text("contextMenu.aiOrganizeCurrent", defaultValue: "AI Organize Current Folder…"),
+                #selector(actAIOrganize),
+                enabled: enabled,
+                actionID: .aiOrganize
+            )
+            add(
+                aiSub,
+                GotooL10n.text("contextMenu.aiDedupeStudio", defaultValue: "Visual & Byte Dedupe Studio…"),
+                #selector(actAIDedupe),
+                enabled: enabled,
+                actionID: .aiDedupe
+            )
+            add(
+                aiSub,
+                GotooL10n.text("contextMenu.aiIndexCurrentFolder", defaultValue: "Update Semantic Index for Current Folder"),
+                #selector(actAIIndexFolder),
+                enabled: enabled
+            )
         } else {
-            add(aiSub, "整理所选或当前目录…", #selector(actAIOrganize), enabled: true, actionID: .aiOrganize)
+            add(
+                aiSub,
+                GotooL10n.text("contextMenu.aiOrganizeSelectionOrCurrent", defaultValue: "Organize Selection or Current Folder…"),
+                #selector(actAIOrganize),
+                enabled: true,
+                actionID: .aiOrganize
+            )
             if single && entries[0].isImage {
-                add(aiSub, "查找视觉相似图片", #selector(actAIFindSimilar), enabled: true)
+                add(
+                    aiSub,
+                    GotooL10n.text("contextMenu.aiFindSimilarImages", defaultValue: "Find Visually Similar Images"),
+                    #selector(actAIFindSimilar),
+                    enabled: true
+                )
             } else {
-                add(aiSub, "查找语义关联文件", #selector(actAIFindSimilar), enabled: single)
+                add(
+                    aiSub,
+                    GotooL10n.text("contextMenu.aiFindRelatedFiles", defaultValue: "Find Semantically Related Files"),
+                    #selector(actAIFindSimilar),
+                    enabled: single
+                )
             }
-            add(aiSub, "视觉与字节去重工作室…", #selector(actAIDedupe), enabled: true, actionID: .aiDedupe)
-            add(aiSub, "AI 语义批量重命名…", #selector(actAISemanticRename), enabled: true)
-            add(aiSub, "立即更新本地语义索引", #selector(actAIIndexFolder), enabled: true)
+            add(
+                aiSub,
+                GotooL10n.text("contextMenu.aiDedupeStudio", defaultValue: "Visual & Byte Dedupe Studio…"),
+                #selector(actAIDedupe),
+                enabled: true,
+                actionID: .aiDedupe
+            )
+            add(
+                aiSub,
+                GotooL10n.text("contextMenu.aiSemanticRename", defaultValue: "AI Semantic Batch Rename…"),
+                #selector(actAISemanticRename),
+                enabled: true
+            )
+            add(
+                aiSub,
+                GotooL10n.text("contextMenu.aiIndexLocal", defaultValue: "Update Local Semantic Index Now"),
+                #selector(actAIIndexFolder),
+                enabled: true
+            )
         }
         aiItem.submenu = aiSub
         menu.addItem(aiItem)
     }
 
     private func addMoreActionsSubmenu(to menu: NSMenu, entries: [FileEntry], single: Bool, hasOtherPane: Bool) {
-        let moreItem = NSMenuItem(title: "更多操作", action: nil, keyEquivalent: "")
+        let moreItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.moreActions", defaultValue: "More Actions"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let moreSub = NSMenu()
         moreSub.autoenablesItems = false
 
-        add(moreSub, "复制到…", #selector(actCopyTo), enabled: true)
-        add(moreSub, "移动到…", #selector(actMoveTo), enabled: true)
+        add(moreSub, GotooL10n.text("contextMenu.copyTo", defaultValue: "Copy To…"), #selector(actCopyTo), enabled: true)
+        add(moreSub, GotooL10n.text("contextMenu.moveTo", defaultValue: "Move To…"), #selector(actMoveTo), enabled: true)
         if hasOtherPane {
-            add(moreSub, "复制到另一窗格", #selector(actCopyOtherPane), enabled: true)
-            add(moreSub, "移动到另一窗格", #selector(actMoveOtherPane), enabled: true)
+            add(moreSub, GotooL10n.text("contextMenu.copyToOtherPane", defaultValue: "Copy to Other Pane"), #selector(actCopyOtherPane), enabled: true)
+            add(moreSub, GotooL10n.text("contextMenu.moveToOtherPane", defaultValue: "Move to Other Pane"), #selector(actMoveOtherPane), enabled: true)
         }
-        add(moreSub, "用所选新建文件夹", #selector(actNewFolderWithSel), enabled: true, actionID: .newFolderWithSelection)
-        add(moreSub, "添加到暂存架", #selector(actAddToStash), enabled: true)
+        add(
+            moreSub,
+            GotooL10n.text("contextMenu.newFolderWithSelection", defaultValue: "New Folder with Selection"),
+            #selector(actNewFolderWithSel),
+            enabled: true,
+            actionID: .newFolderWithSelection
+        )
+        add(moreSub, GotooL10n.text("contextMenu.addToStash", defaultValue: "Add to File Stash"), #selector(actAddToStash), enabled: true)
 
         moreSub.addItem(.separator())
-        let tagItem = NSMenuItem(title: "标签", action: nil, keyEquivalent: "")
+        let tagItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.tags", defaultValue: "Tags"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let tagSub = NSMenu()
         tagSub.autoenablesItems = false
         let localEntries = entries.filter { !$0.isRemote && $0.url.isFileURL }
@@ -598,45 +930,71 @@ public final class FileContextMenu: NSObject {
             }
         }
         tagSub.addItem(.separator())
-        let editTagsItem = NSMenuItem(title: "标签…", action: #selector(actEditTags), keyEquivalent: "")
+        let editTagsItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.tagsEllipsis", defaultValue: "Tags…"),
+            action: #selector(actEditTags),
+            keyEquivalent: ""
+        )
         editTagsItem.target = self
         editTagsItem.isEnabled = hasLocalEntries
         tagSub.addItem(editTagsItem)
 
-        let clearTag = NSMenuItem(title: "清除标签", action: #selector(actClearTag), keyEquivalent: "")
+        let clearTag = NSMenuItem(
+            title: GotooL10n.text("contextMenu.clearTags", defaultValue: "Clear Tags"),
+            action: #selector(actClearTag),
+            keyEquivalent: ""
+        )
         clearTag.target = self
         clearTag.isEnabled = hasLocalEntries && localEntries.contains { !$0.tagNames.isEmpty }
         tagSub.addItem(clearTag)
         tagItem.submenu = tagSub
         moreSub.addItem(tagItem)
 
-        let linkMenuItem = NSMenuItem(title: "链接与属性", action: nil, keyEquivalent: "")
+        let linkMenuItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.linksAndAttributes", defaultValue: "Links & Attributes"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let linkMenu = NSMenu()
         linkMenu.autoenablesItems = false
-        add(linkMenu, "制作替身 (Alias)", #selector(actMakeAlias), enabled: single)
-        add(linkMenu, "制作符号链接 (Symlink)", #selector(actMakeSymlink), enabled: single)
-        add(linkMenu, "制作硬链接 (Hardlink)", #selector(actMakeHardlink), enabled: single && !entries[0].isDirectory)
+        add(linkMenu, GotooL10n.text("contextMenu.makeAlias", defaultValue: "Make Alias"), #selector(actMakeAlias), enabled: single)
+        add(linkMenu, GotooL10n.text("contextMenu.makeSymlink", defaultValue: "Make Symlink"), #selector(actMakeSymlink), enabled: single)
+        add(
+            linkMenu,
+            GotooL10n.text("contextMenu.makeHardlink", defaultValue: "Make Hardlink"),
+            #selector(actMakeHardlink),
+            enabled: single && !entries[0].isDirectory
+        )
         linkMenu.addItem(.separator())
-        add(linkMenu, "切换可执行权限 (chmod +x/-x)", #selector(actToggleExec), enabled: single && !entries[0].isDirectory)
-        add(linkMenu, "更新修改时间为当前", #selector(actTouchDate), enabled: true)
+        add(
+            linkMenu,
+            GotooL10n.text("contextMenu.toggleExecutable", defaultValue: "Toggle Executable Permission (chmod +x/-x)"),
+            #selector(actToggleExec),
+            enabled: single && !entries[0].isDirectory
+        )
+        add(linkMenu, GotooL10n.text("contextMenu.touchDate", defaultValue: "Touch Modified Date to Now"), #selector(actTouchDate), enabled: true)
         if entries.filter(\.isDirectory).count >= 2 {
             linkMenu.addItem(.separator())
-            add(linkMenu, "合并所选文件夹…", #selector(actMergeFolders), enabled: true)
+            add(linkMenu, GotooL10n.text("contextMenu.mergeFolders", defaultValue: "Merge Selected Folders…"), #selector(actMergeFolders), enabled: true)
         }
         if entries.contains(where: \.isDirectory) {
-            add(linkMenu, "解散文件夹 (扁平化)", #selector(actFlattenFolders), enabled: true)
+            add(linkMenu, GotooL10n.text("contextMenu.flattenFolders", defaultValue: "Flatten Folders"), #selector(actFlattenFolders), enabled: true)
         }
         linkMenuItem.submenu = linkMenu
         moreSub.addItem(linkMenuItem)
 
         if entries.contains(where: { $0.isImage && !$0.isRemote }) {
-            let imgItem = NSMenuItem(title: "图像处理", action: nil, keyEquivalent: "")
+            let imgItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.imageProcessing", defaultValue: "Image Processing"),
+                action: nil,
+                keyEquivalent: ""
+            )
             let imgSub = NSMenu()
             imgSub.autoenablesItems = false
-            add(imgSub, "转换格式与尺寸…", #selector(actConvertImages), enabled: true)
+            add(imgSub, GotooL10n.text("contextMenu.convertImages", defaultValue: "Convert Format & Resize…"), #selector(actConvertImages), enabled: true)
             imgSub.addItem(.separator())
             for tr in ImageTransform.allCases {
-                let ti = NSMenuItem(title: tr.rawValue, action: #selector(actImageTransform(_:)), keyEquivalent: "")
+                let ti = NSMenuItem(title: tr.localizedTitle, action: #selector(actImageTransform(_:)), keyEquivalent: "")
                 ti.target = self
                 ti.representedObject = tr.rawValue
                 imgSub.addItem(ti)
@@ -645,21 +1003,31 @@ public final class FileContextMenu: NSObject {
             moreSub.addItem(imgItem)
         }
 
-        let copyPathItem = NSMenuItem(title: "复制路径", action: nil, keyEquivalent: "")
+        let copyPathItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.copyPath", defaultValue: "Copy Path"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let copyPathSub = NSMenu()
         copyPathSub.autoenablesItems = false
-        add(copyPathSub, "复制路径 (POSIX)", #selector(actCopyPosix), enabled: true)
-        add(copyPathSub, "复制终端转义路径", #selector(actCopyShell), enabled: true)
-        add(copyPathSub, "复制文件名", #selector(actCopyFilename), enabled: true)
-        add(copyPathSub, "复制 File URL", #selector(actCopyURL), enabled: true)
+        add(copyPathSub, GotooL10n.text("contextMenu.copyPathPosix", defaultValue: "Copy Path (POSIX)"), #selector(actCopyPosix), enabled: true)
+        add(copyPathSub, GotooL10n.text("contextMenu.copyPathShell", defaultValue: "Copy Shell-Escaped Path"), #selector(actCopyShell), enabled: true)
+        add(copyPathSub, GotooL10n.text("contextMenu.copyFilename", defaultValue: "Copy Filename"), #selector(actCopyFilename), enabled: true)
+        add(copyPathSub, GotooL10n.text("contextMenu.copyFileURL", defaultValue: "Copy File URL"), #selector(actCopyURL), enabled: true)
         copyPathItem.submenu = copyPathSub
         moreSub.addItem(copyPathItem)
 
-        add(moreSub, "计算哈希值 (MD5 / SHA / CRC32)…", #selector(actCalcHash), enabled: single && !entries[0].isDirectory, actionID: .calcHash)
+        add(
+            moreSub,
+            GotooL10n.text("contextMenu.calcHash", defaultValue: "Calculate Hash (MD5 / SHA / CRC32)…"),
+            #selector(actCalcHash),
+            enabled: single && !entries[0].isDirectory,
+            actionID: .calcHash
+        )
 
         moreSub.addItem(.separator())
-        add(moreSub, "在访达中显示", #selector(actReveal), enabled: true)
-        add(moreSub, "共享…", #selector(actShare), enabled: true)
+        add(moreSub, GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"), #selector(actReveal), enabled: true)
+        add(moreSub, GotooL10n.text("contextMenu.share", defaultValue: "Share…"), #selector(actShare), enabled: true)
 
         moreItem.submenu = moreSub
         menu.addItem(moreItem)
@@ -672,7 +1040,11 @@ public final class FileContextMenu: NSObject {
         let currentAsc = activePane?.sortAscending ?? settings.defaultSortAscending
         let currentGroup = activePane?.groupBy ?? settings.defaultGroupBy
 
-        let sortItem = NSMenuItem(title: "排序方式", action: nil, keyEquivalent: "")
+        let sortItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.sortBy", defaultValue: "Sort By"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let sortSub = NSMenu()
         sortSub.autoenablesItems = false
 
@@ -701,20 +1073,28 @@ public final class FileContextMenu: NSObject {
         descItem.state = !currentAsc ? .on : .off
         sortSub.addItem(descItem)
 
-        let reverseDirItem = NSMenuItem(title: "反转排序方向", action: #selector(actSortReverseDirection), keyEquivalent: "")
+        let reverseDirItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.reverseSortDirection", defaultValue: "Reverse Sort Direction"),
+            action: #selector(actSortReverseDirection),
+            keyEquivalent: ""
+        )
         reverseDirItem.target = self
         reverseDirItem.applyShortcut(.toggleSortDirection)
         sortSub.addItem(reverseDirItem)
 
         sortSub.addItem(.separator())
-        let groupParent = NSMenuItem(title: "分组显示", action: nil, keyEquivalent: "")
+        let groupParent = NSMenuItem(
+            title: GotooL10n.text("contextMenu.groupBy", defaultValue: "Group By"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let groupSub = NSMenu()
         groupSub.autoenablesItems = false
         for g in GroupByKey.allCases {
-            let gi = NSMenuItem(title: g.rawValue, action: #selector(actGroupBy(_:)), keyEquivalent: "")
+            let gi = NSMenuItem(title: g.localizedTitle, action: #selector(actGroupBy(_:)), keyEquivalent: "")
             gi.target = self
             gi.representedObject = g.rawValue
-            gi.image = NSImage(systemSymbolName: g.symbolName, accessibilityDescription: g.rawValue)
+            gi.image = NSImage(systemSymbolName: g.symbolName, accessibilityDescription: g.localizedTitle)
             if g == .kind { gi.applyShortcut(.toggleGroupByKind) }
             if g == currentGroup { gi.state = .on }
             groupSub.addItem(gi)
@@ -722,11 +1102,15 @@ public final class FileContextMenu: NSObject {
         groupParent.submenu = groupSub
         sortSub.addItem(groupParent)
 
-        let placeParent = NSMenuItem(title: "文件夹位置", action: nil, keyEquivalent: "")
+        let placeParent = NSMenuItem(
+            title: GotooL10n.text("contextMenu.folderPlacement", defaultValue: "Folder Placement"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let placeSub = NSMenu()
         placeSub.autoenablesItems = false
         for fp in FolderPlacement.allCases {
-            let fi = NSMenuItem(title: fp.rawValue, action: #selector(actFolderPlacement(_:)), keyEquivalent: "")
+            let fi = NSMenuItem(title: fp.localizedTitle, action: #selector(actFolderPlacement(_:)), keyEquivalent: "")
             fi.target = self
             fi.representedObject = fp.rawValue
             if fp == settings.folderPlacement { fi.state = .on }
@@ -736,7 +1120,11 @@ public final class FileContextMenu: NSObject {
         sortSub.addItem(placeParent)
 
         sortSub.addItem(.separator())
-        let moreSortItem = NSMenuItem(title: "更多排序选项", action: nil, keyEquivalent: "")
+        let moreSortItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.moreSortOptions", defaultValue: "More Sort Options"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let moreSortSub = NSMenu()
         moreSortSub.autoenablesItems = false
         for key in SortKey.allCases where !primarySortKeys.contains(key) {
@@ -745,16 +1133,28 @@ public final class FileContextMenu: NSObject {
         }
         moreSortSub.addItem(.separator())
 
-        let rememberItem = NSMenuItem(title: "按文件夹记住排序", action: #selector(actToggleRememberFolderSort), keyEquivalent: "")
+        let rememberItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.rememberFolderSort", defaultValue: "Remember Sort per Folder"),
+            action: #selector(actToggleRememberFolderSort),
+            keyEquivalent: ""
+        )
         rememberItem.target = self
         rememberItem.state = settings.rememberFolderSort ? .on : .off
         moreSortSub.addItem(rememberItem)
 
-        let saveDefItem = NSMenuItem(title: "将当前排序设为全局默认", action: #selector(actSaveSortAsDefault), keyEquivalent: "")
+        let saveDefItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.saveSortAsDefault", defaultValue: "Set Current Sort as Global Default"),
+            action: #selector(actSaveSortAsDefault),
+            keyEquivalent: ""
+        )
         saveDefItem.target = self
         moreSortSub.addItem(saveDefItem)
 
-        let resetItem = NSMenuItem(title: "恢复此目录为默认排序", action: #selector(actResetFolderSort), keyEquivalent: "")
+        let resetItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.resetFolderSort", defaultValue: "Reset Folder to Default Sort"),
+            action: #selector(actResetFolderSort),
+            keyEquivalent: ""
+        )
         resetItem.target = self
         resetItem.isEnabled = directory.map { settings.hasCustomSortPreference(for: $0) } ?? false
         moreSortSub.addItem(resetItem)
@@ -774,7 +1174,7 @@ public final class FileContextMenu: NSObject {
         let si = NSMenuItem(title: key.localizedTitle, action: #selector(actSort(_:)), keyEquivalent: "")
         si.target = self
         si.representedObject = key.rawValue
-        si.image = NSImage(systemSymbolName: key.symbolName, accessibilityDescription: key.rawValue)
+        si.image = NSImage(systemSymbolName: key.symbolName, accessibilityDescription: key.localizedTitle)
         if let shortcut { si.applyShortcut(shortcut) }
         if key == currentSort { si.state = .on }
         return si
@@ -782,7 +1182,11 @@ public final class FileContextMenu: NSObject {
 
     private func addNewFileSubmenu(to menu: NSMenu, enabled: Bool) {
         let templates = AppState.shared.settings.newFileTemplates.filter(\.isEnabled)
-        let rootItem = NSMenuItem(title: "新建文件", action: nil, keyEquivalent: "")
+        let rootItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.newFile", defaultValue: "New File"),
+            action: nil,
+            keyEquivalent: ""
+        )
         rootItem.isEnabled = enabled
         let sub = NSMenu()
         sub.autoenablesItems = false
@@ -796,7 +1200,13 @@ public final class FileContextMenu: NSObject {
         if !templates.isEmpty {
             sub.addItem(.separator())
         }
-        add(sub, "自定义空白文件…", #selector(actNewFile), enabled: enabled, actionID: .newFile)
+        add(
+            sub,
+            GotooL10n.text("contextMenu.customBlankFile", defaultValue: "Custom Blank File…"),
+            #selector(actNewFile),
+            enabled: enabled,
+            actionID: .newFile
+        )
         rootItem.submenu = sub
         menu.addItem(rootItem)
     }
@@ -804,7 +1214,11 @@ public final class FileContextMenu: NSObject {
     private func addQuickLaunchSubmenu(to menu: NSMenu) {
         let items = AppState.shared.settings.quickLaunchItems.filter(\.isEnabled)
         guard !items.isEmpty else { return }
-        let rootItem = NSMenuItem(title: "快捷启动", action: nil, keyEquivalent: "")
+        let rootItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.quickLaunch", defaultValue: "Quick Launch"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let sub = NSMenu()
         sub.autoenablesItems = false
         for item in items {

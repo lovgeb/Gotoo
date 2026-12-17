@@ -110,7 +110,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private let settingsSearchField = GotooCapsuleSearchField(frame: .zero)
     private let serviceStatusCard = PrefsServiceStatusCard(frame: .zero)
-    private let searchEmptyLabel = NSTextField.gotooOpticallyCenteredLabel("未找到匹配的设置项", font: DesignTokens.fontSmall(12), alignment: .center)
+    private let searchEmptyLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("prefs.search.empty", defaultValue: "No matching settings"), font: DesignTokens.fontSmall(12), alignment: .center)
     private let sidebarTable = NSTableView(frame: .zero)
     private let sideScroll = GotooScrollView(frame: .zero)
     private let detailCard = GotooCardView(frame: .zero)
@@ -212,12 +213,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let shortcutsScroll = GotooScrollView(frame: .zero)
     private let shortcutsBottomFade = BottomFadeScrimView(frame: .zero)
     private let shortcutsTable = NSTableView(frame: .zero)
-    private let resetShortcutsBtn = GotooPillButton(title: "全部恢复默认", style: .neutral)
+    private let resetShortcutsBtn = GotooPillButton(title: GotooL10n.text("prefs.shortcuts.resetAll", defaultValue: "Reset All"), style: .neutral)
     private let conflictBanner = BackgroundView(frame: .zero)
-    private let conflictIcon = GotooCenteredSymbolView(symbol: "exclamationmark.triangle.fill", pointSize: 12, weight: .medium, accessibilityLabel: "快捷键冲突")
+    private let conflictIcon = GotooCenteredSymbolView(
+        symbol: "exclamationmark.triangle.fill", pointSize: 12, weight: .medium,
+        accessibilityLabel: GotooL10n.text("prefs.shortcuts.conflictIcon", defaultValue: "Shortcut conflict"))
     private let conflictLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11.5))
-    private let conflictOverrideBtn = GotooPillButton(title: "强制替换", style: .accent)
-    private let conflictCancelBtn = GotooPillButton(title: "取消", style: .neutral)
+    private let conflictOverrideBtn = GotooPillButton(title: GotooL10n.text("prefs.shortcuts.forceReplace", defaultValue: "Replace"), style: .accent)
+    private let conflictCancelBtn = GotooPillButton(title: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"), style: .neutral)
     private var filteredShortcuts: [ShortcutDescriptor] = ShortcutRegistry.allDescriptors
     private enum ShortcutDisplayRow {
         case section(String)
@@ -239,7 +242,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             backing: .buffered,
             defer: false
         )
-        win.title = "偏好设置"
+        win.title = GotooL10n.text("prefs.window.title", defaultValue: "Settings")
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
         win.isMovableByWindowBackground = true
@@ -291,7 +294,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         aiIndexObserverID = AppState.shared.aiCoordinator.addIndexActivityObserver { [weak self] active in
             guard let self else { return }
             if active {
-                let text = "正在更新本地文件索引，完成后自动刷新统计…"
+                let text = GotooL10n.text("prefs.ai.updatingIndex", defaultValue: "Updating local file index; stats will refresh automatically…")
                 let col = AppState.shared.resolvedTheme.accent
                 self.indexStatusLabel?.stringValue = text
                 self.indexStatusLabel?.textColor = col
@@ -366,9 +369,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let H = content.bounds.height
         let W = content.bounds.width
 
-        settingsSearchField.placeholderString = "搜索设置"
-        settingsSearchField.toolTip = "搜索设置项、分组或关键词 (⌘F)"
-        settingsSearchField.textField.toolTip = "搜索设置项、分组或关键词 (⌘F)"
+        settingsSearchField.placeholderString = GotooL10n.text("prefs.search.placeholder", defaultValue: "Search settings")
+        settingsSearchField.toolTip = GotooL10n.text("prefs.search.tooltip", defaultValue: "Search settings, sections, or keywords (⌘F)")
+        settingsSearchField.textField.toolTip = GotooL10n.text("prefs.search.tooltip", defaultValue: "Search settings, sections, or keywords (⌘F)")
         let searchH = DesignTokens.scaledDimension(26)
         settingsSearchField.frame = NSRect(x: 12, y: H - 40 - searchH, width: sideW - 24, height: searchH)
         settingsSearchField.autoresizingMask = [.minYMargin]
@@ -397,7 +400,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         sidebarTable.delegate = self
         sidebarTable.target = self
         sidebarTable.action = #selector(sidebarTableRowClicked(_:))
-        GotooAccessibilityHelpers.labelTable(sidebarTable, label: "设置分类列表")
+        GotooAccessibilityHelpers.labelTable(
+            sidebarTable,
+            label: GotooL10n.text("prefs.accessibility.categoryList", defaultValue: "Settings Categories")
+        )
 
         sideScroll.frame = NSRect(x: 0, y: 12, width: sideW, height: max(60, H - 144))
         sideScroll.documentView = sidebarTable
@@ -624,18 +630,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func refreshServiceStatusCard() {
         let settings = AppState.shared.settings
         let ts = AppState.shared.tailscaleStatus
-        var parts: [String] = ["AI 就绪"]
+        var parts: [String] = [GotooL10n.text("prefs.serviceCard.aiReady", defaultValue: "AI Ready")]
         if ts.state.isRunning {
-            parts.append("Tailscale 在线")
+            parts.append(GotooL10n.text("prefs.serviceCard.tailscaleOnline", defaultValue: "Tailscale Online"))
         } else if settings.tailscaleEmbeddedEnabled {
             parts.append("Tailscale \(ts.state.statusDescription)")
         } else {
-            parts.append("MCP 就绪")
+            parts.append(GotooL10n.text("prefs.serviceCard.mcpReady", defaultValue: "MCP Ready"))
         }
         if settings.pluginSystem.enabled {
-            parts.append("已启用 \(PluginManager.shared.enabledPlugins.count) 个插件")
+            parts.append(
+                String(
+                    format: GotooL10n.text("prefs.serviceCard.pluginsEnabled", defaultValue: "%lld plugins enabled"),
+                    Int64(PluginManager.shared.enabledPlugins.count)))
         } else {
-            parts.append("插件已停用")
+            parts.append(GotooL10n.text("prefs.serviceCard.pluginsDisabled", defaultValue: "Plugins Disabled"))
         }
         serviceStatusCard.statusSummaryText = parts.joined(separator: " · ")
         if case .error = ts.state {
@@ -658,7 +667,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
             UserDefaults.standard.set(page.rawValue, forKey: Self.lastPageDefaultsKey)
         }
-        window?.title = "\(page.title) — Gotoo 设置"
+        window?.title = String(format: GotooL10n.text("prefs.window.pageTitleFormat", defaultValue: "%@ — Gotoo Settings"), page.title)
 
         serviceStatusCard.isSelected = (page == .serviceHub)
         serviceStatusCard.refreshColors()
@@ -862,20 +871,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardW = width - 48
         let tsStatus = AppState.shared.tailscaleStatus
 
-        y = addSectionHeading("运行总览", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.serviceHub.overview", defaultValue: "Runtime Overview"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        let aiIdxLbl = NSTextField(labelWithString: "正在读取本地语义索引统计…")
+        let aiIdxLbl = NSTextField(labelWithString: GotooL10n.text("prefs.ai.loadingIndexStats", defaultValue: "Loading local semantic index stats…"))
         aiIdxLbl.font = DesignTokens.fontSmall(11)
         aiIdxLbl.textColor = theme.inkTertiary
         aiIdxLbl.lineBreakMode = .byTruncatingTail
         self.serviceHubIndexStatusLabel = aiIdxLbl
 
-        let goAIBtn = GotooPillButton(title: "AI 与智能…", symbol: "sparkles", style: .neutral)
+        let goAIBtn = GotooPillButton(title: GotooL10n.text("prefs.serviceHub.openAI", defaultValue: "AI & Intelligence…"), symbol: "sparkles", style: .neutral)
         goAIBtn.controlSize = .small
         goAIBtn.target = self
         goAIBtn.action = #selector(openAIPageFromHubClicked)
 
-        let reindexBtn = GotooPillButton(title: "立即索引", style: .neutral)
+        let reindexBtn = GotooPillButton(title: GotooL10n.text("prefs.serviceHub.indexNow", defaultValue: "Index Now"), style: .neutral)
         reindexBtn.controlSize = .small
         reindexBtn.target = self
         reindexBtn.action = #selector(rebuildIndexClicked)
@@ -885,17 +895,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         tsLbl.textColor = tsStatus.state.isRunning ? theme.success : theme.inkTertiary
         tsLbl.lineBreakMode = .byTruncatingTail
 
-        let goTSBtn = GotooPillButton(title: "远程主机…", symbol: "globe", style: .neutral)
+        let goTSBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.openRemoteHosts", defaultValue: "Remote Hosts…"), symbol: "globe", style: .neutral)
         goTSBtn.controlSize = .small
         goTSBtn.target = self
         goTSBtn.action = #selector(openTailscaleCategoryClicked)
 
-        let mcpLbl = NSTextField(labelWithString: "外部 AI 助手连接已就绪（仅限只读搜索与变更提案）")
+        let mcpLbl = NSTextField(
+            labelWithString: GotooL10n.text(
+                "prefs.serviceHub.mcpReadyStatus", defaultValue: "External AI assistant connection ready (read-only search & change proposals only)"))
         mcpLbl.font = DesignTokens.fontSmall(11)
         mcpLbl.textColor = theme.inkTertiary
         mcpLbl.lineBreakMode = .byTruncatingTail
 
-        let copyMCPBtn = GotooPillButton(title: "复制配置", symbol: "doc.on.doc", style: .neutral)
+        let copyMCPBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.copyConfig", defaultValue: "Copy Config"), symbol: "doc.on.doc", style: .neutral)
         copyMCPBtn.controlSize = .small
         copyMCPBtn.target = self
         copyMCPBtn.action = #selector(copyMCPConfig)
@@ -906,67 +920,86 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let pluginDiagnostics = PluginManager.shared.diagnostics
         let pluginStatusText: String
         if !pluginSettings.enabled {
-            pluginStatusText = "插件已停用（已发现 \(loadedPlugins.count) 个插件）"
+            pluginStatusText = String(
+                format: GotooL10n.text("prefs.serviceHub.pluginsDisabledCount", defaultValue: "Plugins disabled (%lld discovered)"), Int64(loadedPlugins.count))
         } else if pluginDiagnostics.isEmpty {
-            pluginStatusText = "已启用 \(enabledPlugins.count) 个插件 · 共发现 \(loadedPlugins.count) 个"
+            pluginStatusText = String(
+                format: GotooL10n.text("prefs.serviceHub.pluginsEnabledCount", defaultValue: "%lld enabled · %lld discovered"), Int64(enabledPlugins.count),
+                Int64(loadedPlugins.count))
         } else {
-            pluginStatusText = "已启用 \(enabledPlugins.count) 个插件 · 共发现 \(loadedPlugins.count) 个 · \(pluginDiagnostics.count) 条异常"
+            pluginStatusText = String(
+                format: GotooL10n.text("prefs.serviceHub.pluginsEnabledCountWithErrors", defaultValue: "%lld enabled · %lld discovered · %lld issues"),
+                Int64(enabledPlugins.count), Int64(loadedPlugins.count), Int64(pluginDiagnostics.count))
         }
         let pluginLbl = NSTextField(labelWithString: pluginStatusText)
         pluginLbl.font = DesignTokens.fontSmall(11)
         pluginLbl.textColor = (pluginSettings.enabled && pluginDiagnostics.isEmpty) ? theme.success : theme.inkTertiary
         pluginLbl.lineBreakMode = .byTruncatingTail
 
-        let reloadPluginsHubBtn = GotooPillButton(title: "重载插件", symbol: "arrow.clockwise", style: .neutral)
+        let reloadPluginsHubBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.reloadPlugins", defaultValue: "Reload Plugins"), symbol: "arrow.clockwise", style: .neutral)
         reloadPluginsHubBtn.controlSize = .small
         reloadPluginsHubBtn.target = self
         reloadPluginsHubBtn.action = #selector(reloadPluginsClicked)
 
-        let goPluginsBtn = GotooPillButton(title: "插件与社区…", symbol: "puzzlepiece.extension", style: .neutral)
+        let goPluginsBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.openPlugins", defaultValue: "Plugins & Community…"), symbol: "puzzlepiece.extension", style: .neutral)
         goPluginsBtn.controlSize = .small
         goPluginsBtn.target = self
         goPluginsBtn.action = #selector(openPluginsPageFromHubClicked)
 
         y = addSettingGroup(
             [
-                .statusAction(title: "本地 AI 与语义索引", statusLabel: aiIdxLbl, buttons: [reindexBtn, goAIBtn]),
-                .statusAction(title: "Tailscale 组网服务", statusLabel: tsLbl, buttons: [goTSBtn]),
-                .statusAction(title: "Gotoo MCP 外部代理接口", statusLabel: mcpLbl, buttons: [copyMCPBtn]),
-                .statusAction(title: "插件运行时与社区", statusLabel: pluginLbl, buttons: [reloadPluginsHubBtn, goPluginsBtn]),
+                .statusAction(
+                    title: GotooL10n.text("prefs.serviceHub.row.ai", defaultValue: "Local AI & Semantic Index"), statusLabel: aiIdxLbl,
+                    buttons: [reindexBtn, goAIBtn]),
+                .statusAction(
+                    title: GotooL10n.text("prefs.serviceHub.row.tailscale", defaultValue: "Tailscale Networking"), statusLabel: tsLbl, buttons: [goTSBtn]),
+                .statusAction(
+                    title: GotooL10n.text("prefs.serviceHub.row.mcp", defaultValue: "Gotoo MCP External Agent Interface"), statusLabel: mcpLbl,
+                    buttons: [copyMCPBtn]),
+                .statusAction(
+                    title: GotooL10n.text("prefs.serviceHub.row.plugins", defaultValue: "Plugin Runtime & Community"), statusLabel: pluginLbl,
+                    buttons: [reloadPluginsHubBtn, goPluginsBtn]),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("数据目录与 MCP 诊断", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
 
-        let openSupportBtn = GotooPillButton(title: "配置目录", style: .neutral)
+        let openSupportBtn = GotooPillButton(title: GotooL10n.text("prefs.serviceHub.btn.configDir", defaultValue: "Config Folder"), style: .neutral)
         openSupportBtn.controlSize = .small
         openSupportBtn.identifier = NSUserInterfaceItemIdentifier("datadir:support")
         openSupportBtn.target = self
         openSupportBtn.action = #selector(openSupportSubdirClicked(_:))
 
-        let openIndexDirBtn = GotooPillButton(title: "语义索引", style: .neutral)
+        let openIndexDirBtn = GotooPillButton(title: GotooL10n.text("prefs.serviceHub.btn.indexDir", defaultValue: "Semantic Index"), style: .neutral)
         openIndexDirBtn.controlSize = .small
         openIndexDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:index")
         openIndexDirBtn.target = self
         openIndexDirBtn.action = #selector(openSupportSubdirClicked(_:))
 
-        let openPendingDirBtn = GotooPillButton(title: "MCP 待审", style: .neutral)
+        let openPendingDirBtn = GotooPillButton(title: GotooL10n.text("prefs.serviceHub.btn.mcpPending", defaultValue: "MCP Pending"), style: .neutral)
         openPendingDirBtn.controlSize = .small
         openPendingDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:pending")
         openPendingDirBtn.target = self
         openPendingDirBtn.action = #selector(openSupportSubdirClicked(_:))
 
         let mcpExe = Bundle.main.executablePath ?? "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
-        let copyMCPDiagBtn = GotooPillButton(title: "复制 MCP 配置", symbol: "doc.on.doc", style: .neutral)
+        let copyMCPDiagBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.btn.copyMcp", defaultValue: "Copy MCP Config"), symbol: "doc.on.doc", style: .neutral)
         copyMCPDiagBtn.controlSize = .small
         copyMCPDiagBtn.target = self
         copyMCPDiagBtn.action = #selector(copyMCPConfig)
 
-        let openSpecBtn = GotooPillButton(title: "打开规范文档", symbol: "doc.text", style: .neutral)
+        let openSpecBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec"), symbol: "doc.text", style: .neutral)
         openSpecBtn.controlSize = .small
         openSpecBtn.target = self
         openSpecBtn.action = #selector(openPluginArchSpecClicked)
 
-        let exportDiagBtn = GotooPillButton(title: "导出诊断包…", symbol: "square.and.arrow.up", style: .neutral)
+        let exportDiagBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…"), symbol: "square.and.arrow.up", style: .neutral)
         exportDiagBtn.controlSize = .small
         exportDiagBtn.target = self
         exportDiagBtn.action = #selector(exportDiagnosticsClicked)
@@ -974,18 +1007,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(
             [
                 .action(
-                    title: "配置与索引数据目录",
+                    title: GotooL10n.text("prefs.serviceHub.row.dataDirs", defaultValue: "Config & Index Data Folders"),
                     subtitle: (SettingsStore.defaultDirectory.path as NSString).abbreviatingWithTildeInPath,
                     buttons: [openIndexDirBtn, openSupportBtn]
                 ),
                 .action(
-                    title: "MCP 待审队列与命令行诊断",
-                    subtitle: "在访达中检查 Ghost-Diff 待审 JSON · \(mcpExe) --mcp-stdio",
+                    title: GotooL10n.text("prefs.serviceHub.row.mcpDiag", defaultValue: "MCP Pending Queue & CLI Diagnostics"),
+                    subtitle: String(
+                        format: GotooL10n.text("prefs.serviceHub.mcpQueueSubtitle", defaultValue: "Inspect pending Ghost-Diff JSON in Finder · %@ --mcp-stdio"),
+                        mcpExe),
                     buttons: [copyMCPDiagBtn, openPendingDirBtn]
                 ),
                 .action(
-                    title: "系统与日志诊断包",
-                    subtitle: "导出应用版本、macOS 环境、近期日志、已脱敏的配置摘要与架构规范",
+                    title: GotooL10n.text("prefs.serviceHub.row.diagBundle", defaultValue: "System & Log Diagnostic Bundle"),
+                    subtitle: GotooL10n.text(
+                        "prefs.serviceHub.row.diagBundleSub",
+                        defaultValue: "Export app version, macOS environment, recent logs, redacted config summary, and architecture spec"),
                     buttons: [openSpecBtn, exportDiagBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
@@ -1001,7 +1038,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardX: CGFloat = 24
         let cardW = width - 48
 
-        y = addSectionHeading("主题预设", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.themes.presets", defaultValue: "Theme Presets"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         // 5 主题微缩色卡组
         let groupBox = makeGroupBox(x: cardX, y: y, width: cardW, theme: theme)
@@ -1038,12 +1076,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         doc.addSubview(groupBox)
         y += boxH + 16
 
-        y = addSectionHeading("外观与材质", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.themes.appearance", defaultValue: "Appearance & Material"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
         y = addSettingGroup(
             [
                 .segmented(
-                    title: "外观模式",
-                    subtitle: "浅色、深色或自动跟随 macOS 系统外观",
+                    title: GotooL10n.text("prefs.themes.appearanceMode.title", defaultValue: "Appearance"),
+                    subtitle: GotooL10n.text("prefs.themes.appearanceMode.sub", defaultValue: "Light, Dark, or follow macOS system appearance"),
                     titles: AppearanceMode.allCases.map(\.localizedTitle),
                     selectedIndex: AppearanceMode.allCases.firstIndex(of: settings.appearanceMode) ?? 0
                 ) { [weak self] idx in
@@ -1052,8 +1091,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self?.applyTheme()
                 },
                 .toggle(
-                    title: "浮层毛玻璃质感",
-                    subtitle: "命令面板与审批浮层使用自适应半透明材质（macOS 26+ 启用 Liquid Glass，低透明度自动降级）",
+                    title: GotooL10n.text("prefs.themes.glassMaterial.title", defaultValue: "Floating Glass Material"),
+                    subtitle: GotooL10n.text(
+                        "prefs.themes.glassMaterial.sub",
+                        defaultValue:
+                            "Use adaptive translucent material for Command Palette and approval overlays (Liquid Glass on macOS 26+, auto-fallback when Reduce Transparency is on)"
+                    ),
                     isOn: settings.ai.enableLiquidGlass
                 ) { _ in
                     AppState.shared.updateSettings { $0.ai.enableLiquidGlass.toggle() }
@@ -1061,24 +1104,32 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("字体自定义", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(GotooL10n.text("prefs.section.themes.fonts", defaultValue: "Custom Fonts"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
         let uiFontMissing = !settings.uiFontFamily.isEmpty && !SystemFontCatalog.isFamilyInstalled(settings.uiFontFamily)
         let termFontMissing = !settings.terminalFontFamily.isEmpty && !SystemFontCatalog.isFamilyInstalled(settings.terminalFontFamily)
         let uiFontSubtitle =
             uiFontMissing
-            ? "所选字体「\(settings.uiFontFamily)」未安装，已自动回退系统默认字体"
-            : "应用于列表、侧栏、标签栏、弹窗与提示的界面显示字体"
+            ? String(
+                format: GotooL10n.text(
+                    "prefs.themes.uiFontMissing", defaultValue: "Selected font \"%@\" is not installed; falling back to system default font"),
+                settings.uiFontFamily)
+            : GotooL10n.text("prefs.themes.uiFont.sub", defaultValue: "Used for lists, sidebar, tab bar, dialogs, and tooltips")
         let termFontSubtitle =
             termFontMissing
-            ? "所选字体「\(settings.terminalFontFamily)」未安装，已自动回退系统默认等宽字体"
-            : "应用于内置终端与代码预览；默认筛选等宽字体，支持切换全部系统字体"
+            ? String(
+                format: GotooL10n.text(
+                    "prefs.themes.terminalFontMissing", defaultValue: "Selected font \"%@\" is not installed; falling back to system default monospace font"),
+                settings.terminalFontFamily)
+            : GotooL10n.text(
+                "prefs.themes.terminalFont.sub",
+                defaultValue: "Used for built-in terminal and code preview; filters monospace fonts by default with option to show all system fonts")
 
         y = addSettingGroup(
             [
                 makeFontPickerRow(
                     mode: .ui,
                     selectedFamily: settings.uiFontFamily,
-                    title: "界面字体",
+                    title: GotooL10n.text("prefs.themes.uiFont.title", defaultValue: "Interface Font"),
                     subtitle: uiFontSubtitle,
                     subtitleHighlightedWarning: uiFontMissing
                 ) { [weak self] picked in
@@ -1093,7 +1144,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 makeFontPickerRow(
                     mode: .terminal,
                     selectedFamily: settings.terminalFontFamily,
-                    title: "终端字体",
+                    title: GotooL10n.text("prefs.themes.terminalFont.title", defaultValue: "Terminal Font"),
                     subtitle: termFontSubtitle,
                     subtitleHighlightedWarning: termFontMissing
                 ) { [weak self] picked in
@@ -1108,19 +1159,24 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("文件规则着色（仅列表视图）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.themes.colorRules", defaultValue: "File Color Rules (List View Only)"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
         var colorRows: [SettingRow] = [
             .toggle(
-                title: "按规则为文件和文件夹着色",
-                subtitle: "依据扩展名、大小或近期修改自动施加文本与背景色调",
+                title: GotooL10n.text("prefs.themes.colorRules.enableTitle", defaultValue: "Color Files and Folders by Rules"),
+                subtitle: GotooL10n.text(
+                    "prefs.themes.colorRules.enableSub",
+                    defaultValue: "Automatically apply text and background tints by extension, size, or recent modification"),
                 isOn: settings.fileColoringEnabled
             ) { _ in
                 AppState.shared.updateSettings { $0.fileColoringEnabled.toggle() }
                 AppState.shared.applyDensity(AppState.shared.settings.density)
             },
             .toggle(
-                title: "选中项目时忽略自定义着色",
-                subtitle: "高亮选中行时恢复标准高对比文字，避免背景混色干扰",
+                title: GotooL10n.text("prefs.themes.colorRules.ignoreSelectedTitle", defaultValue: "Ignore Custom Colors When Selected"),
+                subtitle: GotooL10n.text(
+                    "prefs.themes.colorRules.ignoreSelectedSub", defaultValue: "Restore standard high-contrast text on selected rows to avoid color clash"),
                 isOn: settings.fileColoringIgnoreSelected
             ) { _ in
                 AppState.shared.updateSettings { $0.fileColoringIgnoreSelected.toggle() }
@@ -1129,10 +1185,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         ]
         for rule in settings.fileColorRules {
             let descParts: [String] = [
-                rule.extensions.isEmpty ? nil : "扩展名: " + rule.extensions.joined(separator: ", "),
-                rule.namePattern.isEmpty ? nil : "名称: \(rule.namePattern)",
+                rule.extensions.isEmpty
+                    ? nil
+                    : String(
+                        format: GotooL10n.text("prefs.themes.colorRule.extensionsFormat", defaultValue: "Extensions: %@"),
+                        rule.extensions.joined(separator: ", ")),
+                rule.namePattern.isEmpty
+                    ? nil : String(format: GotooL10n.text("prefs.themes.colorRule.nameFormat", defaultValue: "Name: %@"), rule.namePattern),
                 rule.minSizeBytes.map { "≥ \(FileSizeFormatter.formatSystem($0))" },
-                rule.maxModifiedAgeHours.map { "近 \(Int($0)) 小时内修改" },
+                rule.maxModifiedAgeHours.map {
+                    String(format: GotooL10n.text("prefs.themes.colorRule.modifiedWithinHours", defaultValue: "Modified within %lldh"), Int64(Int($0)))
+                },
             ].compactMap { $0 }
             let ruleSub = descParts.isEmpty ? rule.target.localizedTitle : "\(rule.target.localizedTitle) · \(descParts.joined(separator: " · "))"
             let ruleID = rule.id
@@ -1162,16 +1225,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let extAddField = GotooCapsuleTextField()
         extAddField.font = DesignTokens.fontMonoDigits(11.5)
-        extAddField.placeholderString = "快速新增扩展名规则，例如: log, md, csv"
-        extAddField.setAccessibilityLabel("新增颜色规则扩展名")
+        extAddField.placeholderString = GotooL10n.text("prefs.themes.colorRules.placeholder", defaultValue: "Quick-add extension rule, e.g. log, md, csv")
+        extAddField.setAccessibilityLabel(
+            GotooL10n.text("prefs.accessibility.newColorRuleExt", defaultValue: "New color rule extensions")
+        )
         self.newColorRuleExtField = extAddField
 
-        let addColorRuleBtn = GotooPillButton(title: "添加规则", style: .accent)
+        let addColorRuleBtn = GotooPillButton(title: GotooL10n.text("prefs.themes.colorRules.addBtn", defaultValue: "Add Rule"), style: .accent)
         addColorRuleBtn.controlSize = .small
         addColorRuleBtn.target = self
         addColorRuleBtn.action = #selector(addColorRuleClicked)
 
-        let resetColorRulesBtn = GotooPillButton(title: "恢复默认", style: .neutral)
+        let resetColorRulesBtn = GotooPillButton(title: GotooL10n.text("prefs.common.resetDefault", defaultValue: "Reset Default"), style: .neutral)
         resetColorRulesBtn.controlSize = .small
         resetColorRulesBtn.target = self
         resetColorRulesBtn.action = #selector(resetColorRulesClicked)
@@ -1197,7 +1262,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardX: CGFloat = 24
         let cardW = width - 48
 
-        y = addSectionHeading("默认视图与节奏", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.interface.viewAndMotion", defaultValue: "Default View & Motion"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
         let textScalePresets: [Double] = [1.0, 1.25, 1.5, 1.75, 2.0]
         let currentTextScalePct = Int(round(settings.textScale * 100.0))
         let nearestScaleIdx =
@@ -1212,13 +1278,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let textScaleRow: SettingRow = .customView(height: scaleRowH) { [weak self] rowView, rowW, t in
             let padX: CGFloat = 14
             let textW = max(140, rowW - padX * 2)
-            let titleLbl = NSTextField(labelWithString: "全局界面文字缩放")
+            let titleLbl = NSTextField(labelWithString: GotooL10n.text("prefs.interface.textScale.title", defaultValue: "Global Interface Text Scale"))
             titleLbl.font = DesignTokens.fontBody(13)
             titleLbl.textColor = t.inkPrimary
             titleLbl.frame = NSRect(x: padX, y: 10, width: textW, height: scaleTitleH)
             rowView.addSubview(titleLbl)
 
-            let subLbl = NSTextField(labelWithString: "当前：\(currentTextScalePct)% · 支持在「视图」菜单使用 ⌘= / ⌘- / ⌘0 实时缩放（100%–200%）")
+            let subLbl = NSTextField(
+                labelWithString: String(
+                    format: GotooL10n.text(
+                        "prefs.interface.textScaleSubtitle", defaultValue: "Current: %lld%% · Use ⌘= / ⌘- / ⌘0 in View menu to zoom live (100%%–200%%)"),
+                    Int64(currentTextScalePct)))
             subLbl.font = DesignTokens.fontSmall(11)
             subLbl.textColor = t.inkTertiary
             subLbl.lineBreakMode = .byTruncatingTail
@@ -1226,16 +1296,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             rowView.addSubview(subLbl)
 
             let ctrlY = 10 + scaleTitleH + 4 + scaleSubH + 8
-            let resetBtn = GotooPillButton(title: "重置", style: .neutral)
+            let resetBtn = GotooPillButton(title: GotooL10n.text("prefs.common.reset", defaultValue: "Reset"), style: .neutral)
             resetBtn.controlSize = .small
-            resetBtn.setAccessibilityLabel("重置全局界面文字缩放为 100%")
+            resetBtn.setAccessibilityLabel(GotooL10n.text("prefs.interface.textScale.resetA11y", defaultValue: "Reset global interface text scale to 100%"))
             resetBtn.isEnabled = abs(settings.textScale - 1.0) > 0.001
             resetBtn.target = self
             resetBtn.action = #selector(PreferencesWindowController.resetTextScaleClicked)
             let resetW = max(60, ceil(resetBtn.intrinsicContentSize.width) + 8)
 
             let seg = GotooSegmentedPill(titles: textScalePresets.map { "\(Int(round($0 * 100)))%" })
-            seg.setAccessibilityLabel("全局界面文字缩放")
+            seg.setAccessibilityLabel(GotooL10n.text("prefs.interface.textScale.title", defaultValue: "Global Interface Text Scale"))
             seg.selectedIndex = nearestScaleIdx
             seg.onSelect = { idx in
                 let preset = textScalePresets[safe: idx] ?? 1.0
@@ -1252,8 +1322,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(
             [
                 .segmented(
-                    title: "新建标签/窗格默认视图",
-                    subtitle: "控制打开新标签页或分屏新增窗格时的初始展示形态",
+                    title: GotooL10n.text("prefs.interface.defaultView.title", defaultValue: "Default View for New Tabs & Panes"),
+                    subtitle: GotooL10n.text(
+                        "prefs.interface.defaultView.sub", defaultValue: "Choose the initial view mode when opening a new tab or split pane"),
                     titles: ViewMode.allCases.map(\.localizedTitle),
                     selectedIndex: ViewMode.allCases.firstIndex(of: settings.defaultViewMode) ?? 0
                 ) { idx in
@@ -1261,8 +1332,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.defaultViewMode = mode }
                 },
                 .segmented(
-                    title: "列表与侧栏密度",
-                    subtitle: "紧凑适合信息密集浏览，宽松提供更大点击热区",
+                    title: GotooL10n.text("prefs.interface.density.title", defaultValue: "List & Sidebar Density"),
+                    subtitle: GotooL10n.text("prefs.interface.density.sub", defaultValue: "Compact fits more items; spacious provides larger click targets"),
                     titles: DensityMode.allCases.map(\.localizedTitle),
                     selectedIndex: DensityMode.allCases.firstIndex(of: settings.density) ?? 1
                 ) { idx in
@@ -1271,8 +1342,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 },
                 textScaleRow,
                 .segmented(
-                    title: "界面动效档位",
-                    subtitle: "影响侧栏折叠与呼吸指示灯；若开启系统减弱动态效果则自动停用",
+                    title: GotooL10n.text("prefs.interface.motion.title", defaultValue: "Interface Motion"),
+                    subtitle: GotooL10n.text(
+                        "prefs.interface.motion.sub",
+                        defaultValue: "Controls sidebar collapse and breathing indicators; automatically disabled when macOS Reduce Motion is enabled"),
                     titles: MotionSpeed.allCases.map(\.localizedTitle),
                     selectedIndex: MotionSpeed.allCases.firstIndex(of: settings.motionSpeed) ?? 0
                 ) { idx in
@@ -1281,8 +1354,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("排序与分组", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let clearSavedSortBtn = GotooPillButton(title: "清除全部目录记忆", style: .neutral)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.interface.sortAndGroup", defaultValue: "Sorting & Grouping"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let clearSavedSortBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.interface.sort.clearAllBtn", defaultValue: "Clear All Folder Memory"), style: .neutral)
         clearSavedSortBtn.controlSize = .small
         clearSavedSortBtn.isEnabled = !settings.folderSortPreferences.isEmpty
         clearSavedSortBtn.target = self
@@ -1291,8 +1366,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(
             [
                 .popup(
-                    title: "全局默认排序方式",
-                    subtitle: "未单独设置过排序的目录将默认按此维度排列",
+                    title: GotooL10n.text("prefs.interface.sort.defaultKeyTitle", defaultValue: "Default Sort By"),
+                    subtitle: GotooL10n.text("prefs.interface.sort.defaultKeySub", defaultValue: "Folders without a custom sort preference use this sort key"),
                     items: SortKey.allCases.map(\.localizedTitle),
                     selectedIndex: SortKey.allCases.firstIndex(of: settings.defaultSortKey) ?? 0
                 ) { [weak self] idx, _ in
@@ -1305,8 +1380,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self?.showPage(.interface)
                 },
                 .segmented(
-                    title: "默认排序方向",
-                    subtitle: "设置全局默认排序的升序或降序",
+                    title: GotooL10n.text("prefs.interface.sort.defaultOrderTitle", defaultValue: "Default Sort Order"),
+                    subtitle: GotooL10n.text("prefs.interface.sort.defaultOrderSub", defaultValue: "Choose ascending or descending as the global default"),
                     titles: [settings.defaultSortKey.ascendingLabel, settings.defaultSortKey.descendingLabel],
                     selectedIndex: settings.defaultSortAscending ? 0 : 1
                 ) { idx in
@@ -1314,8 +1389,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.applyGlobalSortDefaults(applyToActivePane: true)
                 },
                 .popup(
-                    title: "全局默认分组",
-                    subtitle: "列表、图标与分栏视图的默认分段方式",
+                    title: GotooL10n.text("prefs.interface.sort.defaultGroupTitle", defaultValue: "Default Grouping"),
+                    subtitle: GotooL10n.text("prefs.interface.sort.defaultGroupSub", defaultValue: "Default grouping for List, Icon, and Column views"),
                     items: GroupByKey.allCases.map(\.localizedTitle),
                     selectedIndex: GroupByKey.allCases.firstIndex(of: settings.defaultGroupBy) ?? 0
                 ) { idx, _ in
@@ -1324,8 +1399,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.applyGlobalSortDefaults(applyToActivePane: true)
                 },
                 .segmented(
-                    title: "文件夹排序位置",
-                    subtitle: "控制文件夹与普通文件的相对排位（不含 .app 等包文件）",
+                    title: GotooL10n.text("prefs.interface.sort.folderPlacementTitle", defaultValue: "Folder Placement"),
+                    subtitle: GotooL10n.text(
+                        "prefs.interface.sort.folderPlacementSub", defaultValue: "Control where folders appear relative to files (excluding .app bundles)"),
                     titles: FolderPlacement.allCases.map(\.localizedTitle),
                     selectedIndex: FolderPlacement.allCases.firstIndex(of: settings.folderPlacement) ?? 0
                 ) { idx in
@@ -1334,43 +1410,66 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.notifySortSettingsChanged()
                 },
                 .toggle(
-                    title: "按文件夹记住独立排序",
-                    subtitle: "为不同目录（如「下载」）分别保存排序字段、方向与分组",
+                    title: GotooL10n.text("prefs.interface.sort.perFolderTitle", defaultValue: "Remember Sort Per Folder"),
+                    subtitle: GotooL10n.text(
+                        "prefs.interface.sort.perFolderSub", defaultValue: "Save sort key, direction, and grouping separately for each folder (e.g. Downloads)"),
                     isOn: settings.rememberFolderSort
                 ) { _ in
                     AppState.shared.updateSettings { $0.rememberFolderSort.toggle() }
                 },
                 .action(
-                    title: "已记住的目录排序",
+                    title: GotooL10n.text("prefs.interface.sort.rememberedTitle", defaultValue: "Remembered Folder Sorts"),
                     subtitle: settings.folderSortPreferences.isEmpty
-                        ? "当前尚未保存任何目录的独立排序偏好"
-                        : "已记住 \(settings.folderSortPreferences.count) 个目录的独立排序设置",
+                        ? GotooL10n.text("prefs.interface.sort.rememberedEmpty", defaultValue: "No per-folder sort preferences saved yet")
+                        : String(
+                            format: GotooL10n.text("prefs.interface.rememberedFoldersCount", defaultValue: "Remembered custom sort settings for %lld folders"),
+                            Int64(settings.folderSortPreferences.count)),
                     buttons: [clearSavedSortBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("文件列表与窗格栏", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.interface.listAndColumns", defaultValue: "File List & Pane Columns"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
         y = addSettingGroup(
             [
-                .toggle(title: "始终显示隐藏文件 (⇧⌘.)", subtitle: "显示以点号开头及自定义隐藏模式匹配的文件", isOn: settings.showHiddenFiles) { _ in
+                .toggle(
+                    title: GotooL10n.text("prefs.interface.list.showHiddenTitle", defaultValue: "Always Show Hidden Files (⇧⌘.)"),
+                    subtitle: GotooL10n.text("prefs.interface.list.showHiddenSub", defaultValue: "Show dotfiles and files matching custom hide patterns"),
+                    isOn: settings.showHiddenFiles
+                ) { _ in
                     AppState.shared.toggleShowHiddenFiles()
                 },
-                .toggle(title: "显示文件扩展名", subtitle: "在列表中完整呈现 .swift、.pdf、.png 等后缀", isOn: settings.showFileExtensions) { _ in
+                .toggle(
+                    title: GotooL10n.text("prefs.interface.list.showExtensionsTitle", defaultValue: "Show File Extensions"),
+                    subtitle: GotooL10n.text(
+                        "prefs.interface.list.showExtensionsSub", defaultValue: "Display full extensions such as .swift, .pdf, and .png in lists"),
+                    isOn: settings.showFileExtensions
+                ) { _ in
                     AppState.shared.updateSettings { $0.showFileExtensions.toggle() }
                     AppState.shared.applyDensity(AppState.shared.settings.density)
                 },
-                .toggle(title: "窄窗格自动隐藏次要信息列", subtitle: "四分屏或窄窗口时保留名称与大小，防止列头互相挤压", isOn: settings.autoCloseListColumns) { _ in
+                .toggle(
+                    title: GotooL10n.text("prefs.interface.list.autoCloseColsTitle", defaultValue: "Auto-Hide Secondary Columns in Narrow Panes"),
+                    subtitle: GotooL10n.text(
+                        "prefs.interface.list.autoCloseColsSub", defaultValue: "Keep Name and Size in quad splits or narrow windows to prevent cramped headers"),
+                    isOn: settings.autoCloseListColumns
+                ) { _ in
                     AppState.shared.updateSettings { $0.autoCloseListColumns.toggle() }
                     AppState.shared.applyDensity(AppState.shared.settings.density)
                 },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("位置高亮与容量展示", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.interface.locationAndSpace", defaultValue: "Location Highlight & Capacity Display"), to: doc, x: cardX, y: y,
+            width: cardW, theme: theme)
         y = addSettingGroup(
             [
                 .segmented(
-                    title: "外接与云端窗格高亮",
-                    subtitle: "为已着色外接卷、云盘或远程服务器窗格显示位置指示边界",
+                    title: GotooL10n.text("prefs.interface.location.highlightTitle", defaultValue: "External & Cloud Pane Highlight"),
+                    subtitle: GotooL10n.text(
+                        "prefs.interface.location.highlightSub",
+                        defaultValue: "Show a color-coded location indicator border for external volumes, cloud drives, and remote servers"),
                     titles: LocationIndicationMode.allCases.map(\.localizedTitle),
                     selectedIndex: LocationIndicationMode.allCases.firstIndex(of: settings.locationIndicationMode) ?? 1
                 ) { idx in
@@ -1379,8 +1478,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.applyDensity(AppState.shared.settings.density)
                 },
                 .segmented(
-                    title: "磁盘与云盘空间展示",
-                    subtitle: "控制侧栏磁盘卷与云盘账号旁边的容量可视化样式",
+                    title: GotooL10n.text("prefs.interface.location.spaceStyleTitle", defaultValue: "Disk & Cloud Capacity Display"),
+                    subtitle: GotooL10n.text(
+                        "prefs.interface.location.spaceStyleSub",
+                        defaultValue: "Choose how storage capacity is visualized next to volumes and cloud accounts in the sidebar"),
                     titles: VolumeSpaceDisplayMode.allCases.map(\.localizedTitle),
                     selectedIndex: VolumeSpaceDisplayMode.allCases.firstIndex(of: settings.volumeSpaceDisplay) ?? 0
                 ) { idx in
@@ -1401,7 +1502,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardX: CGFloat = 24
         let cardW = width - 48
 
-        y = addSectionHeading("系统集成与默认文件管理", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.general.defaultFileManager", defaultValue: "System Integration & Default File Manager"), to: doc, x: cardX, y: y,
+            width: cardW, theme: theme)
         let fmStatus = defaultFileManagerService.currentStatus()
         self.lastRenderedDefaultFileManagerStatus = fmStatus
         let fmStatusLbl = NSTextField(labelWithString: fmStatus.summaryText)
@@ -1411,24 +1514,29 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         self.defaultFileManagerStatusLabel = fmStatusLbl
 
         let setDefaultBtn = GotooPillButton(
-            title: fmStatus.isPartiallyGotoo ? "重新设为默认" : "设为默认",
+            title: fmStatus.isPartiallyGotoo
+                ? GotooL10n.text("prefs.general.defaultFM.resetBtn", defaultValue: "Set as Default Again")
+                : GotooL10n.text("prefs.general.defaultFM.setBtn", defaultValue: "Set as Default"),
             symbol: "checkmark.seal",
             style: .accent
         )
         setDefaultBtn.controlSize = .small
-        setDefaultBtn.toolTip = "将 Gotoo 设为全局 NSFileViewer 与文件夹 (public.folder) 默认打开方式"
+        setDefaultBtn.toolTip = GotooL10n.text(
+            "prefs.general.defaultFM.setTooltip", defaultValue: "Set Gotoo as the global NSFileViewer and default handler for folders (public.folder)")
         setDefaultBtn.target = self
         setDefaultBtn.action = #selector(setAsDefaultFileManagerClicked)
         setDefaultBtn.isEnabled = !isUpdatingDefaultFileManager
         self.setDefaultFileManagerBtn = setDefaultBtn
 
         let restoreFinderBtn = GotooPillButton(
-            title: "恢复访达",
+            title: GotooL10n.text("prefs.general.defaultFM.restoreFinderBtn", defaultValue: "Restore Finder"),
             symbol: "arrow.uturn.backward",
             style: .neutral
         )
         restoreFinderBtn.controlSize = .small
-        restoreFinderBtn.toolTip = "清除全局 NSFileViewer 并将文件夹 (public.folder) 默认打开方式恢复为访达"
+        restoreFinderBtn.toolTip = GotooL10n.text(
+            "prefs.general.defaultFM.restoreFinderTooltip",
+            defaultValue: "Clear global NSFileViewer and restore Finder as the default handler for folders (public.folder)")
         restoreFinderBtn.target = self
         restoreFinderBtn.action = #selector(restoreFinderDefaultClicked)
         restoreFinderBtn.isEnabled = !isUpdatingDefaultFileManager
@@ -1445,40 +1553,61 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         y = addSettingGroup(
             [
-                .statusAction(title: "设为默认文件管理 App", statusLabel: fmStatusLbl, buttons: fmButtons),
+                .statusAction(
+                    title: GotooL10n.text("prefs.general.defaultFM.rowTitle", defaultValue: "Set as Default File Manager"), statusLabel: fmStatusLbl,
+                    buttons: fmButtons),
                 .info(
-                    title: "生效范围与提示",
-                    subtitle: "同步配置全局 NSFileViewer 与文件夹 (public.folder) 默认打开方式；部分已运行应用重启后生效",
+                    title: GotooL10n.text("prefs.general.defaultFM.scopeTitle", defaultValue: "Scope & Notes"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.defaultFM.scopeSub",
+                        defaultValue: "Configures both global NSFileViewer and public.folder default handler; some running apps require a restart"),
                     valueText: fmStatus.badgeText
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("操作与冲突策略", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
         y = addSettingGroup(
             [
                 .toggle(
-                    title: "悬停工具栏与底栏按钮自动展开菜单",
-                    subtitle: "鼠标悬停在工作区、排序、布局、主题、终端与任务队列按钮上时自动弹出功能菜单；关闭后恢复为仅点击展开",
+                    title: GotooL10n.text("prefs.general.ops.hoverMenuTitle", defaultValue: "Auto-Open Toolbar & Bottom Bar Menus on Hover"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.ops.hoverMenuSub",
+                        defaultValue:
+                            "Automatically open menus when hovering Workspace, Sort, Layout, Theme, Terminal, and Task Queue buttons; disable to require clicks"
+                    ),
                     isOn: settings.hoverBarMenusEnabled
                 ) { _ in
                     AppState.shared.updateSettings { $0.hoverBarMenusEnabled.toggle() }
                 },
-                .toggle(title: "删除到废纸篓前弹窗确认", subtitle: "防止误触快捷键直接移除文件", isOn: settings.confirmDelete) { _ in
+                .toggle(
+                    title: GotooL10n.text("prefs.general.ops.confirmDeleteTitle", defaultValue: "Confirm Before Moving to Trash"),
+                    subtitle: GotooL10n.text("prefs.general.ops.confirmDeleteSub", defaultValue: "Prevent accidental file deletion from stray shortcuts"),
+                    isOn: settings.confirmDelete
+                ) { _ in
                     AppState.shared.updateSettings { $0.confirmDelete.toggle() }
                 },
-                .toggle(title: "同磁盘拖拽移动，跨磁盘拖拽复制", subtitle: "拖拽期间按住 ⌥ 可临时强制执行复制", isOn: settings.sameVolumeMove) { _ in
+                .toggle(
+                    title: GotooL10n.text("prefs.general.ops.sameVolumeMoveTitle", defaultValue: "Move on Same Volume, Copy Across Volumes"),
+                    subtitle: GotooL10n.text("prefs.general.ops.sameVolumeMoveSub", defaultValue: "Hold ⌥ while dragging to force copy"),
+                    isOn: settings.sameVolumeMove
+                ) { _ in
                     AppState.shared.updateSettings { $0.sameVolumeMove.toggle() }
                 },
                 .toggle(
-                    title: "双击压缩包时在当前窗格内联浏览",
-                    subtitle: "默认以只读虚拟目录在当前窗格打开 .zip / .tar / .7z / .rar 等归档；关闭后双击将交由系统「归档实用工具」处理",
+                    title: GotooL10n.text("prefs.general.ops.inlineArchiveTitle", defaultValue: "Browse Archives Inline on Double-Click"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.ops.inlineArchiveSub",
+                        defaultValue:
+                            "Open .zip / .tar / .7z / .rar archives as read-only virtual folders in the current pane; disable to hand off to Archive Utility"),
                     isOn: settings.openArchivesInline
                 ) { _ in
                     AppState.shared.updateSettings { $0.openArchivesInline.toggle() }
                 },
                 .segmented(
-                    title: "同名文件冲突处理",
-                    subtitle: "复制或移动遇到同名目标时的默认响应策略",
+                    title: GotooL10n.text("prefs.general.ops.conflictTitle", defaultValue: "File Name Conflict Policy"),
+                    subtitle: GotooL10n.text("prefs.general.ops.conflictSub", defaultValue: "Default behavior when copying or moving onto an existing item"),
                     titles: ConflictPolicyOption.allCases.map(\.localizedTitle),
                     selectedIndex: ConflictPolicyOption.allCases.firstIndex(of: settings.defaultConflictPolicy) ?? 0
                 ) { idx in
@@ -1487,68 +1616,86 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("安装包自动安装（DMG / ZIP / App）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.general.installer", defaultValue: "Auto-Install Packages (DMG / ZIP / App)"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
         y = addSettingGroup(
             [
                 .toggle(
-                    title: "自动打开安装包并复制到「应用程序」",
-                    subtitle: "监控目录收到新 .dmg 安装包时自动挂载并将 .app 复制到 /Applications（右键手动安装始终可用）",
+                    title: GotooL10n.text("prefs.general.installer.autoInstallTitle", defaultValue: "Auto-Open Packages & Copy to Applications"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.installer.autoInstallSub",
+                        defaultValue:
+                            "Automatically mount new .dmg packages in watched folders and copy .app to /Applications (context menu install is always available)"
+                    ),
                     isOn: settings.autoInstallAppPackages
                 ) { _ in
                     AppState.shared.updateSettings { $0.autoInstallAppPackages.toggle() }
                 },
                 .toggle(
-                    title: "安装完成后自动推出临时挂载磁盘",
-                    subtitle: "从 .dmg 复制应用到「应用程序」后自动安全卸载对应的磁盘镜像",
+                    title: GotooL10n.text("prefs.general.installer.autoEjectTitle", defaultValue: "Auto-Eject Mounted Disk Image After Install"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.installer.autoEjectSub", defaultValue: "Safely eject the disk image after copying the app from .dmg to Applications"),
                     isOn: settings.autoEjectAfterAppInstall
                 ) { _ in
                     AppState.shared.updateSettings { $0.autoEjectAfterAppInstall.toggle() }
                 },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("暂存架自动化", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.general.stash", defaultValue: "Stash Shelf Automation"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
         let defaultDownloadsStdPath = AutoStashService.defaultWatchDirectory.standardizedFileURL.path
-        let addAutoStashDirBtn = GotooPillButton(title: "新增目录…", symbol: "plus", style: .neutral)
+        let addAutoStashDirBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.general.stash.addDirBtn", defaultValue: "Add Folder…"), symbol: "plus", style: .neutral)
         addAutoStashDirBtn.font = DesignTokens.fontSmall(11.5)
         addAutoStashDirBtn.cornerRadius = DesignTokens.radiusControl
         addAutoStashDirBtn.horizontalPadding = 10
         addAutoStashDirBtn.verticalPadding = 3
-        addAutoStashDirBtn.toolTip = "在默认下载目录基础上新增其他监控目录"
+        addAutoStashDirBtn.toolTip = GotooL10n.text("prefs.general.stash.addDirTooltip", defaultValue: "Add additional watched folders alongside ~/Downloads")
         addAutoStashDirBtn.target = self
         addAutoStashDirBtn.action = #selector(addAutoStashDirectoryClicked)
 
         var autoStashDirButtons: [GotooPillButton] = [addAutoStashDirBtn]
         if !settings.autoStashDirectories.isEmpty {
-            let resetAutoStashBtn = GotooPillButton(title: "恢复默认", style: .neutral)
+            let resetAutoStashBtn = GotooPillButton(title: GotooL10n.text("prefs.common.resetDefault", defaultValue: "Reset Default"), style: .neutral)
             resetAutoStashBtn.font = DesignTokens.fontSmall(11.5)
             resetAutoStashBtn.cornerRadius = DesignTokens.radiusControl
             resetAutoStashBtn.horizontalPadding = 10
             resetAutoStashBtn.verticalPadding = 3
-            resetAutoStashBtn.toolTip = "恢复为默认监控下载目录 (~/Downloads)"
+            resetAutoStashBtn.toolTip = GotooL10n.text("prefs.general.stash.resetTooltip", defaultValue: "Reset watched folders to default (~/Downloads)")
             resetAutoStashBtn.target = self
             resetAutoStashBtn.action = #selector(resetAutoStashDirectoriesClicked)
             autoStashDirButtons.append(resetAutoStashBtn)
         }
 
         let hideSecondsOptions = [3, 5, 10, 0]
-        let hideSecondsTitles = ["3 秒", "5 秒", "10 秒", "不隐藏"]
+        let hideSecondsTitles = [
+            GotooL10n.text("prefs.general.stash.hide3s", defaultValue: "3 sec"), GotooL10n.text("prefs.general.stash.hide5s", defaultValue: "5 sec"),
+            GotooL10n.text("prefs.general.stash.hide10s", defaultValue: "10 sec"), GotooL10n.text("prefs.general.stash.hideNever", defaultValue: "Never"),
+        ]
         let selectedHideIdx = hideSecondsOptions.firstIndex(of: settings.stashAutoHideSeconds) ?? 1
 
         let expireMinuteOptions = [15, 30, 60, 0]
-        let expireMinuteTitles = ["15 分钟", "30 分钟", "60 分钟", "不移出"]
+        let expireMinuteTitles = [
+            GotooL10n.text("prefs.general.stash.expire15m", defaultValue: "15 min"), GotooL10n.text("prefs.general.stash.expire30m", defaultValue: "30 min"),
+            GotooL10n.text("prefs.general.stash.expire60m", defaultValue: "60 min"), GotooL10n.text("prefs.general.stash.expireNever", defaultValue: "Never"),
+        ]
         let selectedExpireIdx = expireMinuteOptions.firstIndex(of: settings.stashAutoExpireMinutes) ?? 1
 
         var autoStashRows: [SettingRow] = [
             .toggle(
-                title: "下载目录新内容自动进入暂存架",
-                subtitle: "默认监控下载目录，自动过滤下载中临时文件，就绪后自动弹出暂存架",
+                title: GotooL10n.text("prefs.general.stash.autoIngestTitle", defaultValue: "Auto-Add New Downloads to Stash Shelf"),
+                subtitle: GotooL10n.text(
+                    "prefs.general.stash.autoIngestSub",
+                    defaultValue: "Watches Downloads by default, filters in-progress temporary files, and pops open the shelf when ready"),
                 isOn: settings.autoStashNewItems
             ) { _ in
                 AppState.shared.updateSettings { $0.autoStashNewItems.toggle() }
             },
             .segmented(
-                title: "自动弹出后隐藏倒计时",
-                subtitle: "鼠标停留在暂存架时暂停计数，任意操作后固定显示",
+                title: GotooL10n.text("prefs.general.stash.autoHideTitle", defaultValue: "Auto-Hide Countdown After Pop-Open"),
+                subtitle: GotooL10n.text(
+                    "prefs.general.stash.autoHideSub", defaultValue: "Pauses while hovering the shelf; stays pinned after any interaction"),
                 titles: hideSecondsTitles,
                 selectedIndex: selectedHideIdx
             ) { idx in
@@ -1556,8 +1703,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 AppState.shared.updateSettings { $0.stashAutoHideSeconds = sec }
             },
             .segmented(
-                title: "无操作自动移出时长",
-                subtitle: "超时未处理的项目将自动移出暂存架（仅清理暂存列表，不删除原文件）",
+                title: GotooL10n.text("prefs.general.stash.expireTitle", defaultValue: "Auto-Remove After Inactivity"),
+                subtitle: GotooL10n.text(
+                    "prefs.general.stash.expireSub",
+                    defaultValue: "Untouched items are removed from the shelf list after timeout (original files are never deleted)"),
                 titles: expireMinuteTitles,
                 selectedIndex: selectedExpireIdx
             ) { idx in
@@ -1565,8 +1714,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 AppState.shared.updateSettings { $0.stashAutoExpireMinutes = mins }
             },
             .segmented(
-                title: "智能归类目标策略",
-                subtitle: "「智能归类」优先建议的系统标准目录或当前目录子文件夹",
+                title: GotooL10n.text("prefs.general.stash.smartSortTitle", defaultValue: "Smart Organize Destination Policy"),
+                subtitle: GotooL10n.text(
+                    "prefs.general.stash.smartSortSub",
+                    defaultValue: "Choose whether Smart Organize prefers standard system folders or subfolders of the current directory"),
                 titles: StashClassifyScope.allCases.map(\.localizedTitle),
                 selectedIndex: StashClassifyScope.allCases.firstIndex(of: settings.stashSmartClassifyScope) ?? 0
             ) { idx in
@@ -1574,10 +1725,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 AppState.shared.updateSettings { $0.stashSmartClassifyScope = scope }
             },
             .action(
-                title: "监控目录",
+                title: GotooL10n.text("prefs.general.stash.watchedDirsTitle", defaultValue: "Watched Folders"),
                 subtitle: settings.autoStashDirectories.isEmpty
-                    ? "~/Downloads（默认）"
-                    : "已监控 \(settings.autoStashDirectories.count) 个目录",
+                    ? GotooL10n.text("prefs.general.stash.defaultDownloads", defaultValue: "~/Downloads (Default)")
+                    : String(
+                        format: GotooL10n.text("prefs.general.autoStashMonitoredCount", defaultValue: "Monitoring %lld folders"),
+                        Int64(settings.autoStashDirectories.count)),
                 buttons: autoStashDirButtons
             ),
         ]
@@ -1588,10 +1741,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 let stdPath = URL(fileURLWithPath: expanded).standardizedFileURL.path
                 let isDefaultDownloads = (stdPath == defaultDownloadsStdPath)
                 let shortPath = (stdPath as NSString).abbreviatingWithTildeInPath
-                let displayTitle = isDefaultDownloads ? "\(shortPath)（默认）" : shortPath
+                let displayTitle =
+                    isDefaultDownloads
+                    ? String(format: GotooL10n.text("prefs.general.autoStashDefaultFolderFormat", defaultValue: "%@ (Default)"), shortPath) : shortPath
                 autoStashRows.append(
                     .customView(height: 36) { [weak self] rowView, rowW, t in
-                        let removeBtn = GotooPillButton(title: "", symbol: "trash", style: .ghost, compactIconOnly: true, tooltip: "移除监控目录")
+                        let removeBtn = GotooPillButton(
+                            title: "", symbol: "trash", style: .ghost, compactIconOnly: true,
+                            tooltip: GotooL10n.text("prefs.general.stash.removeDirTooltip", defaultValue: "Remove watched folder"))
                         removeBtn.controlSize = .small
                         removeBtn.frame = NSRect(x: rowW - 14 - 24, y: floor((36 - 24) / 2), width: 24, height: 24)
                         removeBtn.identifier = NSUserInterfaceItemIdentifier("autostash:\(stdPath)")
@@ -1615,7 +1772,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         y = addSettingGroup(autoStashRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("任务队列与编辑器集成", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.general.tasksAndEditor", defaultValue: "Task Queue & Editor Integration"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
         editorChoices = QuickLaunchService.detectInstalledEditors(including: settings.customEditorApp)
         let resolvedEditorPath =
             settings.customEditorApp.isEmpty
@@ -1627,20 +1786,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 URL(fileURLWithPath: $0.path).standardizedFileURL.path == stdResolvedEditorPath
             }) ?? 0
 
-        let browseEditorBtn = GotooPillButton(title: "选择应用…", symbol: "folder", style: .neutral)
+        let browseEditorBtn = GotooPillButton(title: GotooL10n.text("prefs.common.chooseApp", defaultValue: "Choose App…"), symbol: "folder", style: .neutral)
         browseEditorBtn.font = DesignTokens.fontSmall(11.5)
         browseEditorBtn.cornerRadius = DesignTokens.radiusControl
         browseEditorBtn.horizontalPadding = 10
         browseEditorBtn.verticalPadding = 3
-        browseEditorBtn.toolTip = "浏览并选择任意 .app 作为默认文本/代码编辑器"
+        browseEditorBtn.toolTip = GotooL10n.text(
+            "prefs.general.editor.browseTooltip", defaultValue: "Browse and choose any .app as the default text/code editor")
         browseEditorBtn.target = self
         browseEditorBtn.action = #selector(browseCustomEditorClicked)
 
         y = addSettingGroup(
             [
                 .segmented(
-                    title: "传输与归档并发上限",
-                    subtitle: "同时运行的复制、云端传输与压缩任务数（1–6）",
+                    title: GotooL10n.text("prefs.general.tasks.concurrencyTitle", defaultValue: "Max Concurrent Transfers & Archives"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.tasks.concurrencySub", defaultValue: "Number of simultaneous copy, cloud transfer, and archive tasks (1–6)"),
                     titles: (1...6).map { "\($0)" },
                     selectedIndex: max(0, min(5, settings.maxConcurrentTasks - 1))
                 ) { idx in
@@ -1649,9 +1810,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     TaskQueue.shared.maxConcurrent = n
                 },
                 .popup(
-                    title: "「在编辑器中打开」默认应用",
-                    subtitle: "右键文件或目录时快速拉起的代码/文本编辑器",
-                    items: editorChoices.map(\.name) + ["选择其他应用…"],
+                    title: GotooL10n.text("prefs.general.editor.defaultAppTitle", defaultValue: "Default App for \"Open in Editor\""),
+                    subtitle: GotooL10n.text("prefs.general.editor.defaultAppSub", defaultValue: "Code/text editor launched from the context menu"),
+                    items: editorChoices.map(\.name) + [GotooL10n.text("prefs.general.editor.chooseOther", defaultValue: "Choose Another App…")],
                     selectedIndex: selectedEditorIdx
                 ) { [weak self] idx, _ in
                     guard let self else { return }
@@ -1664,18 +1825,24 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self.showPage(.general, preserveScroll: true)
                 },
                 .action(
-                    title: "自定义编辑器应用 (.app)",
+                    title: GotooL10n.text("prefs.general.editor.customAppTitle", defaultValue: "Custom Editor App (.app)"),
                     subtitle: resolvedEditorPath,
                     buttons: [browseEditorBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("无障碍语音播报", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.general.accessibility", defaultValue: "Accessibility Announcements"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
         y = addSettingGroup(
             [
                 .toggle(
-                    title: "播报非必要后台状态更新（VoiceOver）",
-                    subtitle: "关闭后将静音目录简报、任务中间进度、命令面板筛选与 AI 后台微光等低优先级提示；错误与关键完成提示仍会播报",
+                    title: GotooL10n.text("prefs.general.a11y.nonEssentialTitle", defaultValue: "Announce Non-Essential Background Updates (VoiceOver)"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.a11y.nonEssentialSub",
+                        defaultValue:
+                            "Disable to silence low-priority announcements such as folder briefs, intermediate progress, and command filtering; errors and key completions are still announced"
+                    ),
                     isOn: settings.enableBackgroundAccessibilityAnnouncements
                 ) { _ in
                     AppState.shared.updateSettings { $0.enableBackgroundAccessibilityAnnouncements.toggle() }
@@ -1692,13 +1859,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardX: CGFloat = 24
         let cardW = width - 48
 
-        y = addSectionHeading("终端集成与自定义", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.terminal.integration", defaultValue: "Terminal Integration & Customization"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
         terminalChoices = TerminalService.installedTerminalApps(including: settings.customTerminalApp)
         let selectedTermIdx = terminalChoices.firstIndex(where: { $0.path == settings.customTerminalApp }) ?? 0
         shellChoices = TerminalService.availableShells()
         let selectedShellIdx = shellChoices.firstIndex(where: { $0.path == settings.embeddedTerminalShell }) ?? 0
 
-        let browseTerminalBtn = GotooPillButton(title: "选择应用…", symbol: "folder", style: .neutral)
+        let browseTerminalBtn = GotooPillButton(title: GotooL10n.text("prefs.common.chooseApp", defaultValue: "Choose App…"), symbol: "folder", style: .neutral)
         browseTerminalBtn.font = DesignTokens.fontSmall(11.5)
         browseTerminalBtn.cornerRadius = DesignTokens.radiusControl
         browseTerminalBtn.horizontalPadding = 10
@@ -1708,8 +1877,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         var termRows: [SettingRow] = [
             .segmented(
-                title: "终端默认呈现方式",
-                subtitle: "点击工具栏终端图标、右键或按 ⌃` 时启动的终端方式",
+                title: GotooL10n.text("prefs.terminal.modeTitle", defaultValue: "Default Terminal Mode"),
+                subtitle: GotooL10n.text("prefs.terminal.modeSub", defaultValue: "How Terminal opens from the toolbar, context menu, or ⌃`"),
                 titles: TerminalLaunchMode.allCases.map(\.localizedTitle),
                 selectedIndex: TerminalLaunchMode.allCases.firstIndex(of: settings.terminalLaunchMode) ?? 0
             ) { [weak self] idx in
@@ -1727,8 +1896,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let selectedFontIdx = fontSizes.firstIndex(of: roundedFont) ?? 1
             termRows.append(contentsOf: [
                 .popup(
-                    title: "内置终端默认 Shell",
-                    subtitle: "启动右栏内置终端会话时使用的登录 Shell",
+                    title: GotooL10n.text("prefs.terminal.shellTitle", defaultValue: "Built-in Terminal Default Shell"),
+                    subtitle: GotooL10n.text(
+                        "prefs.terminal.shellSub", defaultValue: "Login shell used when starting a built-in terminal session in the right panel"),
                     items: shellChoices.map(\.name),
                     selectedIndex: selectedShellIdx
                 ) { [weak self] idx, _ in
@@ -1736,8 +1906,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.embeddedTerminalShell = choice.path }
                 },
                 .toggle(
-                    title: "切换文件夹时自动跟随目录",
-                    subtitle: "浏览本地文件夹且终端空闲时自动执行 cd 切换目录",
+                    title: GotooL10n.text("prefs.terminal.autoCdTitle", defaultValue: "Auto-Follow Active Folder"),
+                    subtitle: GotooL10n.text(
+                        "prefs.terminal.autoCdSub", defaultValue: "Automatically run cd when navigating local folders while the terminal is idle"),
                     isOn: settings.embeddedTerminalFollowFolder
                 ) { _ in
                     AppState.shared.updateSettings { $0.embeddedTerminalFollowFolder.toggle() }
@@ -1745,16 +1916,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 makeFontPickerRow(
                     mode: .terminal,
                     selectedFamily: settings.terminalFontFamily,
-                    title: "内置终端字体",
-                    subtitle: "从系统已安装字体中选择，默认优先筛选等宽字体",
+                    title: GotooL10n.text("prefs.terminal.fontTitle", defaultValue: "Built-in Terminal Font"),
+                    subtitle: GotooL10n.text("prefs.terminal.fontSub", defaultValue: "Choose from installed fonts; monospace fonts are filtered by default"),
                     subtitleHighlightedWarning: !settings.terminalFontFamily.isEmpty && !SystemFontCatalog.isFamilyInstalled(settings.terminalFontFamily)
                 ) { [weak self] picked in
                     AppState.shared.applyTerminalFontFamily(picked)
                     self?.showPage(.terminal, preserveScroll: true)
                 },
                 .segmented(
-                    title: "内置终端字体大小",
-                    subtitle: "支持在终端内按 ⌘+ / ⌘- 实时缩放",
+                    title: GotooL10n.text("prefs.terminal.fontSizeTitle", defaultValue: "Built-in Terminal Font Size"),
+                    subtitle: GotooL10n.text("prefs.terminal.fontSizeSub", defaultValue: "Press ⌘+ / ⌘- inside the terminal to zoom live"),
                     titles: fontSizes.map { "\($0) pt" },
                     selectedIndex: selectedFontIdx
                 ) { idx in
@@ -1763,16 +1934,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.notifyTerminalSettingsChanged()
                 },
                 .toggle(
-                    title: "内置终端光标闪烁",
-                    subtitle: "关闭后光标保持常亮；开启系统「减弱动态效果」或将动效设为「关闭」时也会自动停止闪烁",
+                    title: GotooL10n.text("prefs.terminal.cursorBlinkTitle", defaultValue: "Built-in Terminal Cursor Blink"),
+                    subtitle: GotooL10n.text(
+                        "prefs.terminal.cursorBlinkSub",
+                        defaultValue: "Keep cursor steady when off; also disabled when Reduce Motion is active or motion is Off"),
                     isOn: settings.embeddedTerminalCursorBlink
                 ) { isOn in
                     AppState.shared.updateSettings { $0.embeddedTerminalCursorBlink = isOn }
                     AppState.shared.notifyTerminalSettingsChanged()
                 },
                 .popup(
-                    title: "外部终端备选应用",
-                    subtitle: "右键选择「在外部终端中打开」时使用的目标应用",
+                    title: GotooL10n.text("prefs.terminal.externalFallbackTitle", defaultValue: "Fallback External Terminal"),
+                    subtitle: GotooL10n.text("prefs.terminal.externalFallbackSub", defaultValue: "Target app used when choosing \"Open in External Terminal\""),
                     items: terminalChoices.map(\.name),
                     selectedIndex: selectedTermIdx
                 ) { [weak self] idx, _ in
@@ -1781,7 +1954,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.notifyTerminalSettingsChanged()
                 },
                 .action(
-                    title: "自定义外部终端路径",
+                    title: GotooL10n.text("prefs.terminal.customExternalPathTitle", defaultValue: "Custom External Terminal Path"),
                     subtitle: settings.customTerminalApp,
                     buttons: [browseTerminalBtn]
                 ),
@@ -1789,8 +1962,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .externalApp:
             termRows.append(contentsOf: [
                 .popup(
-                    title: "「在终端中打开」默认应用",
-                    subtitle: "支持 Terminal / iTerm2 / Warp / Ghostty / WezTerm / Alacritty / Kitty 等",
+                    title: GotooL10n.text("prefs.terminal.defaultAppTitle", defaultValue: "Default App for \"Open in Terminal\""),
+                    subtitle: GotooL10n.text(
+                        "prefs.terminal.defaultAppSub", defaultValue: "Supports Terminal, iTerm2, Warp, Ghostty, WezTerm, Alacritty, Kitty, and more"),
                     items: terminalChoices.map(\.name),
                     selectedIndex: selectedTermIdx
                 ) { [weak self] idx, _ in
@@ -1799,7 +1973,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.notifyTerminalSettingsChanged()
                 },
                 .action(
-                    title: "浏览其他终端应用 (.app)",
+                    title: GotooL10n.text("prefs.terminal.browseAppTitle", defaultValue: "Browse Other Terminal App (.app)"),
                     subtitle: settings.customTerminalApp,
                     buttons: [browseTerminalBtn]
                 ),
@@ -1807,7 +1981,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .customCommand:
             let cmdField = GotooCapsuleTextField()
             cmdField.font = DesignTokens.fontMonoDigits(11.5)
-            cmdField.placeholderString = "例如: open -na Ghostty --args --working-directory=$folder"
+            cmdField.placeholderString = GotooL10n.text(
+                "prefs.terminal.customCmdPlaceholder", defaultValue: "e.g. open -na Ghostty --args --working-directory=$folder")
             cmdField.stringValue = settings.customTerminalCommand
             cmdField.onTextChanged = { [weak self] _ in
                 self?.scheduleCommitCustomTerminalCommand()
@@ -1819,8 +1994,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             self.customTerminalCommandField = cmdField
             termRows.append(
                 .textField(
-                    title: "自定义终端命令",
-                    subtitle: "支持 $folder（当前目录路径）与 $name（目录名），将在当前目录上下文执行",
+                    title: GotooL10n.text("prefs.terminal.customCmdTitle", defaultValue: "Custom Terminal Command"),
+                    subtitle: GotooL10n.text(
+                        "prefs.terminal.customCmdSub", defaultValue: "Supports $folder (current path) and $name (folder name), executed in the current folder"),
                     field: cmdField
                 )
             )
@@ -1828,8 +2004,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         y = addSettingGroup(termRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("命令记忆与自动补全", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let clearTermMemBtn = GotooPillButton(title: "清除记忆", style: .destructive)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.terminal.autocomplete", defaultValue: "Command Memory & Autocomplete"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
+        let clearTermMemBtn = GotooPillButton(title: GotooL10n.text("prefs.terminal.clearMemoryBtn", defaultValue: "Clear Memory"), style: .destructive)
         clearTermMemBtn.font = DesignTokens.fontSmall(11.5)
         clearTermMemBtn.cornerRadius = DesignTokens.radiusControl
         clearTermMemBtn.horizontalPadding = 10
@@ -1840,22 +2018,27 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(
             [
                 .toggle(
-                    title: "启用终端命令记忆与幽灵补全",
-                    subtitle: "按目录与 SSH 主机分别记忆常用命令，支持 → 补全、⌥→ 逐词与 ⌃R 搜索",
+                    title: GotooL10n.text("prefs.terminal.memoryEnableTitle", defaultValue: "Enable Command Memory & Ghost Autocomplete"),
+                    subtitle: GotooL10n.text(
+                        "prefs.terminal.memoryEnableSub",
+                        defaultValue: "Remembers frequent commands per folder and SSH host with → accept, ⌥→ word-accept, and ⌃R search"),
                     isOn: settings.embeddedTerminalAutocompleteEnabled
                 ) { _ in
                     AppState.shared.updateSettings { $0.embeddedTerminalAutocompleteEnabled.toggle() }
                 },
                 .toggle(
-                    title: "输入时自动展示轻量候选浮层",
-                    subtitle: "输入 ≥ 2 个字符后在光标附近展示历史候选，⌃N/⌃P 切换，⌥↵ 直接执行",
+                    title: GotooL10n.text("prefs.terminal.popupEnableTitle", defaultValue: "Show Lightweight Suggestion Popup While Typing"),
+                    subtitle: GotooL10n.text(
+                        "prefs.terminal.popupEnableSub", defaultValue: "Show history suggestions near the cursor after ≥ 2 chars; ⌃N/⌃P to select, ⌥↵ to run"),
                     isOn: settings.embeddedTerminalShowSuggestionPopup
                 ) { _ in
                     AppState.shared.updateSettings { $0.embeddedTerminalShowSuggestionPopup.toggle() }
                 },
                 .toggle(
-                    title: "自动读取本地 Shell 历史 (zsh / bash / fish)",
-                    subtitle: "只读导入 ~/.zsh_history、~/.bash_history 与 fish_history，自动过滤敏感凭证",
+                    title: GotooL10n.text("prefs.terminal.importHistoryTitle", defaultValue: "Import Local Shell History (zsh / bash / fish)"),
+                    subtitle: GotooL10n.text(
+                        "prefs.terminal.importHistorySub",
+                        defaultValue: "Read-only import from ~/.zsh_history, ~/.bash_history, and fish_history; automatically filters credentials"),
                     isOn: settings.embeddedTerminalImportShellHistory
                 ) { _ in
                     AppState.shared.updateSettings { $0.embeddedTerminalImportShellHistory.toggle() }
@@ -1864,8 +2047,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     }
                 },
                 .action(
-                    title: "本地终端命令记忆库",
-                    subtitle: "当前共记忆 \(TerminalCommandMemoryStore.shared.recordCount) 条非敏感命令记录",
+                    title: GotooL10n.text("prefs.terminal.memoryStoreTitle", defaultValue: "Local Terminal Command Memory"),
+                    subtitle: String(
+                        format: GotooL10n.text("prefs.terminal.memoryCount", defaultValue: "Currently storing %lld non-sensitive command records"),
+                        Int64(TerminalCommandMemoryStore.shared.recordCount)),
                     buttons: [clearTermMemBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
@@ -1880,45 +2065,61 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardX: CGFloat = 24
         let cardW = width - 48
 
-        y = addSectionHeading("侧栏分组显示与隐藏", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.locations.sidebarVisibility", defaultValue: "Sidebar Section Visibility"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
         var sidebarVisRows: [SettingRow] = [
             .toggle(
-                title: "在侧栏显示「远程服务器」分组",
-                subtitle: "关闭即可隐藏左栏的远程服务器分组（可随时在此或右键菜单重新开启）",
+                title: GotooL10n.text("prefs.locations.showRemoteTitle", defaultValue: "Show \"Remote Servers\" Section in Sidebar"),
+                subtitle: GotooL10n.text(
+                    "prefs.locations.showRemoteSub",
+                    defaultValue: "Turn off to hide Remote Servers in the sidebar (can be re-enabled here or from the context menu)"),
                 isOn: settings.showRemoteLocations
             ) { [weak self] visible in
                 self?.setSidebarSectionVisibleFromPreferences(.remoteServers, visible: visible)
             },
             .toggle(
-                title: "在侧栏显示「Tailscale」分组",
-                subtitle: "关闭即可隐藏左栏的 Tailscale 分组（已自动过滤本机节点）",
+                title: GotooL10n.text("prefs.locations.showTailscaleTitle", defaultValue: "Show \"Tailscale\" Section in Sidebar"),
+                subtitle: GotooL10n.text(
+                    "prefs.locations.showTailscaleSub", defaultValue: "Turn off to hide Tailscale in the sidebar (local host is auto-filtered)"),
                 isOn: settings.showTailscaleInSidebar
             ) { [weak self] visible in
                 self?.setSidebarSectionVisibleFromPreferences(.tailscale, visible: visible)
             },
-            .toggle(title: "在侧栏显示「云端存储」分组", subtitle: nil, isOn: settings.showCloudLocations) { [weak self] visible in
+            .toggle(
+                title: GotooL10n.text("prefs.locations.showCloudTitle", defaultValue: "Show \"Cloud Storage\" Section in Sidebar"), subtitle: nil,
+                isOn: settings.showCloudLocations
+            ) { [weak self] visible in
                 self?.setSidebarSectionVisibleFromPreferences(.cloud, visible: visible)
             },
-            .toggle(title: "在侧栏显示「磁盘卷」分组", subtitle: nil, isOn: settings.showVolumesSection) { [weak self] visible in
+            .toggle(
+                title: GotooL10n.text("prefs.locations.showVolumesTitle", defaultValue: "Show \"Volumes\" Section in Sidebar"), subtitle: nil,
+                isOn: settings.showVolumesSection
+            ) { [weak self] visible in
                 self?.setSidebarSectionVisibleFromPreferences(.volumes, visible: visible)
             },
             .toggle(
-                title: "在侧栏显示已隐藏的单条项目",
-                subtitle: "开启后以半透明方式显示已单独隐藏的主机/设备，右键可取消隐藏",
+                title: GotooL10n.text("prefs.locations.showHiddenItemsTitle", defaultValue: "Show Individually Hidden Sidebar Items"),
+                subtitle: GotooL10n.text(
+                    "prefs.locations.showHiddenItemsSub",
+                    defaultValue: "Display hidden hosts/devices dimly in the sidebar so you can unhide them via right-click"),
                 isOn: settings.showHiddenSidebarItems
             ) { [weak self] visible in
                 self?.setShowHiddenSidebarItemsFromPreferences(visible)
             },
         ]
         if !settings.hiddenSidebarItemIDs.isEmpty {
-            let restoreAllBtn = GotooPillButton(title: "全部恢复显示", style: .neutral)
+            let restoreAllBtn = GotooPillButton(title: GotooL10n.text("prefs.locations.restoreAllHiddenBtn", defaultValue: "Restore All"), style: .neutral)
             restoreAllBtn.controlSize = .small
             restoreAllBtn.target = self
             restoreAllBtn.action = #selector(unhideAllSidebarItemsClicked)
             sidebarVisRows.append(
                 .action(
-                    title: "已单独隐藏的侧栏项目",
-                    subtitle: "当前隐藏了 \(settings.hiddenSidebarItemIDs.count) 项，可开启上方开关查看或一键全部恢复",
+                    title: GotooL10n.text("prefs.locations.hiddenItemsTitle", defaultValue: "Individually Hidden Sidebar Items"),
+                    subtitle: String(
+                        format: GotooL10n.text(
+                            "prefs.locations.hiddenItemsCount", defaultValue: "%lld items hidden; enable the toggle above to view or restore all"),
+                        Int64(settings.hiddenSidebarItemIDs.count)),
                     buttons: [restoreAllBtn]
                 ))
         }
@@ -1928,22 +2129,29 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let pCount = settings.cloudAccounts.filter { $0.provider == .cloud123 }.count
         let cloudSub: String
         if settings.cloudAccounts.isEmpty {
-            cloudSub = "尚未接入云盘 · 支持 Google Drive 与 123云盘（钥匙串存储）"
+            cloudSub = GotooL10n.text(
+                "prefs.locations.cloudEmptySub", defaultValue: "No cloud drives connected · Supports Google Drive and 123Pan (Keychain storage)")
         } else {
-            let names = settings.cloudAccounts.prefix(3).map(\.displayName).joined(separator: "、")
-            cloudSub = "已接入 \(settings.cloudAccounts.count) 个账号（Google Drive \(gCount) · 123云盘 \(pCount)）：\(names)"
+            let names = settings.cloudAccounts.prefix(3).map(\.displayName).joined(separator: GotooL10n.text("prefs.plugins.listSeparator", defaultValue: ", "))
+            cloudSub = String(
+                format: GotooL10n.text("prefs.locations.cloudConnectedSummary", defaultValue: "Connected %lld accounts (Google Drive %lld · 123Pan %lld): %@"),
+                Int64(settings.cloudAccounts.count), Int64(gCount), Int64(pCount), names)
         }
 
-        let cloudBtn = GotooPillButton(title: "连接 / 管理云盘…", symbol: "icloud.and.arrow.up", style: .neutral)
+        let cloudBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.locations.manageCloudBtn", defaultValue: "Connect / Manage Cloud…"), symbol: "icloud.and.arrow.up", style: .neutral)
         cloudBtn.controlSize = .small
         cloudBtn.target = self
         cloudBtn.action = #selector(openCloudDriveManagerClicked)
 
         let srvSub =
             settings.savedServers.isEmpty
-            ? "支持 SFTP（含 ~/.ssh 私钥权限自检）与 WebDAV / HTTPS"
-            : "已保存 \(settings.savedServers.count) 台服务器配置，密码仅存系统钥匙串"
-        let srvBtn = GotooPillButton(title: "连接服务器…", symbol: "server.rack", style: .neutral)
+            ? GotooL10n.text("prefs.locations.serversEmptySub", defaultValue: "Supports SFTP (with ~/.ssh key permission checks) and WebDAV / HTTPS")
+            : String(
+                format: GotooL10n.text("prefs.locations.savedServersSummary", defaultValue: "%lld saved server profiles; passwords stored in Keychain only"),
+                Int64(settings.savedServers.count))
+        let srvBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.locations.connectServerBtn", defaultValue: "Connect Server…"), symbol: "server.rack", style: .neutral)
         srvBtn.controlSize = .small
         srvBtn.target = self
         srvBtn.action = #selector(openConnectServerClicked)
@@ -1952,25 +2160,38 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let tsLocSub: String
         if tsSummary.state.isRunning {
             let remoteCount = tsSummary.onlinePeers.count
-            tsLocSub = "\(tsSummary.source.displayName) · 已连接（\(remoteCount) 台在线设备）"
+            tsLocSub = String(
+                format: GotooL10n.text("prefs.locations.tailscaleConnectedSummary", defaultValue: "%@ · Connected (%lld online devices)"),
+                tsSummary.source.displayName, Int64(remoteCount))
         } else {
-            tsLocSub = "\(tsSummary.state.statusDescription) · 支持内置服务（无需独立 Tailscale.app）"
+            tsLocSub = String(
+                format: GotooL10n.text(
+                    "prefs.locations.tailscaleDisconnectedSummary", defaultValue: "%@ · Built-in service supported (no Tailscale.app required)"),
+                tsSummary.state.statusDescription)
         }
-        let tsCfgBtn = GotooPillButton(title: "配置 Tailscale…", symbol: "network", style: .neutral)
+        let tsCfgBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.locations.configureTailscaleBtn", defaultValue: "Configure Tailscale…"), symbol: "network", style: .neutral)
         tsCfgBtn.controlSize = .small
         tsCfgBtn.target = self
         tsCfgBtn.action = #selector(openTailscaleCategoryClicked)
 
-        y = addSectionHeading("云端存储与远程连接", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.locations.cloudAndRemote", defaultValue: "Cloud Storage & Remote Connections"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
         y = addSettingGroup(
             [
-                .action(title: "云端网盘账号", subtitle: cloudSub, buttons: [cloudBtn]),
-                .action(title: "远程文件服务器", subtitle: srvSub, buttons: [srvBtn]),
-                .action(title: "Tailscale 组网与本机识别", subtitle: tsLocSub, buttons: [tsCfgBtn]),
+                .action(
+                    title: GotooL10n.text("prefs.locations.cloudAccountsTitle", defaultValue: "Cloud Drive Accounts"), subtitle: cloudSub, buttons: [cloudBtn]),
+                .action(title: GotooL10n.text("prefs.locations.remoteServersTitle", defaultValue: "Remote File Servers"), subtitle: srvSub, buttons: [srvBtn]),
+                .action(
+                    title: GotooL10n.text("prefs.locations.tailscaleRowTitle", defaultValue: "Tailscale Networking & Local Host Detection"), subtitle: tsLocSub,
+                    buttons: [tsCfgBtn]),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("工作区、书签与历史", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let clearRecentsBtn = GotooPillButton(title: "清空最近访问", style: .neutral)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.locations.workspaces", defaultValue: "Workspaces, Bookmarks & History"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
+        let clearRecentsBtn = GotooPillButton(title: GotooL10n.text("prefs.locations.clearRecentsBtn", defaultValue: "Clear Recents"), style: .neutral)
         clearRecentsBtn.controlSize = .small
         clearRecentsBtn.isEnabled = !settings.recentLocations.isEmpty
         clearRecentsBtn.target = self
@@ -1979,21 +2200,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(
             [
                 .info(
-                    title: "工作区与标签页组",
-                    subtitle: "已保存工作区 \(settings.workspaces.count) 个 · 标签页组 \(settings.tabGroups.count) 个 · 侧栏书签 \(settings.bookmarks.count) 个",
-                    valueText: "\(settings.workspaces.count + settings.bookmarks.count + settings.tabGroups.count) 项"
+                    title: GotooL10n.text("prefs.locations.workspacesTitle", defaultValue: "Workspaces & Tab Groups"),
+                    subtitle: String(
+                        format: GotooL10n.text("prefs.locations.workspacesSummary", defaultValue: "%lld workspaces · %lld tab groups · %lld sidebar bookmarks"),
+                        Int64(settings.workspaces.count), Int64(settings.tabGroups.count), Int64(settings.bookmarks.count)),
+                    valueText: String(
+                        format: GotooL10n.text("prefs.locations.itemsCount", defaultValue: "%lld items"),
+                        Int64(settings.workspaces.count + settings.bookmarks.count + settings.tabGroups.count))
                 ),
                 .action(
-                    title: "最近访问历史",
-                    subtitle: "当前记录了 \(settings.recentLocations.count) 个常用路径（最多保留 12 条）",
+                    title: GotooL10n.text("prefs.locations.recentsTitle", defaultValue: "Recent Locations"),
+                    subtitle: String(
+                        format: GotooL10n.text("prefs.locations.recentCount", defaultValue: "Currently tracking %lld recent paths (up to 12)"),
+                        Int64(settings.recentLocations.count)),
                     buttons: [clearRecentsBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("文件列表隐藏规则", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.locations.hiddenPatterns", defaultValue: "File List Hide Rules"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
         let patternsField = GotooCapsuleTextField()
         patternsField.font = DesignTokens.fontMonoDigits(11.5)
-        patternsField.placeholderString = "例如: *.tmp, node_modules, .DS_Store"
+        patternsField.placeholderString = GotooL10n.text("prefs.locations.hiddenPatternsPlaceholder", defaultValue: "e.g. *.tmp, node_modules, .DS_Store")
         patternsField.stringValue = settings.customHiddenPatterns.joined(separator: ", ")
         patternsField.onTextChanged = { [weak self] _ in
             self?.scheduleCommitHiddenPatterns()
@@ -2007,17 +2235,24 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(
             [
                 .textField(
-                    title: "自定义隐藏通配符",
-                    subtitle: "支持 * 与 ? 通配符，英文逗号分隔；开启「显示隐藏文件 (⇧⌘.)」时将临时全部展示",
+                    title: GotooL10n.text("prefs.locations.hiddenPatternsTitle", defaultValue: "Custom Hide Patterns"),
+                    subtitle: GotooL10n.text(
+                        "prefs.locations.hiddenPatternsSub",
+                        defaultValue: "Supports * and ? wildcards, comma-separated; temporarily revealed when Show Hidden Files (⇧⌘.) is enabled"),
                     field: patternsField
                 )
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("新建文件模板（支持 $date(yyyy-MM-dd) 变量）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.locations.templates", defaultValue: "New File Templates (Supports $date(yyyy-MM-dd))"), to: doc, x: cardX, y: y,
+            width: cardW, theme: theme)
         var tplRows: [SettingRow] = []
         for tpl in settings.newFileTemplates {
             let tplID = tpl.id
-            let sub = tpl.makeExecutable ? "\(tpl.fileNamePattern) · 自动赋予 +x 权限" : tpl.fileNamePattern
+            let sub =
+                tpl.makeExecutable
+                ? String(format: GotooL10n.text("prefs.locations.templateExecutableFormat", defaultValue: "%@ · Auto +x executable"), tpl.fileNamePattern)
+                : tpl.fileNamePattern
             tplRows.append(
                 .customView(height: 36) { [weak self] rowView, rowW, t in
                     self?.populateManageRow(
@@ -2042,14 +2277,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         let tplField = GotooCapsuleTextField()
         tplField.font = DesignTokens.fontMonoDigits(11.5)
-        tplField.placeholderString = "例如: 周报_$date(yyyy-MM-dd).md"
-        tplField.setAccessibilityLabel("新增新建文件模板名称")
+        tplField.placeholderString = GotooL10n.text("prefs.locations.templatePlaceholder", defaultValue: "e.g. Report_$date(yyyy-MM-dd).md")
+        tplField.setAccessibilityLabel(
+            GotooL10n.text("prefs.accessibility.newTemplateName", defaultValue: "New file template name")
+        )
         self.newTemplatePatternField = tplField
-        let addTplBtn = GotooPillButton(title: "添加模板", style: .accent)
+        let addTplBtn = GotooPillButton(title: GotooL10n.text("prefs.locations.addTemplateBtn", defaultValue: "Add Template"), style: .accent)
         addTplBtn.controlSize = .small
         addTplBtn.target = self
         addTplBtn.action = #selector(addTemplateClicked)
-        let resetTplBtn = GotooPillButton(title: "恢复默认", style: .neutral)
+        let resetTplBtn = GotooPillButton(title: GotooL10n.text("prefs.common.resetDefault", defaultValue: "Reset Default"), style: .neutral)
         resetTplBtn.controlSize = .small
         resetTplBtn.target = self
         resetTplBtn.action = #selector(resetTemplatesClicked)
@@ -2064,7 +2301,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             })
         y = addSettingGroup(tplRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("快捷启动项（支持 $folder / $file / $stash_items 变量）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.locations.quickLaunch", defaultValue: "Quick Launch (Supports $folder / $file / $stash_items)"), to: doc, x: cardX,
+            y: y, width: cardW, theme: theme)
         var qlRows: [SettingRow] = []
         for item in settings.quickLaunchItems {
             let itemID = item.id
@@ -2091,21 +2330,29 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 })
         }
         let qlNameField = GotooCapsuleTextField()
-        qlNameField.placeholderString = "显示名称，如：Git 状态 / 预览脚本"
-        qlNameField.setAccessibilityLabel("新增快捷启动项名称")
+        qlNameField.placeholderString = GotooL10n.text(
+            "prefs.locations.quickLaunchNamePlaceholder", defaultValue: "Display name, e.g. Git Status / Preview Script")
+        qlNameField.setAccessibilityLabel(
+            GotooL10n.text("prefs.accessibility.newQuickLaunchName", defaultValue: "New quick launch item name")
+        )
         self.newQuickLaunchNameField = qlNameField
         let qlTargetField = GotooCapsuleTextField()
         qlTargetField.font = DesignTokens.fontMonoDigits(11.5)
-        qlTargetField.placeholderString = "命令或应用路径，如：open -a Fork $folder"
-        qlTargetField.setAccessibilityLabel("新增快捷启动项命令或路径")
+        qlTargetField.placeholderString = GotooL10n.text(
+            "prefs.locations.quickLaunchTargetPlaceholder", defaultValue: "Command or app path, e.g. open -a Fork $folder")
+        qlTargetField.setAccessibilityLabel(
+            GotooL10n.text("prefs.accessibility.newQuickLaunchTarget", defaultValue: "New quick launch command or path")
+        )
         self.newQuickLaunchTargetField = qlTargetField
         let qlKindSeg = GotooSegmentedPill(titles: [QuickLaunchKind.shellCommand.localizedTitle, QuickLaunchKind.application.localizedTitle])
-        qlKindSeg.setAccessibilityLabel("新增快捷启动项类型")
+        qlKindSeg.setAccessibilityLabel(
+            GotooL10n.text("prefs.accessibility.newQuickLaunchKind", defaultValue: "New quick launch item type")
+        )
         qlKindSeg.selectedIndex = (newQuickLaunchKind == .application) ? 1 : 0
         qlKindSeg.onSelect = { [weak self] idx in
             self?.newQuickLaunchKind = (idx == 1) ? .application : .shellCommand
         }
-        let addQLBtn = GotooPillButton(title: "添加启动项", style: .accent)
+        let addQLBtn = GotooPillButton(title: GotooL10n.text("prefs.locations.addQuickLaunchBtn", defaultValue: "Add Item"), style: .accent)
         addQLBtn.controlSize = .small
         addQLBtn.target = self
         addQLBtn.action = #selector(addQuickLaunchClicked)
@@ -2122,13 +2369,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             })
         y = addSettingGroup(qlRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("配置备份与迁移", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let exportBtn = GotooPillButton(title: "导出备份…", symbol: "square.and.arrow.up", style: .neutral)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.locations.backup", defaultValue: "Configuration Backup & Migration"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
+        let exportBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.locations.exportBackupBtn", defaultValue: "Export Backup…"), symbol: "square.and.arrow.up", style: .neutral)
         exportBtn.controlSize = .small
         exportBtn.target = self
         exportBtn.action = #selector(exportSettings)
 
-        let importBtn = GotooPillButton(title: "从备份恢复…", symbol: "square.and.arrow.down", style: .neutral)
+        let importBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.locations.importBackupBtn", defaultValue: "Restore Backup…"), symbol: "square.and.arrow.down", style: .neutral)
         importBtn.controlSize = .small
         importBtn.target = self
         importBtn.action = #selector(importSettings)
@@ -2136,8 +2387,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(
             [
                 .action(
-                    title: "JSON 配置档案",
-                    subtitle: "导出或恢复外观、快捷键与规则（密钥存钥匙串，不写入备份）",
+                    title: GotooL10n.text("prefs.locations.jsonBackupTitle", defaultValue: "JSON Settings Profile"),
+                    subtitle: GotooL10n.text(
+                        "prefs.locations.jsonBackupSub",
+                        defaultValue: "Export or restore appearance, shortcuts, and rules (secrets stay in Keychain and are never exported)"),
                     buttons: [importBtn, exportBtn]
                 )
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
@@ -2154,7 +2407,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let tsStatus = AppState.shared.tailscaleStatus
         let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
 
-        y = addSectionHeading("Tailscale 状态与连接模式", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.remoteHosts.tailscaleStatus", defaultValue: "Tailscale Status & Connection Mode"), to: doc, x: cardX, y: y,
+            width: cardW, theme: theme)
 
         let statusLbl = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
         statusLbl.lineBreakMode = .byTruncatingTail
@@ -2170,7 +2425,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         if tsStatus.state.isRunning {
             let remoteOnline = tsStatus.onlinePeers.filter { !localIdentity.classify(tailscaleNode: $0).isLocal }.count
-            summaryParts.append("\(remoteOnline) 台远程在线")
+            summaryParts.append(String(format: GotooL10n.text("prefs.remoteHosts.onlinePeersCount", defaultValue: "%lld remote online"), Int64(remoteOnline)))
         }
         statusLbl.stringValue = summaryParts.joined(separator: " · ")
         switch tsStatus.state {
@@ -2181,7 +2436,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
 
         var statusButtons: [GotooPillButton] = []
-        let refreshBtn = GotooPillButton(title: "刷新状态", symbol: "arrow.clockwise", style: .neutral)
+        let refreshBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.remoteHosts.refreshBtn", defaultValue: "Refresh Status"), symbol: "arrow.clockwise", style: .neutral)
         refreshBtn.controlSize = .small
         refreshBtn.target = self
         refreshBtn.action = #selector(refreshTailscaleClicked)
@@ -2190,19 +2446,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .needsLogin:
             statusButtons.append(refreshBtn)
             if let authURL = tsStatus.authURL, !authURL.isEmpty {
-                let copyAuthBtn = GotooPillButton(title: "复制登录链接", style: .neutral)
+                let copyAuthBtn = GotooPillButton(title: GotooL10n.text("prefs.remoteHosts.copyAuthBtn", defaultValue: "Copy Login Link"), style: .neutral)
                 copyAuthBtn.controlSize = .small
                 copyAuthBtn.target = self
                 copyAuthBtn.action = #selector(copyTailscaleAuthURLClicked)
                 statusButtons.append(copyAuthBtn)
 
-                let signInBtn = GotooPillButton(title: "在浏览器中登录", symbol: "safari", style: .accent)
+                let signInBtn = GotooPillButton(
+                    title: GotooL10n.text("prefs.remoteHosts.signInBrowserBtn", defaultValue: "Sign In in Browser"), symbol: "safari", style: .accent)
                 signInBtn.controlSize = .small
                 signInBtn.target = self
                 signInBtn.action = #selector(openTailscaleLoginURLClicked)
                 statusButtons.append(signInBtn)
             } else {
-                let reqLoginBtn = GotooPillButton(title: "获取登录链接", style: .accent)
+                let reqLoginBtn = GotooPillButton(title: GotooL10n.text("prefs.remoteHosts.getLoginLinkBtn", defaultValue: "Get Login Link"), style: .accent)
                 reqLoginBtn.controlSize = .small
                 reqLoginBtn.target = self
                 reqLoginBtn.action = #selector(requestEmbeddedLoginClicked)
@@ -2210,7 +2467,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
         case .needsApproval:
             statusButtons.append(refreshBtn)
-            let adminBtn = GotooPillButton(title: "打开管理台批准", style: .accent)
+            let adminBtn = GotooPillButton(title: GotooL10n.text("prefs.remoteHosts.openAdminBtn", defaultValue: "Approve in Admin"), style: .accent)
             adminBtn.controlSize = .small
             adminBtn.target = self
             adminBtn.action = #selector(openTailscaleAdminMachinesClicked)
@@ -2218,25 +2475,25 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .running:
             statusButtons.append(refreshBtn)
             if let selfAddr = tsStatus.selfNode?.preferredConnectHost, !selfAddr.isEmpty {
-                let copyAddrBtn = GotooPillButton(title: "复制节点地址", style: .neutral)
+                let copyAddrBtn = GotooPillButton(title: GotooL10n.text("prefs.remoteHosts.copyAddrBtn", defaultValue: "Copy Node Address"), style: .neutral)
                 copyAddrBtn.controlSize = .small
                 copyAddrBtn.target = self
                 copyAddrBtn.action = #selector(copyTailscaleSelfAddressClicked)
                 statusButtons.append(copyAddrBtn)
             }
             if tsStatus.source == .embedded {
-                let logoutBtn = GotooPillButton(title: "登出节点", style: .destructive)
+                let logoutBtn = GotooPillButton(title: GotooL10n.text("prefs.remoteHosts.logoutBtn", defaultValue: "Log Out Node"), style: .destructive)
                 logoutBtn.controlSize = .small
                 logoutBtn.target = self
                 logoutBtn.action = #selector(logoutEmbeddedTailscaleClicked)
                 statusButtons.append(logoutBtn)
             }
         case .error:
-            let retryBtn = GotooPillButton(title: "重试", style: .accent)
+            let retryBtn = GotooPillButton(title: GotooL10n.text("prefs.remoteHosts.retryBtn", defaultValue: "Retry"), style: .accent)
             retryBtn.controlSize = .small
             retryBtn.target = self
             retryBtn.action = #selector(retryTailscaleClicked)
-            let copyErrBtn = GotooPillButton(title: "复制错误", style: .neutral)
+            let copyErrBtn = GotooPillButton(title: GotooL10n.text("prefs.remoteHosts.copyErrBtn", defaultValue: "Copy Error"), style: .neutral)
             copyErrBtn.controlSize = .small
             copyErrBtn.target = self
             copyErrBtn.action = #selector(copyTailscaleErrorClicked)
@@ -2247,7 +2504,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .stopped, .notInstalled:
             statusButtons.append(refreshBtn)
             if TailscaleService.discoverCLIPath(customPath: settings.customTailscaleCLIPath.isEmpty ? nil : settings.customTailscaleCLIPath) != nil {
-                let openAppBtn = GotooPillButton(title: "打开系统 Tailscale", style: .neutral)
+                let openAppBtn = GotooPillButton(
+                    title: GotooL10n.text("prefs.remoteHosts.openSystemAppBtn", defaultValue: "Open System Tailscale"), style: .neutral)
                 openAppBtn.controlSize = .small
                 openAppBtn.target = self
                 openAppBtn.action = #selector(openSystemTailscaleAppClicked)
@@ -2258,10 +2516,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let modes = TailscaleConnectionMode.allCases
         let modeIdx = modes.firstIndex(of: settings.tailscaleConnectionMode) ?? 0
         let remoteTopRows: [SettingRow] = [
-            .statusAction(title: "当前服务状态", statusLabel: statusLbl, buttons: statusButtons),
+            .statusAction(
+                title: GotooL10n.text("prefs.remoteHosts.serviceStatusTitle", defaultValue: "Current Service Status"), statusLabel: statusLbl,
+                buttons: statusButtons),
             .popup(
-                title: "连接模式",
-                subtitle: "自动模式下优先使用内置 tsnet 服务，未开启时回退至系统 Tailscale.app",
+                title: GotooL10n.text("prefs.remoteHosts.connectionModeTitle", defaultValue: "Connection Mode"),
+                subtitle: GotooL10n.text(
+                    "prefs.remoteHosts.connectionModeSub",
+                    defaultValue: "Auto prefers built-in tsnet service and falls back to system Tailscale.app when disabled"),
                 items: modes.map(\.localizedTitle),
                 selectedIndex: modeIdx
             ) { [weak self] idx, _ in
@@ -2273,7 +2535,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         ]
         y = addSettingGroup(remoteTopRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("内置 Tailscale 服务（不依赖独立 Tailscale.app）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.remoteHosts.embeddedTailscale", defaultValue: "Built-in Tailscale Service (No Tailscale.app Required)"), to: doc,
+            x: cardX, y: y, width: cardW, theme: theme)
 
         let hostField = GotooCapsuleTextField()
         hostField.font = DesignTokens.fontMonoDigits(11.5)
@@ -2284,14 +2548,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         self.tsHostnameField = hostField
 
-        let renameBtn = GotooPillButton(title: tsStatus.source == .embedded && tsStatus.state.isRunning ? "重命名" : "保存", style: .neutral)
+        let renameBtn = GotooPillButton(
+            title: tsStatus.source == .embedded && tsStatus.state.isRunning
+                ? GotooL10n.text("prefs.remoteHosts.renameBtn", defaultValue: "Rename") : GotooL10n.text("prefs.remoteHosts.saveBtn", defaultValue: "Save"),
+            style: .neutral)
         renameBtn.controlSize = .small
         renameBtn.target = self
         renameBtn.action = #selector(renameEmbeddedTailscaleClicked)
 
         let controlField = GotooCapsuleTextField()
         controlField.font = DesignTokens.fontMonoDigits(11.5)
-        controlField.placeholderString = "留空使用官方 Tailscale（支持自建 Headscale URL）"
+        controlField.placeholderString = GotooL10n.text(
+            "prefs.remoteHosts.controlUrlPlaceholder", defaultValue: "Leave blank for official Tailscale (supports self-hosted Headscale URL)")
         controlField.stringValue = settings.tailscaleEmbeddedControlURL
         controlField.onTextChanged = { [weak self] _ in self?.scheduleCommitEmbeddedControlURL() }
         controlField.onEndEditing = { [weak self] _ in
@@ -2302,7 +2570,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let tagsField = GotooCapsuleTextField()
         tagsField.font = DesignTokens.fontMonoDigits(11.5)
-        tagsField.placeholderString = "可选 ACL 标签，逗号分隔，例如：tag:workstation"
+        tagsField.placeholderString = GotooL10n.text(
+            "prefs.remoteHosts.tagsPlaceholder", defaultValue: "Optional ACL tags, comma-separated, e.g. tag:workstation")
         tagsField.stringValue = settings.tailscaleEmbeddedTags
         tagsField.onTextChanged = { [weak self] _ in self?.scheduleCommitEmbeddedTags() }
         tagsField.onEndEditing = { [weak self] _ in
@@ -2313,10 +2582,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let authKeyField = GotooCapsuleTextField(secure: true)
         authKeyField.font = DesignTokens.fontMonoDigits(11.5)
-        authKeyField.placeholderString = "可选一次性 tskey-auth-...（仅本次注册使用，不落盘保存）"
+        authKeyField.placeholderString = GotooL10n.text(
+            "prefs.remoteHosts.authKeyPlaceholder", defaultValue: "Optional one-time tskey-auth-... (used once, never saved to disk)")
         self.tsAuthKeyField = authKeyField
 
-        let enrollBtn = GotooPillButton(title: "使用密钥注册", style: .accent)
+        let enrollBtn = GotooPillButton(title: GotooL10n.text("prefs.remoteHosts.enrollBtn", defaultValue: "Enroll with Key"), style: .accent)
         enrollBtn.controlSize = .small
         enrollBtn.target = self
         enrollBtn.action = #selector(enrollEmbeddedWithAuthKeyClicked)
@@ -2324,13 +2594,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let helperAvailable = TailscaleEmbeddedManager.discoverHelperBinaryPath() != nil
         let enableSubtitle =
             helperAvailable
-            ? "内嵌独立 Tailscale 节点，可连接 Tailnet 与 Headscale 并在后台完成登录认证"
-            : "未检测到内置 gotoo-tsnet 助手文件，请使用构建脚本重新打包应用"
+            ? GotooL10n.text(
+                "prefs.remoteHosts.embeddedReadySub",
+                defaultValue: "Embedded standalone Tailscale node connecting to Tailnet or Headscale with background login")
+            : GotooL10n.text(
+                "prefs.remoteHosts.embeddedMissingSub", defaultValue: "Built-in gotoo-tsnet helper not found; rebuild and bundle the app with the build script")
 
         y = addSettingGroup(
             [
                 .toggle(
-                    title: "启用内置 Tailscale 服务",
+                    title: GotooL10n.text("prefs.remoteHosts.enableEmbeddedTitle", defaultValue: "Enable Built-in Tailscale Service"),
                     subtitle: enableSubtitle,
                     isOn: settings.tailscaleEmbeddedEnabled
                 ) { [weak self] enabled in
@@ -2345,8 +2618,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self?.showPage(.remoteHosts, preserveScroll: true)
                 },
                 .toggle(
-                    title: "允许出站访问 Tailnet 设备（SSH / SFTP / WebDAV）",
-                    subtitle: "开启后内置 SSH、SFTP 与 WebDAV 请求将自动经由内置 Tailnet 隧道拨号直连",
+                    title: GotooL10n.text("prefs.remoteHosts.outboundTitle", defaultValue: "Allow Outbound Access to Tailnet Devices (SSH / SFTP / WebDAV)"),
+                    subtitle: GotooL10n.text(
+                        "prefs.remoteHosts.outboundSub",
+                        defaultValue: "Built-in SSH, SFTP, and WebDAV requests dial directly through the embedded Tailnet tunnel"),
                     isOn: settings.tailscaleEmbeddedOutbound
                 ) { [weak self] enabled in
                     AppState.shared.updateSettings { $0.tailscaleEmbeddedOutbound = enabled }
@@ -2356,50 +2631,70 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self?.showPage(.remoteHosts, preserveScroll: true)
                 },
                 .customView(height: 66) { rowView, rowW, t in
-                    let lbl = NSTextField.gotooOpticallyCenteredLabel("节点主机名 (Hostname)", font: DesignTokens.fontBody(12.5), alignment: .left)
+                    let lbl = NSTextField.gotooOpticallyCenteredLabel(
+                        GotooL10n.text("prefs.remoteHosts.hostnameLabel", defaultValue: "Node Hostname"), font: DesignTokens.fontBody(12.5), alignment: .left)
                     lbl.textColor = t.inkPrimary
                     lbl.frame = NSRect(x: 14, y: 10, width: 150, height: 22)
                     rowView.addSubview(lbl)
 
-                    let btnW: CGFloat = 74
+                    let btnW: CGFloat = max(74, ceil(renameBtn.intrinsicContentSize.width) + 8)
                     renameBtn.frame = NSRect(x: rowW - 14 - btnW, y: 9, width: btnW, height: 24)
                     rowView.addSubview(renameBtn)
 
                     hostField.frame = NSRect(x: 172, y: 7, width: max(120, rowW - 172 - 14 - btnW - 8), height: 28)
                     rowView.addSubview(hostField)
-                    GotooAccessibilityHelpers.associateLabel(lbl, with: hostField, fallbackLabel: "节点主机名 (Hostname)")
+                    GotooAccessibilityHelpers.associateLabel(
+                        lbl,
+                        with: hostField,
+                        fallbackLabel: GotooL10n.text("prefs.remoteHosts.hostnameLabel", defaultValue: "Node Hostname")
+                    )
 
-                    let sub = NSTextField.gotooOpticallyCenteredLabel("1–63 位 ASCII 字母/数字/连字符；运行中可直接重命名节点", font: DesignTokens.fontSmall(11), alignment: .left)
+                    let sub = NSTextField.gotooOpticallyCenteredLabel(
+                        GotooL10n.text("prefs.remoteHosts.hostnameSub", defaultValue: "1–63 ASCII letters, digits, or hyphens; can be renamed while running"),
+                        font: DesignTokens.fontSmall(11), alignment: .left)
                     sub.textColor = t.inkTertiary
                     sub.lineBreakMode = .byTruncatingTail
                     sub.frame = NSRect(x: 14, y: 40, width: rowW - 28, height: 16)
                     rowView.addSubview(sub)
                 },
                 .textField(
-                    title: "控制服务器 URL",
-                    subtitle: "留空使用官方 Tailscale；填写 Headscale 地址后按控制服务器分别隔离登录态",
+                    title: GotooL10n.text("prefs.remoteHosts.controlUrlTitle", defaultValue: "Control Server URL"),
+                    subtitle: GotooL10n.text(
+                        "prefs.remoteHosts.controlUrlSub",
+                        defaultValue: "Leave blank for official Tailscale; Headscale login state is isolated per control server"),
                     field: controlField
                 ),
                 .textField(
-                    title: "ACL 标签 (Tags)",
-                    subtitle: "首次注册节点时声明设备标签，切换请先登出再重新注册",
+                    title: GotooL10n.text("prefs.remoteHosts.aclTagsTitle", defaultValue: "ACL Tags"),
+                    subtitle: GotooL10n.text(
+                        "prefs.remoteHosts.aclTagsSub", defaultValue: "Declare device tags during initial enrollment; log out first to change tags"),
                     field: tagsField
                 ),
                 .customView(height: 66) { rowView, rowW, t in
-                    let lbl = NSTextField.gotooOpticallyCenteredLabel("Auth Key 免密注册", font: DesignTokens.fontBody(12.5), alignment: .left)
+                    let lbl = NSTextField.gotooOpticallyCenteredLabel(
+                        GotooL10n.text("prefs.remoteHosts.authKeyLabel", defaultValue: "Auth Key Enrollment"), font: DesignTokens.fontBody(12.5),
+                        alignment: .left)
                     lbl.textColor = t.inkPrimary
                     lbl.frame = NSRect(x: 14, y: 10, width: 150, height: 22)
                     rowView.addSubview(lbl)
 
-                    let btnW: CGFloat = 104
+                    let btnW: CGFloat = max(104, ceil(enrollBtn.intrinsicContentSize.width) + 8)
                     enrollBtn.frame = NSRect(x: rowW - 14 - btnW, y: 9, width: btnW, height: 24)
                     rowView.addSubview(enrollBtn)
 
                     authKeyField.frame = NSRect(x: 172, y: 7, width: max(120, rowW - 172 - 14 - btnW - 8), height: 28)
                     rowView.addSubview(authKeyField)
-                    GotooAccessibilityHelpers.associateLabel(lbl, with: authKeyField, fallbackLabel: "Auth Key 免密注册")
+                    GotooAccessibilityHelpers.associateLabel(
+                        lbl,
+                        with: authKeyField,
+                        fallbackLabel: GotooL10n.text("prefs.remoteHosts.authKeyLabel", defaultValue: "Auth Key Enrollment")
+                    )
 
-                    let sub = NSTextField.gotooOpticallyCenteredLabel("通过受保护本地 Socket 一次性提交，绝不写入配置文件或命令行参数", font: DesignTokens.fontSmall(11), alignment: .left)
+                    let sub = NSTextField.gotooOpticallyCenteredLabel(
+                        GotooL10n.text(
+                            "prefs.remoteHosts.authKeySub",
+                            defaultValue: "Submitted once over a protected local socket; never written to config files or CLI arguments"),
+                        font: DesignTokens.fontSmall(11), alignment: .left)
                     sub.textColor = t.inkTertiary
                     sub.lineBreakMode = .byTruncatingTail
                     sub.frame = NSRect(x: 14, y: 40, width: rowW - 28, height: 16)
@@ -2407,11 +2702,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("本机与远程识别、系统客户端与 SSH", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.remoteHosts.localAndSSH", defaultValue: "Local Host Filtering, System Client & SSH"), to: doc, x: cardX, y: y,
+            width: cardW, theme: theme)
 
         let sshUserField = GotooCapsuleTextField()
         sshUserField.font = DesignTokens.fontMonoDigits(11.5)
-        sshUserField.placeholderString = "留空则使用当前系统用户 (\(NSUserName()))"
+        sshUserField.placeholderString = String(
+            format: GotooL10n.text("prefs.remoteHosts.sshUserPlaceholder", defaultValue: "Leave blank to use current user (%@)"), NSUserName())
         sshUserField.stringValue = settings.sshDefaultUsername
         sshUserField.onTextChanged = { [weak self] _ in self?.scheduleCommitSSHDefaultUsername() }
         sshUserField.onEndEditing = { [weak self] _ in
@@ -2434,14 +2732,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let localPeerCount = tsStatus.peers.filter { localIdentity.classify(tailscaleNode: $0).isLocal }.count
         let remotePeerCount = max(0, tsStatus.peers.count - localPeerCount)
         let selfLabelText = localIdentity.localDNSLabel.isEmpty ? ProcessInfo.processInfo.hostName : localIdentity.localDNSLabel
-        let selfTSIP = tsStatus.selfNode?.ipv4 ?? "未分配"
+        let selfTSIP = tsStatus.selfNode?.ipv4 ?? GotooL10n.text("prefs.remoteHosts.unassigned", defaultValue: "Unassigned")
 
-        let openServerBtn = GotooPillButton(title: "连接服务器…", symbol: "server.rack", style: .neutral)
+        let openServerBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.locations.connectServerBtn", defaultValue: "Connect Server…"), symbol: "server.rack", style: .neutral)
         openServerBtn.controlSize = .small
         openServerBtn.target = self
         openServerBtn.action = #selector(openConnectServerClicked)
 
-        let openSSHQuickBtn = GotooPillButton(title: "SSH 快速连接…", symbol: "terminal", style: .neutral)
+        let openSSHQuickBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.remoteHosts.sshQuickConnectBtn", defaultValue: "SSH Quick Connect…"), symbol: "terminal", style: .neutral)
         openSSHQuickBtn.controlSize = .small
         openSSHQuickBtn.target = self
         openSSHQuickBtn.action = #selector(openSSHQuickConnectClicked)
@@ -2449,31 +2749,43 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(
             [
                 .info(
-                    title: "本机地址与同机节点识别",
-                    subtitle: "已识别本机 (\(selfLabelText) · 本机 Tailscale IP: \(selfTSIP))，自动过滤本机及同机伴生节点（不显示在远程与 Tailscale 列表中）",
-                    valueText: "已过滤本机 \(localPeerCount) · 远程 \(remotePeerCount)"
+                    title: GotooL10n.text("prefs.remoteHosts.localDetectionTitle", defaultValue: "Local Host & Companion Node Detection"),
+                    subtitle: String(
+                        format: GotooL10n.text(
+                            "prefs.remoteHosts.localNodeSubtitle",
+                            defaultValue:
+                                "Detected local host (%@ · Tailscale IP: %@); local & companion peers are auto-filtered from Remote and Tailscale lists"),
+                        selfLabelText, selfTSIP),
+                    valueText: String(
+                        format: GotooL10n.text("prefs.remoteHosts.localPeerFilterCount", defaultValue: "Filtered local %lld · Remote %lld"),
+                        Int64(localPeerCount), Int64(remotePeerCount))
                 ),
                 .toggle(
-                    title: "自动发现 ~/.ssh/config 主机",
-                    subtitle: "解析本地 SSH 配置别名并在侧边栏、命令面板与终端连接器中展示",
+                    title: GotooL10n.text("prefs.remoteHosts.sshConfigTitle", defaultValue: "Auto-Discover ~/.ssh/config Hosts"),
+                    subtitle: GotooL10n.text(
+                        "prefs.remoteHosts.sshConfigSub",
+                        defaultValue: "Parse local SSH host aliases and show them in the sidebar, Command Palette, and terminal connector"),
                     isOn: settings.showSSHConfigHosts
                 ) { _ in
                     AppState.shared.updateSettings { $0.showSSHConfigHosts.toggle() }
                     AppState.shared.refreshTailscaleAndSSHAsync(force: true)
                 },
                 .textField(
-                    title: "SSH / Tailscale 默认用户名",
-                    subtitle: "连接未指定用户名的主机时默认使用的登录账号",
+                    title: GotooL10n.text("prefs.remoteHosts.sshUserTitle", defaultValue: "Default SSH / Tailscale Username"),
+                    subtitle: GotooL10n.text(
+                        "prefs.remoteHosts.sshUserSub", defaultValue: "Default login username when connecting to hosts without one specified"),
                     field: sshUserField
                 ),
                 .textField(
-                    title: "系统 Tailscale CLI 路径",
-                    subtitle: "留空自动探测 /Applications/Tailscale.app 与 Homebrew 路径",
+                    title: GotooL10n.text("prefs.remoteHosts.cliPathTitle", defaultValue: "System Tailscale CLI Path"),
+                    subtitle: GotooL10n.text(
+                        "prefs.remoteHosts.cliPathSub", defaultValue: "Leave blank to auto-detect /Applications/Tailscale.app and Homebrew paths"),
                     field: customCLIField
                 ),
                 .action(
-                    title: "远程连接工具",
-                    subtitle: "快速配置 WebDAV / SFTP / SSH 服务器或打开终端快速连接弹窗",
+                    title: GotooL10n.text("prefs.remoteHosts.toolsTitle", defaultValue: "Remote Connection Tools"),
+                    subtitle: GotooL10n.text(
+                        "prefs.remoteHosts.toolsSub", defaultValue: "Quickly configure WebDAV / SFTP / SSH servers or open the terminal quick-connect sheet"),
                     buttons: [openSSHQuickBtn, openServerBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
@@ -2499,18 +2811,24 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let effectiveProviderPref = Self.sanitizedAIProviderPreference(settings.ai.providerPreference, for: settings.ai.privacyMode)
         let showsOllamaConfig = (effectiveProviderPref == .auto || effectiveProviderPref == .localOpenAICompatible)
 
-        y = addSectionHeading("隐私边界与推理路由", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.ai.privacyAndRouting", defaultValue: "Privacy Boundary & Inference Routing"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
         let privacyHint =
             isHybrid
-            ? "允许将用户授权目录的脱敏文件摘要发送至下方的自定义云端接口（敏感文件仍严格拦截）"
-            : "严格本地：内容、OCR 与向量仅在本机处理，禁止出站请求"
-        let probeBtn = GotooPillButton(title: "重新检测", symbol: "cpu", style: .neutral)
+            ? GotooL10n.text(
+                "prefs.ai.privacyHybridSub",
+                defaultValue:
+                    "Allow redacted summaries from authorized folders to be sent to the custom cloud endpoint below (sensitive files remain strictly blocked)")
+            : GotooL10n.text(
+                "prefs.ai.privacyLocalSub", defaultValue: "Strictly local: file contents, OCR, and embeddings stay on this Mac with zero outbound requests")
+        let probeBtn = GotooPillButton(title: GotooL10n.text("prefs.ai.reprobeBtn", defaultValue: "Re-check"), symbol: "cpu", style: .neutral)
         probeBtn.controlSize = .small
         probeBtn.target = self
         probeBtn.action = #selector(probeEnginesClicked)
         self.probeEnginesBtn = probeBtn
 
-        let engLbl = NSTextField(labelWithString: "正在检测可用的智能引擎…")
+        let engLbl = NSTextField(labelWithString: GotooL10n.text("prefs.ai.probingEngines", defaultValue: "Checking available AI engines…"))
         engLbl.font = DesignTokens.fontSmall(11)
         engLbl.textColor = theme.inkTertiary
         engLbl.lineBreakMode = .byTruncatingTail
@@ -2525,9 +2843,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(
             [
                 .segmented(
-                    title: "隐私路由边界",
+                    title: GotooL10n.text("prefs.ai.privacyModeTitle", defaultValue: "Privacy Routing Boundary"),
                     subtitle: privacyHint,
-                    titles: ["仅限本地", "允许授权云端"],
+                    titles: [
+                        GotooL10n.text("prefs.ai.privacyLocalOnly", defaultValue: "Local Only"),
+                        GotooL10n.text("prefs.ai.privacyAuthorizedCloud", defaultValue: "Authorized Cloud"),
+                    ],
                     selectedIndex: isHybrid ? 1 : 0
                 ) { [weak self] idx in
                     let mode: AIPrivacyMode = (idx == 1) ? .hybridOptIn : .strictLocal
@@ -2538,8 +2859,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self?.showPage(.ai)
                 },
                 .popup(
-                    title: "规划推理引擎",
-                    subtitle: "决定 ⌘K 意图规划与语义重命名的优先调用顺序",
+                    title: GotooL10n.text("prefs.ai.engineTitle", defaultValue: "Planning & Inference Engine"),
+                    subtitle: GotooL10n.text("prefs.ai.engineSub", defaultValue: "Determines priority order for ⌘K intent planning and semantic renaming"),
                     items: providerLabels,
                     selectedIndex: AIProviderPreference.allCases.firstIndex(of: effectiveProviderPref) ?? 0,
                     disabledIndices: disabledProviderIndices
@@ -2549,11 +2870,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.ai.providerPreference = pref }
                     self?.showPage(.ai)
                 },
-                .statusAction(title: "当前引擎探测", statusLabel: engLbl, buttons: [probeBtn]),
+                .statusAction(
+                    title: GotooL10n.text("prefs.ai.engineProbeTitle", defaultValue: "Current Engine Status"), statusLabel: engLbl, buttons: [probeBtn]),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         if showsOllamaConfig {
-            y = addSectionHeading("本地模型服务 (Ollama / MLX)", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+            y = addSectionHeading(
+                GotooL10n.text("prefs.section.ai.localModelOllamaMlx", defaultValue: "Local Model Service (Ollama / MLX)"), to: doc, x: cardX, y: y,
+                width: cardW, theme: theme)
             let urlField = GotooCapsuleTextField()
             urlField.font = DesignTokens.fontMonoDigits(11.5)
             urlField.stringValue = settings.ai.ollamaBaseURL
@@ -2572,13 +2896,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
             y = addSettingGroup(
                 [
-                    .textField(title: "本地服务地址", subtitle: nil, field: urlField),
-                    .textField(title: "本地模型名称", subtitle: nil, field: modelField),
+                    .textField(title: GotooL10n.text("prefs.ai.localUrlTitle", defaultValue: "Local Server URL"), subtitle: nil, field: urlField),
+                    .textField(title: GotooL10n.text("prefs.ai.localModelTitle", defaultValue: "Local Model Name"), subtitle: nil, field: modelField),
                 ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
         }
 
         if isHybrid {
-            y = addSectionHeading("自定义云端模型", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+            y = addSectionHeading(
+                GotooL10n.text("prefs.section.ai.cloudModel", defaultValue: "Custom Cloud Model"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
             let cURLField = GotooCapsuleTextField()
             cURLField.font = DesignTokens.fontMonoDigits(11.5)
             cURLField.stringValue = settings.ai.cloudBaseURL
@@ -2598,39 +2923,43 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let cKeyField = GotooCapsuleTextField(secure: true)
             cKeyField.font = DesignTokens.fontMonoDigits(11.5)
             cKeyField.stringValue = KeychainHelper.loadPassword(account: "gotoo-ai-cloud-key") ?? ""
-            cKeyField.placeholderString = "仅存 macOS 系统钥匙串"
+            cKeyField.placeholderString = GotooL10n.text("prefs.ai.cloudKeyPlaceholder", defaultValue: "Stored in macOS Keychain only")
             cKeyField.onTextChanged = { [weak self] _ in self?.saveCloudAPIKey() }
             cKeyField.onEndEditing = { [weak self] _ in self?.saveCloudAPIKey() }
             self.cloudKeyField = cKeyField
 
             y = addSettingGroup(
                 [
-                    .textField(title: "云端服务地址", subtitle: nil, field: cURLField),
-                    .textField(title: "云端模型名称", subtitle: nil, field: cModelField),
-                    .textField(title: "访问密钥（系统钥匙串）", subtitle: nil, field: cKeyField),
+                    .textField(title: GotooL10n.text("prefs.ai.cloudUrlTitle", defaultValue: "Cloud Server URL"), subtitle: nil, field: cURLField),
+                    .textField(title: GotooL10n.text("prefs.ai.cloudModelTitle", defaultValue: "Cloud Model Name"), subtitle: nil, field: cModelField),
+                    .textField(title: GotooL10n.text("prefs.ai.cloudKeyTitle", defaultValue: "API Key (Keychain)"), subtitle: nil, field: cKeyField),
                 ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
         }
 
-        y = addSectionHeading("目录智能摘要与语义索引", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let idxLbl = NSTextField(labelWithString: "正在读取本地语义索引统计…")
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.ai.summaryAndIndex", defaultValue: "Folder Smart Summary & Semantic Index"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
+        let idxLbl = NSTextField(labelWithString: GotooL10n.text("prefs.ai.loadingIndexStats", defaultValue: "Loading local semantic index stats…"))
         idxLbl.font = DesignTokens.fontSmall(11)
         idxLbl.textColor = theme.inkTertiary
         idxLbl.lineBreakMode = .byTruncatingTail
         self.indexStatusLabel = idxLbl
 
-        let reindexBtn = GotooPillButton(title: "立即索引当前目录", style: .neutral)
+        let reindexBtn = GotooPillButton(title: GotooL10n.text("prefs.ai.reindexCurrentBtn", defaultValue: "Index Current Folder"), style: .neutral)
         reindexBtn.controlSize = .small
         reindexBtn.target = self
         reindexBtn.action = #selector(rebuildIndexClicked)
 
-        let clearIndexBtn = GotooPillButton(title: "清空索引", style: .neutral, tooltip: "清空本地语义索引数据库")
+        let clearIndexBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.clearIndexBtn", defaultValue: "Clear Index"), style: .neutral,
+            tooltip: GotooL10n.text("prefs.ai.clearIndexTooltip", defaultValue: "Clear the local semantic index database"))
         clearIndexBtn.controlSize = .small
         clearIndexBtn.target = self
         clearIndexBtn.action = #selector(clearIndexClicked)
 
         let ignoreField = GotooCapsuleTextField()
         ignoreField.font = DesignTokens.fontMonoDigits(11.5)
-        ignoreField.placeholderString = "例如: *.secret, private/, secrets.json"
+        ignoreField.placeholderString = GotooL10n.text("prefs.ai.ignorePlaceholder", defaultValue: "e.g. *.secret, private/, secrets.json")
         ignoreField.stringValue = settings.ai.customIgnorePatterns.joined(separator: ", ")
         ignoreField.onTextChanged = { [weak self] _ in self?.scheduleCommitAIIgnorePatterns() }
         ignoreField.onEndEditing = { [weak self] _ in
@@ -2642,43 +2971,61 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(
             [
                 .toggle(
-                    title: "在底部状态栏显示目录智能摘要",
-                    subtitle: "在底部状态栏单行展示当前目录文件构成、近期更新与相似图提醒（关闭后仍保留「AI 整理」入口）",
+                    title: GotooL10n.text("prefs.ai.folderBriefTitle", defaultValue: "Show Folder Smart Brief in Status Bar"),
+                    subtitle: GotooL10n.text(
+                        "prefs.ai.folderBriefSub",
+                        defaultValue:
+                            "Display a single-line summary of folder composition, recent updates, and similar photos in the status bar (AI Organize remains available)"
+                    ),
                     isOn: settings.ai.showFolderBrief
                 ) { _ in
                     AppState.shared.updateSettings { $0.ai.showFolderBrief.toggle() }
                     AppState.shared.applyDensity(AppState.shared.settings.density)
                 },
                 .toggle(
-                    title: "后台低功耗本地语义索引",
-                    subtitle: "空闲时在本机为桌面、文稿与下载建立全文、语义与图片内容索引",
+                    title: GotooL10n.text("prefs.ai.backgroundIndexTitle", defaultValue: "Background Low-Power Semantic Indexing"),
+                    subtitle: GotooL10n.text(
+                        "prefs.ai.backgroundIndexSub",
+                        defaultValue: "Index Desktop, Documents, and Downloads locally while idle for full-text, semantic, and image search"),
                     isOn: settings.ai.backgroundIndexingEnabled
                 ) { _ in
                     AppState.shared.updateSettings { $0.ai.backgroundIndexingEnabled.toggle() }
                 },
-                .statusAction(title: "本地索引数据库", statusLabel: idxLbl, buttons: [clearIndexBtn, reindexBtn]),
+                .statusAction(
+                    title: GotooL10n.text("prefs.ai.indexDbTitle", defaultValue: "Local Index Database"), statusLabel: idxLbl,
+                    buttons: [clearIndexBtn, reindexBtn]),
                 .textField(
-                    title: "自定义 AI 屏蔽规则",
-                    subtitle: "额外排除不参与索引与 AI 分析的路径（默认已永久屏蔽 .ssh / .env / .git / 钥匙串）",
+                    title: GotooL10n.text("prefs.ai.ignorePatternsTitle", defaultValue: "Custom AI Exclude Rules"),
+                    subtitle: GotooL10n.text(
+                        "prefs.ai.ignorePatternsSub",
+                        defaultValue: "Exclude additional paths from indexing and AI analysis (.ssh, .env, .git, and Keychains are always blocked)"),
                     field: ignoreField
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("外部 AI 助手接入", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let mcpLbl = NSTextField(labelWithString: "外部 AI 助手仅可进行只读搜索并提交变更预览提案，严禁静默删改文件")
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.ai.externalAssistant", defaultValue: "External AI Assistant Access"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
+        let mcpLbl = NSTextField(
+            labelWithString: GotooL10n.text(
+                "prefs.ai.mcpNotice",
+                defaultValue: "External AI assistants can only run read-only searches and submit preview proposals—never modify or delete files silently"))
         mcpLbl.font = DesignTokens.fontSmall(11)
         mcpLbl.textColor = theme.inkTertiary
         mcpLbl.lineBreakMode = .byTruncatingTail
         self.mcpStatusLabel = mcpLbl
 
-        let copyMCPBtn = GotooPillButton(title: "复制连接配置", symbol: "doc.on.doc", style: .neutral)
+        let copyMCPBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.copyMcpBtn", defaultValue: "Copy Connection Config"), symbol: "doc.on.doc", style: .neutral)
         copyMCPBtn.controlSize = .small
         copyMCPBtn.target = self
         copyMCPBtn.action = #selector(copyMCPConfig)
 
         y = addSettingGroup(
             [
-                .statusAction(title: "外部助手配置", statusLabel: mcpLbl, buttons: [copyMCPBtn])
+                .statusAction(
+                    title: GotooL10n.text("prefs.ai.externalAssistantTitle", defaultValue: "External Assistant Setup"), statusLabel: mcpLbl,
+                    buttons: [copyMCPBtn])
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         refreshIndexCountAsync()
@@ -2697,20 +3044,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardW = width - 48
         let pluginSettings = settings.pluginSystem
 
-        y = addSectionHeading("插件系统与本地目录", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.plugins.system", defaultValue: "Plugin System & Local Folder"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        let revealPluginsDirBtn = GotooPillButton(title: "在访达中显示", style: .neutral)
+        let revealPluginsDirBtn = GotooPillButton(title: GotooL10n.text("prefs.plugins.revealInFinderBtn", defaultValue: "Show in Finder"), style: .neutral)
         revealPluginsDirBtn.controlSize = .small
         revealPluginsDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:plugins")
         revealPluginsDirBtn.target = self
         revealPluginsDirBtn.action = #selector(openSupportSubdirClicked(_:))
 
-        let installLocalBtn = GotooPillButton(title: "安装本地插件…", symbol: "plus", style: .accent)
+        let installLocalBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.plugins.installLocalBtn", defaultValue: "Install Local Plugin…"), symbol: "plus", style: .accent)
         installLocalBtn.controlSize = .small
         installLocalBtn.target = self
         installLocalBtn.action = #selector(installLocalPluginClicked)
 
-        let rescanBtn = GotooPillButton(title: "重新扫描", symbol: "arrow.clockwise", style: .neutral)
+        let rescanBtn = GotooPillButton(title: GotooL10n.text("prefs.plugins.rescanBtn", defaultValue: "Rescan"), symbol: "arrow.clockwise", style: .neutral)
         rescanBtn.controlSize = .small
         rescanBtn.target = self
         rescanBtn.action = #selector(reloadPluginsClicked)
@@ -2720,8 +3069,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(
             [
                 .toggle(
-                    title: "启用 Gotoo 插件系统",
-                    subtitle: "开启后将自动加载内置、已安装与本地开发插件，并在右栏标签条与命令面板中开放入口",
+                    title: GotooL10n.text("prefs.plugins.enableSystemTitle", defaultValue: "Enable Gotoo Plugin System"),
+                    subtitle: GotooL10n.text(
+                        "prefs.plugins.enableSystemSub",
+                        defaultValue: "Automatically load built-in, installed, and local dev plugins in the right panel and Command Palette"),
                     isOn: pluginSettings.enabled
                 ) { [weak self] isOn in
                     PluginManager.shared.setPluginSystemEnabled(isOn)
@@ -2730,29 +3081,36 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self?.showPage(.plugins, preserveScroll: true)
                 },
                 .toggle(
-                    title: "允许从 GitHub 开放社区安装插件",
-                    subtitle: "启用社区注册表解析与 SHA-256 校验安装策略（始终强制权限声明与安全解包检查）",
+                    title: GotooL10n.text("prefs.plugins.enableRegistryTitle", defaultValue: "Allow Installing Plugins from GitHub Community"),
+                    subtitle: GotooL10n.text(
+                        "prefs.plugins.enableRegistrySub",
+                        defaultValue:
+                            "Enable community registry resolution with SHA-256 verification (permission declarations and safe extraction are always enforced)"),
                     isOn: pluginSettings.allowCommunityPlugins
                 ) { isOn in
                     AppState.shared.updateSettings { $0.pluginSystem.allowCommunityPlugins = isOn }
                     AppState.shared.notifyPluginSettingsChanged()
                 },
                 .action(
-                    title: "本地插件存储目录",
+                    title: GotooL10n.text("prefs.plugins.localDirTitle", defaultValue: "Local Plugin Storage Folder"),
                     subtitle: pluginsShortPath,
                     buttons: [rescanBtn, installLocalBtn, revealPluginsDirBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("已加载插件", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.plugins.loaded", defaultValue: "Loaded Plugins"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
         let loadedPlugins = PluginManager.shared.plugins
         if loadedPlugins.isEmpty {
             y = addSettingGroup(
                 [
                     .info(
-                        title: "暂无已加载插件",
-                        subtitle: "点击上方「安装本地插件…」安装目录或 .zip 插件包，或点击「重新扫描」检查内置插件",
-                        valueText: "0 个"
+                        title: GotooL10n.text("prefs.plugins.noneLoadedTitle", defaultValue: "No Loaded Plugins"),
+                        subtitle: GotooL10n.text(
+                            "prefs.plugins.noneLoadedSub",
+                            defaultValue:
+                                "Click \"Install Local Plugin…\" above to install a folder or .zip package, or click \"Rescan\" to check built-in plugins"),
+                        valueText: GotooL10n.text("prefs.plugins.zeroCount", defaultValue: "0")
                     )
                 ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
         } else {
@@ -2788,13 +3146,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         self?.showPage(.plugins, preserveScroll: true)
                     }
                     sw.isEnabled = pluginSettings.enabled
-                    sw.setAccessibilityLabel("启用插件：\(plugin.manifest.name)")
+                    sw.setAccessibilityLabel(
+                        String(format: GotooL10n.text("prefs.plugins.enableToggleAccessibility", defaultValue: "Enable plugin: %@"), plugin.manifest.name))
                     rightCursor -= 36
                     sw.frame = NSRect(x: rightCursor, y: 18, width: 36, height: 20)
                     rowView.addSubview(sw)
 
                     if plugin.hasRightPanelTab {
-                        let openBtn = GotooPillButton(title: "打开", style: .neutral)
+                        let openBtn = GotooPillButton(title: GotooL10n.text("prefs.plugins.openBtn", defaultValue: "Open"), style: .neutral)
                         openBtn.controlSize = .small
                         openBtn.isEnabled = plugin.isEnabled
                         openBtn.identifier = NSUserInterfaceItemIdentifier("pluginopen:\(plugin.id)")
@@ -2807,7 +3166,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     }
 
                     if plugin.source == .installed {
-                        let uninstallBtn = GotooPillButton(title: "卸载", style: .destructive)
+                        let uninstallBtn = GotooPillButton(title: GotooL10n.text("prefs.plugins.uninstallBtn", defaultValue: "Uninstall"), style: .destructive)
                         uninstallBtn.controlSize = .small
                         uninstallBtn.identifier = NSUserInterfaceItemIdentifier("pluginuninstall:\(plugin.id)")
                         uninstallBtn.target = self
@@ -2861,7 +3220,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
                     let slotSummary = Self.formatPluginSlotsSummary(plugin.manifest.slots)
                     let permSummary = Self.formatPluginPermissionsSummary(plugin.manifest.permissions)
-                    let metaLine = "ID：\(plugin.id) · 槽位：\(slotSummary) · 权限：\(permSummary)"
+                    let metaLine = String(
+                        format: GotooL10n.text("prefs.plugins.metaLineFormat", defaultValue: "ID: %@ · Slots: %@ · Permissions: %@"), plugin.id, slotSummary,
+                        permSummary)
                     let metaLbl = NSTextField(labelWithString: metaLine)
                     metaLbl.font = DesignTokens.fontSmall(10.5)
                     metaLbl.textColor = t.inkTertiary
@@ -2876,19 +3237,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let diagnostics = PluginManager.shared.diagnostics
         if !diagnostics.isEmpty {
-            y = addSectionHeading("加载异常诊断", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+            y = addSectionHeading(
+                GotooL10n.text("prefs.section.plugins.loadDiagnostics", defaultValue: "Load Error Diagnostics"), to: doc, x: cardX, y: y, width: cardW,
+                theme: theme)
             let diagRows: [SettingRow] = diagnostics.map { diag in
                 let shortPath = (diag.path as NSString).abbreviatingWithTildeInPath
                 return .info(
                     title: "[\(diag.source.displayTitle)] \(shortPath)",
                     subtitle: diag.message,
-                    valueText: "校验失败"
+                    valueText: GotooL10n.text("prefs.plugins.validationFailed", defaultValue: "Validation Failed")
                 )
             }
             y = addSettingGroup(diagRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
         }
 
-        y = addSectionHeading("GitHub 开放社区源", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.plugins.registry", defaultValue: "GitHub Open Community Registry"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
         let regField = GotooCapsuleTextField()
         regField.font = DesignTokens.fontMonoDigits(11.5)
         regField.placeholderString = PluginSystemSettings.defaultRegistryURL
@@ -2900,17 +3265,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         self.pluginRegistryURLField = regField
 
-        let resetRegBtn = GotooPillButton(title: "恢复官方源", style: .neutral)
+        let resetRegBtn = GotooPillButton(title: GotooL10n.text("prefs.plugins.resetRegistryBtn", defaultValue: "Reset Official Registry"), style: .neutral)
         resetRegBtn.controlSize = .small
         resetRegBtn.target = self
         resetRegBtn.action = #selector(resetPluginRegistryURLClicked)
 
-        let openDevBtn = GotooPillButton(title: "开发者调试…", symbol: "hammer", style: .neutral)
+        let openDevBtn = GotooPillButton(title: GotooL10n.text("prefs.plugins.openDevBtn", defaultValue: "Developer Tools…"), symbol: "hammer", style: .neutral)
         openDevBtn.controlSize = .small
         openDevBtn.target = self
         openDevBtn.action = #selector(openPluginsDeveloperPageClicked)
 
-        let openSpecBtn = GotooPillButton(title: "打开规范文档", symbol: "doc.text", style: .neutral)
+        let openSpecBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec"), symbol: "doc.text", style: .neutral)
         openSpecBtn.controlSize = .small
         openSpecBtn.target = self
         openSpecBtn.action = #selector(openPluginArchSpecClicked)
@@ -2918,13 +3284,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(
             [
                 .textField(
-                    title: "社区注册表 URL",
-                    subtitle: "配置 GitHub 开放社区插件索引地址（registry.json），修改后自动保存",
+                    title: GotooL10n.text("prefs.plugins.registryUrlTitle", defaultValue: "Community Registry URL"),
+                    subtitle: GotooL10n.text(
+                        "prefs.plugins.registryUrlSub", defaultValue: "Configure the GitHub community plugin index URL (registry.json); saves automatically"),
                     field: regField
                 ),
                 .action(
-                    title: "社区源操作与开发规范",
-                    subtitle: "管理官方源恢复、开发者热重载调试及插件协议规范文档",
+                    title: GotooL10n.text("prefs.plugins.registryActionsTitle", defaultValue: "Registry Actions & Spec"),
+                    subtitle: GotooL10n.text(
+                        "prefs.plugins.registryActionsSub",
+                        defaultValue: "Restore the official registry, open developer hot-reload debugging, or view the plugin spec"),
                     buttons: [openSpecBtn, openDevBtn, resetRegBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
@@ -2933,26 +3302,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private static func formatPluginSlotsSummary(_ slots: [PluginSlot]) -> String {
-        guard !slots.isEmpty else { return "无" }
+        guard !slots.isEmpty else { return GotooL10n.text("prefs.plugins.slot.none", defaultValue: "None") }
         return slots.map { slot in
             switch slot {
-            case .rightPanelTab: return "右栏标签"
-            case .previewBackground: return "预览背景"
-            case .companionAdaptive: return "灵动伴侣"
-            case .sidebarFooter: return "侧栏底栏"
-            case .commandPaletteActions: return "命令面板"
-            case .mcpTools: return "MCP 工具"
+            case .rightPanelTab: return GotooL10n.text("prefs.plugins.slot.rightPanelTab", defaultValue: "Right Panel Tab")
+            case .previewBackground: return GotooL10n.text("prefs.plugins.slot.previewBackground", defaultValue: "Preview Background")
+            case .companionAdaptive: return GotooL10n.text("prefs.plugins.slot.companionAdaptive", defaultValue: "Companion")
+            case .sidebarFooter: return GotooL10n.text("prefs.plugins.slot.sidebarFooter", defaultValue: "Sidebar Footer")
+            case .commandPaletteActions: return GotooL10n.text("prefs.plugins.slot.commandPalette", defaultValue: "Command Palette")
+            case .mcpTools: return GotooL10n.text("prefs.plugins.slot.mcpTools", defaultValue: "MCP Tools")
             }
-        }.joined(separator: "、")
+        }.joined(separator: GotooL10n.text("prefs.plugins.listSeparator", defaultValue: ", "))
     }
 
     private static func formatPluginPermissionsSummary(_ permissions: [PluginPermission]) -> String {
-        guard !permissions.isEmpty else { return "仅沙盒静态视图" }
+        guard !permissions.isEmpty else { return GotooL10n.text("prefs.plugins.perm.sandboxOnly", defaultValue: "Sandboxed Static View Only") }
         let titles = permissions.map(\.displayTitle)
         if titles.count <= 3 {
-            return titles.joined(separator: "、")
+            return titles.joined(separator: GotooL10n.text("prefs.plugins.listSeparator", defaultValue: ", "))
         }
-        return titles.prefix(3).joined(separator: "、") + " 等 \(titles.count) 项"
+        return String(
+            format: GotooL10n.text("prefs.plugins.permissionsMoreFormat", defaultValue: "%@ (%lld total)"),
+            titles.prefix(3).joined(separator: GotooL10n.text("prefs.plugins.listSeparator", defaultValue: ", ")), Int64(titles.count))
     }
 
     // MARK: - 页签：通知与提醒
@@ -2962,12 +3333,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardX: CGFloat = 24
         let cardW = width - 48
 
-        y = addSectionHeading("文件与任务通知", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.notifications.tasks", defaultValue: "File & Task Notifications"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
         y = addSettingGroup(
             [
                 .toggle(
-                    title: "批量文件任务完成时发送提醒",
-                    subtitle: "跨卷复制、云端传输与归档压缩队列完成后展示通知",
+                    title: GotooL10n.text("prefs.notifications.batchTasksTitle", defaultValue: "Notify When Batch File Tasks Finish"),
+                    subtitle: GotooL10n.text(
+                        "prefs.notifications.batchTasksSub",
+                        defaultValue: "Show a notification when cross-volume copies, cloud transfers, or archive jobs finish"),
                     isOn: settings.notifications.notifyOnTaskCompletion
                 ) { isOn in
                     AppState.shared.updateSettings { $0.notifications.notifyOnTaskCompletion = isOn }
@@ -2976,8 +3350,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     }
                 },
                 .toggle(
-                    title: "安装包自动安装完成后发送提醒",
-                    subtitle: "自动打开 DMG/ZIP 并复制到「应用程序」后提示安装结果",
+                    title: GotooL10n.text("prefs.notifications.autoInstallTitle", defaultValue: "Notify After Auto-Installing Packages"),
+                    subtitle: GotooL10n.text(
+                        "prefs.notifications.autoInstallSub", defaultValue: "Show the installation result after auto-opening DMG/ZIP packages into Applications"
+                    ),
                     isOn: settings.notifications.notifyOnAutoInstall
                 ) { isOn in
                     AppState.shared.updateSettings { $0.notifications.notifyOnAutoInstall = isOn }
@@ -2987,12 +3363,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("插件智能提醒路由", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.notifications.pluginReminders", defaultValue: "Plugin Smart Reminder Routing"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
         y = addSettingGroup(
             [
                 .toggle(
-                    title: "允许插件发送定时与智能提醒",
-                    subtitle: "控制具备 reminders.schedule 权限的插件是否可推送定时、待办与状态提醒",
+                    title: GotooL10n.text("prefs.notifications.pluginRemindersTitle", defaultValue: "Allow Plugin Scheduled & Smart Reminders"),
+                    subtitle: GotooL10n.text(
+                        "prefs.notifications.pluginRemindersSub",
+                        defaultValue: "Control whether plugins with reminders.schedule permission can send scheduled, to-do, and status reminders"),
                     isOn: settings.notifications.allowPluginReminders
                 ) { isOn in
                     AppState.shared.updateSettings { $0.notifications.allowPluginReminders = isOn }
@@ -3001,8 +3381,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     }
                 },
                 .segmented(
-                    title: "提醒呈现方式",
-                    subtitle: "决定插件提醒优先通过应用内提示气泡、macOS 系统通知中心还是静默角标展示",
+                    title: GotooL10n.text("prefs.notifications.deliveryStyleTitle", defaultValue: "Reminder Delivery Style"),
+                    subtitle: GotooL10n.text(
+                        "prefs.notifications.deliveryStyleSub",
+                        defaultValue: "Choose whether plugin reminders use in-app toasts, macOS Notification Center, or silent badges"),
                     titles: ReminderDeliveryStyle.allCases.map(\.localizedTitle),
                     selectedIndex: ReminderDeliveryStyle.allCases.firstIndex(of: settings.notifications.reminderDeliveryStyle) ?? 0
                 ) { idx in
@@ -3011,28 +3393,32 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("免打扰时段", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.notifications.quietHours", defaultValue: "Quiet Hours"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
         let hourItems = (0..<24).map { String(format: "%02d:00", $0) }
         y = addSettingGroup(
             [
                 .toggle(
-                    title: "启用免打扰时段",
-                    subtitle: "在指定时段内自动静音非紧急通知横幅（支持跨午夜时段，如 22:00 至 08:00）",
+                    title: GotooL10n.text("prefs.notifications.dndEnableTitle", defaultValue: "Enable Quiet Hours"),
+                    subtitle: GotooL10n.text(
+                        "prefs.notifications.dndEnableSub",
+                        defaultValue:
+                            "Automatically silence non-urgent notification banners during scheduled hours (supports overnight ranges like 22:00 to 08:00)"),
                     isOn: settings.notifications.quietHoursEnabled
                 ) { _ in
                     AppState.shared.updateSettings { $0.notifications.quietHoursEnabled.toggle() }
                 },
                 .popup(
-                    title: "免打扰开始时间",
-                    subtitle: "每晚或专注开始时刻",
+                    title: GotooL10n.text("prefs.notifications.dndStartTitle", defaultValue: "Quiet Hours Start"),
+                    subtitle: GotooL10n.text("prefs.notifications.dndStartSub", defaultValue: "Time when quiet hours begin"),
                     items: hourItems,
                     selectedIndex: min(23, max(0, settings.notifications.quietHoursStartHour))
                 ) { idx, _ in
                     AppState.shared.updateSettings { $0.notifications.quietHoursStartHour = min(23, max(0, idx)) }
                 },
                 .popup(
-                    title: "免打扰结束时间",
-                    subtitle: "次日恢复智能提醒时刻",
+                    title: GotooL10n.text("prefs.notifications.dndEndTitle", defaultValue: "Quiet Hours End"),
+                    subtitle: GotooL10n.text("prefs.notifications.dndEndSub", defaultValue: "Time when reminders resume"),
                     items: hourItems,
                     selectedIndex: min(23, max(0, settings.notifications.quietHoursEndHour))
                 ) { idx, _ in
@@ -3054,12 +3440,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardW = width - 48
         let pluginSettings = settings.pluginSystem
 
-        y = addSectionHeading("插件开发与调试", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.developer.debugging", defaultValue: "Plugin Development & Debugging"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
         y = addSettingGroup(
             [
                 .toggle(
-                    title: "启用插件开发者模式",
-                    subtitle: "允许挂载本地未打包插件目录（优先级高于已安装与内置插件），并在右栏标签条显示重载按钮与目录变更热重载",
+                    title: GotooL10n.text("prefs.developer.enableModeTitle", defaultValue: "Enable Plugin Developer Mode"),
+                    subtitle: GotooL10n.text(
+                        "prefs.developer.enableModeSub",
+                        defaultValue:
+                            "Mount unpacked local plugin folders (taking precedence over installed and built-in plugins) with hot reload and a reload button in the right panel"
+                    ),
                     isOn: pluginSettings.developerModeEnabled
                 ) { [weak self] isOn in
                     PluginManager.shared.setDeveloperModeEnabled(isOn)
@@ -3068,16 +3460,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self?.showPage(.developer, preserveScroll: true)
                 },
                 .toggle(
-                    title: "允许 WKWebView 审查器（Inspect Element）",
-                    subtitle: "开启开发者模式后，允许在插件页面右键「检查元素」与连接 Safari Web Inspector 调试",
+                    title: GotooL10n.text("prefs.developer.webInspectorTitle", defaultValue: "Allow WKWebView Inspector (Inspect Element)"),
+                    subtitle: GotooL10n.text(
+                        "prefs.developer.webInspectorSub",
+                        defaultValue: "Allow right-click \"Inspect Element\" and Safari Web Inspector debugging in plugin views when Developer Mode is on"),
                     isOn: pluginSettings.enableWebViewInspector
                 ) { isOn in
                     AppState.shared.updateSettings { $0.pluginSystem.enableWebViewInspector = isOn }
                     AppState.shared.notifyPluginSettingsChanged()
                 },
                 .toggle(
-                    title: "输出详细插件运行时日志",
-                    subtitle: "记录 Bridge 消息往返、权限门控、资源加载与重载事件到系统统一日志，便于排查插件问题",
+                    title: GotooL10n.text("prefs.developer.verboseLogTitle", defaultValue: "Verbose Plugin Runtime Logging"),
+                    subtitle: GotooL10n.text(
+                        "prefs.developer.verboseLogSub",
+                        defaultValue: "Log Bridge messages, permission checks, asset loads, and reloads to the unified system log"),
                     isOn: pluginSettings.verbosePluginLogging
                 ) { isOn in
                     AppState.shared.updateSettings { $0.pluginSystem.verbosePluginLogging = isOn }
@@ -3085,13 +3481,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("本地开发插件目录（热重载调试）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let addDevPluginBtn = GotooPillButton(title: "添加本地目录…", symbol: "plus", style: .accent)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.developer.localDirs", defaultValue: "Local Dev Plugin Folders (Hot Reload)"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
+        let addDevPluginBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.developer.addLocalDirBtn", defaultValue: "Add Local Folder…"), symbol: "plus", style: .accent)
         addDevPluginBtn.controlSize = .small
         addDevPluginBtn.target = self
         addDevPluginBtn.action = #selector(addLocalDevPluginDirClicked)
 
-        let reloadAllDevBtn = GotooPillButton(title: "立即重载全部", symbol: "arrow.clockwise", style: .neutral)
+        let reloadAllDevBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.developer.reloadAllBtn", defaultValue: "Reload All Now"), symbol: "arrow.clockwise", style: .neutral)
         reloadAllDevBtn.controlSize = .small
         reloadAllDevBtn.target = self
         reloadAllDevBtn.action = #selector(reloadPluginsClicked)
@@ -3100,19 +3500,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let localDevDiagnostics = PluginManager.shared.diagnostics.filter { $0.source == .localDev }
         let devSummary: String
         if !pluginSettings.developerModeEnabled {
-            devSummary = "开发者模式未开启（已保存 \(pluginSettings.localDevPluginPaths.count) 个目录，开启后自动挂载）"
+            devSummary = String(
+                format: GotooL10n.text("prefs.developer.devModeOffSummary", defaultValue: "Developer mode is off (%lld folders saved; mounted when enabled)"),
+                Int64(pluginSettings.localDevPluginPaths.count))
         } else if pluginSettings.localDevPluginPaths.isEmpty {
-            devSummary = "尚未挂载本地插件工程目录（目录内需包含 manifest.json 或其子目录）"
+            devSummary = GotooL10n.text(
+                "prefs.developer.noLocalDirs", defaultValue: "No local plugin folders mounted yet (folder must contain manifest.json or plugin subfolders)")
         } else {
             devSummary =
-                "已挂载 \(pluginSettings.localDevPluginPaths.count) 个目录 · 加载 \(localDevPlugins.count) 个本地开发插件"
-                + (localDevDiagnostics.isEmpty ? "" : " · \(localDevDiagnostics.count) 条异常")
-                + " · 代数 #\(PluginManager.shared.reloadGeneration)"
+                String(
+                    format: GotooL10n.text("prefs.developer.mountedSummary", defaultValue: "Mounted %lld folders · Loaded %lld dev plugins"),
+                    Int64(pluginSettings.localDevPluginPaths.count),
+                    Int64(localDevPlugins.count)
+                )
+                + (localDevDiagnostics.isEmpty
+                    ? ""
+                    : String(format: GotooL10n.text("prefs.developer.mountedIssuesSuffix", defaultValue: " · %lld issues"), Int64(localDevDiagnostics.count)))
+                + String(format: GotooL10n.text("prefs.developer.generationSuffix", defaultValue: " · Gen #%lld"), Int64(PluginManager.shared.reloadGeneration))
         }
 
         var devPluginRows: [SettingRow] = [
             .action(
-                title: "未打包插件目录",
+                title: GotooL10n.text("prefs.developer.unpackedDirsTitle", defaultValue: "Unpacked Plugin Folders"),
                 subtitle: devSummary,
                 buttons: [reloadAllDevBtn, addDevPluginBtn]
             )
@@ -3125,19 +3534,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let hasDiag = localDevDiagnostics.contains { $0.path == stdPath || $0.path.hasPrefix(stdPath + "/") }
             let statusBadgeText: String
             if !pluginSettings.developerModeEnabled {
-                statusBadgeText = "待开启"
+                statusBadgeText = GotooL10n.text("prefs.developer.badgePending", defaultValue: "Inactive")
             } else if matchedCount > 0 {
-                statusBadgeText = "已加载 \(matchedCount)"
+                statusBadgeText = String(format: GotooL10n.text("prefs.developer.badgeLoadedCount", defaultValue: "Loaded %lld"), Int64(matchedCount))
             } else if hasDiag {
-                statusBadgeText = "异常"
+                statusBadgeText = GotooL10n.text("prefs.developer.badgeError", defaultValue: "Error")
             } else {
-                statusBadgeText = "无清单"
+                statusBadgeText = GotooL10n.text("prefs.developer.badgeNoManifest", defaultValue: "No Manifest")
             }
 
             devPluginRows.append(
                 .customView(height: 38) { [weak self] rowView, rowW, t in
                     let padX: CGFloat = 14
-                    let removeBtn = GotooPillButton(title: "移除", style: .destructive)
+                    let removeBtn = GotooPillButton(title: GotooL10n.text("prefs.common.remove", defaultValue: "Remove"), style: .destructive)
                     removeBtn.controlSize = .small
                     removeBtn.identifier = NSUserInterfaceItemIdentifier("devpluginremove:\(stdPath)")
                     removeBtn.target = self
@@ -3146,7 +3555,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     removeBtn.frame = NSRect(x: rowW - padX - removeW, y: 7, width: removeW, height: 24)
                     rowView.addSubview(removeBtn)
 
-                    let revealBtn = GotooPillButton(title: "访达", style: .neutral)
+                    let revealBtn = GotooPillButton(title: GotooL10n.text("prefs.common.finder", defaultValue: "Finder"), style: .neutral)
                     revealBtn.controlSize = .small
                     revealBtn.identifier = NSUserInterfaceItemIdentifier("devpluginreveal:\(stdPath)")
                     revealBtn.target = self
@@ -3178,45 +3587,49 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         y = addSettingGroup(devPluginRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("数据目录与 MCP 诊断", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
 
-        let openSupportBtn = GotooPillButton(title: "配置目录", style: .neutral)
+        let openSupportBtn = GotooPillButton(title: GotooL10n.text("prefs.serviceHub.btn.configDir", defaultValue: "Config Folder"), style: .neutral)
         openSupportBtn.controlSize = .small
         openSupportBtn.identifier = NSUserInterfaceItemIdentifier("datadir:support")
         openSupportBtn.target = self
         openSupportBtn.action = #selector(openSupportSubdirClicked(_:))
 
-        let openPluginsDirBtn = GotooPillButton(title: "插件目录", style: .neutral)
+        let openPluginsDirBtn = GotooPillButton(title: GotooL10n.text("prefs.developer.btn.pluginsDir", defaultValue: "Plugins Folder"), style: .neutral)
         openPluginsDirBtn.controlSize = .small
         openPluginsDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:plugins")
         openPluginsDirBtn.target = self
         openPluginsDirBtn.action = #selector(openSupportSubdirClicked(_:))
 
-        let openPluginDataDirBtn = GotooPillButton(title: "插件数据", style: .neutral)
+        let openPluginDataDirBtn = GotooPillButton(title: GotooL10n.text("prefs.developer.btn.pluginDataDir", defaultValue: "Plugin Data"), style: .neutral)
         openPluginDataDirBtn.controlSize = .small
         openPluginDataDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:plugindata")
         openPluginDataDirBtn.target = self
         openPluginDataDirBtn.action = #selector(openSupportSubdirClicked(_:))
 
-        let openIndexDirBtn = GotooPillButton(title: "语义索引", style: .neutral)
+        let openIndexDirBtn = GotooPillButton(title: GotooL10n.text("prefs.serviceHub.btn.indexDir", defaultValue: "Semantic Index"), style: .neutral)
         openIndexDirBtn.controlSize = .small
         openIndexDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:index")
         openIndexDirBtn.target = self
         openIndexDirBtn.action = #selector(openSupportSubdirClicked(_:))
 
-        let openPendingDirBtn = GotooPillButton(title: "MCP 待审", style: .neutral)
+        let openPendingDirBtn = GotooPillButton(title: GotooL10n.text("prefs.serviceHub.btn.mcpPending", defaultValue: "MCP Pending"), style: .neutral)
         openPendingDirBtn.controlSize = .small
         openPendingDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:pending")
         openPendingDirBtn.target = self
         openPendingDirBtn.action = #selector(openSupportSubdirClicked(_:))
 
         let mcpExe = Bundle.main.executablePath ?? "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
-        let copyMCPBtn = GotooPillButton(title: "复制 MCP 配置", symbol: "doc.on.doc", style: .neutral)
+        let copyMCPBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.btn.copyMcp", defaultValue: "Copy MCP Config"), symbol: "doc.on.doc", style: .neutral)
         copyMCPBtn.controlSize = .small
         copyMCPBtn.target = self
         copyMCPBtn.action = #selector(copyMCPConfig)
 
-        let exportDiagBtn = GotooPillButton(title: "导出诊断包…", symbol: "square.and.arrow.up", style: .neutral)
+        let exportDiagBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…"), symbol: "square.and.arrow.up", style: .neutral)
         exportDiagBtn.controlSize = .small
         exportDiagBtn.target = self
         exportDiagBtn.action = #selector(exportDiagnosticsClicked)
@@ -3224,23 +3637,27 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(
             [
                 .action(
-                    title: "配置、插件与数据目录",
+                    title: GotooL10n.text("prefs.developer.row.dataDirs", defaultValue: "Config, Plugins & Data Folders"),
                     subtitle: (SettingsStore.defaultDirectory.path as NSString).abbreviatingWithTildeInPath,
                     buttons: [openPluginDataDirBtn, openPluginsDirBtn, openSupportBtn]
                 ),
                 .action(
-                    title: "语义索引与 Ghost-Diff 待审队列",
-                    subtitle: "在访达中直接检查 SQLite 索引库与外部 Agent 投递的待审 JSON",
+                    title: GotooL10n.text("prefs.developer.row.indexAndPending", defaultValue: "Semantic Index & Ghost-Diff Pending Queue"),
+                    subtitle: GotooL10n.text(
+                        "prefs.developer.row.indexAndPendingSub",
+                        defaultValue: "Inspect the SQLite index and pending JSON proposals from external agents directly in Finder"),
                     buttons: [openPendingDirBtn, openIndexDirBtn]
                 ),
                 .action(
-                    title: "Gotoo MCP stdio 诊断命令",
+                    title: GotooL10n.text("prefs.developer.row.mcpCmd", defaultValue: "Gotoo MCP stdio Diagnostic Command"),
                     subtitle: "\(mcpExe) --mcp-stdio",
                     buttons: [copyMCPBtn]
                 ),
                 .action(
-                    title: "系统与日志诊断包",
-                    subtitle: "导出应用版本、macOS 环境、近期日志与已脱敏的配置摘要（不含密钥与原始路径）",
+                    title: GotooL10n.text("prefs.serviceHub.row.diagBundle", defaultValue: "System & Log Diagnostic Bundle"),
+                    subtitle: GotooL10n.text(
+                        "prefs.developer.row.diagBundleSub",
+                        defaultValue: "Export app version, macOS environment, recent logs, and redacted config summary (no secrets or raw paths)"),
                     buttons: [exportDiagBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
@@ -3252,20 +3669,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private func buildShortcutsPage(in container: NSView, width: CGFloat, topY: CGFloat, theme: ResolvedTheme) {
         let searchH = DesignTokens.scaledDimension(26)
-        shortcutSearchField.placeholderString = "搜索命令、分类或快捷键"
+        shortcutSearchField.placeholderString = GotooL10n.text("prefs.shortcuts.searchPlaceholder", defaultValue: "Search commands, categories, or shortcuts")
         shortcutSearchField.onTextChanged = { [weak self] _ in
             self?.refreshShortcutsFilter()
         }
         shortcutSearchField.applyTheme()
-        shortcutSearchField.frame = NSRect(x: 24, y: topY - searchH, width: width - 160, height: searchH)
-        shortcutSearchField.autoresizingMask = [.width, .minYMargin]
-        container.addSubview(shortcutSearchField)
-
         resetShortcutsBtn.controlSize = .small
         resetShortcutsBtn.target = self
         resetShortcutsBtn.action = #selector(resetAllShortcutsClicked)
         resetShortcutsBtn.applyTheme()
-        resetShortcutsBtn.frame = NSRect(x: width - 126, y: topY - searchH, width: 102, height: searchH)
+        let resetShortcutsW = max(102, ceil(resetShortcutsBtn.intrinsicContentSize.width) + 8)
+
+        shortcutSearchField.frame = NSRect(x: 24, y: topY - searchH, width: max(140, width - 58 - resetShortcutsW), height: searchH)
+        shortcutSearchField.autoresizingMask = [.width, .minYMargin]
+        container.addSubview(shortcutSearchField)
+
+        resetShortcutsBtn.frame = NSRect(x: width - 24 - resetShortcutsW, y: topY - searchH, width: resetShortcutsW, height: searchH)
         resetShortcutsBtn.autoresizingMask = [.minXMargin, .minYMargin]
         container.addSubview(resetShortcutsBtn)
 
@@ -3282,7 +3701,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             shortcutsTable.backgroundColor = .clear
             shortcutsTable.dataSource = self
             shortcutsTable.delegate = self
-            GotooAccessibilityHelpers.labelTable(shortcutsTable, label: "快捷键列表")
+            GotooAccessibilityHelpers.labelTable(
+                shortcutsTable,
+                label: GotooL10n.text("prefs.accessibility.shortcutsList", defaultValue: "Shortcuts List")
+            )
         } else {
             shortcutsTable.rowHeight = DesignTokens.scaledRowHeight(32)
         }
@@ -3301,7 +3723,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         conflictLabel.font = DesignTokens.fontSmall(11.5)
         conflictLabel.textColor = theme.inkPrimary
         conflictLabel.lineBreakMode = .byTruncatingTail
-        conflictLabel.frame = NSRect(x: 30, y: 0, width: max(100, width - 236), height: conflictBannerH)
         let conflictBtnH = DesignTokens.scaledDimension(20)
         let conflictBtnY = floor((conflictBannerH - conflictBtnH) / 2)
         conflictOverrideBtn.controlSize = .mini
@@ -3309,13 +3730,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         conflictOverrideBtn.target = self
         conflictOverrideBtn.action = #selector(confirmConflictOverride)
         conflictOverrideBtn.applyTheme()
-        conflictOverrideBtn.frame = NSRect(x: width - 174, y: conflictBtnY, width: 68, height: conflictBtnH)
         conflictCancelBtn.controlSize = .mini
         conflictCancelBtn.font = DesignTokens.fontMedium(10.5)
         conflictCancelBtn.target = self
         conflictCancelBtn.action = #selector(cancelConflictOverride)
         conflictCancelBtn.applyTheme()
-        conflictCancelBtn.frame = NSRect(x: width - 102, y: conflictBtnY, width: 46, height: conflictBtnH)
+        let bannerW = width - 48
+        let cancelW = max(54, ceil(conflictCancelBtn.intrinsicContentSize.width) + 6)
+        let overrideW = max(68, ceil(conflictOverrideBtn.intrinsicContentSize.width) + 6)
+        let cancelX = bannerW - 8 - cancelW
+        let overrideX = cancelX - 6 - overrideW
+        conflictCancelBtn.frame = NSRect(x: cancelX, y: conflictBtnY, width: cancelW, height: conflictBtnH)
+        conflictOverrideBtn.frame = NSRect(x: overrideX, y: conflictBtnY, width: overrideW, height: conflictBtnH)
+        conflictLabel.frame = NSRect(x: 30, y: 0, width: max(100, overrideX - 36), height: conflictBannerH)
         conflictBanner.subviews.forEach { $0.removeFromSuperview() }
         conflictBanner.addSubview(conflictIcon)
         conflictBanner.addSubview(conflictLabel)
@@ -3797,7 +4224,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         sw.frame = NSRect(x: width - 14 - 24 - 10 - 36, y: floor((height - 20) / 2), width: 36, height: 20)
         rowView.addSubview(sw)
 
-        let delBtn = GotooPillButton(title: "", symbol: "trash", style: .ghost, compactIconOnly: true, tooltip: "移除")
+        let delBtn = GotooPillButton(
+            title: "", symbol: "trash", style: .ghost, compactIconOnly: true, tooltip: GotooL10n.text("prefs.common.remove", defaultValue: "Remove"))
         delBtn.controlSize = .small
         delBtn.frame = NSRect(x: width - 14 - 24, y: floor((height - 24) / 2), width: 24, height: 24)
         delBtn.identifier = NSUserInterfaceItemIdentifier(deleteKey)
@@ -3842,16 +4270,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         picker.onSelectFont = onSelect
         fontPickerButtons.append(picker)
 
-        let resetBtn = GotooPillButton(title: "恢复默认", style: .neutral)
+        let resetBtn = GotooPillButton(title: GotooL10n.text("prefs.common.resetDefault", defaultValue: "Reset Default"), style: .neutral)
         resetBtn.controlSize = .small
         resetBtn.isEnabled = !selectedFamily.isEmpty
-        resetBtn.toolTip = "恢复为系统默认字体"
+        resetBtn.toolTip = GotooL10n.text("prefs.themes.resetFontTooltip", defaultValue: "Reset to system default font")
         resetBtn.target = self
         resetBtn.action = (mode == .ui) ? #selector(resetUIFontClicked) : #selector(resetTerminalFontClicked)
 
         return .customView(height: 54) { [weak self] rowView, rowW, t in
             let padX: CGFloat = 14
-            let resetW: CGFloat = 68
+            let resetW: CGFloat = max(68, ceil(resetBtn.intrinsicContentSize.width) + 8)
             let pickerW: CGFloat = min(204, max(140, floor(rowW * 0.34)))
             let controlsW = pickerW + 8 + resetW
             let textW = max(120, rowW - padX * 2 - controlsW - 12)
@@ -3976,10 +4404,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private static func providerDisplayLabel(for pref: AIProviderPreference) -> String {
         switch pref {
-        case .auto: return "自动路由（Apple → 本地 → 规则）"
-        case .appleOnDevice: return "Apple 端侧模型 (macOS 26+)"
-        case .localOpenAICompatible: return "本地 Ollama / MLX"
-        case .cloudBYOK: return "自定义云端模型"
+        case .auto: return GotooL10n.text("prefs.ai.engineOption.auto", defaultValue: "Auto Route (Apple → Local → Rules)")
+        case .appleOnDevice: return GotooL10n.text("prefs.ai.engineOption.apple", defaultValue: "Apple On-Device Model (macOS 26+)")
+        case .localOpenAICompatible: return GotooL10n.text("prefs.ai.engineOption.local", defaultValue: "Local Ollama / MLX")
+        case .cloudBYOK: return GotooL10n.text("prefs.section.ai.cloudModel", defaultValue: "Custom Cloud Model")
         }
     }
 
@@ -4093,9 +4521,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 if let preservedOllamaURL {
                     ollamaURLField?.stringValue = preservedOllamaURL
                 }
-                AppState.shared.setStatus("仅限本地模式仅允许回环地址 (localhost / 127.0.0.1 / ::1)，已保留原设置", severity: .error)
+                AppState.shared.setStatus(
+                    GotooL10n.text(
+                        "prefs.ai.error.localOnlyLoopback",
+                        defaultValue: "Local-only mode allows loopback addresses only (localhost / 127.0.0.1 / ::1); previous setting kept"), severity: .error)
             } else if warnedNonHTTPSHybridURL {
-                AppState.shared.setStatus("非回环模型端点在混合模式下必须使用 HTTPS 加密连接", severity: .error)
+                AppState.shared.setStatus(
+                    GotooL10n.text("prefs.ai.error.hybridRequiresHttps", defaultValue: "Non-loopback model endpoints must use HTTPS in hybrid mode"),
+                    severity: .error)
             }
         }
     }
@@ -4126,7 +4559,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func clearTerminalMemoryClicked() {
         TerminalCommandMemoryStore.shared.clearAll()
-        AppState.shared.setStatus("已清空本地终端命令记忆", severity: .info)
+        AppState.shared.setStatus(GotooL10n.text("prefs.status.terminalMemoryCleared", defaultValue: "Cleared local terminal command memory"), severity: .info)
         showPage(.terminal, preserveScroll: true)
     }
 
@@ -4161,7 +4594,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         PluginManager.shared.reloadAll()
         refreshServiceStatusCard()
         let count = PluginManager.shared.enabledPlugins.count
-        AppState.shared.setStatus("已重载插件（当前已启用 \(count) 个）", severity: .info)
+        AppState.shared.setStatus(
+            String(format: GotooL10n.text("prefs.status.pluginsReloaded", defaultValue: "Plugins reloaded (%lld enabled)"), Int64(count)), severity: .info)
         if selectedPage == .serviceHub || selectedPage == .plugins || selectedPage == .developer {
             showPage(selectedPage, preserveScroll: true)
         }
@@ -4169,8 +4603,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func installLocalPluginClicked() {
         let panel = NSOpenPanel()
-        panel.title = "安装本地插件（选择插件目录或 .zip 归档）"
-        panel.prompt = "安装"
+        panel.title = GotooL10n.text("prefs.panel.installPluginTitle", defaultValue: "Install Local Plugin (Select Folder or .zip Archive)")
+        panel.prompt = GotooL10n.text("prefs.panel.installPrompt", defaultValue: "Install")
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
@@ -4180,7 +4614,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .success(let res):
             AppState.shared.notifyPluginSettingsChanged()
             refreshServiceStatusCard()
-            AppState.shared.setStatus("已安装插件 \(res.pluginID) v\(res.version)", severity: .success)
+            AppState.shared.setStatus(
+                String(format: GotooL10n.text("prefs.status.pluginInstalled", defaultValue: "Installed plugin %@ v%@"), res.pluginID, res.version),
+                severity: .success)
             showPage(.plugins, preserveScroll: true)
         case .failure(let err):
             AppState.shared.setStatus(err.localizedDescription, severity: .error)
@@ -4201,7 +4637,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .success:
             AppState.shared.notifyPluginSettingsChanged()
             refreshServiceStatusCard()
-            AppState.shared.setStatus("已卸载插件：\(pluginID)", severity: .info)
+            AppState.shared.setStatus(
+                String(format: GotooL10n.text("prefs.status.pluginUninstalled", defaultValue: "Uninstalled plugin: %@"), pluginID), severity: .info)
             showPage(.plugins, preserveScroll: true)
         case .failure(let err):
             AppState.shared.setStatus(err.localizedDescription, severity: .error)
@@ -4232,13 +4669,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         AppState.shared.updateSettings { $0.pluginSystem.registryURL = official }
         pluginRegistryURLField?.stringValue = official
         AppState.shared.notifyPluginSettingsChanged()
-        AppState.shared.setStatus("已恢复 Gotoo 官方插件社区源", severity: .info)
+        AppState.shared.setStatus(
+            GotooL10n.text("prefs.status.registryReset", defaultValue: "Restored official Gotoo plugin community registry"), severity: .info)
     }
 
     @objc private func addLocalDevPluginDirClicked() {
         let panel = NSOpenPanel()
-        panel.title = "选择本地未打包插件目录"
-        panel.prompt = "挂载"
+        panel.title = GotooL10n.text("prefs.panel.mountDevPluginTitle", defaultValue: "Select Unpacked Local Plugin Folder")
+        panel.prompt = GotooL10n.text("prefs.panel.mountPrompt", defaultValue: "Mount")
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
@@ -4290,7 +4728,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func exportDiagnosticsClicked() {
         let panel = NSSavePanel()
-        panel.title = "导出 Gotoo 诊断信息"
+        panel.title = GotooL10n.text("prefs.panel.exportDiagTitle", defaultValue: "Export Gotoo Diagnostics")
         panel.nameFieldStringValue = DiagnosticsService.defaultExportFilename()
         panel.allowedContentTypes = [.json]
         panel.canCreateDirectories = true
@@ -4301,12 +4739,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 to: destinationURL
             )
             NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
-            AppState.shared.setStatus("已导出诊断信息：\(destinationURL.lastPathComponent)", severity: .success)
+            AppState.shared.setStatus(
+                String(format: GotooL10n.text("prefs.status.diagnosticsExported", defaultValue: "Exported diagnostics: %@"), destinationURL.lastPathComponent),
+                severity: .success)
         } catch {
             DiagnosticsService.diagnosticsLogger.error(
                 "Preferences diagnostics export failed: \(error.localizedDescription, privacy: .public)"
             )
-            AppState.shared.setStatus("导出诊断信息失败：\(error.localizedDescription)", severity: .error)
+            AppState.shared.setStatus(
+                String(
+                    format: GotooL10n.text("prefs.status.diagnosticsExportFailed", defaultValue: "Failed to export diagnostics: %@"), error.localizedDescription
+                ), severity: .error)
         }
     }
 
@@ -4327,7 +4770,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if let existing = candidates.first(where: { fm.fileExists(atPath: $0.path) }) {
             NSWorkspace.shared.open(existing)
         } else {
-            AppState.shared.setStatus("规范文档位于源码仓库 docs/plugin-architecture-spec.md", severity: .info)
+            AppState.shared.setStatus(
+                GotooL10n.text("prefs.status.specPathHint", defaultValue: "Specification is located at docs/plugin-architecture-spec.md in the repository"),
+                severity: .info)
         }
     }
 
@@ -4339,7 +4784,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ? (status.controlURL ?? AppState.shared.settings.tailscaleEmbeddedControlURL)
             : nil
         guard let url = TailscaleService.validatedAuthURL(raw, allowedControlURL: allowedControlURL) else {
-            AppState.shared.setStatus("已拦截不安全的 Tailscale 登录链接", severity: .error)
+            AppState.shared.setStatus(
+                GotooL10n.text(
+                    "prefs.status.blockedUnsafeTailscaleLogin",
+                    defaultValue: "Blocked unsafe Tailscale login link"
+                ),
+                severity: .error
+            )
             return
         }
         NSWorkspace.shared.open(url)
@@ -4349,7 +4800,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let raw = AppState.shared.tailscaleStatus.authURL, !raw.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(raw, forType: .string)
-        AppState.shared.setStatus("已复制 Tailscale 登录链接", severity: .info)
+        AppState.shared.setStatus(GotooL10n.text("prefs.status.copiedTailscaleLogin", defaultValue: "Copied Tailscale login link"), severity: .info)
     }
 
     @objc private func requestEmbeddedLoginClicked() {
@@ -4366,7 +4817,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let addr = AppState.shared.tailscaleStatus.selfNode?.preferredConnectHost, !addr.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(addr, forType: .string)
-        AppState.shared.setStatus("已复制本机 Tailscale 地址：\(addr)", severity: .info)
+        AppState.shared.setStatus(
+            String(format: GotooL10n.text("prefs.status.copiedTailscaleAddr", defaultValue: "Copied local Tailscale address: %@"), addr), severity: .info)
     }
 
     @objc private func logoutEmbeddedTailscaleClicked() {
@@ -4386,7 +4838,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let msg = AppState.shared.tailscaleStatus.state.statusDescription
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(msg, forType: .string)
-        AppState.shared.setStatus("已复制错误信息", severity: .info)
+        AppState.shared.setStatus(GotooL10n.text("prefs.status.copiedError", defaultValue: "Copied error message"), severity: .info)
     }
 
     @objc private func openSystemTailscaleAppClicked() {
@@ -4409,7 +4861,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             switch TailscaleService.validateDNSLabel(targetName) {
             case .success(let valid):
                 AppState.shared.updateSettings { $0.tailscaleEmbeddedHostname = valid }
-                AppState.shared.setStatus("已保存 Tailscale 主机名：\(valid)", severity: .success)
+                AppState.shared.setStatus(
+                    String(format: GotooL10n.text("prefs.status.savedTailscaleHostname", defaultValue: "Saved Tailscale hostname: %@"), valid),
+                    severity: .success)
             case .failure(let err):
                 AppState.shared.setStatus(err.message, severity: .error)
             }
@@ -4467,7 +4921,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         commitEmbeddedTags()
         let key = tsAuthKeyField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !key.isEmpty else {
-            AppState.shared.setStatus("请先输入一次性 Tailscale Auth Key", severity: .error)
+            AppState.shared.setStatus(
+                GotooL10n.text("prefs.status.enterAuthKeyFirst", defaultValue: "Please enter a one-time Tailscale Auth Key first"), severity: .error)
             return
         }
         tsAuthKeyField?.stringValue = ""
@@ -4515,7 +4970,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         isUpdatingDefaultFileManager = true
         setDefaultFileManagerBtn?.isEnabled = false
         restoreFinderDefaultBtn?.isEnabled = false
-        defaultFileManagerStatusLabel?.stringValue = "正在更新系统默认文件管理设置…"
+        defaultFileManagerStatusLabel?.stringValue = GotooL10n.text("prefs.general.defaultFM.updating", defaultValue: "Updating default file manager setting…")
         defaultFileManagerStatusLabel?.textColor = AppState.shared.resolvedTheme.inkSecondary
 
         Task { @MainActor [weak self] in
@@ -4523,7 +4978,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let result = await self.defaultFileManagerService.setGotooAsDefault()
             self.finishDefaultFileManagerUpdate(
                 result: result,
-                successStatus: "已将 Gotoo 设为默认文件管理 App（部分已运行应用重启后生效）"
+                successStatus: GotooL10n.text(
+                    "prefs.general.defaultFM.setSuccess", defaultValue: "Gotoo is now the default file manager (some running apps require a restart)")
             )
         }
     }
@@ -4533,7 +4989,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         isUpdatingDefaultFileManager = true
         setDefaultFileManagerBtn?.isEnabled = false
         restoreFinderDefaultBtn?.isEnabled = false
-        defaultFileManagerStatusLabel?.stringValue = "正在恢复系统默认文件管理设置…"
+        defaultFileManagerStatusLabel?.stringValue = GotooL10n.text(
+            "prefs.general.defaultFM.restoring", defaultValue: "Restoring default file manager setting…")
         defaultFileManagerStatusLabel?.textColor = AppState.shared.resolvedTheme.inkSecondary
 
         Task { @MainActor [weak self] in
@@ -4541,7 +4998,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let result = await self.defaultFileManagerService.restoreFinderAsDefault()
             self.finishDefaultFileManagerUpdate(
                 result: result,
-                successStatus: "已恢复访达 (Finder) 为默认文件管理 App"
+                successStatus: GotooL10n.text("prefs.general.defaultFM.restoreSuccess", defaultValue: "Restored Finder as the default file manager")
             )
         }
     }
@@ -4571,7 +5028,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func browseCustomEditorClicked() {
         let panel = NSOpenPanel()
-        panel.title = "选择自定义编辑器应用"
+        panel.title = GotooL10n.text("prefs.panel.chooseEditorTitle", defaultValue: "Choose Custom Editor App")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -4581,7 +5038,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if panel.runModal() == .OK, let url = panel.url {
             AppState.shared.updateSettings { $0.customEditorApp = url.path }
             AppState.shared.setStatus(
-                "已将默认编辑器设为「\(QuickLaunchService.displayNameForApp(at: url.path))」",
+                String(
+                    format: GotooL10n.text("prefs.status.defaultEditorSet", defaultValue: "Default editor set to \"%@\""),
+                    QuickLaunchService.displayNameForApp(at: url.path)),
                 severity: .success
             )
         }
@@ -4590,7 +5049,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func browseCustomTerminalClicked() {
         let panel = NSOpenPanel()
-        panel.title = "选择自定义终端应用"
+        panel.title = GotooL10n.text("prefs.panel.chooseTerminalTitle", defaultValue: "Choose Custom Terminal App")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -4605,7 +5064,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func addAutoStashDirectoryClicked() {
         let panel = NSOpenPanel()
-        panel.title = "新增自动收入监控目录"
+        panel.title = GotooL10n.text("prefs.panel.addAutoStashDirTitle", defaultValue: "Add Watched Folder for Auto-Stash")
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
@@ -4642,7 +5101,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func refreshIndexCountAsync() {
         Task { @MainActor [weak self] in
             let count = await AppState.shared.aiCoordinator.indexedDocumentCount()
-            let text = "当前已索引 \(count) 个本地文件（支持全文、语义与图片内容检索）"
+            let text = String(
+                format: GotooL10n.text(
+                    "prefs.ai.indexedFilesCount", defaultValue: "Currently indexed %lld local files (full-text, semantic, and image search)"), Int64(count))
             let col = AppState.shared.resolvedTheme.inkSecondary
             self?.indexStatusLabel?.stringValue = text
             self?.indexStatusLabel?.textColor = col
@@ -4659,8 +5120,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let aiSettings = AppState.shared.settings.ai
         engineStatusLabel?.stringValue =
             aiSettings.privacyMode == .hybridOptIn
-            ? "正在探测端侧、本地模型与云端 BYOK 接口连通性…"
-            : "正在探测端侧模型与本地服务连通性…"
+            ? GotooL10n.text("prefs.ai.probingAll", defaultValue: "Checking on-device, local model, and cloud BYOK connectivity…")
+            : GotooL10n.text("prefs.ai.probingLocal", defaultValue: "Checking on-device and local model connectivity…")
         engineStatusLabel?.textColor = theme.inkSecondary
         let cloudKey = KeychainHelper.loadPassword(account: "gotoo-ai-cloud-key")
         Task { @MainActor [weak self] in
@@ -4677,7 +5138,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func rebuildIndexClicked() {
-        let text = "正在更新本地文件索引，完成后自动刷新统计…"
+        let text = GotooL10n.text("prefs.ai.updatingIndex", defaultValue: "Updating local file index; stats will refresh automatically…")
         let col = AppState.shared.resolvedTheme.accent
         indexStatusLabel?.stringValue = text
         indexStatusLabel?.textColor = col
@@ -4696,10 +5157,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let ok = await AppState.shared.aiCoordinator.clearSemanticIndex()
             let theme = AppState.shared.resolvedTheme
             if ok {
-                self?.indexStatusLabel?.stringValue = "本地语义索引已清空（共 0 个文件）"
+                self?.indexStatusLabel?.stringValue = GotooL10n.text("prefs.ai.indexCleared", defaultValue: "Local semantic index cleared (0 files)")
                 self?.indexStatusLabel?.textColor = theme.success
             } else {
-                self?.indexStatusLabel?.stringValue = "索引库当前未初始化或清空失败"
+                self?.indexStatusLabel?.stringValue = GotooL10n.text(
+                    "prefs.ai.indexClearFailed", defaultValue: "Index database is not initialized or failed to clear")
                 self?.indexStatusLabel?.textColor = theme.warning
             }
         }
@@ -4755,7 +5217,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let paletteIdx = AppState.shared.settings.fileColorRules.count % LocationColorPalette.options.count
         let chosen = LocationColorPalette.options[paletteIdx]
         let rule = FileColorRule(
-            name: "自定义：.\(exts.joined(separator: "/."))",
+            name: String(format: GotooL10n.text("prefs.themes.customColorRuleName", defaultValue: "Custom: .%@"), exts.joined(separator: "/.")),
             isEnabled: true,
             target: .filesOnly,
             extensions: exts,
@@ -4831,7 +5293,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.nameFieldStringValue = "Gotoo-Settings-Backup.json"
         guard panel.runModal() == .OK, let dest = panel.url else { return }
         switch SettingsStore.exportJSON(AppState.shared.settings, to: dest) {
-        case .success: AppState.shared.setStatus("已导出配置备份：\(dest.lastPathComponent)", severity: .success)
+        case .success:
+            AppState.shared.setStatus(
+                String(format: GotooL10n.text("prefs.status.settingsExported", defaultValue: "Exported settings backup: %@"), dest.lastPathComponent),
+                severity: .success)
         case .failure(let err): AppState.shared.setStatus(err.message, severity: .error)
         }
     }
@@ -4848,23 +5313,32 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let sensitiveItems = SettingsStore.sensitiveImportDescriptions(for: restored)
             if !sensitiveItems.isEmpty {
                 var message =
-                    "该备份文件包含以下可能影响隐私或命令执行的配置项，请确认来源可信后再应用：\n\n• "
+                    GotooL10n.text(
+                        "prefs.backup.sensitiveWarningPrefix",
+                        defaultValue:
+                            "This backup contains settings that may affect privacy or command execution. Confirm you trust the source before applying:\n\n• "
+                    )
                     + sensitiveItems.joined(separator: "\n• ")
                 if !strippedFields.isEmpty {
-                    message += "\n\n以下本机路径或不安全选项已在导入时自动重置：\n• " + strippedFields.joined(separator: "\n• ")
+                    message +=
+                        GotooL10n.text(
+                            "prefs.backup.strippedFieldsPrefix",
+                            defaultValue: "\n\nThe following local paths or unsafe options were automatically reset during import:\n• "
+                        )
+                        + strippedFields.joined(separator: "\n• ")
                 }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     let confirmed = await WindowSheetCoordinator.confirm(
                         in: self.window,
-                        title: "确认导入包含网络端点或命令的配置？",
+                        title: GotooL10n.text("prefs.backup.confirmTitle", defaultValue: "Import Settings Containing Network Endpoints or Commands?"),
                         message: message,
-                        confirmTitle: "确认导入",
-                        cancelTitle: "取消",
+                        confirmTitle: GotooL10n.text("prefs.backup.confirmBtn", defaultValue: "Import"),
+                        cancelTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"),
                         style: .warning
                     )
                     guard confirmed else {
-                        AppState.shared.setStatus("已取消导入配置", severity: .info)
+                        AppState.shared.setStatus(GotooL10n.text("prefs.status.importCancelled", defaultValue: "Settings import cancelled"), severity: .info)
                         return
                     }
                     self.applyRestoredSettings(restored, strippedFields: strippedFields)
@@ -4882,10 +5356,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         applyTheme()
         showPage(selectedPage, preserveScroll: true)
         if strippedFields.isEmpty {
-            AppState.shared.setStatus("已从备份恢复配置", severity: .success)
-        } else {
             AppState.shared.setStatus(
-                "已从备份恢复配置（已重置本机或高风险项：\(strippedFields.joined(separator: "、"))）",
+                GotooL10n.text("prefs.status.settingsRestored", defaultValue: "Settings restored from backup"),
+                severity: .success
+            )
+        } else {
+            let sep = GotooL10n.text("prefs.common.listSeparator", defaultValue: ", ")
+            AppState.shared.setStatus(
+                String(
+                    format: GotooL10n.text(
+                        "prefs.status.settingsRestoredWithStripped",
+                        defaultValue: "Settings restored from backup (reset local or high-risk items: %@)"
+                    ),
+                    strippedFields.joined(separator: sep)
+                ),
                 severity: .info
             )
         }
@@ -4902,7 +5386,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let json = SystemIntegrationService.mcpConfigSnippetJSON()
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(json, forType: .string)
-        mcpStatusLabel?.stringValue = "✓ 已复制 MCP 客户端配置 JSON 至剪贴板"
+        mcpStatusLabel?.stringValue = GotooL10n.text("prefs.ai.mcpCopiedStatus", defaultValue: "✓ Copied MCP client config JSON to clipboard")
         mcpStatusLabel?.textColor = AppState.shared.resolvedTheme.success
     }
 
@@ -4942,7 +5426,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 let conflictTitle = ShortcutRegistry.descriptor(for: conflictID).title
                 let targetTitle = ShortcutRegistry.descriptor(for: action).title
                 self.pendingConflict = (action, conflictID, binding)
-                let conflictText = "\(binding.displayString) 已分配给「\(conflictTitle)」，是否替换给「\(targetTitle)」？"
+                let conflictText = String(
+                    format: GotooL10n.text("prefs.shortcuts.conflictMessage", defaultValue: "%@ is already assigned to \"%@\". Replace with \"%@\"?"),
+                    binding.displayString, conflictTitle, targetTitle)
                 self.conflictLabel.stringValue = conflictText
                 self.showPage(.shortcuts)
                 self.conflictLabel.stringValue = conflictText
@@ -5432,7 +5918,7 @@ private final class ShortcutRowCell: NSTableCellView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        let pillW = min(116, max(38, ceil(pillBtn.intrinsicContentSize.width) + 2))
+        let pillW = min(136, max(38, ceil(pillBtn.intrinsicContentSize.width) + 2))
         pillBtn.frame = NSRect(x: w - 12 - pillW, y: round(((h - 22) / 2) * 2) / 2, width: pillW, height: 22)
         titleLabel.frame = NSRect(x: 14, y: 0, width: max(80, pillBtn.frame.minX - 24), height: h)
         dividerLine.frame = NSRect(x: 14, y: 0, width: max(40, w - 28), height: 0.5)
@@ -5457,11 +5943,11 @@ private final class ShortcutRowCell: NSTableCellView {
         if isRecording {
             pillBtn.style = .accent
             pillBtn.isToggledOn = false
-            pillBtn.title = "按下快捷键…"
+            pillBtn.title = GotooL10n.text("prefs.shortcuts.pressKeys", defaultValue: "Press shortcut…")
         } else if binding.keyEquivalent.isEmpty {
             pillBtn.style = .neutral
             pillBtn.isToggledOn = false
-            pillBtn.title = "点击录制"
+            pillBtn.title = GotooL10n.text("prefs.shortcuts.clickToRecord", defaultValue: "Click to record")
         } else {
             pillBtn.style = .neutral
             pillBtn.isToggledOn = isCustomized
