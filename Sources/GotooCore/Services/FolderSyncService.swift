@@ -953,7 +953,8 @@ public enum FolderSyncService {
         left: any SyncEndpoint,
         right: any SyncEndpoint,
         journal: TransactionJournal? = nil,
-        isCancelled: @escaping @Sendable () -> Bool = { false }
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        onProgress: (@Sendable (_ completed: Int, _ total: Int) -> Void)? = nil
     ) async -> FolderSyncExecutionResult {
         if let leftURL = left.localRootURL, let rightURL = right.localRootURL {
             return await Task.detached(priority: .userInitiated) {
@@ -962,7 +963,8 @@ public enum FolderSyncService {
                     leftRoot: leftURL,
                     rightRoot: rightURL,
                     journal: journal,
-                    isCancelled: isCancelled
+                    isCancelled: isCancelled,
+                    onProgress: onProgress
                 )
             }.value
         }
@@ -1028,12 +1030,15 @@ public enum FolderSyncService {
         let leftDirectoryCache = SyncDirectoryCache()
         let rightDirectoryCache = SyncDirectoryCache()
         let concurrencyLimit = max(1, min(left.maxConcurrentOperations, right.maxConcurrentOperations))
+        let totalActiveCount = active.count
+        onProgress?(0, totalActiveCount)
 
         let (rawOutcomes, groupCancelled) = await withTaskGroup(
             of: (Int, ItemExecutionOutcome).self
         ) { group -> ([(Int, ItemExecutionOutcome)], Bool) in
             var nextIndex = 0
             var inFlight = 0
+            var completedCount = 0
             var collected: [(Int, ItemExecutionOutcome)] = []
             collected.reserveCapacity(active.count)
             var cancelledFlag = false
@@ -1069,6 +1074,9 @@ public enum FolderSyncService {
                 collected.append(result)
                 if case .cancelled = result.1 {
                     cancelledFlag = true
+                } else {
+                    completedCount += 1
+                    onProgress?(completedCount, totalActiveCount)
                 }
                 if isCancelled() || Task.isCancelled {
                     cancelledFlag = true
@@ -1445,24 +1453,37 @@ public enum FolderSyncService {
         leftRoot: URL,
         rightRoot: URL,
         journal: TransactionJournal? = nil,
-        isCancelled: @Sendable () -> Bool = { false }
+        isCancelled: @Sendable () -> Bool = { false },
+        onProgress: (@Sendable (_ completed: Int, _ total: Int) -> Void)? = nil
     ) -> FolderSyncExecutionResult {
         let fm = FileManager.default
         let resolvedLeftRoot = leftRoot.resolvingSymlinksInPath().standardizedFileURL
         let resolvedRightRoot = rightRoot.resolvingSymlinksInPath().standardizedFileURL
         let active = items.filter { $0.isIncluded && $0.action != .skip }
+        let totalActiveCount = active.count
         let txID = UUID()
         var ops: [TransactionOpRecord] = []
         var succeeded = 0
         var failed = 0
+        var completedCount = 0
         var wasCancelled = false
         var errors: [String] = []
         var failedPaths: [String] = []
 
+        if totalActiveCount > 0 {
+            onProgress?(0, totalActiveCount)
+        }
+
         for item in active {
-            if isCancelled() {
+            if isCancelled() || Task.isCancelled {
                 wasCancelled = true
                 break
+            }
+            defer {
+                if !wasCancelled {
+                    completedCount += 1
+                    onProgress?(completedCount, totalActiveCount)
+                }
             }
             let segments: [String]
             switch validatedRelativeSegments(for: item.relativePath) {

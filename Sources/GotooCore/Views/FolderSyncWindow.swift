@@ -5,17 +5,12 @@ import GotooAI
 @MainActor
 public final class FolderSyncWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
-    private final class CancelToken: @unchecked Sendable {
-        private let lock = NSLock()
-        private var cancelled = false
-        var isCancelled: Bool { lock.withLock { cancelled } }
-        func cancel() { lock.withLock { cancelled = true } }
-    }
-
-    private var activeScanToken: CancelToken?
-    private var activeExecuteToken: CancelToken?
+    private var activeScanToken: ToolOperationCancelToken?
+    private var activeExecuteToken: ToolOperationCancelToken?
     private var activeScanTask: Task<Void, Never>?
     private var activeExecuteTask: Task<Void, Never>?
+    private var scanGeneration: UInt64 = 0
+    private var executeGeneration: UInt64 = 0
 
     public var onSyncCompleted: ((FolderSyncExecutionResult) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
@@ -62,6 +57,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private let retryFailedBtn = GotooPillButton(title: "重试失败项", symbol: "arrow.clockwise", style: .accent)
     private var errorDrawerHeightConstraint: NSLayoutConstraint?
     private let footerDivider = HairlineView(frame: .zero)
+    private let operationBar = ToolOperationBar(frame: .zero)
     private let summaryLabel = NSTextField(labelWithString: "选择左右目录并扫描差异")
     private let selectAllBtn = GotooPillButton(title: "全选", style: .neutral)
     private let deselectAllBtn = GotooPillButton(title: "全不选", style: .neutral)
@@ -108,7 +104,9 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     public func rescan(preservingSummary: String? = nil) {
         activeScanToken?.cancel()
         activeScanTask?.cancel()
-        let token = CancelToken()
+        scanGeneration &+= 1
+        let generation = scanGeneration
+        let token = ToolOperationCancelToken()
         activeScanToken = token
 
         updatePathLabels()
@@ -137,6 +135,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             )
         }
         executeBtn.isEnabled = false
+        operationBar.startIndeterminate(status: "正在扫描目录差异…")
 
         activeScanTask = Task { @MainActor [weak self] in
             do {
@@ -144,14 +143,20 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                     left: left,
                     right: right,
                     options: options,
-                    isCancelled: { token.isCancelled }
+                    isCancelled: token.isCancelledClosure
                 )
-                guard let self, !token.isCancelled, !Task.isCancelled else { return }
+                guard let self, !token.isCancelled, !Task.isCancelled, self.scanGeneration == generation else { return }
+                self.activeScanTask = nil
+                self.activeScanToken = nil
+                self.operationBar.stop(hide: true)
                 self.items = scanned
                 self.tableView.reloadData()
                 self.updateSummary(preservingSummary: preservingSummary, announce: preservingSummary == nil)
             } catch {
-                guard let self, !token.isCancelled, !Task.isCancelled else { return }
+                guard let self, !token.isCancelled, !Task.isCancelled, self.scanGeneration == generation else { return }
+                self.activeScanTask = nil
+                self.activeScanToken = nil
+                self.operationBar.stop(hide: true)
                 let msg = "扫描失败：\(error.localizedDescription)"
                 self.items = []
                 self.tableView.reloadData()
@@ -168,12 +173,48 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         }
     }
 
+    public func cancelActiveOperation() {
+        if activeExecuteTask != nil || activeExecuteToken != nil {
+            activeExecuteToken?.cancel()
+            activeExecuteTask?.cancel()
+            return
+        }
+        if activeScanTask != nil || activeScanToken != nil {
+            activeScanToken?.cancel()
+            activeScanToken = nil
+            activeScanTask?.cancel()
+            activeScanTask = nil
+            scanGeneration &+= 1
+            operationBar.stop(hide: true)
+            let activeCount = items.filter { $0.isIncluded && $0.action != .skip }.count
+            executeBtn.isEnabled = activeCount > 0
+            summaryLabel.setAccessibleStatus(
+                "扫描已取消",
+                priority: .medium,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
+        }
+    }
+
+    internal var operationBarForTesting: ToolOperationBar { operationBar }
+    internal var hasActiveScanForTesting: Bool { activeScanTask != nil }
+    internal var hasActiveExecuteForTesting: Bool { activeExecuteTask != nil }
+
     public func windowWillClose(_ notification: Notification) {
         announcementService.cancelPending(for: .folderSync)
         activeScanToken?.cancel()
+        activeScanToken = nil
         activeExecuteToken?.cancel()
+        activeExecuteToken = nil
         activeScanTask?.cancel()
+        activeScanTask = nil
         activeExecuteTask?.cancel()
+        activeExecuteTask = nil
+        scanGeneration &+= 1
+        executeGeneration &+= 1
+        operationBar.stop(hide: true)
     }
 
     private var chooseLeftHeightConstraint: NSLayoutConstraint?
@@ -208,6 +249,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         summaryLabel.textColor = theme.inkTertiary
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         excludeField.applyTheme()
+        operationBar.applyTheme()
         headerCard.needsDisplay = true
         listCard.needsDisplay = true
         for view: NSView in [
@@ -470,9 +512,13 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         executeBtn.target = self
         executeBtn.action = #selector(executeClicked)
 
+        operationBar.onCancel = { [weak self] in
+            self?.cancelActiveOperation()
+        }
+
         for v: NSView in [
             headerCard, summaryLabel, errorDrawerToggleBtn, selectAllBtn, deselectAllBtn,
-            listCard, errorDrawerCard, footerDivider, closeBtn, executeBtn,
+            listCard, errorDrawerCard, footerDivider, operationBar, closeBtn, executeBtn,
         ] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
@@ -513,6 +559,11 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             footerDivider.bottomAnchor.constraint(equalTo: executeBtn.topAnchor, constant: -12),
             footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+            operationBar.centerYAnchor.constraint(equalTo: executeBtn.centerYAnchor),
+            operationBar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            operationBar.trailingAnchor.constraint(lessThanOrEqualTo: closeBtn.leadingAnchor, constant: -12),
+            operationBar.heightAnchor.constraint(equalToConstant: 28),
 
             executeBtn.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
             executeBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
@@ -667,15 +718,23 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private func executeSync(items snapshotItems: [FolderSyncItem]) {
         activeExecuteToken?.cancel()
         activeExecuteTask?.cancel()
-        let token = CancelToken()
+        executeGeneration &+= 1
+        let generation = executeGeneration
+        let token = ToolOperationCancelToken()
+        let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
         activeExecuteToken = token
         lastExecutedItems = snapshotItems
 
         let left = leftEndpoint
         let right = rightEndpoint
         let journal = AppState.shared.aiCoordinator.journal
+        let totalActive = snapshotItems.filter { $0.isIncluded && $0.action != .skip }.count
         executeBtn.isEnabled = false
         retryFailedBtn.isEnabled = false
+        operationBar.startDeterminate(
+            status: totalActive > 0 ? "0 / \(totalActive)" : "正在同步文件…",
+            fraction: 0.0
+        )
         summaryLabel.setAccessibleStatus(
             "正在同步文件…",
             priority: .low,
@@ -690,9 +749,22 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 left: left,
                 right: right,
                 journal: journal,
-                isCancelled: { token.isCancelled }
+                isCancelled: token.isCancelledClosure,
+                onProgress: { completed, total in
+                    let snapshot = ToolOperationProgress.determinate(
+                        completed: Int64(completed),
+                        total: Int64(total),
+                        message: "\(completed) / \(total)"
+                    )
+                    throttler.emit(snapshot) { progress in
+                        guard let self, !token.isCancelled, self.executeGeneration == generation else { return }
+                        self.operationBar.update(progress: progress)
+                    }
+                }
             )
-            guard let self else { return }
+            guard let self, self.executeGeneration == generation else { return }
+            self.activeExecuteTask = nil
+            self.activeExecuteToken = nil
             self.handleExecutionResult(result, executedItems: snapshotItems, triggerRescan: true)
         }
     }
@@ -702,6 +774,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         executedItems: [FolderSyncItem],
         triggerRescan: Bool
     ) {
+        operationBar.stop(hide: true)
         if result.cancelled {
             summaryLabel.setAccessibleStatus(
                 "同步已取消（已完成 \(result.succeeded) 项）",
@@ -711,6 +784,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 element: window
             )
             executeBtn.isEnabled = true
+            retryFailedBtn.isEnabled = !failedItemsForRetry.isEmpty
             return
         }
         let summaryText: String

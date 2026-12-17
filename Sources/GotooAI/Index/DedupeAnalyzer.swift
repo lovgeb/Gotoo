@@ -13,8 +13,12 @@ public enum DedupeAnalyzer {
         recursive: Bool = false,
         visualSimilarityThreshold: Double = 0.86,
         maxFiles: Int = 500,
-        customIgnorePatterns: [String] = []
+        customIgnorePatterns: [String] = [],
+        isCancelled: @Sendable () -> Bool = { false },
+        onProgress: (@Sendable (ToolOperationProgress) -> Void)? = nil
     ) -> [DuplicateGroup] {
+        if isCancelled() || Task.isCancelled { return [] }
+        onProgress?(.indeterminate("正在扫描文件…"))
         let fm = FileManager.default
         var candidateURLs: [URL] = []
         let ignorePatterns = PrivacyGuard.loadGotooIgnore(around: directory)
@@ -27,6 +31,7 @@ public enum DedupeAnalyzer {
             )
         {
             for case let u as URL in enumerator {
+                if isCancelled() || Task.isCancelled { return [] }
                 let vals = try? u.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey])
                 if vals?.isSymbolicLink == true { continue }
                 if vals?.isDirectory == true {
@@ -37,6 +42,9 @@ public enum DedupeAnalyzer {
                 }
                 if !PrivacyGuard.isSensitive(url: u, customPatterns: customIgnorePatterns, ignorePatterns: ignorePatterns) {
                     candidateURLs.append(u)
+                    if candidateURLs.count % 25 == 0 {
+                        onProgress?(.indeterminate("已发现 \(candidateURLs.count) 个文件…"))
+                    }
                     if candidateURLs.count >= maxFiles { break }
                 }
             }
@@ -48,14 +56,20 @@ public enum DedupeAnalyzer {
                     options: [.skipsHiddenFiles]
                 )) ?? []
             for u in items {
+                if isCancelled() || Task.isCancelled { return [] }
                 let vals = try? u.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
                 if vals?.isSymbolicLink == true { continue }
                 if vals?.isDirectory != true && !PrivacyGuard.isSensitive(url: u, customPatterns: customIgnorePatterns, ignorePatterns: ignorePatterns) {
                     candidateURLs.append(u)
+                    if candidateURLs.count % 25 == 0 {
+                        onProgress?(.indeterminate("已发现 \(candidateURLs.count) 个文件…"))
+                    }
                     if candidateURLs.count >= maxFiles { break }
                 }
             }
         }
+
+        if isCancelled() || Task.isCancelled { return [] }
 
         var groups: [DuplicateGroup] = []
         var exactDuplicatesPaths = Set<String>()
@@ -70,6 +84,7 @@ public enum DedupeAnalyzer {
         var metaByPath: [String: FileMeta] = [:]
         metaByPath.reserveCapacity(candidateURLs.count)
         for u in candidateURLs {
+            if isCancelled() || Task.isCancelled { return [] }
             let vals = try? u.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])
             let size = Int64(vals?.fileSize ?? 0)
             let created = vals?.creationDate ?? Date.distantFuture
@@ -79,17 +94,25 @@ public enum DedupeAnalyzer {
             bySize[size, default: []].append(meta)
         }
 
+        let candidateSizeBuckets = bySize.filter { $0.value.count >= 2 }
+        let totalHashFiles = candidateSizeBuckets.values.reduce(0) { $0 + $1.count }
+        var hashedFiles = 0
+
         let partialHashCutoff: Int64 = 16 * 1024
-        for (bucketSize, sameSize) in bySize where sameSize.count >= 2 {
+        for (bucketSize, sameSize) in candidateSizeBuckets {
+            if isCancelled() || Task.isCancelled { return [] }
             let hashCandidates: [[FileMeta]]
             if bucketSize > partialHashCutoff {
                 var byPartial: [String: [FileMeta]] = [:]
                 for item in sameSize {
+                    if isCancelled() || Task.isCancelled { return [] }
                     if let edge = partialEdgeHash(url: item.url, size: bucketSize) {
                         byPartial[edge, default: []].append(item)
                     }
                 }
                 hashCandidates = Array(byPartial.values.filter { $0.count >= 2 })
+                let skippedCount = sameSize.count - hashCandidates.reduce(0) { $0 + $1.count }
+                hashedFiles += max(0, skippedCount)
             } else {
                 hashCandidates = [sameSize]
             }
@@ -97,12 +120,23 @@ public enum DedupeAnalyzer {
             var byHash: [String: [FileMeta]] = [:]
             for candidateBucket in hashCandidates {
                 for item in candidateBucket {
-                    if let digest = sha256Hex(url: item.url) {
+                    if isCancelled() || Task.isCancelled { return [] }
+                    if let digest = sha256Hex(url: item.url, isCancelled: isCancelled) {
                         byHash[digest, default: []].append(item)
+                    }
+                    hashedFiles += 1
+                    if totalHashFiles > 0 {
+                        onProgress?(
+                            .determinate(
+                                completed: Int64(hashedFiles),
+                                total: Int64(totalHashFiles),
+                                message: "校验哈希 \(hashedFiles)/\(totalHashFiles)"
+                            ))
                     }
                 }
             }
             for (_, dups) in byHash where dups.count >= 2 {
+                if isCancelled() || Task.isCancelled { return [] }
                 let sorted = dups.sorted { $0.created < $1.created }
                 let items = sorted.enumerated().map { idx, m in
                     exactDuplicatesPaths.insert(m.url.standardizedFileURL.path)
@@ -127,6 +161,8 @@ public enum DedupeAnalyzer {
             }
         }
 
+        if isCancelled() || Task.isCancelled { return [] }
+
         // 2. 视觉近似图片聚簇（仅计算轻量特征指纹，不执行 OCR，且预先反序列化）
         struct ImgFeature {
             let url: URL
@@ -137,12 +173,15 @@ public enum DedupeAnalyzer {
             let observation: VNFeaturePrintObservation
         }
 
-        let imageCandidates = candidateURLs.filter {
-            ContentExtractor.classifyKind(for: $0) == "image" && !exactDuplicatesPaths.contains($0.standardizedFileURL.path)
-        }.prefix(100)
+        let imageCandidates = Array(
+            candidateURLs.filter {
+                ContentExtractor.classifyKind(for: $0) == "image" && !exactDuplicatesPaths.contains($0.standardizedFileURL.path)
+            }.prefix(100))
 
         var features: [ImgFeature] = []
-        for u in imageCandidates {
+        let totalImages = imageCandidates.count
+        for (idx, u) in imageCandidates.enumerated() {
+            if isCancelled() || Task.isCancelled { return [] }
             if let ex = ContentExtractor.extractVisualFeaturePrintOnly(url: u),
                 let obs = ContentExtractor.unarchiveFeaturePrint(ex.printData)
             {
@@ -158,16 +197,32 @@ public enum DedupeAnalyzer {
                         observation: obs
                     ))
             }
+            if totalImages > 0 {
+                let completed = idx + 1
+                onProgress?(
+                    .determinate(
+                        completed: Int64(completed),
+                        total: Int64(totalImages),
+                        message: "视觉特征 \(completed)/\(totalImages)"
+                    ))
+            }
         }
+
+        if isCancelled() || Task.isCancelled { return [] }
 
         // Vision VNFeaturePrint 欧氏距离通常在 0.0~1.5 区间，映射到 [0, 1] 相似度
         let maxDistance = Float(max(0.03, (1.0 - visualSimilarityThreshold) * 1.5))
         var visited = Set<Int>()
+        if features.count >= 2 {
+            onProgress?(.indeterminate("正在聚类相似图片…"))
+        }
         for i in features.indices where !visited.contains(i) {
+            if isCancelled() || Task.isCancelled { return [] }
             var clusterIndices = [i]
             visited.insert(i)
 
             for j in features.indices where !visited.contains(j) {
+                if isCancelled() || Task.isCancelled { return [] }
                 if let dist = ContentExtractor.visualDistance(features[i].observation, features[j].observation),
                     dist <= maxDistance
                 {
@@ -242,12 +297,13 @@ public enum DedupeAnalyzer {
         )
     }
 
-    private static func sha256Hex(url: URL) -> String? {
+    private static func sha256Hex(url: URL, isCancelled: @Sendable () -> Bool = { false }) -> String? {
         do {
             let fh = try FileHandle(forReadingFrom: url)
             defer { try? fh.close() }
             var hasher = SHA256()
             while true {
+                if isCancelled() || Task.isCancelled { return nil }
                 guard let chunk = try fh.read(upToCount: 256 * 1024), !chunk.isEmpty else {
                     break
                 }

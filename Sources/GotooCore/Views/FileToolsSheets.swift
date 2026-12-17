@@ -25,6 +25,10 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
     private let footerDivider = HairlineView(frame: .zero)
     private let compareField = GotooCapsuleTextField(frame: .zero)
     private let matchBadge = GotooStatusBadge(frame: .zero)
+    private let operationBar = ToolOperationBar(frame: .zero)
+    private var hashTask: Task<Void, Never>?
+    private var hashCancelToken: ToolOperationCancelToken?
+    private var hashGeneration: UInt64 = 0
 
     public init(url: URL) {
         self.fileURL = url
@@ -64,6 +68,7 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         let dividerColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         cmpDivider.lineColor = dividerColor
         footerDivider.lineColor = dividerColor
+        operationBar.applyTheme()
         resultCard.needsDisplay = true
         evaluateComparison(announce: false)
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
@@ -159,6 +164,12 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         content.addSubview(footerDivider)
 
+        operationBar.frame = NSRect(x: 16, y: 14, width: W - 236, height: 28)
+        operationBar.onCancel = { [weak self] in
+            self?.cancelHashing()
+        }
+        content.addSubview(operationBar)
+
         let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
         closeBtn.target = self
         closeBtn.action = #selector(closeWin)
@@ -173,17 +184,42 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
     }
 
     public func windowWillClose(_ notification: Notification) {
+        stopActiveHashTask()
         announcementService.cancelPending(for: .fileTools)
     }
 
     public override func cancelOperation(_ sender: Any?) {
+        stopActiveHashTask()
         announcementService.cancelPending(for: .fileTools)
         window?.close()
     }
 
     @objc private func closeWin() {
+        stopActiveHashTask()
         announcementService.cancelPending(for: .fileTools)
         window?.close()
+    }
+
+    private func stopActiveHashTask() {
+        hashCancelToken?.cancel()
+        hashCancelToken = nil
+        hashTask?.cancel()
+        hashTask = nil
+        hashGeneration &+= 1
+        operationBar.stop(hide: true)
+    }
+
+    public func cancelHashing() {
+        guard operationBar.isRunning || hashTask != nil else { return }
+        stopActiveHashTask()
+        statusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+        statusLabel.setAccessibleStatus(
+            "已取消计算",
+            priority: .medium,
+            channel: .fileTools,
+            service: announcementService,
+            element: window
+        )
     }
 
     public func setCompareText(_ text: String) {
@@ -191,18 +227,50 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         evaluateComparison()
     }
 
+    internal var operationBarForTesting: ToolOperationBar { operationBar }
+    internal var hasActiveHashTaskForTesting: Bool { hashTask != nil }
+
     internal func applyHashResultForTesting(_ res: Result<FileHashResult, FileOpError>) {
+        stopActiveHashTask()
         handleHashResult(res)
     }
 
     private func computeAsync() {
+        stopActiveHashTask()
         let url = fileURL
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let res = FileService.computeHashes(for: url)
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.handleHashResult(res)
+        let generation = hashGeneration
+        let token = ToolOperationCancelToken()
+        let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
+        hashCancelToken = token
+        operationBar.startDeterminate(status: "正在计算哈希…", fraction: 0.0)
+
+        hashTask = Task { @MainActor [weak self] in
+            let res = await BlockingIOExecutor.run(qos: .userInitiated) {
+                FileService.computeHashes(
+                    for: url,
+                    isCancelled: token.isCancelledClosure,
+                    onProgress: { bytesRead, totalBytes in
+                        let progressText =
+                            totalBytes > 0
+                            ? "\(FileSizeFormatter.formatCompact(bytesRead)) / \(FileSizeFormatter.formatCompact(totalBytes))"
+                            : FileSizeFormatter.formatCompact(bytesRead)
+                        let snapshot = ToolOperationProgress.determinate(
+                            completed: bytesRead,
+                            total: totalBytes,
+                            message: progressText
+                        )
+                        throttler.emit(snapshot) { progress in
+                            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+                            self.operationBar.update(progress: progress)
+                        }
+                    }
+                )
             }
+            guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+            self.hashTask = nil
+            self.hashCancelToken = nil
+            self.operationBar.stop(hide: true)
+            self.handleHashResult(res)
         }
     }
 

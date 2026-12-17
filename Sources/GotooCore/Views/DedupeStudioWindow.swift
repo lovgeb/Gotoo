@@ -35,6 +35,9 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     private var hasCompletedScan = false
     private var isParamsDirty = false
     private var pendingDirectoryHint: URL?
+    private var scanTask: Task<Void, Never>?
+    private var scanCancelToken: ToolOperationCancelToken?
+    private var scanGeneration: UInt64 = 0
 
     private var announcementElement: Any { window ?? rootView.window ?? rootView }
 
@@ -62,7 +65,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     private lazy var scrollView = DualHostWindowChrome.makeBorderlessScrollView(documentView: table)
     private let table = NSTableView(frame: .zero)
     private let emptyStateBox: PanelEmptyOverlayView
-    private let scanSpinner = NSProgressIndicator(frame: .zero)
+    private let operationBar = ToolOperationBar(frame: .zero, compact: true)
     private let statusLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let sendToDiffBtn = GotooPillButton(title: "清理", symbol: "trash", style: .destructivePrimary)
 
@@ -137,10 +140,9 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
 
         emptyStateBox.isHidden = true
 
-        scanSpinner.style = .spinning
-        scanSpinner.controlSize = .small
-        scanSpinner.isDisplayedWhenStopped = false
-        scanSpinner.setContentHuggingPriority(.required, for: .horizontal)
+        operationBar.onCancel = { [weak self] in
+            self?.cancelActiveScan()
+        }
 
         statusLabel.font = DesignTokens.fontMonoDigits(10.5)
         statusLabel.textColor = theme.inkTertiary
@@ -201,7 +203,9 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         statusLabel.isHidden = true
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.heightAnchor.constraint(equalToConstant: 22).isActive = true
-        let rightStack = NSStackView(views: [scanSpinner, statusLabel, rescanIconBtn, sendToDiffBtn])
+        operationBar.translatesAutoresizingMaskIntoConstraints = false
+        operationBar.heightAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget).isActive = true
+        let rightStack = NSStackView(views: [operationBar, statusLabel, rescanIconBtn, sendToDiffBtn])
         rightStack.orientation = .horizontal
         rightStack.alignment = .centerY
         rightStack.spacing = 4
@@ -318,6 +322,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         thresholdSlider.trackFillColor = theme.accent
         thresholdSlider.needsDisplay = true
         statusLabel.textColor = theme.inkTertiary
+        operationBar.applyTheme()
         emptyStateBox.applyTheme(theme)
         dirPillBtn.needsDisplay = true
         recursiveToggleBtn.needsDisplay = true
@@ -334,10 +339,11 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     }
 
     public func loadPrecomputedGroups(_ precomputed: [DuplicateGroup]) {
+        stopActiveScanTask()
         isScanning = false
         hasCompletedScan = true
         isParamsDirty = false
-        scanSpinner.stopAnimation(nil)
+        rescanIconBtn.isEnabled = true
         rescanIconBtn.isToggledOn = false
         groups = precomputed
         rebuildDisplayRows()
@@ -404,43 +410,86 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         onRevealURL?(item.url)
     }
 
+    internal var operationBarForTesting: ToolOperationBar { operationBar }
+    internal var isScanningForTesting: Bool { isScanning }
+
+    private func stopActiveScanTask() {
+        scanCancelToken?.cancel()
+        scanCancelToken = nil
+        scanTask?.cancel()
+        scanTask = nil
+        scanGeneration &+= 1
+        operationBar.stop(hide: true)
+    }
+
+    public func cancelActiveScan() {
+        let wasScanning = isScanning || scanTask != nil
+        stopActiveScanTask()
+        guard wasScanning else { return }
+        isScanning = false
+        rescanIconBtn.isEnabled = true
+        rebuildDisplayRows(reloadAll: false, announce: false)
+        statusLabel.setAccessibleStatus(
+            "已取消扫描",
+            priority: .medium,
+            channel: .dedupeStudio,
+            service: announcementService,
+            element: announcementElement
+        )
+        statusLabel.isHidden = false
+    }
+
     private func runScan() {
+        stopActiveScanTask()
         let dir = targetDirectory
         let recursive = recursiveToggleBtn.isToggledOn
         let threshold = thresholdSlider.doubleValue / 100.0
+        let generation = scanGeneration
+        let token = ToolOperationCancelToken()
+        let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
+        scanCancelToken = token
+
         isScanning = true
         isParamsDirty = false
         emptyStateBox.isHidden = true
         rescanIconBtn.isToggledOn = false
         rescanIconBtn.isEnabled = false
         sendToDiffBtn.isEnabled = false
-        statusLabel.setAccessibleStatus(
+        statusLabel.isHidden = true
+        operationBar.startIndeterminate(status: "扫描中…")
+        announcementService.announce(
             "扫描中…",
             priority: .low,
             channel: .dedupeStudio,
-            service: announcementService,
             element: announcementElement
         )
-        statusLabel.isHidden = false
-        scanSpinner.startAnimation(nil)
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let found = DedupeAnalyzer.analyze(
-                directory: dir,
-                recursive: recursive,
-                visualSimilarityThreshold: threshold
-            )
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.applyScanResults(found)
+        scanTask = Task { @MainActor [weak self] in
+            let found = await BlockingIOExecutor.run(qos: .userInitiated) {
+                DedupeAnalyzer.analyze(
+                    directory: dir,
+                    recursive: recursive,
+                    visualSimilarityThreshold: threshold,
+                    isCancelled: token.isCancelledClosure,
+                    onProgress: { progress in
+                        throttler.emit(progress) { snapshot in
+                            guard let self, !token.isCancelled, self.scanGeneration == generation else { return }
+                            self.operationBar.update(progress: snapshot)
+                        }
+                    }
+                )
             }
+            guard let self, !token.isCancelled, !Task.isCancelled, self.scanGeneration == generation else { return }
+            self.scanTask = nil
+            self.scanCancelToken = nil
+            self.applyScanResults(found)
         }
     }
 
     private func applyScanResults(_ found: [DuplicateGroup]) {
         isScanning = false
         hasCompletedScan = true
-        scanSpinner.stopAnimation(nil)
+        operationBar.stop(hide: true)
         rescanIconBtn.isEnabled = true
         groups = found
         rebuildDisplayRows(announce: true)
@@ -492,10 +541,12 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     }
 
     public func windowWillClose(_ notification: Notification) {
+        cancelActiveScan()
         announcementService.cancelPending(for: .dedupeStudio)
     }
 
     public override func cancelOperation(_ sender: Any?) {
+        cancelActiveScan()
         announcementService.cancelPending(for: .dedupeStudio)
         DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }
@@ -512,6 +563,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     }
 
     @objc private func closeWindow() {
+        cancelActiveScan()
         announcementService.cancelPending(for: .dedupeStudio)
         DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }

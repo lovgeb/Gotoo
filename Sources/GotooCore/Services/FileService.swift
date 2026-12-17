@@ -2495,8 +2495,19 @@ public enum FileService {
         return (total, count)
     }
 
-    public static func computeHashes(for url: URL) -> Result<FileHashResult, FileOpError> {
+    public static func computeHashes(
+        for url: URL,
+        isCancelled: @Sendable () -> Bool = { false },
+        onProgress: (@Sendable (_ bytesRead: Int64, _ totalBytes: Int64) -> Void)? = nil
+    ) -> Result<FileHashResult, FileOpError> {
+        if isCancelled() || Task.isCancelled {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("fileOp.error.cancelled", defaultValue: "Operation cancelled")
+                ))
+        }
         do {
+            let expectedTotalBytes = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
 
@@ -2509,6 +2520,12 @@ public enum FileService {
             var totalBytes: Int64 = 0
 
             while let chunk = try handle.read(upToCount: 256 * 1024), !chunk.isEmpty {
+                if isCancelled() || Task.isCancelled {
+                    return .failure(
+                        FileOpError(
+                            message: GotooL10n.text("fileOp.error.cancelled", defaultValue: "Operation cancelled")
+                        ))
+                }
                 totalBytes += Int64(chunk.count)
                 md5.update(data: chunk)
                 sha1.update(data: chunk)
@@ -2516,6 +2533,13 @@ public enum FileService {
                 sha384.update(data: chunk)
                 sha512.update(data: chunk)
                 crc = updateCRC32(crc, data: chunk)
+                onProgress?(totalBytes, max(expectedTotalBytes, totalBytes))
+            }
+            if isCancelled() || Task.isCancelled {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text("fileOp.error.cancelled", defaultValue: "Operation cancelled")
+                    ))
             }
             let finalCRC = crc ^ 0xFFFFFFFF
 
