@@ -339,6 +339,273 @@ public enum PaneLayout: String, CaseIterable, LegacyRawValueDecodable {
     }
 }
 
+public enum PaneSplitAxis: String, Codable, Sendable, Hashable {
+    /// Arranges children side-by-side (left to right, vertical divider in NSSplitView).
+    case horizontal
+    /// Arranges children stacked (top to bottom, horizontal divider in NSSplitView).
+    case vertical
+}
+
+public enum PaneDropEdge: String, Codable, Sendable, Hashable, CaseIterable {
+    case left
+    case right
+    case top
+    case bottom
+
+    public var axis: PaneSplitAxis {
+        switch self {
+        case .left, .right:
+            return .horizontal
+        case .top, .bottom:
+            return .vertical
+        }
+    }
+
+    public var placesNewPaneFirst: Bool {
+        switch self {
+        case .left, .top:
+            return true
+        case .right, .bottom:
+            return false
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .left:
+            return "左侧分屏"
+        case .right:
+            return "右侧分屏"
+        case .top:
+            return "上方分屏"
+        case .bottom:
+            return "下方分屏"
+        }
+    }
+
+    public var outerDisplayName: String {
+        switch self {
+        case .left:
+            return "左侧整栏分屏"
+        case .right:
+            return "右侧整栏分屏"
+        case .top:
+            return "顶部整栏分屏"
+        case .bottom:
+            return "底部整栏分屏"
+        }
+    }
+}
+
+public indirect enum PaneSplitNode: Codable, Equatable, Hashable, Sendable {
+    case leaf(UUID)
+    case split(axis: PaneSplitAxis, ratio: Double, first: PaneSplitNode, second: PaneSplitNode)
+
+    public static func clampedRatio(_ ratio: Double) -> Double {
+        guard ratio.isFinite else { return 0.5 }
+        return min(max(ratio, 0.15), 0.85)
+    }
+
+    public static func fromPreset(_ layout: PaneLayout, paneIDs: [UUID]) -> PaneSplitNode? {
+        guard let firstID = paneIDs.first else { return nil }
+        guard paneIDs.count > 1 else { return .leaf(firstID) }
+
+        switch layout {
+        case .single:
+            return .leaf(firstID)
+        case .vertical:
+            return .split(axis: .horizontal, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1]))
+        case .horizontal:
+            return .split(axis: .vertical, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1]))
+        case .leftOneRightTwo:
+            if paneIDs.count >= 3 {
+                return .split(
+                    axis: .horizontal,
+                    ratio: 0.5,
+                    first: .leaf(firstID),
+                    second: .split(axis: .vertical, ratio: 0.5, first: .leaf(paneIDs[1]), second: .leaf(paneIDs[2]))
+                )
+            }
+            return .split(axis: .horizontal, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1]))
+        case .leftTwoRightOne:
+            if paneIDs.count >= 3 {
+                return .split(
+                    axis: .horizontal,
+                    ratio: 0.5,
+                    first: .split(axis: .vertical, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1])),
+                    second: .leaf(paneIDs[2])
+                )
+            }
+            return .split(axis: .horizontal, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1]))
+        case .topOneBottomTwo:
+            if paneIDs.count >= 3 {
+                return .split(
+                    axis: .vertical,
+                    ratio: 0.5,
+                    first: .leaf(firstID),
+                    second: .split(axis: .horizontal, ratio: 0.5, first: .leaf(paneIDs[1]), second: .leaf(paneIDs[2]))
+                )
+            }
+            return .split(axis: .vertical, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1]))
+        case .topTwoBottomOne:
+            if paneIDs.count >= 3 {
+                return .split(
+                    axis: .vertical,
+                    ratio: 0.5,
+                    first: .split(axis: .horizontal, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1])),
+                    second: .leaf(paneIDs[2])
+                )
+            }
+            return .split(axis: .vertical, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1]))
+        case .quartered:
+            if paneIDs.count >= 4 {
+                return .split(
+                    axis: .vertical,
+                    ratio: 0.5,
+                    first: .split(axis: .horizontal, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1])),
+                    second: .split(axis: .horizontal, ratio: 0.5, first: .leaf(paneIDs[2]), second: .leaf(paneIDs[3]))
+                )
+            }
+            if paneIDs.count >= 3 {
+                return .split(
+                    axis: .horizontal,
+                    ratio: 0.5,
+                    first: .leaf(firstID),
+                    second: .split(axis: .vertical, ratio: 0.5, first: .leaf(paneIDs[1]), second: .leaf(paneIDs[2]))
+                )
+            }
+            return .split(axis: .horizontal, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1]))
+        }
+    }
+
+    public var leafPaneIDs: [UUID] {
+        switch self {
+        case .leaf(let id):
+            return [id]
+        case .split(_, _, let first, let second):
+            return first.leafPaneIDs + second.leafPaneIDs
+        }
+    }
+
+    public var leafCount: Int {
+        switch self {
+        case .leaf:
+            return 1
+        case .split(_, _, let first, let second):
+            return first.leafCount + second.leafCount
+        }
+    }
+
+    public var signature: String {
+        switch self {
+        case .leaf(let id):
+            return "L:\(id.uuidString)"
+        case .split(let axis, let ratio, let first, let second):
+            let tag = axis == .horizontal ? "H" : "V"
+            let ratioTag = Int((Self.clampedRatio(ratio) * 100).rounded())
+            return "\(tag):\(ratioTag)(\(first.signature)|\(second.signature))"
+        }
+    }
+
+    public func contains(paneID: UUID) -> Bool {
+        switch self {
+        case .leaf(let id):
+            return id == paneID
+        case .split(_, _, let first, let second):
+            return first.contains(paneID: paneID) || second.contains(paneID: paneID)
+        }
+    }
+
+    public func inserting(
+        subtree: PaneSplitNode,
+        relativeTo targetPaneID: UUID,
+        edge: PaneDropEdge,
+        ratio: Double = 0.5
+    ) -> PaneSplitNode? {
+        let clamped = Self.clampedRatio(ratio)
+        switch self {
+        case .leaf(let id):
+            guard id == targetPaneID else { return nil }
+            return edge.placesNewPaneFirst
+                ? .split(axis: edge.axis, ratio: clamped, first: subtree, second: .leaf(id))
+                : .split(axis: edge.axis, ratio: clamped, first: .leaf(id), second: subtree)
+        case .split(let axis, let existingRatio, let first, let second):
+            if let updatedFirst = first.inserting(subtree: subtree, relativeTo: targetPaneID, edge: edge, ratio: clamped) {
+                return .split(axis: axis, ratio: existingRatio, first: updatedFirst, second: second)
+            }
+            if let updatedSecond = second.inserting(subtree: subtree, relativeTo: targetPaneID, edge: edge, ratio: clamped) {
+                return .split(axis: axis, ratio: existingRatio, first: first, second: updatedSecond)
+            }
+            return nil
+        }
+    }
+
+    public func wrappingRoot(with subtree: PaneSplitNode, edge: PaneDropEdge, ratio: Double = 0.5) -> PaneSplitNode {
+        let clamped = Self.clampedRatio(ratio)
+        return edge.placesNewPaneFirst
+            ? .split(axis: edge.axis, ratio: clamped, first: subtree, second: self)
+            : .split(axis: edge.axis, ratio: clamped, first: self, second: subtree)
+    }
+
+    public func removing(paneID: UUID) -> PaneSplitNode? {
+        switch self {
+        case .leaf(let id):
+            return id == paneID ? nil : self
+        case .split(let axis, let ratio, let first, let second):
+            let nextFirst = first.removing(paneID: paneID)
+            let nextSecond = second.removing(paneID: paneID)
+            switch (nextFirst, nextSecond) {
+            case (nil, nil):
+                return nil
+            case (nil, let right?):
+                return right
+            case (let left?, nil):
+                return left
+            case (let left?, let right?):
+                return .split(axis: axis, ratio: ratio, first: left, second: right)
+            }
+        }
+    }
+
+    public func matchingPresetLayout() -> PaneLayout? {
+        switch self {
+        case .leaf:
+            return .single
+        case .split(.horizontal, _, .leaf, .leaf):
+            return .vertical
+        case .split(.vertical, _, .leaf, .leaf):
+            return .horizontal
+        case .split(.horizontal, _, .leaf, .split(.vertical, _, .leaf, .leaf)):
+            return .leftOneRightTwo
+        case .split(.horizontal, _, .split(.vertical, _, .leaf, .leaf), .leaf):
+            return .leftTwoRightOne
+        case .split(.vertical, _, .leaf, .split(.horizontal, _, .leaf, .leaf)):
+            return .topOneBottomTwo
+        case .split(.vertical, _, .split(.horizontal, _, .leaf, .leaf), .leaf):
+            return .topTwoBottomOne
+        case .split(.vertical, _, .split(.horizontal, _, .leaf, .leaf), .split(.horizontal, _, .leaf, .leaf)),
+            .split(.horizontal, _, .split(.vertical, _, .leaf, .leaf), .split(.vertical, _, .leaf, .leaf)):
+            return .quartered
+        default:
+            return nil
+        }
+    }
+
+    public func remappingPaneIDs(_ mapping: [UUID: UUID]) -> PaneSplitNode {
+        switch self {
+        case .leaf(let id):
+            return .leaf(mapping[id] ?? id)
+        case .split(let axis, let ratio, let first, let second):
+            return .split(
+                axis: axis,
+                ratio: ratio,
+                first: first.remappingPaneIDs(mapping),
+                second: second.remappingPaneIDs(mapping)
+            )
+        }
+    }
+}
+
 public enum SearchScope: String, CaseIterable, LegacyRawValueDecodable {
     case currentFolder
     case semantic
@@ -1904,6 +2171,8 @@ public struct PaneState: Identifiable, Sendable {
 }
 
 public struct WindowTab: Identifiable, Sendable {
+    public static let maxFreeLayoutPaneCount = 6
+
     public let id: UUID
     public var customTitle: String?
     public var isPinned: Bool = false
@@ -1911,6 +2180,7 @@ public struct WindowTab: Identifiable, Sendable {
     public var panes: [PaneState]
     public var activePaneID: UUID
     public var syncBrowsing: Bool = false
+    public var customSplitTree: PaneSplitNode? = nil
 
     public init(
         id: UUID = UUID(),
@@ -1919,7 +2189,8 @@ public struct WindowTab: Identifiable, Sendable {
         layout: PaneLayout = .single,
         panes: [PaneState],
         activePaneID: UUID? = nil,
-        syncBrowsing: Bool = false
+        syncBrowsing: Bool = false,
+        customSplitTree: PaneSplitNode? = nil
     ) {
         self.id = id
         self.customTitle = customTitle
@@ -1928,6 +2199,39 @@ public struct WindowTab: Identifiable, Sendable {
         self.panes = panes
         self.activePaneID = activePaneID ?? panes.first?.id ?? UUID()
         self.syncBrowsing = syncBrowsing
+        self.customSplitTree = customSplitTree
+    }
+
+    public var effectiveSplitTree: PaneSplitNode {
+        let existingIDs = Set(panes.map(\.id))
+        if let customSplitTree {
+            let leafIDs = customSplitTree.leafPaneIDs
+            if !leafIDs.isEmpty, leafIDs.allSatisfy({ existingIDs.contains($0) }) {
+                return customSplitTree
+            }
+        }
+        let presetIDs = Array(panes.prefix(layout.paneCount).map(\.id))
+        return PaneSplitNode.fromPreset(layout, paneIDs: presetIDs)
+            ?? .leaf(panes.first?.id ?? activePaneID)
+    }
+
+    public var visiblePanes: [PaneState] {
+        if customSplitTree != nil {
+            let paneByID = Dictionary(uniqueKeysWithValues: panes.map { ($0.id, $0) })
+            let ordered = effectiveSplitTree.leafPaneIDs.compactMap { paneByID[$0] }
+            if !ordered.isEmpty {
+                return ordered
+            }
+        }
+        return Array(panes.prefix(layout.paneCount))
+    }
+
+    public var visiblePaneCount: Int {
+        visiblePanes.count
+    }
+
+    public var isMultiPane: Bool {
+        visiblePaneCount > 1
     }
 
     public var activePane: PaneState? {

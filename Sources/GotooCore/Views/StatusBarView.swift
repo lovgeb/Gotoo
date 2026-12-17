@@ -12,6 +12,9 @@ public final class StatusBarView: NSView {
     public static let taskHoverOpenDelay: TimeInterval = 0.18
     public static let taskMilestoneInterval: TimeInterval = 10.0
 
+    public weak var stateOverride: AppState?
+    private var windowState: AppState { stateOverride ?? AppState.activeWindowState }
+
     public var announcementService: AccessibilityAnnouncementService = .shared
     public let hoverCoordinator = HoverMenuCoordinator<StatusBarHoverTrigger>(preferAbove: true)
 
@@ -281,8 +284,8 @@ public final class StatusBarView: NSView {
     }
 
     private func updateMessageAppearance() {
-        let theme = AppState.shared.resolvedTheme
-        let severity = AppState.shared.statusSeverity
+        let theme = windowState.resolvedTheme
+        let severity = windowState.statusSeverity
         let cue = DesignTokens.statusCue(for: severity)
         let tint: NSColor
         switch severity {
@@ -680,7 +683,7 @@ public final class StatusBarView: NSView {
         }
         let isRedundantSummary = AccessibilityAnnouncementService.isRedundantItemCountSummary(
             statusText,
-            severity: AppState.shared.statusSeverity,
+            severity: windowState.statusSeverity,
             paneSummaryText: lastPaneSummaryText
         )
         rawStatusText = isRedundantSummary ? "" : statusText

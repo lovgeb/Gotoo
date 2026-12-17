@@ -203,12 +203,33 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <array>
         <dict>
             <key>CFBundleTypeName</key><string>Folder</string>
-            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>LSItemContentTypes</key>
             <array>
                 <string>public.folder</string>
                 <string>public.volume</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>All Items</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.item</string>
+            </array>
+        </dict>
+    </array>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>File URL</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>file</string>
             </array>
         </dict>
     </array>

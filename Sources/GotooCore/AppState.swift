@@ -93,7 +93,7 @@ public struct StashItem: Identifiable, Equatable, Sendable {
 @MainActor
 public final class AppState {
 
-    private static let isRunningUnitTests: Bool = {
+    internal static let isRunningUnitTests: Bool = {
         let env = ProcessInfo.processInfo.environment
         if env["XCTestConfigurationFilePath"] != nil
             || env["XCTestBundlePath"] != nil
@@ -122,6 +122,9 @@ public final class AppState {
         }
         return AppState()
     }()
+
+    public static weak var focusedWindowState: AppState?
+    public static var activeWindowState: AppState { focusedWindowState ?? shared }
 
     public enum ChangeTopic: Hashable {
         case theme
@@ -160,10 +163,21 @@ public final class AppState {
     public private(set) var statusSeverity: StatusSeverity = .info
     public private(set) var statusAction: StatusAction? = nil
 
-    public let clipboardService = ClipboardService()
+    public private(set) var clipboardService = ClipboardService()
     public var announcementService: AccessibilityAnnouncementService = .shared
-    public let undoService = UndoService()
-    public lazy var aiCoordinator = AIWorkspaceCoordinator()
+    public private(set) var undoService = UndoService()
+    private var _aiCoordinator: AIWorkspaceCoordinator?
+    public var aiCoordinator: AIWorkspaceCoordinator {
+        if let sharedParent {
+            return sharedParent.aiCoordinator
+        }
+        if let _aiCoordinator {
+            return _aiCoordinator
+        }
+        let coordinator = AIWorkspaceCoordinator()
+        _aiCoordinator = coordinator
+        return coordinator
+    }
     public var cachedPendingInboxCount: Int = 0 {
         didSet {
             if cachedPendingInboxCount != oldValue { emit(.status) }
@@ -231,6 +245,8 @@ public final class AppState {
     private var lastFinderFavoritesRefresh: Date?
     private var recentSidebarRebuildScheduled = false
     private var deferredSettingsSaveWork: DispatchWorkItem?
+    nonisolated(unsafe) public private(set) weak var sharedParent: AppState?
+    nonisolated(unsafe) private var parentObserverID: UUID?
     nonisolated(unsafe) private var workspaceObservers: [any NSObjectProtocol] = []
     nonisolated(unsafe) private var appActiveObserver: (any NSObjectProtocol)?
 
@@ -368,6 +384,11 @@ public final class AppState {
     }
 
     deinit {
+        if let parentObserverID, let sharedParent {
+            Task { @MainActor [weak sharedParent] in
+                sharedParent?.removeObserver(parentObserverID)
+            }
+        }
         let center = NSWorkspace.shared.notificationCenter
         for token in workspaceObservers {
             center.removeObserver(token)
@@ -375,6 +396,119 @@ public final class AppState {
         if let appActiveObserver {
             NotificationCenter.default.removeObserver(appActiveObserver)
         }
+    }
+
+    public static func makeWindowScoped(
+        parent: AppState = .shared,
+        initialTabs: [WindowTab],
+        activeTabID: UUID? = nil
+    ) -> AppState {
+        let scoped = AppState(
+            settingsURL: parent.settingsURL,
+            initialSettings: parent.settings,
+            secretStore: KeychainCloudSecretStore(),
+            monitorVolumes: false
+        )
+        scoped.bindToSharedParent(parent)
+        scoped.tabs = initialTabs
+        if let activeTabID, initialTabs.contains(where: { $0.id == activeTabID }) {
+            scoped.activeTabID = activeTabID
+        } else {
+            scoped.activeTabID = initialTabs.first?.id
+        }
+        return scoped
+    }
+
+    public func detachFromSharedParent() {
+        if let parentObserverID, let sharedParent {
+            sharedParent.removeObserver(parentObserverID)
+        }
+        parentObserverID = nil
+        sharedParent = nil
+    }
+
+    private func bindToSharedParent(_ parent: AppState) {
+        detachFromSharedParent()
+        sharedParent = parent
+        cloudDriveService = parent.cloudDriveService
+        clipboardService = parent.clipboardService
+        undoService = parent.undoService
+        syncSharedState(from: parent)
+        sidebarNodes = parent.sidebarNodes
+
+        parentObserverID = parent.observe([
+            .theme,
+            .sidebar,
+            .stash,
+            .layout,
+            .workspace,
+            .shortcuts,
+            .terminalSettings,
+            .automationSettings,
+            .interactionSettings,
+            .tailscale,
+            .pluginSettings,
+            .status,
+        ]) { [weak self, weak parent] topics in
+            guard let self, let parent else { return }
+            let previousSettings = self.settings
+            self.syncSharedState(from: parent)
+            if topics.contains(.sidebar) {
+                if self.sidebarFilter.isEmpty {
+                    self.sidebarNodes = parent.sidebarNodes
+                    self.emit(.sidebar)
+                } else {
+                    self.rebuildSidebarNodes()
+                }
+            }
+            if topics.contains(.status), Self.activeWindowState === self {
+                self.statusMessage = parent.statusMessage
+                self.statusSeverity = parent.statusSeverity
+                self.statusAction = parent.statusAction
+                self.emit(.status)
+            }
+            let globalLayoutChanged =
+                previousSettings.showHiddenFiles != parent.settings.showHiddenFiles
+                || previousSettings.defaultSortPreference != parent.settings.defaultSortPreference
+                || previousSettings.folderSortPreferences != parent.settings.folderSortPreferences
+            let forwardedTopics: [ChangeTopic] = [
+                .theme,
+                .stash,
+                .workspace,
+                .shortcuts,
+                .terminalSettings,
+                .automationSettings,
+                .interactionSettings,
+                .tailscale,
+                .pluginSettings,
+            ]
+            for topic in forwardedTopics where topics.contains(topic) {
+                self.emit(topic)
+            }
+            if topics.contains(.layout), globalLayoutChanged {
+                self.emit(.layout)
+            }
+        }
+    }
+
+    private func syncSharedState(from parent: AppState) {
+        settings = parent.settings
+        resolvedTheme = parent.resolvedTheme
+        stashItems = parent.stashItems
+        cachedVolumes = parent.cachedVolumes
+        cachedVolumeInfos = parent.cachedVolumeInfos
+        cachedCloudFolders = parent.cachedCloudFolders
+        cachedCloudProviderRoots = parent.cachedCloudProviderRoots
+        cloudQuotas = parent.cloudQuotas
+        sessionLocationColors = parent.sessionLocationColors
+        tailscaleStatus = parent.tailscaleStatus
+        isRefreshingTailscale = parent.isRefreshingTailscale
+        sshConfigHosts = parent.sshConfigHosts
+        cachedFinderFavorites = parent.cachedFinderFavorites
+        discoveredCustomTags = parent.discoveredCustomTags
+        recentCustomTags = parent.recentCustomTags
+        cachedFinderSmartFolders = parent.cachedFinderSmartFolders
+        cachedPendingInboxCount = parent.cachedPendingInboxCount
     }
 
     public static func configureCloudSecretStoreForTesting(
@@ -398,6 +532,10 @@ public final class AppState {
     }
 
     public func recordUsedTags(_ tags: [String]) {
+        if let sharedParent {
+            sharedParent.recordUsedTags(tags)
+            return
+        }
         var changed = false
         for raw in tags {
             guard let normalized = FileService.normalizedTagName(raw) else { continue }
@@ -413,6 +551,10 @@ public final class AppState {
     }
 
     public func refreshTagCatalogAsync(force: Bool = false) {
+        if let sharedParent {
+            sharedParent.refreshTagCatalogAsync(force: force)
+            return
+        }
         if !force, let last = lastTagCatalogRefresh, Date().timeIntervalSince(last) < 10.0 {
             return
         }
@@ -455,6 +597,10 @@ public final class AppState {
     }
 
     public func refreshFinderFavoritesAsync(force: Bool = false) {
+        if let sharedParent {
+            sharedParent.refreshFinderFavoritesAsync(force: force)
+            return
+        }
         if !force, let last = lastFinderFavoritesRefresh, Date().timeIntervalSince(last) < 15 { return }
         guard !isRefreshingFinderFavorites else { return }
         isRefreshingFinderFavorites = true
@@ -500,6 +646,10 @@ public final class AppState {
     }
 
     public func setSidebarSectionVisible(_ section: SidebarToggleableSection, visible: Bool) {
+        if let sharedParent {
+            sharedParent.setSidebarSectionVisible(section, visible: visible)
+            return
+        }
         updateSettings {
             switch section {
             case .cloud: $0.showCloudLocations = visible
@@ -522,6 +672,10 @@ public final class AppState {
     }
 
     public func activateSidebarIntegration(_ kind: SidebarIntegrationKind) {
+        if let sharedParent {
+            sharedParent.activateSidebarIntegration(kind)
+            return
+        }
         switch kind {
         case .workspace:
             break
@@ -550,6 +704,10 @@ public final class AppState {
     }
 
     public func hideSidebarItem(key: String, title: String? = nil) {
+        if let sharedParent {
+            sharedParent.hideSidebarItem(key: key, title: title)
+            return
+        }
         updateSettings {
             if !$0.hiddenSidebarItemIDs.contains(key) {
                 $0.hiddenSidebarItemIDs.append(key)
@@ -560,6 +718,10 @@ public final class AppState {
     }
 
     public func unhideSidebarItem(key: String, title: String? = nil) {
+        if let sharedParent {
+            sharedParent.unhideSidebarItem(key: key, title: title)
+            return
+        }
         updateSettings {
             $0.hiddenSidebarItemIDs.removeAll { $0 == key }
         }
@@ -568,6 +730,10 @@ public final class AppState {
     }
 
     public func unhideAllSidebarItems() {
+        if let sharedParent {
+            sharedParent.unhideAllSidebarItems()
+            return
+        }
         updateSettings {
             $0.hiddenSidebarItemIDs.removeAll()
             $0.showHiddenSidebarItems = false
@@ -577,6 +743,10 @@ public final class AppState {
     }
 
     public func setShowHiddenSidebarItems(_ show: Bool) {
+        if let sharedParent {
+            sharedParent.setShowHiddenSidebarItems(show)
+            return
+        }
         updateSettings {
             $0.showHiddenSidebarItems = show
         }
@@ -606,6 +776,10 @@ public final class AppState {
     }
 
     public func refreshVolumesAndCloudsAsync(force: Bool = false) {
+        if let sharedParent {
+            sharedParent.refreshVolumesAndCloudsAsync(force: force)
+            return
+        }
         if !force, let last = lastVolumesRefresh, Date().timeIntervalSince(last) < 15 { return }
         guard !isRefreshingVolumes else { return }
         isRefreshingVolumes = true
@@ -629,6 +803,10 @@ public final class AppState {
     }
 
     public func refreshTailscaleAndSSHAsync(force: Bool = false) {
+        if let sharedParent {
+            sharedParent.refreshTailscaleAndSSHAsync(force: force)
+            return
+        }
         let shouldFetchTailscale = settings.showTailscaleInSidebar || settings.tailscaleEmbeddedEnabled
         let shouldLoadSSHConfig = settings.showSSHConfigHosts
         guard shouldFetchTailscale || shouldLoadSSHConfig else { return }
@@ -757,6 +935,10 @@ public final class AppState {
     }
 
     public func enableEmbeddedTailscale(authKey: String? = nil) {
+        if let sharedParent {
+            sharedParent.enableEmbeddedTailscale(authKey: authKey)
+            return
+        }
         updateSettings {
             $0.tailscaleEmbeddedEnabled = true
             if $0.tailscaleConnectionMode == .systemApp {
@@ -800,6 +982,10 @@ public final class AppState {
     }
 
     public func disableEmbeddedTailscale() {
+        if let sharedParent {
+            sharedParent.disableEmbeddedTailscale()
+            return
+        }
         updateSettings { $0.tailscaleEmbeddedEnabled = false }
         tailscalePollTask?.cancel()
         tailscalePollTask = nil
@@ -814,6 +1000,10 @@ public final class AppState {
     }
 
     public func requestEmbeddedTailscaleLogin() {
+        if let sharedParent {
+            sharedParent.requestEmbeddedTailscaleLogin()
+            return
+        }
         Task { [weak self] in
             let snap = await TailscaleEmbeddedManager.shared.requestLogin()
             guard let self else { return }
@@ -825,6 +1015,10 @@ public final class AppState {
     }
 
     public func logoutEmbeddedTailscale() {
+        if let sharedParent {
+            sharedParent.logoutEmbeddedTailscale()
+            return
+        }
         updateSettings { $0.tailscaleEmbeddedEnabled = false }
         tailscalePollTask?.cancel()
         tailscalePollTask = nil
@@ -837,6 +1031,10 @@ public final class AppState {
     }
 
     public func renameEmbeddedTailscale(hostname: String) {
+        if let sharedParent {
+            sharedParent.renameEmbeddedTailscale(hostname: hostname)
+            return
+        }
         let trimmed = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
         switch TailscaleService.validateDNSLabel(trimmed) {
         case .failure(let err):
@@ -858,6 +1056,10 @@ public final class AppState {
     }
 
     public func rememberSSHUsername(_ username: String, forHostKey key: String) {
+        if let sharedParent {
+            sharedParent.rememberSSHUsername(username, forHostKey: key)
+            return
+        }
         let clean = username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, !key.isEmpty else { return }
         updateSettings { $0.rememberSSHUsername(clean, forHostKey: key) }
@@ -933,6 +1135,11 @@ public final class AppState {
     // MARK: - 主题 / 密度 / 动效 / 设置
 
     public func updateSettings(_ mutate: (inout UserSettings) -> Void) {
+        if let sharedParent {
+            sharedParent.updateSettings(mutate)
+            syncSharedState(from: sharedParent)
+            return
+        }
         let prevAutoInstall = settings.autoInstallAppPackages
         let prevAutoEject = settings.autoEjectAfterAppInstall
         let prevAutoStash = settings.autoStashNewItems
@@ -959,6 +1166,10 @@ public final class AppState {
     }
 
     public func notifyAutomationSettingsChanged() {
+        if let sharedParent {
+            sharedParent.notifyAutomationSettingsChanged()
+            return
+        }
         emit(.automationSettings)
     }
 
@@ -985,6 +1196,10 @@ public final class AppState {
     }
 
     public func applyTheme(preset: ThemePreset? = nil, appearance: AppearanceMode? = nil) {
+        if let sharedParent {
+            sharedParent.applyTheme(preset: preset, appearance: appearance)
+            return
+        }
         if let preset { settings.themePreset = preset }
         if let appearance { settings.appearanceMode = appearance }
         SettingsStore.save(settings, to: settingsURL)
@@ -997,6 +1212,10 @@ public final class AppState {
     }
 
     public func refreshSystemAppearanceIfNeeded() {
+        if let sharedParent {
+            sharedParent.refreshSystemAppearanceIfNeeded()
+            return
+        }
         guard settings.appearanceMode == .system else { return }
         NSApp?.appearance = nil
         let next = ResolvedTheme.resolve(preset: settings.themePreset, appearanceMode: .system)
@@ -1013,6 +1232,10 @@ public final class AppState {
     }
 
     public func refreshAccessibilityAppearanceIfNeeded() {
+        if let sharedParent {
+            sharedParent.refreshAccessibilityAppearanceIfNeeded()
+            return
+        }
         resolvedTheme = ResolvedTheme.resolve(preset: settings.themePreset, appearanceMode: settings.appearanceMode)
         emit(.theme)
     }
@@ -1023,6 +1246,10 @@ public final class AppState {
     }
 
     public func applyDensity(_ density: DensityMode) {
+        if let sharedParent {
+            sharedParent.applyDensity(density)
+            return
+        }
         settings.density = density
         SettingsStore.save(settings, to: settingsURL)
         emit(.theme)
@@ -1031,6 +1258,10 @@ public final class AppState {
     public static let textScaleStep: Double = 0.1
 
     public func applyTextScale(_ scale: Double) {
+        if let sharedParent {
+            sharedParent.applyTextScale(scale)
+            return
+        }
         let clamped = UserSettings.clampTextScale(scale)
         settings.textScale = clamped
         SettingsStore.save(settings, to: settingsURL)
@@ -1053,12 +1284,20 @@ public final class AppState {
     }
 
     public func applyMotionSpeed(_ speed: MotionSpeed) {
+        if let sharedParent {
+            sharedParent.applyMotionSpeed(speed)
+            return
+        }
         settings.motionSpeed = speed
         SettingsStore.save(settings, to: settingsURL)
         emit(.terminalSettings)
     }
 
     public func applyUIFontFamily(_ familyName: String) {
+        if let sharedParent {
+            sharedParent.applyUIFontFamily(familyName)
+            return
+        }
         let trimmed = familyName.trimmingCharacters(in: .whitespacesAndNewlines)
         settings.uiFontFamily = trimmed
         SettingsStore.save(settings, to: settingsURL)
@@ -1070,6 +1309,10 @@ public final class AppState {
     }
 
     public func applyTerminalFontFamily(_ familyName: String) {
+        if let sharedParent {
+            sharedParent.applyTerminalFontFamily(familyName)
+            return
+        }
         let trimmed = familyName.trimmingCharacters(in: .whitespacesAndNewlines)
         settings.terminalFontFamily = trimmed
         SettingsStore.save(settings, to: settingsURL)
@@ -1082,6 +1325,10 @@ public final class AppState {
     }
 
     public func replaceSettings(_ newSettings: UserSettings) {
+        if let sharedParent {
+            sharedParent.replaceSettings(newSettings)
+            return
+        }
         var sanitized = SettingsStore.sanitizeImportedSettings(newSettings)
         sanitized.textScale = UserSettings.clampTextScale(sanitized.textScale)
         settings = sanitized
@@ -1100,6 +1347,10 @@ public final class AppState {
     }
 
     public func toggleShowHiddenFiles() {
+        if let sharedParent {
+            sharedParent.toggleShowHiddenFiles()
+            return
+        }
         settings.showHiddenFiles.toggle()
         SettingsStore.save(settings, to: settingsURL)
         emit(.layout)
@@ -1107,21 +1358,33 @@ public final class AppState {
     }
 
     public func notifySortSettingsChanged() {
+        if let sharedParent {
+            sharedParent.notifySortSettingsChanged()
+            return
+        }
         emit(.layout)
     }
 
     public func notifyTerminalSettingsChanged() {
+        if let sharedParent {
+            sharedParent.notifyTerminalSettingsChanged()
+            return
+        }
         emit(.terminalSettings)
     }
 
     public func notifyPluginSettingsChanged() {
+        if let sharedParent {
+            sharedParent.notifyPluginSettingsChanged()
+            return
+        }
         emit(.pluginSettings)
     }
 
     public func applyGlobalSortDefaults(applyToActivePane: Bool = false) {
         let def = settings.defaultSortPreference
         let activeID = activePane?.id
-        var settingsChanged = false
+        var urlsToClear: [URL] = []
 
         for tIdx in tabs.indices {
             for pIdx in tabs[tIdx].panes.indices {
@@ -1137,14 +1400,17 @@ public final class AppState {
                     tabs[tIdx].panes[pIdx].sortAscending = def.sortAscending
                     tabs[tIdx].panes[pIdx].groupBy = def.groupBy
                     if applyToActivePane && isActive && settings.hasCustomSortPreference(for: pane.currentURL) {
-                        settings.clearFolderSortPreference(for: pane.currentURL)
-                        settingsChanged = true
+                        urlsToClear.append(pane.currentURL)
                     }
                 }
             }
         }
-        if settingsChanged {
-            SettingsStore.save(settings, to: settingsURL)
+        if !urlsToClear.isEmpty {
+            updateSettings { s in
+                for url in urlsToClear {
+                    s.clearFolderSortPreference(for: url)
+                }
+            }
         }
         emit(.layout)
     }
@@ -1278,38 +1544,60 @@ public final class AppState {
     }
 
     private func recordClosedTabSnapshot(_ tab: WindowTab) {
-        let panes = tab.panes.map { p -> PaneState in
+        let copy = clonedTabWithFreshIDs(tab, clearPin: true, preserveHistory: true)
+        closedTabs.append(copy)
+        if closedTabs.count > 20 {
+            closedTabs.removeFirst(closedTabs.count - 20)
+        }
+    }
+
+    private func clonedTabWithFreshIDs(
+        _ src: WindowTab,
+        clearPin: Bool = false,
+        preserveHistory: Bool = false
+    ) -> WindowTab {
+        var idMap: [UUID: UUID] = [:]
+        idMap.reserveCapacity(src.panes.count)
+        let copiedPanes = src.panes.map { p -> PaneState in
+            let newID = UUID()
+            idMap[p.id] = newID
             var copy = PaneState(
+                id: newID,
                 currentURL: p.currentURL,
                 viewMode: p.viewMode,
+                sortKey: p.sortKey,
+                sortAscending: p.sortAscending,
+                groupBy: p.groupBy,
                 activeServerID: p.activeServerID,
                 remotePath: p.remotePath,
                 activeCloudAccountID: p.activeCloudAccountID,
                 cloudFolderID: p.cloudFolderID,
                 cloudBreadcrumbs: p.cloudBreadcrumbs,
                 localLoadError: p.localLoadError,
+                activeArchiveURL: p.activeArchiveURL,
+                archiveInternalPath: p.archiveInternalPath,
+                archiveAllEntries: p.archiveAllEntries,
+                archiveErrorMessage: p.archiveErrorMessage,
                 loadState: p.loadState.sanitizedForCopy
             )
-            copy.backStack = p.backStack
-            copy.forwardStack = p.forwardStack
-            copy.sortKey = p.sortKey
-            copy.sortAscending = p.sortAscending
-            copy.groupBy = p.groupBy
+            if preserveHistory {
+                copy.backStack = p.backStack
+                copy.forwardStack = p.forwardStack
+            }
             copy.searchScope = p.searchScope
             return copy
         }
-        let snapshot = WindowTab(
-            customTitle: tab.customTitle,
-            isPinned: false,
-            layout: tab.layout,
-            panes: panes,
-            activePaneID: panes.first?.id,
-            syncBrowsing: tab.syncBrowsing
+        let copiedTree = src.customSplitTree?.remappingPaneIDs(idMap)
+        let copiedActivePaneID = idMap[src.activePaneID] ?? copiedPanes.first?.id
+        return WindowTab(
+            customTitle: src.customTitle,
+            isPinned: clearPin ? false : src.isPinned,
+            layout: src.layout,
+            panes: copiedPanes,
+            activePaneID: copiedActivePaneID,
+            syncBrowsing: src.syncBrowsing,
+            customSplitTree: copiedTree
         )
-        closedTabs.append(snapshot)
-        if closedTabs.count > 20 {
-            closedTabs.removeFirst(closedTabs.count - 20)
-        }
     }
 
     @discardableResult
@@ -1350,32 +1638,7 @@ public final class AppState {
     public func duplicateTab(id: UUID) {
         guard let src = tabs.first(where: { $0.id == id }) else { return }
         performBatch {
-            let copiedPanes = src.panes.map { p in
-                var copy = PaneState(
-                    currentURL: p.currentURL,
-                    viewMode: p.viewMode,
-                    activeServerID: p.activeServerID,
-                    remotePath: p.remotePath,
-                    activeCloudAccountID: p.activeCloudAccountID,
-                    cloudFolderID: p.cloudFolderID,
-                    cloudBreadcrumbs: p.cloudBreadcrumbs,
-                    localLoadError: p.localLoadError,
-                    loadState: p.loadState.sanitizedForCopy
-                )
-                copy.sortKey = p.sortKey
-                copy.sortAscending = p.sortAscending
-                copy.groupBy = p.groupBy
-                copy.searchScope = p.searchScope
-                return copy
-            }
-            let dup = WindowTab(
-                customTitle: src.customTitle,
-                isPinned: false,
-                layout: src.layout,
-                panes: copiedPanes,
-                activePaneID: copiedPanes.first?.id,
-                syncBrowsing: src.syncBrowsing
-            )
+            let dup = clonedTabWithFreshIDs(src, clearPin: true, preserveHistory: false)
             tabs.append(dup)
             activeTabID = dup.id
             emit(.tabs)
@@ -1443,6 +1706,7 @@ public final class AppState {
                 let updated = tabs[tIdx].panes[pIdx]
                 if updated.activeServerID == nil && updated.activeCloudAccountID == nil && updated.currentURL.isFileURL {
                     settings.setPanePath(updated.currentURL.path, at: pIdx)
+                    sharedParent?.settings.setPanePath(updated.currentURL.path, at: pIdx)
                 }
                 return
             }
@@ -1451,7 +1715,8 @@ public final class AppState {
 
     public func setActivePane(id paneID: UUID) {
         guard let tIdx = activeTabIndex,
-            tabs[tIdx].panes.contains(where: { $0.id == paneID })
+            tabs[tIdx].visiblePanes.contains(where: { $0.id == paneID })
+                || tabs[tIdx].panes.contains(where: { $0.id == paneID })
         else { return }
         if tabs[tIdx].activePaneID == paneID { return }
         tabs[tIdx].activePaneID = paneID
@@ -1463,6 +1728,7 @@ public final class AppState {
         guard let tIdx = activeTabIndex else { return }
         var tab = tabs[tIdx]
         tab.layout = layout
+        tab.customSplitTree = nil
         let needed = layout.paneCount
         let fallback = tab.activePane?.currentURL ?? FileManager.default.homeDirectoryForCurrentUser
 
@@ -1488,9 +1754,9 @@ public final class AppState {
 
     public func cycleActivePane(reverse: Bool = false) {
         guard let tIdx = activeTabIndex else { return }
-        let count = tabs[tIdx].layout.paneCount
-        guard count > 1, tabs[tIdx].panes.count >= count else { return }
-        let visible = Array(tabs[tIdx].panes.prefix(count))
+        let visible = tabs[tIdx].visiblePanes
+        let count = visible.count
+        guard count > 1 else { return }
         let currentIdx = visible.firstIndex(where: { $0.id == tabs[tIdx].activePaneID }) ?? 0
         let nextIdx = reverse ? (currentIdx - 1 + count) % count : (currentIdx + 1) % count
         tabs[tIdx].activePaneID = visible[nextIdx].id
@@ -1498,12 +1764,14 @@ public final class AppState {
     }
 
     public func swapFirstTwoPanes() {
-        guard let tIdx = activeTabIndex,
-            tabs[tIdx].layout.paneCount >= 2,
-            tabs[tIdx].panes.count >= 2
+        guard let tIdx = activeTabIndex else { return }
+        let visible = tabs[tIdx].visiblePanes
+        guard visible.count >= 2,
+            let firstIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == visible[0].id }),
+            let secondIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == visible[1].id })
         else { return }
-        var a = tabs[tIdx].panes[0]
-        var b = tabs[tIdx].panes[1]
+        var a = tabs[tIdx].panes[firstIdx]
+        var b = tabs[tIdx].panes[secondIdx]
         swap(&a.currentURL, &b.currentURL)
         swap(&a.backStack, &b.backStack)
         swap(&a.forwardStack, &b.forwardStack)
@@ -1519,47 +1787,385 @@ public final class AppState {
         swap(&a.cloudBreadcrumbs, &b.cloudBreadcrumbs)
         swap(&a.localLoadError, &b.localLoadError)
         swap(&a.loadState, &b.loadState)
-        tabs[tIdx].panes[0] = a
-        tabs[tIdx].panes[1] = b
-        if a.currentURL.isFileURL && a.activeServerID == nil && a.activeCloudAccountID == nil {
-            settings.setPanePath(a.currentURL.path, at: 0)
+        tabs[tIdx].panes[firstIdx] = a
+        tabs[tIdx].panes[secondIdx] = b
+        updateSettings { s in
+            if a.currentURL.isFileURL && a.activeServerID == nil && a.activeCloudAccountID == nil {
+                s.setPanePath(a.currentURL.path, at: firstIdx)
+            }
+            if b.currentURL.isFileURL && b.activeServerID == nil && b.activeCloudAccountID == nil {
+                s.setPanePath(b.currentURL.path, at: secondIdx)
+            }
         }
-        if b.currentURL.isFileURL && b.activeServerID == nil && b.activeCloudAccountID == nil {
-            settings.setPanePath(b.currentURL.path, at: 1)
-        }
-        SettingsStore.save(settings, to: settingsURL)
         setStatus("已交换双窗格目录", severity: .info)
         emit(.layout)
     }
 
     public func syncActiveFolderToOtherPane() {
         guard let tIdx = activeTabIndex else { return }
-        let count = tabs[tIdx].layout.paneCount
-        guard count >= 2, tabs[tIdx].panes.count >= count else { return }
-        let visible = Array(tabs[tIdx].panes.prefix(count))
-        let curIdx = visible.firstIndex(where: { $0.id == tabs[tIdx].activePaneID }) ?? 0
-        let targetIdx = (curIdx + 1) % count
-        let sourcePane = tabs[tIdx].panes[curIdx]
-        tabs[tIdx].panes[targetIdx].currentURL = sourcePane.currentURL
-        tabs[tIdx].panes[targetIdx].activeServerID = sourcePane.activeServerID
-        tabs[tIdx].panes[targetIdx].remotePath = sourcePane.remotePath
-        tabs[tIdx].panes[targetIdx].activeCloudAccountID = sourcePane.activeCloudAccountID
-        tabs[tIdx].panes[targetIdx].cloudFolderID = sourcePane.cloudFolderID
-        tabs[tIdx].panes[targetIdx].cloudBreadcrumbs = sourcePane.cloudBreadcrumbs
-        tabs[tIdx].panes[targetIdx].localLoadError = sourcePane.localLoadError
-        tabs[tIdx].panes[targetIdx].loadState = sourcePane.loadState.sanitizedForCopy
-        tabs[tIdx].panes[targetIdx].selection = []
+        let visible = tabs[tIdx].visiblePanes
+        let count = visible.count
+        guard count >= 2 else { return }
+        let curVisIdx = visible.firstIndex(where: { $0.id == tabs[tIdx].activePaneID }) ?? 0
+        let targetVisIdx = (curVisIdx + 1) % count
+        guard let sourcePaneIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == visible[curVisIdx].id }),
+            let targetPaneIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == visible[targetVisIdx].id })
+        else { return }
+        let sourcePane = tabs[tIdx].panes[sourcePaneIdx]
+        tabs[tIdx].panes[targetPaneIdx].currentURL = sourcePane.currentURL
+        tabs[tIdx].panes[targetPaneIdx].activeServerID = sourcePane.activeServerID
+        tabs[tIdx].panes[targetPaneIdx].remotePath = sourcePane.remotePath
+        tabs[tIdx].panes[targetPaneIdx].activeCloudAccountID = sourcePane.activeCloudAccountID
+        tabs[tIdx].panes[targetPaneIdx].cloudFolderID = sourcePane.cloudFolderID
+        tabs[tIdx].panes[targetPaneIdx].cloudBreadcrumbs = sourcePane.cloudBreadcrumbs
+        tabs[tIdx].panes[targetPaneIdx].localLoadError = sourcePane.localLoadError
+        tabs[tIdx].panes[targetPaneIdx].loadState = sourcePane.loadState.sanitizedForCopy
+        tabs[tIdx].panes[targetPaneIdx].selection = []
         if sourcePane.currentURL.isFileURL && sourcePane.activeServerID == nil && sourcePane.activeCloudAccountID == nil {
-            settings.setPanePath(sourcePane.currentURL.path, at: targetIdx)
+            updateSettings { s in
+                s.setPanePath(sourcePane.currentURL.path, at: targetPaneIdx)
+            }
         }
-        SettingsStore.save(settings, to: settingsURL)
         setStatus("已将目录同步至下一窗格", severity: .info)
         emit(.layout)
+    }
+
+    @discardableResult
+    public func extractTab(id: UUID) -> WindowTab? {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return nil }
+        return performBatch {
+            let extracted = tabs.remove(at: idx)
+            if activeTabID == id {
+                if tabs.isEmpty {
+                    activeTabID = nil
+                } else {
+                    let nextIdx = min(idx, tabs.count - 1)
+                    activeTabID = tabs[nextIdx].id
+                }
+            }
+            emit(.tabs)
+            return extracted
+        }
+    }
+
+    public func insertTab(_ tab: WindowTab, at index: Int? = nil, activate: Bool = true) {
+        performBatch {
+            var normalized = tab
+            if tabs.contains(where: { $0.id == normalized.id }) {
+                normalized = clonedTabWithFreshIDs(normalized, clearPin: !normalized.isPinned, preserveHistory: true)
+            }
+            let pinnedCount = tabs.prefix(while: \.isPinned).count
+            let insertionIndex: Int
+            if let index {
+                let minIdx = normalized.isPinned ? 0 : pinnedCount
+                let maxIdx = normalized.isPinned ? pinnedCount : tabs.count
+                insertionIndex = min(max(index, minIdx), max(minIdx, maxIdx))
+            } else {
+                insertionIndex = normalized.isPinned ? pinnedCount : tabs.count
+            }
+            tabs.insert(normalized, at: insertionIndex)
+            if activate || activeTabID == nil {
+                activeTabID = normalized.id
+            }
+            emit(.tabs)
+        }
+    }
+
+    @discardableResult
+    public func combineTab(
+        sourceTabID: UUID,
+        into targetTabID: UUID,
+        targetPaneID: UUID? = nil,
+        edge: PaneDropEdge,
+        wrapRoot: Bool = false
+    ) -> Bool {
+        guard sourceTabID != targetTabID,
+            let sourceIdx = tabs.firstIndex(where: { $0.id == sourceTabID }),
+            let targetIdx = tabs.firstIndex(where: { $0.id == targetTabID })
+        else { return false }
+        let sourceTab = tabs[sourceIdx]
+        guard
+            let updatedTarget = performCombine(
+                sourceTab: sourceTab,
+                intoTargetIndex: targetIdx,
+                targetPaneID: targetPaneID,
+                edge: edge,
+                wrapRoot: wrapRoot
+            )
+        else {
+            return false
+        }
+        return performBatch {
+            tabs[targetIdx] = updatedTarget
+            tabs.remove(at: sourceIdx)
+            activeTabID = updatedTarget.id
+            emit(.tabs)
+            emit(.layout)
+            return true
+        }
+    }
+
+    @discardableResult
+    public func combineExternalTab(
+        _ sourceTab: WindowTab,
+        into targetTabID: UUID,
+        targetPaneID: UUID? = nil,
+        edge: PaneDropEdge,
+        wrapRoot: Bool = false
+    ) -> Bool {
+        guard let targetIdx = tabs.firstIndex(where: { $0.id == targetTabID }) else { return false }
+        guard
+            let updatedTarget = performCombine(
+                sourceTab: sourceTab,
+                intoTargetIndex: targetIdx,
+                targetPaneID: targetPaneID,
+                edge: edge,
+                wrapRoot: wrapRoot
+            )
+        else {
+            return false
+        }
+        return performBatch {
+            tabs[targetIdx] = updatedTarget
+            activeTabID = updatedTarget.id
+            emit(.tabs)
+            emit(.layout)
+            return true
+        }
+    }
+
+    @discardableResult
+    public func closePane(id paneID: UUID, inTab tabID: UUID? = nil) -> Bool {
+        guard let tIdx = resolvedTabIndex(for: tabID) else { return false }
+        var tab = tabs[tIdx]
+        let visible = tab.visiblePanes
+        guard visible.count > 1,
+            visible.contains(where: { $0.id == paneID }),
+            let reducedTree = tab.effectiveSplitTree.removing(paneID: paneID)
+        else {
+            return false
+        }
+        tab.panes = visible.filter { $0.id != paneID }
+        applySplitTree(reducedTree, to: &tab)
+        return performBatch {
+            tabs[tIdx] = tab
+            emit(.tabs)
+            emit(.layout)
+            return true
+        }
+    }
+
+    @discardableResult
+    public func extractPane(id paneID: UUID, fromTab tabID: UUID? = nil) -> WindowTab? {
+        guard let tIdx = resolvedTabIndex(for: tabID) else { return nil }
+        let visible = tabs[tIdx].visiblePanes
+        guard visible.count > 1,
+            let pane = visible.first(where: { $0.id == paneID }),
+            closePane(id: paneID, inTab: tabs[tIdx].id)
+        else {
+            return nil
+        }
+        return WindowTab(layout: .single, panes: [pane], activePaneID: pane.id)
+    }
+
+    @discardableResult
+    public func detachPaneToNewTab(
+        id paneID: UUID,
+        inTab tabID: UUID? = nil,
+        activate: Bool = true
+    ) -> WindowTab? {
+        guard let tIdx = resolvedTabIndex(for: tabID) else { return nil }
+        let targetTabID = tabs[tIdx].id
+        return performBatch {
+            guard let newTab = extractPane(id: paneID, fromTab: targetTabID) else { return nil }
+            let currentIdx = tabs.firstIndex(where: { $0.id == targetTabID }) ?? tIdx
+            let pinnedCount = tabs.prefix(while: \.isPinned).count
+            let insertionIdx = max(currentIdx + 1, pinnedCount)
+            tabs.insert(newTab, at: min(insertionIdx, tabs.count))
+            if activate {
+                activeTabID = newTab.id
+            }
+            emit(.tabs)
+            emit(.layout)
+            return newTab
+        }
+    }
+
+    @discardableResult
+    public func movePane(
+        paneID: UUID,
+        inTab tabID: UUID? = nil,
+        targetPaneID: UUID?,
+        edge: PaneDropEdge,
+        wrapRoot: Bool = false
+    ) -> Bool {
+        guard let tIdx = resolvedTabIndex(for: tabID) else { return false }
+        var tab = tabs[tIdx]
+        let visible = tab.visiblePanes
+        guard visible.count > 1,
+            visible.contains(where: { $0.id == paneID })
+        else {
+            return false
+        }
+
+        if !wrapRoot {
+            guard let targetPaneID,
+                targetPaneID != paneID,
+                visible.contains(where: { $0.id == targetPaneID })
+            else {
+                return false
+            }
+        }
+
+        let originalTree = tab.effectiveSplitTree
+        guard let reducedTree = originalTree.removing(paneID: paneID) else {
+            return false
+        }
+
+        let updatedTree: PaneSplitNode
+        if wrapRoot {
+            updatedTree = reducedTree.wrappingRoot(with: .leaf(paneID), edge: edge)
+        } else if let targetPaneID,
+            let inserted = reducedTree.inserting(subtree: .leaf(paneID), relativeTo: targetPaneID, edge: edge)
+        {
+            updatedTree = inserted
+        } else {
+            return false
+        }
+
+        if updatedTree == originalTree {
+            if tab.activePaneID != paneID {
+                tab.activePaneID = paneID
+                tabs[tIdx] = tab
+                emit(.activeTab)
+            }
+            return false
+        }
+
+        applySplitTree(updatedTree, preferredActivePaneID: paneID, to: &tab)
+        return performBatch {
+            tabs[tIdx] = tab
+            emit(.tabs)
+            emit(.layout)
+            return true
+        }
+    }
+
+    private func resolvedTabIndex(for tabID: UUID?) -> Int? {
+        if let tabID {
+            return tabs.firstIndex(where: { $0.id == tabID })
+        }
+        return activeTabIndex
+    }
+
+    private func fallbackLayout(forPaneCount count: Int) -> PaneLayout {
+        switch count {
+        case ...1:
+            return .single
+        case 2:
+            return .vertical
+        case 3:
+            return .leftOneRightTwo
+        default:
+            return .quartered
+        }
+    }
+
+    private func applySplitTree(
+        _ tree: PaneSplitNode,
+        preferredActivePaneID: UUID? = nil,
+        to tab: inout WindowTab
+    ) {
+        let paneByID = Dictionary(uniqueKeysWithValues: tab.panes.map { ($0.id, $0) })
+        let orderedPanes = tree.leafPaneIDs.compactMap { paneByID[$0] }
+        guard !orderedPanes.isEmpty else { return }
+        tab.panes = orderedPanes
+
+        if let preset = tree.matchingPresetLayout() {
+            tab.layout = preset
+            if PaneSplitNode.fromPreset(preset, paneIDs: orderedPanes.map(\.id)) == tree {
+                tab.customSplitTree = nil
+            } else {
+                tab.customSplitTree = tree
+            }
+        } else {
+            tab.layout = fallbackLayout(forPaneCount: orderedPanes.count)
+            tab.customSplitTree = tree
+        }
+
+        if let preferredActivePaneID, orderedPanes.contains(where: { $0.id == preferredActivePaneID }) {
+            tab.activePaneID = preferredActivePaneID
+        } else if !orderedPanes.contains(where: { $0.id == tab.activePaneID }) {
+            tab.activePaneID = orderedPanes[0].id
+        }
+    }
+
+    private func performCombine(
+        sourceTab: WindowTab,
+        intoTargetIndex targetIdx: Int,
+        targetPaneID: UUID?,
+        edge: PaneDropEdge,
+        wrapRoot: Bool
+    ) -> WindowTab? {
+        let targetTab = tabs[targetIdx]
+        let targetVisible = targetTab.visiblePanes
+        let sourceVisible = sourceTab.visiblePanes
+        guard !targetVisible.isEmpty, !sourceVisible.isEmpty else { return nil }
+        guard targetVisible.count + sourceVisible.count <= WindowTab.maxFreeLayoutPaneCount else {
+            setStatus("单个标签页最多支持 \(WindowTab.maxFreeLayoutPaneCount) 个分栏窗格", severity: .info)
+            return nil
+        }
+
+        let existingIDs = Set(targetVisible.map(\.id))
+        let hasIDCollision = sourceVisible.contains(where: { existingIDs.contains($0.id) })
+        let resolvedSource =
+            hasIDCollision
+            ? clonedTabWithFreshIDs(sourceTab, clearPin: false, preserveHistory: true)
+            : sourceTab
+        let sourcePanesToMerge = resolvedSource.visiblePanes
+        let sourceSubtree = resolvedSource.effectiveSplitTree
+        let baseTree = targetTab.effectiveSplitTree
+
+        let mergedTree: PaneSplitNode
+        if wrapRoot || targetVisible.count == 1 {
+            mergedTree = baseTree.wrappingRoot(with: sourceSubtree, edge: edge)
+        } else {
+            let resolvedTargetPaneID: UUID
+            if let targetPaneID, baseTree.contains(paneID: targetPaneID) {
+                resolvedTargetPaneID = targetPaneID
+            } else if baseTree.contains(paneID: targetTab.activePaneID) {
+                resolvedTargetPaneID = targetTab.activePaneID
+            } else if let firstID = baseTree.leafPaneIDs.first {
+                resolvedTargetPaneID = firstID
+            } else {
+                return nil
+            }
+            guard
+                let insertedTree = baseTree.inserting(
+                    subtree: sourceSubtree,
+                    relativeTo: resolvedTargetPaneID,
+                    edge: edge
+                )
+            else {
+                return nil
+            }
+            mergedTree = insertedTree
+        }
+
+        var updatedTarget = targetTab
+        updatedTarget.panes = targetVisible + sourcePanesToMerge
+        let preferredActive = resolvedSource.activePane?.id ?? sourcePanesToMerge.last?.id ?? targetTab.activePaneID
+        applySplitTree(mergedTree, preferredActivePaneID: preferredActive, to: &updatedTarget)
+        return updatedTarget
     }
 
     // MARK: - 书签 / 工作区 / 标签页组 / 暂存架
 
     public func addBookmark(url: URL) {
+        if let sharedParent {
+            sharedParent.addBookmark(url: url)
+            return
+        }
         let path = url.standardizedFileURL.path
         guard !settings.bookmarks.contains(where: { $0.path == path }) else {
             setStatus("书签中已存在：\(url.lastPathComponent)", severity: .info)
@@ -1572,6 +2178,10 @@ public final class AppState {
     }
 
     public func removeBookmark(id: UUID) {
+        if let sharedParent {
+            sharedParent.removeBookmark(id: id)
+            return
+        }
         updateSettings { $0.bookmarks.removeAll { $0.id == id } }
         rebuildSidebarNodes()
     }
@@ -1580,6 +2190,9 @@ public final class AppState {
 
     @discardableResult
     public func addSmartFolder(_ folder: SmartFolder) -> SmartFolder {
+        if let sharedParent {
+            return sharedParent.addSmartFolder(folder)
+        }
         var clean = folder
         let trimmedName = clean.name.trimmingCharacters(in: .whitespacesAndNewlines)
         clean.name = trimmedName.isEmpty ? "未命名智能文件夹" : trimmedName
@@ -1592,6 +2205,10 @@ public final class AppState {
     }
 
     public func updateSmartFolder(_ folder: SmartFolder) {
+        if let sharedParent {
+            sharedParent.updateSmartFolder(folder)
+            return
+        }
         var clean = folder
         let trimmedName = clean.name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedName.isEmpty {
@@ -1608,6 +2225,10 @@ public final class AppState {
     }
 
     public func renameSmartFolder(id: UUID, name: String) {
+        if let sharedParent {
+            sharedParent.renameSmartFolder(id: id, name: name)
+            return
+        }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         updateSettings { s in
@@ -1621,6 +2242,10 @@ public final class AppState {
     }
 
     public func deleteSmartFolder(id: UUID) {
+        if let sharedParent {
+            sharedParent.deleteSmartFolder(id: id)
+            return
+        }
         let existingName = settings.smartFolders.first(where: { $0.id == id })?.name
         updateSettings { $0.smartFolders.removeAll { $0.id == id } }
         rebuildSidebarNodes()
@@ -1661,10 +2286,10 @@ public final class AppState {
 
     public func currentWorkspaceTabsSnapshot() -> [SavedWorkspaceTab] {
         tabs.map { tab -> SavedWorkspaceTab in
-            let activePanes = Array(tab.panes.prefix(tab.layout.paneCount))
+            let activePanes = tab.visiblePanes
             let activeIdx = activePanes.firstIndex(where: { $0.id == tab.activePaneID }) ?? 0
             return SavedWorkspaceTab(
-                layout: tab.layout,
+                layout: tab.effectiveSplitTree.matchingPresetLayout() ?? tab.layout,
                 panePaths: activePanes.map { $0.currentURL.isFileURL ? $0.currentURL.path : $0.currentURL.absoluteString },
                 customTitle: tab.customTitle,
                 viewModes: activePanes.map(\.viewMode),
@@ -1709,9 +2334,9 @@ public final class AppState {
                 result = ws
             }
         }
-        rebuildSidebarNodes()
+        (sharedParent ?? self).rebuildSidebarNodes()
         SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
-        emit(.workspace)
+        (sharedParent ?? self).emit(.workspace)
         setStatus("已保存工作区「\(trimmed)」", severity: .success)
         return result
     }
@@ -1733,14 +2358,18 @@ public final class AppState {
             result = updated
         }
         guard let result else { return nil }
-        rebuildSidebarNodes()
+        (sharedParent ?? self).rebuildSidebarNodes()
         SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
-        emit(.workspace)
+        (sharedParent ?? self).emit(.workspace)
         setStatus("已保存工作区「\(result.name)」的变动", severity: .success)
         return result
     }
 
     public func renameWorkspace(id: UUID, name: String, iconName: String? = nil) {
+        if let sharedParent {
+            sharedParent.renameWorkspace(id: id, name: name, iconName: iconName)
+            return
+        }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         updateSettings { s in
@@ -1787,6 +2416,10 @@ public final class AppState {
     }
 
     public func deleteWorkspace(id: UUID) {
+        if let sharedParent {
+            sharedParent.deleteWorkspace(id: id)
+            return
+        }
         updateSettings { s in
             s.workspaces.removeAll { $0.id == id }
             if s.activeWorkspaceID == id {
@@ -1881,9 +2514,9 @@ public final class AppState {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let savedTabs = tabs.map { tab -> SavedWorkspaceTab in
-            let activePanes = Array(tab.panes.prefix(tab.layout.paneCount))
+            let activePanes = tab.visiblePanes
             return SavedWorkspaceTab(
-                layout: tab.layout,
+                layout: tab.effectiveSplitTree.matchingPresetLayout() ?? tab.layout,
                 panePaths: activePanes.map { $0.currentURL.isFileURL ? $0.currentURL.path : $0.currentURL.absoluteString },
                 customTitle: tab.customTitle,
                 viewModes: activePanes.map(\.viewMode)
@@ -1972,6 +2605,10 @@ public final class AppState {
     }
 
     public func recordRecentLocation(_ url: URL) {
+        if let sharedParent {
+            sharedParent.recordRecentLocation(url)
+            return
+        }
         guard url.isFileURL else { return }
         let previous = settings.recentLocations
         settings.recordRecent(path: url.path)
@@ -2013,6 +2650,10 @@ public final class AppState {
         silent: Bool = false,
         now: Date = Date()
     ) {
+        if let sharedParent {
+            sharedParent.addToStash(entries, origin: origin, silent: silent, now: now)
+            return
+        }
         var added = 0
         for entry in entries.reversed() {
             if let existingIdx = stashItems.firstIndex(where: { $0.id == entry.id }) {
@@ -2035,6 +2676,10 @@ public final class AppState {
     }
 
     public func touchStashInteraction(now: Date = Date()) {
+        if let sharedParent {
+            sharedParent.touchStashInteraction(now: now)
+            return
+        }
         guard !stashItems.isEmpty else { return }
         for idx in stashItems.indices {
             stashItems[idx].lastInteractedAt = now
@@ -2047,6 +2692,13 @@ public final class AppState {
         maxAge: TimeInterval? = nil,
         verifyLocalFileExists: Bool = true
     ) -> Int {
+        if let sharedParent {
+            return sharedParent.pruneExpiredStashItems(
+                now: now,
+                maxAge: maxAge,
+                verifyLocalFileExists: verifyLocalFileExists
+            )
+        }
         guard !stashItems.isEmpty else { return 0 }
         let effectiveMaxAge: TimeInterval? = {
             if let maxAge { return maxAge > 0 ? maxAge : nil }
@@ -2075,11 +2727,19 @@ public final class AppState {
     }
 
     public func removeFromStash(id: String) {
+        if let sharedParent {
+            sharedParent.removeFromStash(id: id)
+            return
+        }
         stashItems.removeAll { $0.id == id }
         emit(.stash)
     }
 
     public func clearStash() {
+        if let sharedParent {
+            sharedParent.clearStash()
+            return
+        }
         stashItems.removeAll()
         emit(.stash)
     }
@@ -2091,6 +2751,10 @@ public final class AppState {
     }
 
     public func saveCloudAccount(_ account: CloudDriveAccount) {
+        if let sharedParent {
+            sharedParent.saveCloudAccount(account)
+            return
+        }
         updateSettings { s in
             if let idx = s.cloudAccounts.firstIndex(where: { $0.id == account.id }) {
                 s.cloudAccounts[idx] = account
@@ -2105,6 +2769,10 @@ public final class AppState {
     }
 
     public func deleteCloudAccount(id: UUID) {
+        if let sharedParent {
+            sharedParent.deleteCloudAccount(id: id)
+            return
+        }
         if let existing = cloudAccount(id: id) {
             cloudDriveService.signOutAccount(existing)
         }
@@ -2120,6 +2788,10 @@ public final class AppState {
     }
 
     public func refreshCloudQuota(for accountID: UUID) {
+        if let sharedParent {
+            sharedParent.refreshCloudQuota(for: accountID)
+            return
+        }
         guard let account = cloudAccount(id: accountID) else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -2172,6 +2844,10 @@ public final class AppState {
     }
 
     public func setLocationColor(_ hex: String?, forLocationKey key: String) {
+        if let sharedParent {
+            sharedParent.setLocationColor(hex, forLocationKey: key)
+            return
+        }
         let trimmed = hex?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanHex = (trimmed?.isEmpty == false) ? trimmed : nil
         if key.hasPrefix("volume-session:") {
@@ -2196,6 +2872,10 @@ public final class AppState {
     // MARK: - 服务器配置
 
     public func saveServer(_ config: ServerConnectionConfig, password: String?) {
+        if let sharedParent {
+            sharedParent.saveServer(config, password: password)
+            return
+        }
         updateSettings { s in
             s.savedServers.removeAll { $0.id == config.id }
             s.savedServers.append(config)
@@ -2207,6 +2887,10 @@ public final class AppState {
     }
 
     public func deleteServer(id: UUID) {
+        if let sharedParent {
+            sharedParent.deleteServer(id: id)
+            return
+        }
         let colorKey = "server:\(id.uuidString)"
         updateSettings {
             $0.savedServers.removeAll { $0.id == id }
@@ -2225,6 +2909,10 @@ public final class AppState {
     }
 
     public func setShortcut(_ binding: KeyBinding?, for action: ShortcutActionID, clearConflictingAction: ShortcutActionID? = nil) {
+        if let sharedParent {
+            sharedParent.setShortcut(binding, for: action, clearConflictingAction: clearConflictingAction)
+            return
+        }
         updateSettings { s in
             if let conflictID = clearConflictingAction {
                 s.customShortcuts[conflictID.rawValue] = KeyBinding(key: "", modifiers: [])
@@ -2239,6 +2927,10 @@ public final class AppState {
     }
 
     public func resetAllShortcuts() {
+        if let sharedParent {
+            sharedParent.resetAllShortcuts()
+            return
+        }
         updateSettings { $0.customShortcuts.removeAll() }
         emit(.shortcuts)
     }

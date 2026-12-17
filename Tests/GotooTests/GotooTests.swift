@@ -7587,6 +7587,28 @@ struct GotooTests {
 
         let listExtracted = AppDelegate.extractFileURLs(from: listDesc)
         #expect(listExtracted == [fileA.standardizedFileURL, fileB.standardizedFileURL])
+
+        let posixDesc = NSAppleEventDescriptor(string: fileA.path)
+        #expect(AppDelegate.extractFileURLs(from: posixDesc) == [fileA.standardizedFileURL])
+
+        let fileURLStringDesc = NSAppleEventDescriptor(string: fileB.absoluteString)
+        #expect(AppDelegate.extractFileURLs(from: fileURLStringDesc) == [fileB.standardizedFileURL])
+
+        let bookmarkData = try fileA.bookmarkData()
+        let bookmarkDesc = try #require(
+            NSAppleEventDescriptor(descriptorType: DescType(typeBookmarkData), data: bookmarkData)
+        )
+        #expect(
+            AppDelegate.extractFileURLs(from: bookmarkDesc).map { $0.resolvingSymlinksInPath().path }
+                == [fileA.resolvingSymlinksInPath().path]
+        )
+
+        let mixedList = NSAppleEventDescriptor.list()
+        mixedList.insert(NSAppleEventDescriptor(fileURL: fileA), at: 1)
+        mixedList.insert(posixDesc, at: 2)
+        mixedList.insert(fileURLStringDesc, at: 3)
+        mixedList.insert(NSAppleEventDescriptor(string: fileA.absoluteString), at: 4)
+        #expect(AppDelegate.extractFileURLs(from: mixedList) == [fileA.standardizedFileURL, fileB.standardizedFileURL])
     }
 
     @MainActor
@@ -7639,6 +7661,90 @@ struct GotooTests {
         #expect(state.activePane?.currentURL.standardizedFileURL.path == folderB.standardizedFileURL.path)
         let selectedPaths = Set(state.activePane?.selection.map { $0.standardizedFileURL.path } ?? [])
         #expect(selectedPaths.contains(targetFile.standardizedFileURL.path))
+    }
+
+    @MainActor
+    @Test("MainWindowController.revealExternalURLs syncs tabBarView, skips search/archive panes, and reuses dual-pane visible match")
+    func mainWindowRevealExternalURLsTabSyncAndPaneMatching() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let folderA = dir.appendingPathComponent("FolderA", isDirectory: true)
+        let folderB = dir.appendingPathComponent("FolderB", isDirectory: true)
+        let folderC = dir.appendingPathComponent("FolderC", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderC, withIntermediateDirectories: true)
+        let fileB = folderB.appendingPathComponent("airdrop_photo.png")
+        let fileC = folderC.appendingPathComponent("airdrop_doc.pdf")
+        FileManager.default.createFile(atPath: fileB.path, contents: Data("png".utf8))
+        FileManager.default.createFile(atPath: fileC.path, contents: Data("pdf".utf8))
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        state.updateSettings {
+            $0.activeWorkspaceID = nil
+            $0.showSidebar = true
+            $0.showPreview = false
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+        controller.bootstrap()
+
+        var searchPane = PaneState(currentURL: folderB)
+        searchPane.isSearching = true
+        searchPane.searchQuery = "old query"
+        let searchTab = WindowTab(layout: .single, panes: [searchPane], activePaneID: searchPane.id)
+
+        let archivePane = PaneState(currentURL: folderB, activeArchiveURL: folderB.appendingPathComponent("bundle.zip"))
+        let archiveTab = WindowTab(layout: .single, panes: [archivePane], activePaneID: archivePane.id)
+
+        let dualLeftPane = PaneState(currentURL: folderC)
+        let dualRightPane = PaneState(currentURL: folderA)
+        let dualTab = WindowTab(
+            layout: .vertical,
+            panes: [dualLeftPane, dualRightPane],
+            activePaneID: dualRightPane.id
+        )
+
+        state.setTabsForTesting([searchTab, archiveTab, dualTab], activeID: searchTab.id)
+        controller.reloadAllVisiblePanes()
+        await controller.waitForPendingDirectoryLoads()
+
+        controller.revealExternalURLs([fileB])
+        #expect(state.tabs.count == 4)
+        #expect(controller.tabBarView.renderedTabIDsForTesting == state.tabs.map(\.id))
+        #expect(controller.tabBarView.renderedActiveTabIDForTesting == state.activeTabID)
+        #expect(state.activeTabID != searchTab.id)
+        #expect(state.activeTabID != archiveTab.id)
+
+        await controller.waitForPendingDirectoryLoads()
+        #expect(state.activePane?.currentURL.standardizedFileURL.path == folderB.standardizedFileURL.path)
+        let selectedPathsB = Set(state.activePane?.selection.map { $0.standardizedFileURL.path } ?? [])
+        #expect(selectedPathsB.contains(fileB.standardizedFileURL.path))
+
+        controller.revealExternalURLs([fileC])
+        #expect(state.tabs.count == 4)
+        #expect(state.activeTabID == dualTab.id)
+        #expect(state.activeTab?.activePaneID == dualLeftPane.id)
+        #expect(controller.tabBarView.renderedTabIDsForTesting == state.tabs.map(\.id))
+        #expect(controller.tabBarView.renderedActiveTabIDForTesting == dualTab.id)
+
+        await controller.waitForPendingDirectoryLoads()
+        #expect(state.activePane?.id == dualLeftPane.id)
+        #expect(state.activePane?.currentURL.standardizedFileURL.path == folderC.standardizedFileURL.path)
+        let selectedPathsC = Set(state.activePane?.selection.map { $0.standardizedFileURL.path } ?? [])
+        #expect(selectedPathsC.contains(fileC.standardizedFileURL.path))
     }
 
     @MainActor

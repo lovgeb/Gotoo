@@ -22,6 +22,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     private let state = AppState.shared
     private var mainController: MainWindowController?
+    private var activeController: MainWindowController? {
+        GotooWindowManager.shared.activeController ?? mainController
+    }
+    private var activeState: AppState {
+        activeController?.state ?? AppState.activeWindowState
+    }
     private var shortcutMenuItems: [ShortcutActionID: NSMenuItem] = [:]
     private var shortcutsObserverID: UUID?
     private let sortSubMenu = NSMenu(title: GotooL10n.text("menu.view.sort", defaultValue: "Sort By", comment: "Sort submenu title"))
@@ -49,11 +55,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     internal var firstResponderOverrideForTesting: NSResponder?
 
     public func applicationWillFinishLaunching(_ notification: Notification) {
-        NSAppleEventManager.shared().setEventHandler(
+        let appleEventManager = NSAppleEventManager.shared()
+        appleEventManager.setEventHandler(
             self,
             andSelector: #selector(handleRevealAppleEvent(_:withReplyEvent:)),
             forEventClass: AEEventClass(kAEMiscStandards),
             andEventID: AEEventID(kAEMakeObjectsVisible)
+        )
+        appleEventManager.setEventHandler(
+            self,
+            andSelector: #selector(handleRevealAppleEvent(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kAEMiscStandards),
+            andEventID: AEEventID(kAESelect)
         )
     }
 
@@ -68,8 +81,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         mainController = controller
         NotificationService.shared.registerDelegate()
         NotificationService.shared.onActivateRevealURL = { [weak self] url in
-            guard let self, let mainController = self.mainController else { return }
-            mainController.openExternalURLs([url], preferCurrentPaneIfSingleLaunch: true)
+            guard let self else { return }
+            let targetController = self.ensurePrimaryController()
+            targetController.openExternalURLs([url], preferCurrentPaneIfSingleLaunch: true)
         }
         NotificationService.shared.onPluginInAppReminder = { [weak self] _, pluginName, title, body, revealURL in
             guard let self else { return }
@@ -83,11 +97,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                     comment: "Reveal file button title for in-app plugin reminder"
                 )
                 let action = StatusAction(title: actionTitle) { [weak self] in
-                    self?.mainController?.revealFileInMiddlePane(at: revealURL)
+                    self?.ensurePrimaryController().revealFileInMiddlePane(at: revealURL)
                 }
-                self.state.setStatus(message, severity: .info, action: action)
+                self.activeState.setStatus(message, severity: .info, action: action)
             } else {
-                self.state.setStatus(message, severity: .info)
+                self.activeState.setStatus(message, severity: .info)
             }
         }
         PluginManager.shared.reloadAll()
@@ -147,17 +161,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
-            mainController?.showWindow(nil)
-            mainController?.window?.makeKeyAndOrderFront(nil)
+            let controller = ensurePrimaryController()
+            controller.showWindow(nil)
+            controller.window?.makeKeyAndOrderFront(nil)
         }
         return true
     }
 
+    public static func normalizeFileURL(_ url: URL) -> URL {
+        ((url as NSURL).filePathURL ?? url).standardizedFileURL
+    }
+
     public func application(_ application: NSApplication, open urls: [URL]) {
-        let fileURLs = urls.filter(\.isFileURL)
+        let fileURLs = urls.filter(\.isFileURL).map(Self.normalizeFileURL)
         guard !fileURLs.isEmpty else { return }
-        if let mainController {
-            mainController.openExternalURLs(fileURLs)
+        if mainController != nil || GotooWindowManager.shared.primaryController != nil {
+            let controller = ensurePrimaryController()
+            controller.openExternalURLs(fileURLs)
         } else {
             pendingExternalOpenURLs.append(contentsOf: fileURLs)
         }
@@ -167,52 +187,106 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         guard let directObj = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)) else { return }
         let urls = Self.extractFileURLs(from: directObj)
         guard !urls.isEmpty else { return }
-        if let mainController {
-            mainController.revealExternalURLs(urls)
+        if mainController != nil || GotooWindowManager.shared.primaryController != nil {
+            let controller = ensurePrimaryController()
+            controller.revealExternalURLs(urls)
         } else {
             pendingExternalRevealURLs.append(contentsOf: urls)
         }
     }
 
+    private func ensurePrimaryController() -> MainWindowController {
+        if let existing = GotooWindowManager.shared.primaryController ?? mainController {
+            mainController = existing
+            return existing
+        }
+        let created = GotooWindowManager.shared.createNewWindow(parent: .shared)
+        mainController = created
+        if !created.hasBootstrapped {
+            created.bootstrap()
+        }
+        return created
+    }
+
     public static func extractFileURLs(from descriptor: NSAppleEventDescriptor) -> [URL] {
-        var candidates: [NSAppleEventDescriptor] = []
+        var seenPaths = Set<String>()
+        var urls: [URL] = []
+        collectFileURLs(from: descriptor, depth: 0, seenPaths: &seenPaths, into: &urls)
+        return urls
+    }
+
+    private static func collectFileURLs(
+        from descriptor: NSAppleEventDescriptor,
+        depth: Int,
+        seenPaths: inout Set<String>,
+        into urls: inout [URL]
+    ) {
+        guard depth <= 4 else { return }
         if descriptor.descriptorType == DescType(typeAEList) {
             let count = descriptor.numberOfItems
             if count > 0 {
                 for idx in 1...count {
                     if let item = descriptor.atIndex(idx) {
-                        candidates.append(item)
+                        collectFileURLs(from: item, depth: depth + 1, seenPaths: &seenPaths, into: &urls)
                     }
                 }
             }
-        } else {
-            candidates.append(descriptor)
+            return
         }
+        if descriptor.descriptorType == DescType(typeObjectSpecifier),
+            let keyData = descriptor.paramDescriptor(forKeyword: AEKeyword(keyAEKeyData))
+        {
+            collectFileURLs(from: keyData, depth: depth + 1, seenPaths: &seenPaths, into: &urls)
+            return
+        }
+        guard let resolvedURL = resolveSingleFileURL(from: descriptor), resolvedURL.isFileURL else {
+            return
+        }
+        let normalized = normalizeFileURL(resolvedURL)
+        if seenPaths.insert(normalized.path).inserted {
+            urls.append(normalized)
+        }
+    }
 
-        var seenPaths = Set<String>()
-        var urls: [URL] = []
-        for item in candidates {
-            let resolvedURL: URL? = {
-                if let url = item.fileURLValue {
-                    return url
-                }
-                if let coerced = item.coerce(toDescriptorType: DescType(typeFileURL))?.fileURLValue {
-                    return coerced
-                }
-                if let str = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-                    str.hasPrefix("/")
-                {
-                    return URL(fileURLWithPath: str)
-                }
-                return nil
-            }()
-            guard let resolvedURL, resolvedURL.isFileURL else { continue }
-            let standardized = resolvedURL.standardizedFileURL
-            if seenPaths.insert(standardized.path).inserted {
-                urls.append(standardized)
-            }
+    private static func resolveSingleFileURL(from descriptor: NSAppleEventDescriptor) -> URL? {
+        let descriptorType = descriptor.descriptorType
+        if descriptorType == DescType(typeFileURL) {
+            return descriptor.fileURLValue
         }
-        return urls
+        if descriptorType == DescType(typeBookmarkData) {
+            var isStale = false
+            if let bookmarkedURL = try? URL(
+                resolvingBookmarkData: descriptor.data,
+                options: [.withoutUI, .withoutMounting],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ) {
+                return bookmarkedURL
+            }
+            return nil
+        }
+        let textTypes: Set<DescType> = [
+            DescType(typeUnicodeText),
+            DescType(typeUTF8Text),
+            DescType(typeChar),
+            DescType(typeUTF16ExternalRepresentation),
+        ]
+        if textTypes.contains(descriptorType) {
+            guard let str = descriptor.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !str.isEmpty
+            else {
+                return nil
+            }
+            if str.hasPrefix("/") {
+                return URL(fileURLWithPath: str)
+            }
+            if str.lowercased().hasPrefix("file://"), let parsed = URL(string: str), parsed.isFileURL {
+                return parsed
+            }
+            return nil
+        }
+        return descriptor.fileURLValue
+            ?? descriptor.coerce(toDescriptorType: DescType(typeFileURL))?.fileURLValue
     }
 
     // MARK: - 菜单构建（统一使用小写 keyEquivalent + 显式 modifierMask）
@@ -269,6 +343,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let fileMenu = NSMenu(title: GotooL10n.text("menu.file", defaultValue: "File", comment: "File menu title"))
         fileMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.file.newWindow", defaultValue: "New Window", comment: "New window menu item"), #selector(newWindow), key: "n",
+                mods: [.command], actionID: .newWindow))
+        fileMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.file.newTab", defaultValue: "New Tab", comment: "New tab menu item"), #selector(newTab), key: "t", mods: [.command],
                 actionID: .newTab))
         fileMenu.addItem(
@@ -279,6 +357,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.file.closeTab", defaultValue: "Close Tab", comment: "Close tab menu item"), #selector(closeTab), key: "w",
                 mods: [.command], actionID: .closeTab))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.closeWholeTab", defaultValue: "Close Entire Tab", comment: "Close entire tab menu item"),
+                #selector(closeWholeTab), key: "w", mods: [.command, .shift]))
         fileMenu.addItem(.separator())
         fileMenu.addItem(
             makeItem(
@@ -498,6 +580,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.view.maximizePane", defaultValue: "Maximize / Restore Pane", comment: "Maximize or restore pane menu item"),
                 #selector(maximizePane), key: "m", mods: [.command, .shift], actionID: .maximizePane))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.closePane", defaultValue: "Close Active Pane", comment: "Close active pane menu item"),
+                #selector(closeActivePane)))
         viewMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.view.syncBrowsing", defaultValue: "Dual-Pane Sync Browsing", comment: "Dual-pane sync browsing menu item"),
@@ -954,8 +1040,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     public func menuNeedsUpdate(_ menu: NSMenu) {
-        let settings = state.settings
-        let activePane = state.activePane
+        let currentState = activeState
+        let settings = currentState.settings
+        let activePane = currentState.activePane
         let currentSort = activePane?.sortKey ?? settings.defaultSortKey
         let currentAsc = activePane?.sortAscending ?? settings.defaultSortAscending
         let currentGroup = activePane?.groupBy ?? settings.defaultGroupBy
@@ -982,7 +1069,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 item.state = (g == currentGroup) ? .on : .off
             }
         } else if menu === layoutSubMenu {
-            let currentLayout = state.activeTab?.layout
+            let activeTab = currentState.activeTab
+            let currentLayout = activeTab?.customSplitTree == nil ? activeTab?.layout : nil
             for (layout, item) in layoutMenuItems {
                 item.state = (layout == currentLayout) ? .on : .off
             }
@@ -1037,7 +1125,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
 
         let editing = isEditingText
-        let pane = state.activePane
+        let currentState = activeState
+        let pane = currentState.activePane
         let sel = pane?.selectedEntries ?? []
         let hasSel = !sel.isEmpty
 
@@ -1051,7 +1140,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 menuItem.title = baseUndo
                 return false
             }
-            if let title = state.undoService.nextUndoTitle {
+            if let title = currentState.undoService.nextUndoTitle {
                 menuItem.title = String(
                     format: GotooL10n.text("menu.edit.undoNamed", defaultValue: "Undo \"%@\"", comment: "Undo named action menu item"),
                     title
@@ -1059,7 +1148,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             } else {
                 menuItem.title = baseUndo
             }
-            return state.undoService.canUndo
+            return currentState.undoService.canUndo
         }
         if action == #selector(smartRedo) {
             let baseRedo = GotooL10n.text("menu.edit.redo", defaultValue: "Redo", comment: "Redo menu item")
@@ -1071,7 +1160,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 menuItem.title = baseRedo
                 return false
             }
-            if let title = state.undoService.nextRedoTitle {
+            if let title = currentState.undoService.nextRedoTitle {
                 menuItem.title = String(
                     format: GotooL10n.text("menu.edit.redoNamed", defaultValue: "Redo \"%@\"", comment: "Redo named action menu item"),
                     title
@@ -1079,7 +1168,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             } else {
                 menuItem.title = baseRedo
             }
-            return state.undoService.canRedo
+            return currentState.undoService.canRedo
         }
 
         if isTerminalFocused {
@@ -1128,13 +1217,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
         if action == #selector(smartPaste) {
             if editing { return true }
-            return state.clipboardService.hasItems
+            return currentState.clipboardService.hasItems
         }
 
         if action == #selector(quickLook) || action == #selector(openQuickFilter) {
             if editing { return false }
             if let keyWin = NSApp.keyWindow {
-                if let mainWin = mainController?.window, keyWin !== mainWin || keyWin.attachedSheet != nil {
+                let isManagedMainWin = GotooWindowManager.shared.controller(for: keyWin) != nil || keyWin === mainController?.window
+                if !isManagedMainWin || keyWin.attachedSheet != nil {
                     return false
                 }
                 if let resp = keyWin.firstResponder,
@@ -1202,7 +1292,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         case #selector(convertImages), #selector(rotateImageLeft), #selector(rotateImageRight):
             return sel.contains { $0.isImage && !$0.isRemote }
         case #selector(moveHere):
-            return state.clipboardService.hasItems
+            return currentState.clipboardService.hasItems
         case #selector(emptyTrash):
             return FileService.hasTrashItems()
         case #selector(goBack):
@@ -1215,19 +1305,46 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             if pane.activeServerID != nil { return (pane.remotePath ?? "/") != "/" }
             return pane.currentURL.path != "/"
         case #selector(reopenClosedTab):
-            return !state.closedTabs.isEmpty
+            return !currentState.closedTabs.isEmpty
+        case #selector(closeTab):
+            if let keyWin = NSApp.keyWindow,
+                GotooWindowManager.shared.controller(for: keyWin) == nil,
+                keyWin !== mainController?.window
+            {
+                menuItem.title = GotooL10n.text("menu.file.closeWindow", defaultValue: "Close Window", comment: "Close window menu item")
+                return true
+            }
+            if currentState.activeTab?.isMultiPane == true {
+                menuItem.title = GotooL10n.text("menu.file.closePane", defaultValue: "Close Pane", comment: "Close active split pane menu item")
+                return true
+            }
+            if currentState.tabs.count <= 1 {
+                if GotooWindowManager.shared.allControllers.count > 1 {
+                    menuItem.title = GotooL10n.text("menu.file.closeWindow", defaultValue: "Close Window", comment: "Close window menu item")
+                } else {
+                    menuItem.title = GotooL10n.text(
+                        "menu.file.closeApp", defaultValue: "Close Gotoo", comment: "Close app menu item when on last remaining pane")
+                }
+                return true
+            }
+            menuItem.title = GotooL10n.text("menu.file.closeTab", defaultValue: "Close Tab", comment: "Close tab menu item")
+            return true
+        case #selector(closeWholeTab):
+            return currentState.activeTab?.isMultiPane == true || currentState.tabs.count > 1
+        case #selector(closeActivePane):
+            return currentState.activeTab?.isMultiPane == true
         case #selector(nextTab), #selector(previousTab):
-            return state.tabs.count > 1
+            return currentState.tabs.count > 1
         case #selector(closeTerminalSession):
-            return mainController?.canCloseEmbeddedTerminalTab == true
+            return activeController?.canCloseEmbeddedTerminalTab == true
         case #selector(zoomInIcons), #selector(zoomOutIcons), #selector(resetIconZoom):
             return pane?.viewMode == .icons
         case #selector(zoomInText):
-            return state.settings.textScale < 2.0 - 0.001
+            return currentState.settings.textScale < 2.0 - 0.001
         case #selector(zoomOutText):
-            return state.settings.textScale > 1.0 + 0.001
+            return currentState.settings.textScale > 1.0 + 0.001
         case #selector(resetTextSize):
-            return abs(state.settings.textScale - 1.0) > 0.001
+            return abs(currentState.settings.textScale - 1.0) > 0.001
         default:
             return true
         }
@@ -1235,176 +1352,198 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     @objc private func smartUndo() {
         if isEditingText { NSApp.sendAction(Selector(("undo:")), to: nil, from: nil); return }
-        mainController?.undoLastFileOp()
+        activeController?.undoLastFileOp()
     }
     @objc private func smartRedo() {
         if isEditingText { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil); return }
-        mainController?.redoLastFileOp()
+        activeController?.redoLastFileOp()
     }
     @objc private func smartCopy() {
         if isEditingText { NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil); return }
-        mainController?.copySelected()
+        activeController?.copySelected()
     }
     @objc private func smartCut() {
         if isEditingText { NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil); return }
-        mainController?.cutSelected()
+        activeController?.cutSelected()
     }
     @objc private func smartPaste() {
         if isEditingText { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil); return }
-        mainController?.pasteHere(forceMove: false)
+        activeController?.pasteHere(forceMove: false)
     }
     @objc private func smartSelectAll() {
         if isEditingText { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil); return }
-        mainController?.selectAllEntries()
+        activeController?.selectAllEntries()
     }
 
     // MARK: - 菜单动作转发
 
-    @objc private func openPreferences() { mainController?.showPreferences() }
-    @objc private func newTab() { mainController?.newTab() }
-    @objc private func reopenClosedTab() { mainController?.reopenClosedTab() }
-    @objc private func closeTab() { mainController?.closeCurrentTab() }
-    @objc private func nextTab() { mainController?.selectNextTab() }
-    @objc private func previousTab() { mainController?.selectPreviousTab() }
-    @objc private func newFolder() { mainController?.newFolder() }
-    @objc private func newFile() { mainController?.newFile() }
-    @objc private func newFolderWithSelection() { mainController?.newFolderWithSelection() }
-    @objc private func openSelected() { mainController?.openSelectedEntries() }
-    @objc private func quickLook() { mainController?.toggleQuickLookPanel() }
-    @objc private func showInfo() { mainController?.showInfoDialog() }
-    @objc private func showOriginal() { mainController?.showOriginal() }
-    @objc private func shareSelected() { mainController?.shareSelected() }
-    @objc private func emptyTrash() { mainController?.emptyTrash() }
-    @objc private func compressSelected() {
-        if let sel = state.activePane?.selectedEntries { mainController?.compressEntries(sel) }
-    }
-    @objc private func compressWithOptions() { mainController?.compressWithOptions() }
-    @objc private func extractSelected() { mainController?.extractSelected() }
-    @objc private func extractToFolder() { mainController?.extractToFolder() }
-    @objc private func installSelectedPackages() { mainController?.installSelectedPackages() }
-    @objc private func moveHere() { mainController?.pasteHere(forceMove: true) }
-    @objc private func duplicateSelected() { mainController?.duplicateSelected() }
-    @objc private func renameSelected() { mainController?.renameSelected() }
-    @objc private func batchRename() { mainController?.showBatchRename() }
-    @objc private func putBackFromTrash() { mainController?.putBackSelectedTrashItems() }
-    @objc private func moveToTrash() { mainController?.moveToTrash() }
-    @objc private func deleteDirectly() { mainController?.deleteDirectly() }
-    @objc private func deselectAll() { mainController?.deselectAllEntries() }
-    @objc private func invertSelection() { mainController?.invertSelection() }
-    @objc private func selectSameType() { mainController?.selectSameType() }
-    @objc private func openQuickFilter() { mainController?.openQuickFilter() }
-    @objc private func matchSelect() { mainController?.showMatchSelect() }
-    @objc private func focusSearch() { mainController?.focusSearchField() }
-    @objc private func switchView(_ sender: NSMenuItem) {
-        if let m = ViewMode.allCases[safe: sender.tag] { mainController?.setViewMode(m) }
-    }
-    @objc private func zoomInIcons() { mainController?.zoomInIcons() }
-    @objc private func zoomOutIcons() { mainController?.zoomOutIcons() }
-    @objc private func resetIconZoom() { mainController?.resetIconZoom() }
-    @objc private func zoomInText() { state.zoomInTextScale() }
-    @objc private func zoomOutText() { state.zoomOutTextScale() }
-    @objc private func resetTextSize() { state.resetTextScale() }
-    @objc private func cycleLayout() { mainController?.cyclePaneLayout() }
-    @objc private func selectPaneLayout(_ sender: NSMenuItem) {
-        if let raw = sender.representedObject as? String, let layout = PaneLayout(rawValue: raw) {
-            mainController?.setPaneLayout(layout)
+    @objc private func openPreferences() { activeController?.showPreferences() }
+    @objc private func newWindow() {
+        let sourceFrame = activeController?.window?.frame
+        let parentRoot = activeState.sharedParent ?? activeState
+        let controller = GotooWindowManager.shared.createNewWindow(sourceFrame: sourceFrame, parent: parentRoot)
+        if !controller.hasBootstrapped {
+            controller.bootstrap()
+        }
+        if mainController == nil {
+            mainController = controller
         }
     }
-    @objc private func cyclePane() { mainController?.cycleActivePane() }
-    @objc private func swapPanes() { mainController?.swapDualPanes() }
-    @objc private func syncPaneFolder() { mainController?.syncFolderToOtherPane() }
-    @objc private func maximizePane() { mainController?.toggleMaximizeActivePane() }
-    @objc private func toggleSyncBrowsing() { state.toggleSyncBrowsing() }
-    @objc private func toggleSidebar() { mainController?.toggleSidebar() }
+    @objc private func newTab() { activeController?.newTab() }
+    @objc private func reopenClosedTab() { activeController?.reopenClosedTab() }
+    @objc private func closeTab() {
+        if let keyWin = NSApp.keyWindow,
+            GotooWindowManager.shared.controller(for: keyWin) == nil,
+            keyWin !== mainController?.window
+        {
+            keyWin.performClose(nil)
+            return
+        }
+        activeController?.closeCurrentPaneOrTab()
+    }
+    @objc private func closeWholeTab() { activeController?.closeCurrentTab() }
+    @objc private func nextTab() { activeController?.selectNextTab() }
+    @objc private func previousTab() { activeController?.selectPreviousTab() }
+    @objc private func newFolder() { activeController?.newFolder() }
+    @objc private func newFile() { activeController?.newFile() }
+    @objc private func newFolderWithSelection() { activeController?.newFolderWithSelection() }
+    @objc private func openSelected() { activeController?.openSelectedEntries() }
+    @objc private func quickLook() { activeController?.toggleQuickLookPanel() }
+    @objc private func showInfo() { activeController?.showInfoDialog() }
+    @objc private func showOriginal() { activeController?.showOriginal() }
+    @objc private func shareSelected() { activeController?.shareSelected() }
+    @objc private func emptyTrash() { activeController?.emptyTrash() }
+    @objc private func compressSelected() {
+        if let sel = activeState.activePane?.selectedEntries { activeController?.compressEntries(sel) }
+    }
+    @objc private func compressWithOptions() { activeController?.compressWithOptions() }
+    @objc private func extractSelected() { activeController?.extractSelected() }
+    @objc private func extractToFolder() { activeController?.extractToFolder() }
+    @objc private func installSelectedPackages() { activeController?.installSelectedPackages() }
+    @objc private func moveHere() { activeController?.pasteHere(forceMove: true) }
+    @objc private func duplicateSelected() { activeController?.duplicateSelected() }
+    @objc private func renameSelected() { activeController?.renameSelected() }
+    @objc private func batchRename() { activeController?.showBatchRename() }
+    @objc private func putBackFromTrash() { activeController?.putBackSelectedTrashItems() }
+    @objc private func moveToTrash() { activeController?.moveToTrash() }
+    @objc private func deleteDirectly() { activeController?.deleteDirectly() }
+    @objc private func deselectAll() { activeController?.deselectAllEntries() }
+    @objc private func invertSelection() { activeController?.invertSelection() }
+    @objc private func selectSameType() { activeController?.selectSameType() }
+    @objc private func openQuickFilter() { activeController?.openQuickFilter() }
+    @objc private func matchSelect() { activeController?.showMatchSelect() }
+    @objc private func focusSearch() { activeController?.focusSearchField() }
+    @objc private func switchView(_ sender: NSMenuItem) {
+        if let m = ViewMode.allCases[safe: sender.tag] { activeController?.setViewMode(m) }
+    }
+    @objc private func zoomInIcons() { activeController?.zoomInIcons() }
+    @objc private func zoomOutIcons() { activeController?.zoomOutIcons() }
+    @objc private func resetIconZoom() { activeController?.resetIconZoom() }
+    @objc private func zoomInText() { activeState.zoomInTextScale() }
+    @objc private func zoomOutText() { activeState.zoomOutTextScale() }
+    @objc private func resetTextSize() { activeState.resetTextScale() }
+    @objc private func cycleLayout() { activeController?.cyclePaneLayout() }
+    @objc private func selectPaneLayout(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let layout = PaneLayout(rawValue: raw) {
+            activeController?.setPaneLayout(layout)
+        }
+    }
+    @objc private func cyclePane() { activeController?.cycleActivePane() }
+    @objc private func swapPanes() { activeController?.swapDualPanes() }
+    @objc private func syncPaneFolder() { activeController?.syncFolderToOtherPane() }
+    @objc private func maximizePane() { activeController?.toggleMaximizeActivePane() }
+    @objc private func closeActivePane() { _ = activeController?.closePane() }
+    @objc private func toggleSyncBrowsing() { activeState.toggleSyncBrowsing() }
+    @objc private func toggleSidebar() { activeController?.toggleSidebar() }
     @objc private func toggleSidebarSectionMenuItem(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
             let sec = SidebarToggleableSection(rawValue: raw)
         else { return }
-        let visible = state.toggleSidebarSection(sec)
+        let visible = activeState.toggleSidebarSection(sec)
         let format =
             visible
             ? GotooL10n.text("status.sidebarSection.shown", defaultValue: "Shown sidebar section \"%@\"", comment: "Status message when sidebar section shown")
             : GotooL10n.text(
                 "status.sidebarSection.hidden", defaultValue: "Hidden sidebar section \"%@\"", comment: "Status message when sidebar section hidden")
-        state.setStatus(String(format: format, sec.displayTitle), severity: .info)
+        activeState.setStatus(String(format: format, sec.displayTitle), severity: .info)
     }
     @objc private func toggleShowHiddenSidebarItems() {
-        state.toggleShowHiddenSidebarItems()
+        activeState.toggleShowHiddenSidebarItems()
     }
     @objc private func unhideAllSidebarItems() {
-        state.unhideAllSidebarItems()
+        activeState.unhideAllSidebarItems()
     }
-    @objc private func togglePreview() { mainController?.togglePreview() }
-    @objc private func toggleRightPlugin() { mainController?.toggleRightPlugin() }
-    @objc private func toggleRightTerminal() { mainController?.toggleRightTerminal() }
-    @objc private func toggleStash() { mainController?.toggleStashShelf() }
-    @objc private func toggleHidden() { state.toggleShowHiddenFiles() }
+    @objc private func togglePreview() { activeController?.togglePreview() }
+    @objc private func toggleRightPlugin() { activeController?.toggleRightPlugin() }
+    @objc private func toggleRightTerminal() { activeController?.toggleRightTerminal() }
+    @objc private func toggleStash() { activeController?.toggleStashShelf() }
+    @objc private func toggleHidden() { activeState.toggleShowHiddenFiles() }
     @objc private func sortByMenuItem(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let key = SortKey(rawValue: raw) {
-            mainController?.sortBy(key)
+            activeController?.sortBy(key)
         }
     }
     @objc private func sortDirectionMenuItem(_ sender: NSMenuItem) {
-        mainController?.setSortAscending(sender.tag == 1)
+        activeController?.setSortAscending(sender.tag == 1)
     }
-    @objc private func toggleSortDirection() { mainController?.toggleSortDirection() }
+    @objc private func toggleSortDirection() { activeController?.toggleSortDirection() }
     @objc private func folderPlacementMenuItem(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let fp = FolderPlacement(rawValue: raw) {
-            mainController?.setFolderPlacement(fp)
+            activeController?.setFolderPlacement(fp)
         }
     }
     @objc private func groupByMenuItem(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let g = GroupByKey(rawValue: raw) {
-            mainController?.setGroupBy(g)
+            activeController?.setGroupBy(g)
         }
     }
-    @objc private func toggleGroupByKind() { mainController?.toggleGroupByKind() }
-    @objc private func toggleRememberFolderSort() { mainController?.toggleRememberFolderSort() }
-    @objc private func saveCurrentSortAsDefault() { mainController?.saveCurrentSortAsDefault() }
-    @objc private func resetFolderSortToDefault() { mainController?.resetFolderSortToDefault() }
+    @objc private func toggleGroupByKind() { activeController?.toggleGroupByKind() }
+    @objc private func toggleRememberFolderSort() { activeController?.toggleRememberFolderSort() }
+    @objc private func saveCurrentSortAsDefault() { activeController?.saveCurrentSortAsDefault() }
+    @objc private func resetFolderSortToDefault() { activeController?.resetFolderSortToDefault() }
     @objc private func selectThemePreset(_ sender: NSMenuItem) {
-        if let p = ThemePreset.allCases[safe: sender.tag] { state.applyTheme(preset: p) }
+        if let p = ThemePreset.allCases[safe: sender.tag] { activeState.applyTheme(preset: p) }
     }
     @objc private func selectAppearance(_ sender: NSMenuItem) {
-        if let a = AppearanceMode.allCases[safe: sender.tag] { state.applyTheme(appearance: a) }
+        if let a = AppearanceMode.allCases[safe: sender.tag] { activeState.applyTheme(appearance: a) }
     }
-    @objc private func toggleDarkMode() { state.toggleDarkMode() }
-    @objc private func goBack() { mainController?.goBack() }
-    @objc private func goForward() { mainController?.goForward() }
-    @objc private func goUp() { mainController?.goUp() }
-    @objc private func goHome() { mainController?.goHome() }
-    @objc private func goDesktop() { mainController?.goDesktop() }
-    @objc private func goDocuments() { mainController?.goDocuments() }
-    @objc private func goDownloads() { mainController?.goDownloads() }
-    @objc private func goApplications() { mainController?.goApplications() }
-    @objc private func goUtilities() { mainController?.goUtilities() }
-    @objc private func goComputer() { mainController?.goComputer() }
-    @objc private func goTrash() { mainController?.goTrash() }
-    @objc private func refresh() { mainController?.refresh() }
-    @objc private func focusPath() { mainController?.focusPathEditor() }
-    @objc private func connectServer() { mainController?.showConnectServer() }
-    @objc private func connectCloudDrive() { mainController?.openConnectCloudDrive() }
-    @objc private func ejectAllAppDiskImages() { mainController?.ejectAllAppDiskImages() }
-    @objc private func openPalette() { mainController?.openPalette() }
-    @objc private func openTerminal() { mainController?.invokeTerminalInCurrentFolder(toggleIfAlreadyActive: true) }
-    @objc private func newTerminalSession() { mainController?.openNewEmbeddedTerminalTab() }
-    @objc private func closeTerminalSession() { mainController?.closeCurrentEmbeddedTerminalTab() }
-    @objc private func sshQuickConnect() { mainController?.showSSHQuickConnectDialog() }
-    @objc private func openExternalTerminal() { mainController?.openExternalTerminal() }
-    @objc private func refreshTailscale() { mainController?.refreshTailscaleServers() }
-    @objc private func showTasks() { mainController?.showTaskList() }
-    @objc private func calcHash() { mainController?.showHashWindow() }
-    @objc private func convertImages() { mainController?.showConvertImages() }
-    @objc private func rotateImageLeft() { mainController?.transformSelectedImages(.rotateLeft90) }
-    @objc private func rotateImageRight() { mainController?.transformSelectedImages(.rotateRight90) }
-    @objc private func syncSelect() { mainController?.showSyncSelect() }
-    @objc private func showFolderSync() { mainController?.showFolderSync() }
-    @objc private func aiOrganizeFolder() { mainController?.promptAIOrganizeActiveFolder() }
-    @objc private func aiDedupeStudio() { mainController?.toggleBottomAIPanel(.dedupe) }
-    @objc private func aiAutoInbox() { mainController?.toggleBottomAIPanel(.inbox) }
-    @objc private func aiTimeline() { mainController?.toggleBottomAIPanel(.timeline) }
-    @objc private func saveWorkspace() { mainController?.promptSaveWorkspace() }
-    @objc private func saveTabGroup() { mainController?.promptSaveTabGroup() }
+    @objc private func toggleDarkMode() { activeState.toggleDarkMode() }
+    @objc private func goBack() { activeController?.goBack() }
+    @objc private func goForward() { activeController?.goForward() }
+    @objc private func goUp() { activeController?.goUp() }
+    @objc private func goHome() { activeController?.goHome() }
+    @objc private func goDesktop() { activeController?.goDesktop() }
+    @objc private func goDocuments() { activeController?.goDocuments() }
+    @objc private func goDownloads() { activeController?.goDownloads() }
+    @objc private func goApplications() { activeController?.goApplications() }
+    @objc private func goUtilities() { activeController?.goUtilities() }
+    @objc private func goComputer() { activeController?.goComputer() }
+    @objc private func goTrash() { activeController?.goTrash() }
+    @objc private func refresh() { activeController?.refresh() }
+    @objc private func focusPath() { activeController?.focusPathEditor() }
+    @objc private func connectServer() { activeController?.showConnectServer() }
+    @objc private func connectCloudDrive() { activeController?.openConnectCloudDrive() }
+    @objc private func ejectAllAppDiskImages() { activeController?.ejectAllAppDiskImages() }
+    @objc private func openPalette() { activeController?.openPalette() }
+    @objc private func openTerminal() { activeController?.invokeTerminalInCurrentFolder(toggleIfAlreadyActive: true) }
+    @objc private func newTerminalSession() { activeController?.openNewEmbeddedTerminalTab() }
+    @objc private func closeTerminalSession() { activeController?.closeCurrentEmbeddedTerminalTab() }
+    @objc private func sshQuickConnect() { activeController?.showSSHQuickConnectDialog() }
+    @objc private func openExternalTerminal() { activeController?.openExternalTerminal() }
+    @objc private func refreshTailscale() { activeController?.refreshTailscaleServers() }
+    @objc private func showTasks() { activeController?.showTaskList() }
+    @objc private func calcHash() { activeController?.showHashWindow() }
+    @objc private func convertImages() { activeController?.showConvertImages() }
+    @objc private func rotateImageLeft() { activeController?.transformSelectedImages(.rotateLeft90) }
+    @objc private func rotateImageRight() { activeController?.transformSelectedImages(.rotateRight90) }
+    @objc private func syncSelect() { activeController?.showSyncSelect() }
+    @objc private func showFolderSync() { activeController?.showFolderSync() }
+    @objc private func aiOrganizeFolder() { activeController?.promptAIOrganizeActiveFolder() }
+    @objc private func aiDedupeStudio() { activeController?.toggleBottomAIPanel(.dedupe) }
+    @objc private func aiAutoInbox() { activeController?.toggleBottomAIPanel(.inbox) }
+    @objc private func aiTimeline() { activeController?.toggleBottomAIPanel(.timeline) }
+    @objc private func saveWorkspace() { activeController?.promptSaveWorkspace() }
+    @objc private func saveTabGroup() { activeController?.promptSaveTabGroup() }
 
     @objc private func openDocumentation() {
         if let url = URL(string: DiagnosticsService.documentationURLString) {
@@ -1439,7 +1578,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             DiagnosticsService.diagnosticsLogger.error("Diagnostics export failed: \(error.localizedDescription, privacy: .public)")
             let errText = error.localizedDescription
             Task { @MainActor [weak self] in
-                let host = self?.mainController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
+                let host = self?.activeController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
                 _ = await WindowSheetCoordinator.confirm(
                     in: host,
                     title: GotooL10n.text(
@@ -1461,7 +1600,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     private func presentSettingsRecoveryAlertIfNeeded() {
         guard let failure = state.consumeSettingsLoadFailure() else { return }
-        let hostWindow = mainController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
+        let hostWindow = activeController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = GotooL10n.text(

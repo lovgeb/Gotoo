@@ -3855,6 +3855,40 @@
         }
       }
     },
+    "menu.file.closeApp": {
+      "comment": "Close app menu item when on last remaining pane",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Gotoo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭 Gotoo"
+          }
+        }
+      }
+    },
+    "menu.file.closePane": {
+      "comment": "Close active split pane menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Pane"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭当前窗格"
+          }
+        }
+      }
+    },
     "menu.file.closeTab": {
       "comment": "Close tab menu item",
       "localizations": {
@@ -3868,6 +3902,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "关闭标签页"
+          }
+        }
+      }
+    },
+    "menu.file.closeWholeTab": {
+      "comment": "Close entire tab menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Entire Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭整个标签页"
+          }
+        }
+      }
+    },
+    "menu.file.closeWindow": {
+      "comment": "Close window menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭窗口"
           }
         }
       }
@@ -4055,6 +4123,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "新建标签页"
+          }
+        }
+      }
+    },
+    "menu.file.newWindow": {
+      "comment": "New window menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建窗口"
           }
         }
       }
@@ -4917,6 +5002,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "外观：%@"
+          }
+        }
+      }
+    },
+    "menu.view.closePane": {
+      "comment": "Close active pane menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Active Pane"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭当前窗格"
           }
         }
       }

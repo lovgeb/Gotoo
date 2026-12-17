@@ -586,7 +586,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         let prompt = promptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
         let mode = execModePop.selectedCase(from: RuleExecutionMode.allCases) ?? .reviewFirst
-        let fallbackDir = editingRule.map { URL(fileURLWithPath: $0.watchDirectory) } ?? AppState.shared.activePane?.currentURL
+        let fallbackDir = editingRule.map { URL(fileURLWithPath: $0.watchDirectory) } ?? AppState.activeWindowState.activePane?.currentURL
         let compiled = WatchRuleCompiler.compile(
             prompt: prompt,
             defaultWatchDirectory: fallbackDir,

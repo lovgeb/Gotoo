@@ -1283,7 +1283,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     }
 
     private func suggestedWorkspaceName() -> String {
-        let activeName = AppState.shared.activePane?.currentURL.lastPathComponent ?? ""
+        let activeName = AppState.activeWindowState.activePane?.currentURL.lastPathComponent ?? ""
         let existing = Set(AppState.shared.settings.workspaces.map(\.name))
         if !activeName.isEmpty && activeName != "/" && !existing.contains(activeName) {
             return activeName

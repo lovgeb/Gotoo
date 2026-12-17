@@ -18,6 +18,9 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     public static let pureMenuOpenDelay: TimeInterval = 0.09
     public static let dualModeOpenDelay: TimeInterval = 0.18
 
+    public weak var stateOverride: AppState?
+    private var windowState: AppState { stateOverride ?? AppState.activeWindowState }
+
     public let hoverCoordinator = HoverMenuCoordinator<ToolbarHoverTrigger>(preferAbove: false)
 
     public var hoverMenusEnabled: Bool = AppState.shared.settings.hoverBarMenusEnabled {
@@ -1192,7 +1195,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     }
 
     private func makeLayoutMenuController() -> HoverActionMenuController {
-        let current = AppState.shared.activeTab?.layout
+        let activeTab = windowState.activeTab
+        let current = activeTab?.customSplitTree == nil ? activeTab?.layout : nil
         let primaryLayouts = PaneLayout.allCases.prefix(while: { $0 != .leftOneRightTwo }).map { layout in
             HoverMenuActionItem(
                 id: "layout-\(layout.rawValue)",
@@ -1238,7 +1242,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
     @objc private func layoutCycleClicked() {
         let all = PaneLayout.allCases
-        let current = AppState.shared.activeTab?.layout ?? .single
+        let current = windowState.activeTab?.layout ?? .single
         let next = all[((all.firstIndex(of: current) ?? 0) + 1) % all.count]
         onLayoutSelected?(next)
     }
@@ -1540,7 +1544,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         var sections: [HoverMenuActionSection] = []
 
         if currentLayoutTier == 4 {
-            let currentLayout = AppState.shared.activeTab?.layout
+            let activeTab = windowState.activeTab
+            let currentLayout = activeTab?.customSplitTree == nil ? activeTab?.layout : nil
             var layoutItems = PaneLayout.allCases.map { layout in
                 HoverMenuActionItem(
                     id: "overflow-layout-\(layout.rawValue)",

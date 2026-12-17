@@ -2,6 +2,722 @@ import AppKit
 import GotooAI
 import QuartzCore
 
+/// 单个窗格顶部居中拖拽把手（鼠标移至分栏窗格顶部浮现短横条，悬停横条加宽并切换抓手光标，拖动可调整分栏/拆分/新窗口）。
+@MainActor
+public final class PaneTopDragHandleView: NSView {
+    public static let compactPillSize = NSSize(width: 28, height: 4)
+    public static let expandedPillSize = NSSize(width: 52, height: 4.5)
+    public static let draggingPillSize = NSSize(width: 56, height: 5)
+    private static let hiddenPillSize = NSSize(width: 22, height: 3.5)
+    private static let pillCenterYOffsetFromTop: CGFloat = 6.5
+
+    public var onActivatePane: (() -> Void)?
+    public var onBeginDrag: ((NSPoint, NSPoint) -> Void)?
+    public var onUpdateDrag: ((NSPoint) -> Void)?
+    public var onEndDrag: ((NSPoint) -> Void)?
+
+    public private(set) var isEnabled: Bool = false
+    public private(set) var isPaneTopHovered: Bool = false
+    public private(set) var isHandleHovered: Bool = false
+    public private(set) var isDragging: Bool = false
+    private var isPressed: Bool = false
+    private var mouseDownWindowPoint: NSPoint?
+    private var didBeginDrag: Bool = false
+    private let pillLayer = CALayer()
+    private var handleTrackingArea: NSTrackingArea?
+    private var currentPillRect: NSRect = .zero
+
+    internal var isPillVisibleForTesting: Bool {
+        isEnabled && !isHidden && pillLayer.opacity > 0.01
+    }
+
+    internal var isPillExpandedForTesting: Bool {
+        isEnabled && (isHandleHovered || isDragging)
+    }
+
+    internal var pillRectForTesting: NSRect {
+        currentPillRect
+    }
+
+    public override var isFlipped: Bool { false }
+
+    public var handleHitRect: NSRect {
+        let w = min(68, bounds.width)
+        let h = min(16, bounds.height)
+        return NSRect(
+            x: floor((bounds.width - w) * 0.5),
+            y: max(0, bounds.height - h),
+            width: w,
+            height: h
+        )
+    }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setup() {
+        wantsLayer = true
+        isHidden = true
+        layer?.masksToBounds = false
+
+        pillLayer.opacity = 0
+        pillLayer.cornerRadius = Self.compactPillSize.height * 0.5
+        layer?.addSublayer(pillLayer)
+
+        toolTip = "拖动调整窗格位置"
+        setAccessibilityElement(true)
+        setAccessibilityRole(.handle)
+        setAccessibilityLabel("拖动调整窗格位置")
+    }
+
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        guard isEnabled, !isHidden, bounds.width > 8, bounds.height > 8 else { return nil }
+        let local = superview != nil ? convert(point, from: superview) : point
+        return handleHitRect.contains(local) ? self : nil
+    }
+
+    public override func layout() {
+        super.layout()
+        updateTrackingAreas()
+        updatePillAppearance(animated: false)
+    }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = handleTrackingArea {
+            removeTrackingArea(existing)
+            handleTrackingArea = nil
+        }
+        guard isEnabled, !isHidden, handleHitRect.width > 4, handleHitRect.height > 4 else { return }
+        let area = NSTrackingArea(
+            rect: handleHitRect,
+            options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeInActiveApp],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        handleTrackingArea = area
+    }
+
+    public override func resetCursorRects() {
+        super.resetCursorRects()
+        guard isEnabled, !isHidden, handleHitRect.width > 4, handleHitRect.height > 4 else { return }
+        let cursor: NSCursor = (isDragging || isPressed) ? .closedHand : .openHand
+        addCursorRect(handleHitRect, cursor: cursor)
+    }
+
+    public override func cursorUpdate(with event: NSEvent) {
+        if isEnabled, !isHidden {
+            let local = convert(event.locationInWindow, from: nil)
+            if handleHitRect.contains(local) || isDragging || isPressed {
+                ((isDragging || isPressed) ? NSCursor.closedHand : NSCursor.openHand).set()
+                return
+            }
+        }
+        super.cursorUpdate(with: event)
+    }
+
+    public override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        guard isEnabled else { return }
+        isHandleHovered = true
+        updatePillAppearance(animated: true)
+        (isDragging || isPressed ? NSCursor.closedHand : NSCursor.openHand).set()
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        guard isEnabled else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        let inside = handleHitRect.contains(local)
+        if inside != isHandleHovered {
+            isHandleHovered = inside
+            updatePillAppearance(animated: true)
+        }
+        if inside {
+            (isDragging || isPressed ? NSCursor.closedHand : NSCursor.openHand).set()
+        }
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        guard !isPressed && !isDragging else { return }
+        if isHandleHovered {
+            isHandleHovered = false
+            updatePillAppearance(animated: true)
+        }
+        NSCursor.arrow.set()
+        window?.invalidateCursorRects(for: self)
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        guard isEnabled else {
+            super.mouseDown(with: event)
+            return
+        }
+        onActivatePane?()
+        isPressed = true
+        didBeginDrag = false
+        mouseDownWindowPoint = event.locationInWindow
+        NSCursor.closedHand.set()
+        window?.invalidateCursorRects(for: self)
+        updatePillAppearance(animated: true)
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        guard isEnabled, isPressed, let startWinPt = mouseDownWindowPoint else {
+            super.mouseDragged(with: event)
+            return
+        }
+        NSCursor.closedHand.set()
+        let curWinPt = event.locationInWindow
+        let screenPt = window?.convertPoint(toScreen: curWinPt) ?? NSEvent.mouseLocation
+
+        if !didBeginDrag {
+            let dx = curWinPt.x - startWinPt.x
+            let dy = curWinPt.y - startWinPt.y
+            if hypot(dx, dy) >= TabDragGeometry.dragThreshold {
+                didBeginDrag = true
+                isDragging = true
+                updatePillAppearance(animated: true)
+                onBeginDrag?(curWinPt, screenPt)
+            }
+        } else {
+            onUpdateDrag?(screenPt)
+        }
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        guard isPressed || isDragging else {
+            super.mouseUp(with: event)
+            return
+        }
+        let wasDragging = didBeginDrag
+        let curWinPt = event.locationInWindow
+        let screenPt = window?.convertPoint(toScreen: curWinPt) ?? NSEvent.mouseLocation
+
+        isPressed = false
+        didBeginDrag = false
+        isDragging = false
+        mouseDownWindowPoint = nil
+
+        if wasDragging {
+            onEndDrag?(screenPt)
+        }
+
+        syncHoverFromWindowPointer()
+        window?.invalidateCursorRects(for: self)
+        if isHandleHovered && isEnabled {
+            NSCursor.openHand.set()
+        } else {
+            NSCursor.arrow.set()
+        }
+        updatePillAppearance(animated: true)
+    }
+
+    public func setEnabled(_ enabled: Bool) {
+        let changed = (isEnabled != enabled)
+        isEnabled = enabled
+        isHidden = !enabled
+        if !enabled {
+            isPaneTopHovered = false
+            isHandleHovered = false
+            isPressed = false
+            isDragging = false
+            didBeginDrag = false
+            mouseDownWindowPoint = nil
+        }
+        if changed {
+            updateTrackingAreas()
+            window?.invalidateCursorRects(for: self)
+        }
+        updatePillAppearance(animated: false)
+    }
+
+    public func setPaneTopHovered(_ hovered: Bool) {
+        let effective = hovered && isEnabled
+        guard isPaneTopHovered != effective else { return }
+        isPaneTopHovered = effective
+        if !effective && !isPressed && !isDragging {
+            isHandleHovered = false
+        }
+        updatePillAppearance(animated: true)
+    }
+
+    public func applyTheme() {
+        updatePillAppearance(animated: false)
+    }
+
+    public func resetDragState() {
+        isPressed = false
+        didBeginDrag = false
+        isDragging = false
+        mouseDownWindowPoint = nil
+        syncHoverFromWindowPointer()
+        window?.invalidateCursorRects(for: self)
+        if isHandleHovered && isEnabled {
+            NSCursor.openHand.set()
+        } else {
+            NSCursor.arrow.set()
+        }
+        updatePillAppearance(animated: true)
+    }
+
+    internal func setPaneTopHoveredForTesting(_ hovered: Bool) {
+        setPaneTopHovered(hovered)
+    }
+
+    internal func setHandleHoveredForTesting(_ hovered: Bool) {
+        let effective = hovered && isEnabled
+        isHandleHovered = effective
+        if effective {
+            isPaneTopHovered = true
+        }
+        updatePillAppearance(animated: false)
+    }
+
+    private func syncHoverFromWindowPointer() {
+        guard isEnabled, let window else {
+            isHandleHovered = false
+            return
+        }
+        let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        isHandleHovered = handleHitRect.contains(local)
+    }
+
+    private func updatePillAppearance(animated: Bool) {
+        let visible = isEnabled && !isHidden && (isPaneTopHovered || isHandleHovered || isDragging)
+        let targetSize: NSSize
+        let theme = AppState.shared.resolvedTheme
+        let targetColor: NSColor
+        if !visible {
+            targetSize = Self.hiddenPillSize
+            targetColor = theme.isDark ? NSColor.white.withAlphaComponent(0.28) : NSColor.black.withAlphaComponent(0.20)
+        } else if isDragging {
+            targetSize = Self.draggingPillSize
+            targetColor = theme.accent.withAlphaComponent(0.88)
+        } else if isHandleHovered {
+            targetSize = Self.expandedPillSize
+            targetColor = theme.isDark ? NSColor.white.withAlphaComponent(0.56) : NSColor.black.withAlphaComponent(0.44)
+        } else {
+            targetSize = Self.compactPillSize
+            targetColor = theme.isDark ? NSColor.white.withAlphaComponent(0.32) : NSColor.black.withAlphaComponent(0.22)
+        }
+
+        let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
+        let x = align(bounds.midX - targetSize.width * 0.5)
+        let centerY = bounds.height - Self.pillCenterYOffsetFromTop
+        let y = align(centerY - targetSize.height * 0.5)
+        let targetFrame = NSRect(x: x, y: y, width: targetSize.width, height: targetSize.height)
+        currentPillRect = targetFrame
+
+        let duration: CFTimeInterval
+        if !animated || AppState.isRunningUnitTests || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            duration = 0
+        } else {
+            duration = 0.15
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(duration <= 0)
+        CATransaction.setAnimationDuration(duration)
+        pillLayer.frame = targetFrame
+        pillLayer.cornerRadius = targetSize.height * 0.5
+        pillLayer.backgroundColor = targetColor.cgColor
+        pillLayer.opacity = visible ? 1 : 0
+        CATransaction.commit()
+    }
+}
+
+/// 单个分栏窗格右上角轻量悬停操作组（最大化/还原 + 关闭当前窗格）。
+@MainActor
+public final class PaneTopQuickActionsView: NSView {
+    public enum HoveredButton: Equatable {
+        case none
+        case maximize
+        case close
+    }
+
+    public var onToggleMaximize: (() -> Void)?
+    public var onClosePane: (() -> Void)?
+
+    public private(set) var isEnabled: Bool = false
+    public private(set) var isMaximized: Bool = false
+    public private(set) var isPaneTopHovered: Bool = false
+    public private(set) var isSuppressedForDrag: Bool = false
+    public private(set) var hoveredButton: HoveredButton = .none
+    private var pressedButton: HoveredButton = .none
+    private var trackingAreaRef: NSTrackingArea?
+
+    public let maximizeHitRect = NSRect(x: 0, y: 0, width: 24, height: 24)
+    public let closeHitRect = NSRect(x: 26, y: 0, width: 24, height: 24)
+
+    public override var isFlipped: Bool { false }
+
+    public var isVisibleForTesting: Bool {
+        isEnabled && !isHidden && alphaValue > 0.01
+    }
+
+    private var shouldBeVisible: Bool {
+        isEnabled && !isSuppressedForDrag && (isPaneTopHovered || hoveredButton != .none)
+    }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        isHidden = true
+        alphaValue = 0
+        setAccessibilityElement(false)
+    }
+
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            hoveredButton = .none
+            pressedButton = .none
+            GotooTooltipController.shared.hide(for: self)
+        }
+    }
+
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        guard shouldBeVisible, !isHidden, alphaValue > 0.01 else { return nil }
+        let local = superview != nil ? convert(point, from: superview) : point
+        return (maximizeHitRect.contains(local) || closeHitRect.contains(local)) ? self : nil
+    }
+
+    public override func layout() {
+        super.layout()
+        updateTrackingAreas()
+    }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef {
+            removeTrackingArea(existing)
+            trackingAreaRef = nil
+        }
+        guard isEnabled, !isHidden, bounds.width > 4, bounds.height > 4 else { return }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    public override func resetCursorRects() {
+        super.resetCursorRects()
+        guard shouldBeVisible else { return }
+        addCursorRect(bounds, cursor: .arrow)
+    }
+
+    public override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        guard isEnabled else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        updateHoveredButton(at: local)
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        guard isEnabled else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        updateHoveredButton(at: local)
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if hoveredButton != .none {
+            hoveredButton = .none
+            needsDisplay = true
+        }
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
+        updateVisibility(animated: true)
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        guard shouldBeVisible else {
+            super.mouseDown(with: event)
+            return
+        }
+        GotooTooltipController.shared.hide(for: self)
+        let local = convert(event.locationInWindow, from: nil)
+        let hit = button(at: local)
+        guard hit != .none else { return }
+        pressedButton = hit
+        hoveredButton = hit
+        needsDisplay = true
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        guard pressedButton != .none else {
+            super.mouseDragged(with: event)
+            return
+        }
+        let local = convert(event.locationInWindow, from: nil)
+        let currentHit = button(at: local)
+        let nextHover: HoveredButton = (currentHit == pressedButton) ? pressedButton : .none
+        if hoveredButton != nextHover {
+            hoveredButton = nextHover
+            needsDisplay = true
+        }
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        guard pressedButton != .none else {
+            super.mouseUp(with: event)
+            return
+        }
+        let activePressed = pressedButton
+        pressedButton = .none
+        let local = convert(event.locationInWindow, from: nil)
+        let releaseHit = button(at: local)
+        updateHoveredButton(at: local)
+        needsDisplay = true
+
+        guard releaseHit == activePressed else { return }
+        switch activePressed {
+        case .maximize:
+            onToggleMaximize?()
+        case .close:
+            onClosePane?()
+        case .none:
+            break
+        }
+    }
+
+    public func configure(isEnabled: Bool, isMaximized: Bool) {
+        let enabledChanged = (self.isEnabled != isEnabled)
+        self.isEnabled = isEnabled
+        self.isMaximized = isMaximized
+        self.isHidden = !isEnabled
+        if !isEnabled {
+            isPaneTopHovered = false
+            hoveredButton = .none
+            pressedButton = .none
+            GotooTooltipController.shared.hide(for: self)
+        }
+        if enabledChanged {
+            updateTrackingAreas()
+        }
+        updateVisibility(animated: false)
+        needsDisplay = true
+    }
+
+    public func setPaneTopHovered(_ hovered: Bool) {
+        let effective = hovered && isEnabled
+        guard isPaneTopHovered != effective else { return }
+        isPaneTopHovered = effective
+        if !effective && hoveredButton == .none {
+            GotooTooltipController.shared.scheduleHoverHide(for: self)
+        }
+        updateVisibility(animated: true)
+    }
+
+    public func setSuppressedForDrag(_ suppressed: Bool) {
+        guard isSuppressedForDrag != suppressed else { return }
+        isSuppressedForDrag = suppressed
+        if suppressed {
+            hoveredButton = .none
+            pressedButton = .none
+            GotooTooltipController.shared.hide(for: self)
+        }
+        updateVisibility(animated: false)
+    }
+
+    public func applyTheme() {
+        needsDisplay = true
+    }
+
+    public func refreshShortcutTooltips() {
+        guard hoveredButton != .none else { return }
+        scheduleTooltip(for: hoveredButton)
+    }
+
+    internal func setPaneTopHoveredForTesting(_ hovered: Bool) {
+        setPaneTopHovered(hovered)
+    }
+
+    private func button(at point: NSPoint) -> HoveredButton {
+        if closeHitRect.contains(point) { return .close }
+        if maximizeHitRect.contains(point) { return .maximize }
+        return .none
+    }
+
+    private func updateHoveredButton(at local: NSPoint) {
+        let next = button(at: local)
+        if next != hoveredButton {
+            hoveredButton = next
+            needsDisplay = true
+            if next == .none {
+                GotooTooltipController.shared.scheduleHoverHide(for: self)
+            } else {
+                scheduleTooltip(for: next)
+            }
+        }
+        updateVisibility(animated: true)
+    }
+
+    private func scheduleTooltip(for button: HoveredButton) {
+        switch button {
+        case .maximize:
+            GotooTooltipController.shared.schedule(
+                text: GotooTooltipController.tooltipText(isMaximized ? "还原窗格" : "最大化窗格", action: .maximizePane),
+                for: self,
+                anchorRect: maximizeHitRect
+            )
+        case .close:
+            GotooTooltipController.shared.schedule(
+                text: GotooTooltipController.tooltipText("关闭当前窗格", action: .closeTab),
+                for: self,
+                anchorRect: closeHitRect
+            )
+        case .none:
+            break
+        }
+    }
+
+    private func updateVisibility(animated: Bool) {
+        let visible = shouldBeVisible
+        let targetAlpha: CGFloat = visible ? 1 : 0
+        if !animated || AppState.isRunningUnitTests || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            alphaValue = targetAlpha
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.14
+                animator().alphaValue = targetAlpha
+            }
+        }
+        window?.invalidateCursorRects(for: self)
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard isEnabled else { return }
+        let theme = AppState.shared.resolvedTheme
+        let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+
+        let maxSymbol = isMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+        drawCircleButton(
+            in: maximizeHitRect,
+            symbol: maxSymbol,
+            pointSize: 8.5,
+            isHovered: hoveredButton == .maximize,
+            isPressed: pressedButton == .maximize,
+            isClose: false,
+            accessibilityLabel: isMaximized ? "还原窗格" : "最大化窗格",
+            theme: theme,
+            scale: scale
+        )
+        drawCircleButton(
+            in: closeHitRect,
+            symbol: "xmark",
+            pointSize: 8.5,
+            isHovered: hoveredButton == .close,
+            isPressed: pressedButton == .close,
+            isClose: true,
+            accessibilityLabel: "关闭当前窗格",
+            theme: theme,
+            scale: scale
+        )
+    }
+
+    private func drawCircleButton(
+        in hitRect: NSRect,
+        symbol: String,
+        pointSize: CGFloat,
+        isHovered: Bool,
+        isPressed: Bool,
+        isClose: Bool,
+        accessibilityLabel: String,
+        theme: ResolvedTheme,
+        scale: CGFloat
+    ) {
+        let visual = hitRect.insetBy(dx: 3, dy: 3)
+        let circlePath = NSBezierPath(ovalIn: visual)
+        let fillColor: NSColor
+        let iconTint: NSColor
+        let strokeColor: NSColor
+        if isClose && (isHovered || isPressed) {
+            fillColor = NSColor.systemRed.withAlphaComponent(isPressed ? 0.96 : 0.85)
+            iconTint = .white
+            strokeColor = NSColor.systemRed.withAlphaComponent(0.95)
+        } else if isPressed {
+            fillColor = theme.isDark ? NSColor.white.withAlphaComponent(0.28) : NSColor.black.withAlphaComponent(0.18)
+            iconTint = theme.inkPrimary
+            strokeColor = theme.strokeStrong
+        } else if isHovered {
+            fillColor = theme.isDark ? NSColor.white.withAlphaComponent(0.22) : NSColor.black.withAlphaComponent(0.13)
+            iconTint = theme.inkPrimary
+            strokeColor = theme.strokeStrong
+        } else {
+            fillColor = theme.isDark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.08)
+            iconTint = theme.inkSecondary
+            strokeColor = theme.hairline
+        }
+        fillColor.setFill()
+        circlePath.fill()
+        strokeColor.setStroke()
+        circlePath.lineWidth = 0.75
+        circlePath.stroke()
+
+        GotooSymbolMetrics.drawCenteredSymbol(
+            symbol,
+            pointSize: pointSize,
+            weight: .semibold,
+            tint: iconTint,
+            in: visual,
+            accessibilityDescription: accessibilityLabel,
+            backingScale: scale,
+            isFlipped: isFlipped
+        )
+    }
+
+    public override func isAccessibilityElement() -> Bool { false }
+    public override func accessibilityChildren() -> [Any]? {
+        guard isEnabled, !isHidden else { return [] }
+        return [
+            GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .button,
+                localFrame: { [weak self] in self?.maximizeHitRect ?? .zero },
+                label: { [weak self] in (self?.isMaximized == true) ? "还原窗格" : "最大化窗格" },
+                help: { [weak self] in
+                    GotooTooltipController.tooltipText((self?.isMaximized == true) ? "还原窗格" : "最大化窗格", action: .maximizePane)
+                },
+                isEnabled: { [weak self] in self?.isEnabled == true },
+                onPress: { [weak self] in
+                    guard let self, self.isEnabled else { return false }
+                    self.onToggleMaximize?()
+                    return true
+                }
+            ),
+            GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .button,
+                localFrame: { [weak self] in self?.closeHitRect ?? .zero },
+                label: { "关闭当前窗格" },
+                help: { GotooTooltipController.tooltipText("关闭当前窗格", action: .closeTab) },
+                isEnabled: { [weak self] in self?.isEnabled == true },
+                onPress: { [weak self] in
+                    guard let self, self.isEnabled else { return false }
+                    self.onClosePane?()
+                    return true
+                }
+            ),
+        ]
+    }
+}
+
 /// 单个文件浏览窗格：激活指示条 + 窗格微顶栏 + 全视图 FileBrowserView + 目录监听。
 @MainActor
 public final class PaneView: GotooFocusableView {
@@ -30,6 +746,7 @@ public final class PaneView: GotooFocusableView {
     public var onCopyToOtherPane: ((UUID) -> Void)?
     public var onMoveToOtherPane: ((UUID) -> Void)?
     public var onToggleMaximize: ((UUID) -> Void)?
+    public var onClosePane: ((UUID) -> Void)?
     public var onRequestSplitLayoutMenu: ((UUID) -> NSMenu?)?
     public var onDirectoryChangedExternally: ((UUID) -> Void)?
     public var onOrganizeFolder: ((UUID) -> Void)?
@@ -47,9 +764,15 @@ public final class PaneView: GotooFocusableView {
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
     public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?
+    public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
+    public var onUpdatePaneDrag: ((NSPoint) -> Void)?
+    public var onEndPaneDrag: ((NSPoint) -> Void)?
+    public var onCancelPaneDrag: (() -> Void)?
 
     public let header = PaneHeaderBar(frame: .zero)
     public let browserView = FileBrowserView(frame: .zero)
+    public let topDragHandle = PaneTopDragHandleView(frame: .zero)
+    public let topQuickActions = PaneTopQuickActionsView(frame: .zero)
     private let shadowHost = NSView(frame: .zero)
     private let cardContainer = NSView(frame: .zero)
     private let inactiveOverlay = BackgroundView(frame: .zero)
@@ -59,10 +782,15 @@ public final class PaneView: GotooFocusableView {
 
     private var headerVisible = false
     private var isActivePane = true
+    private var isMaximizedPane = false
+    private var isDragSourceDimmed = false
+    private var topHoverTrackingArea: NSTrackingArea?
     private var firstResponderObservation: NSKeyValueObservation?
     public private(set) var locationColorHex: String?
     public private(set) var locationIndicationMode: LocationIndicationMode = .outline
     public private(set) var isExternalOrRemoteLocation: Bool = false
+
+    internal var isDragSourceDimmedForTesting: Bool { isDragSourceDimmed }
 
     public init(paneID: UUID) {
         self.paneID = paneID
@@ -79,6 +807,9 @@ public final class PaneView: GotooFocusableView {
         if newWindow == nil {
             firstResponderObservation?.invalidate()
             firstResponderObservation = nil
+            topDragHandle.setPaneTopHovered(false)
+            topDragHandle.resetDragState()
+            topQuickActions.setPaneTopHovered(false)
         }
     }
 
@@ -162,6 +893,9 @@ public final class PaneView: GotooFocusableView {
         }
         header.onToggleMaximize = { [weak self] in
             guard let self else { return }; self.onToggleMaximize?(self.paneID)
+        }
+        header.onClosePane = { [weak self] in
+            guard let self else { return }; self.onClosePane?(self.paneID)
         }
         header.onRequestSplitLayoutMenu = { [weak self] in
             guard let self else { return nil }; return self.onRequestSplitLayoutMenu?(self.paneID)
@@ -283,11 +1017,38 @@ public final class PaneView: GotooFocusableView {
             self.onDirectoryChangedExternally?(self.paneID)
         }
 
+        topDragHandle.onActivatePane = { [weak self] in
+            guard let self else { return }
+            self.onActivated?(self.paneID)
+        }
+        topDragHandle.onBeginDrag = { [weak self] winPt, screenPt in
+            guard let self else { return }
+            self.onBeginPaneDrag?(self.paneID, winPt, screenPt)
+        }
+        topDragHandle.onUpdateDrag = { [weak self] screenPt in
+            self?.onUpdatePaneDrag?(screenPt)
+        }
+        topDragHandle.onEndDrag = { [weak self] screenPt in
+            self?.onEndPaneDrag?(screenPt)
+        }
+
+        topQuickActions.onToggleMaximize = { [weak self] in
+            guard let self else { return }
+            self.onActivated?(self.paneID)
+            self.onToggleMaximize?(self.paneID)
+        }
+        topQuickActions.onClosePane = { [weak self] in
+            guard let self else { return }
+            self.onClosePane?(self.paneID)
+        }
+
         addSubview(shadowHost)
         shadowHost.addSubview(cardContainer)
         cardContainer.addSubview(header)
         cardContainer.addSubview(browserView)
         cardContainer.addSubview(inactiveOverlay)
+        cardContainer.addSubview(topDragHandle)
+        cardContainer.addSubview(topQuickActions)
 
         innerRimLayer.cornerRadius = max(0, DesignTokens.paneCornerRadius - 0.75)
         innerRimLayer.borderWidth = 0.75
@@ -310,6 +1071,20 @@ public final class PaneView: GotooFocusableView {
         header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: hh)
         browserView.frame = NSRect(x: 0, y: hh, width: bounds.width, height: max(0, bounds.height - hh))
         inactiveOverlay.frame = bounds
+        let handleW = min(88, max(48, cardContainer.bounds.width - 120))
+        let handleH: CGFloat = 18
+        topDragHandle.frame = NSRect(
+            x: floor((cardContainer.bounds.width - handleW) * 0.5),
+            y: max(0, cardContainer.bounds.height - handleH),
+            width: handleW,
+            height: handleH
+        )
+        topQuickActions.frame = NSRect(
+            x: max(0, cardContainer.bounds.width - 56),
+            y: max(0, cardContainer.bounds.height - 25),
+            width: 50,
+            height: 24
+        )
         innerRimLayer.frame = cardContainer.bounds.insetBy(dx: 0.75, dy: 0.75)
         glowBorderLayer.frame = cardContainer.bounds.insetBy(dx: 1, dy: 1)
         let r = DesignTokens.paneCornerRadius
@@ -331,6 +1106,7 @@ public final class PaneView: GotooFocusableView {
 
     public func refreshShortcutTooltips() {
         header.refreshShortcutTooltips()
+        topQuickActions.refreshShortcutTooltips()
     }
 
     public func configure(
@@ -403,6 +1179,10 @@ public final class PaneView: GotooFocusableView {
             isReadOnlyArchive: pane.isBrowsingArchive
         )
         isMultiPaneLayout = isMultiPane
+        isMaximizedPane = isMaximized
+        topDragHandle.setEnabled(isMultiPane && !isMaximized)
+        topQuickActions.configure(isEnabled: isMultiPane, isMaximized: isMaximized)
+        updateTrackingAreas()
         browserView.setActivePane(isActive)
         browserView.setMultiPane(isMultiPane)
         browserView.update(pane: pane)
@@ -506,6 +1286,8 @@ public final class PaneView: GotooFocusableView {
     public func applyTheme(isMultiPane: Bool) {
         browserView.applyTheme()
         header.applyTheme()
+        topDragHandle.applyTheme()
+        topQuickActions.applyTheme()
         applyActiveAppearance(isMultiPane: isMultiPane)
         self.locationIndicationMode = AppState.shared.settings.locationIndicationMode
         applyLocationRingAppearance()
@@ -532,6 +1314,76 @@ public final class PaneView: GotooFocusableView {
             inactiveOverlay.backgroundColor = theme.paneInactiveDim
         } else {
             inactiveOverlay.isHidden = true
+        }
+    }
+
+    public func setDragSourceDimmed(_ dimmed: Bool) {
+        isDragSourceDimmed = dimmed
+        cardContainer.alphaValue = dimmed ? 0.55 : 1.0
+        topQuickActions.setSuppressedForDrag(dimmed)
+    }
+
+    public func resetTopDragHandleAfterDrag() {
+        topDragHandle.resetDragState()
+        guard let window, isMultiPaneLayout else {
+            topDragHandle.setPaneTopHovered(false)
+            topQuickActions.setPaneTopHovered(false)
+            return
+        }
+        let localPt = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        let inTop = topHoverZoneRect.contains(localPt)
+        topDragHandle.setPaneTopHovered(!isMaximizedPane && inTop)
+        topQuickActions.setPaneTopHovered(inTop)
+    }
+
+    private var topHoverZoneRect: NSRect {
+        let zoneH = min(56, bounds.height)
+        return NSRect(x: 0, y: max(0, bounds.height - zoneH), width: bounds.width, height: zoneH)
+    }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = topHoverTrackingArea {
+            removeTrackingArea(existing)
+            topHoverTrackingArea = nil
+        }
+        guard isMultiPaneLayout, bounds.width > 40, bounds.height > 44 else {
+            return
+        }
+        let area = NSTrackingArea(
+            rect: topHoverZoneRect,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        topHoverTrackingArea = area
+    }
+
+    public override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        if event.trackingArea === topHoverTrackingArea, isMultiPaneLayout {
+            topDragHandle.setPaneTopHovered(!isMaximizedPane)
+            topQuickActions.setPaneTopHovered(true)
+        }
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        guard isMultiPaneLayout else { return }
+        let localPt = convert(event.locationInWindow, from: nil)
+        let inside = topHoverZoneRect.contains(localPt)
+        if inside || !topDragHandle.isDragging {
+            topDragHandle.setPaneTopHovered(!isMaximizedPane && inside)
+            topQuickActions.setPaneTopHovered(inside)
+        }
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if event.trackingArea === topHoverTrackingArea, !topDragHandle.isDragging {
+            topDragHandle.setPaneTopHovered(false)
+            topQuickActions.setPaneTopHovered(false)
         }
     }
 
@@ -566,6 +1418,7 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
     public var onCopyOther: (() -> Void)?
     public var onMoveOther: (() -> Void)?
     public var onToggleMaximize: (() -> Void)?
+    public var onClosePane: (() -> Void)?
     public var onRequestSplitLayoutMenu: (() -> NSMenu?)?
     public var onNavigate: ((URL) -> Void)?
     public var onActivatePane: (() -> Void)?
@@ -585,6 +1438,7 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
     private let moveOtherBtn = IconToolButton(symbol: "arrow.right.doc.on.clipboard", tooltip: "移动到另一窗格")
     private let splitLayoutBtn = IconToolButton(symbol: "rectangle.split.2x1", tooltip: "调整分栏比例")
     private let maxBtn = IconToolButton(symbol: "arrow.up.left.and.arrow.down.right", tooltip: "最大化/还原窗格 (⇧⌘M)")
+    private let closeBtn = IconToolButton(symbol: "xmark", tooltip: "关闭当前窗格 (⌘W)")
 
     private var currentURL: URL = FileManager.default.homeDirectoryForCurrentUser
     private var editablePathString: String = FileManager.default.homeDirectoryForCurrentUser.path
@@ -609,9 +1463,11 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
     public var shortcutHintText: String { shortcutHintLabel.stringValue }
     public var pathTextFieldForTesting: NSTextField { pathEditor }
     public var splitLayoutButtonForTesting: IconToolButton { splitLayoutBtn }
+    public var closeButtonForTesting: IconToolButton { closeBtn }
     internal var copyOtherButtonFrameForTesting: NSRect { copyOtherBtn.frame }
     internal var moveOtherButtonFrameForTesting: NSRect { moveOtherBtn.frame }
     internal var maxButtonFrameForTesting: NSRect { maxBtn.frame }
+    internal var closeButtonFrameForTesting: NSRect { closeBtn.frame }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -632,6 +1488,10 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: self.splitLayoutBtn.bounds.height + 2), in: self.splitLayoutBtn)
         }
         maxBtn.onClick = { [weak self] in self?.onToggleMaximize?() }
+        closeBtn.acceptsKeyboardFocus = true
+        closeBtn.symbolPointSize = 10.5
+        closeBtn.setAccessibilityLabel("关闭当前窗格")
+        closeBtn.onClick = { [weak self] in self?.onClosePane?() }
 
         pathLabel.lineBreakMode = .byTruncatingMiddle
         pathLabel.setAccessibilityLabel("当前工作路径")
@@ -660,7 +1520,7 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
 
         for v: NSView in [
             backBtn, fwdBtn, upBtn, locationIconView, pathLabel, pathEditor, shortcutHintLabel, readOnlyArchiveBadge, syncBadge, copyOtherBtn, moveOtherBtn,
-            splitLayoutBtn, maxBtn,
+            splitLayoutBtn, maxBtn, closeBtn,
         ] {
             addSubview(v)
         }
@@ -697,6 +1557,7 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         backBtn.toolTip = GotooTooltipController.tooltipText("窗格后退", action: .goBack)
         fwdBtn.toolTip = GotooTooltipController.tooltipText("窗格前进", action: .goForward)
         upBtn.toolTip = GotooTooltipController.tooltipText("上一级", action: .goUp)
+        closeBtn.toolTip = GotooTooltipController.tooltipText("关闭当前窗格", action: .closeTab)
         pathTooltipText = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
         shortcutHintLabel.stringValue = AppState.shared.binding(for: .focusPath).displayString
         needsLayout = true
@@ -710,7 +1571,7 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         shortcutHintLabel.font = scale.microFont
         readOnlyArchiveBadge.font = scale.microFont
         syncBadge.font = scale.microFont
-        for btn in [backBtn, fwdBtn, upBtn, copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn] {
+        for btn in [backBtn, fwdBtn, upBtn, copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn, closeBtn] {
             btn.needsDisplay = true
         }
         let theme = AppState.shared.resolvedTheme
@@ -789,6 +1650,7 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         fwdBtn.toolTip = GotooTooltipController.tooltipText("窗格前进", action: .goForward)
         upBtn.toolTip = GotooTooltipController.tooltipText("上一级", action: .goUp)
         maxBtn.toolTip = GotooTooltipController.tooltipText(isMaximized ? "还原窗格" : "最大化窗格", action: .maximizePane)
+        closeBtn.toolTip = GotooTooltipController.tooltipText("关闭当前窗格", action: .closeTab)
         pathTooltipText = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
         shortcutHintLabel.stringValue = AppState.shared.binding(for: .focusPath).displayString
 
@@ -802,13 +1664,14 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         readOnlyArchiveBadge.isHidden = !isReadOnlyArchive || isEditingPath
         splitLayoutBtn.isHidden = !isMultiPane || isMaximized
         maxBtn.isHidden = !isMultiPane
+        closeBtn.isHidden = !isMultiPane
         syncBadge.isHidden = !(isMultiPane && syncOn)
         for b in [backBtn, fwdBtn, upBtn] {
             b.isHidden = true
         }
         maxBtn.symbolName = isMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
         let ctrlAlpha: CGFloat = isActive ? 1.0 : 0.55
-        for b in [backBtn, fwdBtn, upBtn, splitLayoutBtn, maxBtn] {
+        for b in [backBtn, fwdBtn, upBtn, splitLayoutBtn, maxBtn, closeBtn] {
             b.alphaValue = ctrlAlpha
         }
         needsLayout = true
@@ -959,7 +1822,7 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         if isEditingPath {
             return super.hitTest(point)
         }
-        for btn in [copyOtherBtn, moveOtherBtn, maxBtn] where !btn.isHidden && btn.frame.contains(local) {
+        for btn in [copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn, closeBtn] where !btn.isHidden && btn.frame.contains(local) {
             return super.hitTest(point)
         }
         return self
@@ -1110,6 +1973,8 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         var rx = bounds.width - 10
         if isMultiPane {
             rx -= btnSize
+            closeBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
+            rx -= (btnGap + btnSize)
             maxBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
             if !splitLayoutBtn.isHidden {
                 rx -= (btnGap + btnSize)
@@ -1129,6 +1994,7 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
                 syncBadge.frame = NSRect(x: rx, y: 0, width: badgeW, height: h)
             }
         } else {
+            closeBtn.frame = .zero
             splitLayoutBtn.frame = .zero
         }
 
@@ -1262,11 +2128,17 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         case step(paneID: UUID, vertical: Bool, delta: CGFloat)
         case ratio(paneID: UUID, vertical: Bool, ratio: CGFloat)
         case balanceAll
+        case detachToTab(paneID: UUID)
+        case detachToNewWindow(paneID: UUID)
+        case closePane(paneID: UUID)
     }
 
+    private let dockOverlayView = WorkspaceDockOverlayView(frame: .zero)
     private var rootSplit: GotooCanvasSplitView?
     private var secondarySplits: [GotooCanvasSplitView] = []
+    private var pendingCustomTreeForLayout: PaneSplitNode?
     internal var rootSplitForTesting: GotooCanvasSplitView? { rootSplit }
+    internal var dockOverlayViewForTesting: WorkspaceDockOverlayView { dockOverlayView }
     private var layoutSignature: String = ""
     private var needsInitialDividerBalance = false
     private var hasSidebar = true
@@ -1285,6 +2157,9 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         super.init(frame: frameRect)
         wantsLayer = true
         clipsToBounds = false
+        dockOverlayView.frame = bounds
+        dockOverlayView.autoresizingMask = [.width, .height]
+        addSubview(dockOverlayView)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1306,11 +2181,64 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         super.layout()
         let gridFrame = contentInsetFrame
         for sub in subviews {
-            sub.frame = gridFrame
+            if sub === dockOverlayView {
+                sub.frame = bounds
+            } else {
+                sub.frame = gridFrame
+            }
         }
-        if needsInitialDividerBalance && gridFrame.width > 120 && gridFrame.height > 120 {
-            needsInitialDividerBalance = false
-            balanceSplitDividers()
+        if gridFrame.width > 120 && gridFrame.height > 120 {
+            if needsInitialDividerBalance {
+                needsInitialDividerBalance = false
+                balanceSplitDividers()
+            } else if let pendingTree = pendingCustomTreeForLayout, let rootSplit {
+                pendingCustomTreeForLayout = nil
+                applyCustomSplitDividerPositions(node: pendingTree, view: rootSplit)
+            }
+        }
+    }
+
+    public func contentDropBounds() -> NSRect {
+        contentInsetFrame
+    }
+
+    public func visiblePaneRectsInGrid() -> [(paneID: UUID, rect: NSRect)] {
+        paneViews.compactMap { id, view in
+            guard view.superview != nil, !view.isHidden, view.frame.width > 0, view.frame.height > 0 else {
+                return nil
+            }
+            return (paneID: id, rect: view.convert(view.bounds, to: self))
+        }
+        .sorted { lhs, rhs in
+            if abs(lhs.rect.minX - rhs.rect.minX) > 4 {
+                return lhs.rect.minX < rhs.rect.minX
+            }
+            return lhs.rect.maxY > rhs.rect.maxY
+        }
+    }
+
+    public func updateDockPreview(
+        rect: NSRect?,
+        edge: PaneDropEdge?,
+        isOuterWrap: Bool,
+        theme: ResolvedTheme
+    ) {
+        ensureDockOverlayTopmost()
+        dockOverlayView.frame = bounds
+        dockOverlayView.setPreview(rect: rect, edge: edge, isOuterWrap: isOuterWrap, theme: theme)
+    }
+
+    public func clearDockPreview() {
+        dockOverlayView.clearPreview()
+    }
+
+    private func ensureDockOverlayTopmost() {
+        if dockOverlayView.superview !== self {
+            dockOverlayView.frame = bounds
+            dockOverlayView.autoresizingMask = [.width, .height]
+            addSubview(dockOverlayView)
+        } else if subviews.last !== dockOverlayView {
+            addSubview(dockOverlayView, positioned: .above, relativeTo: nil)
         }
     }
 
@@ -1427,6 +2355,41 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         balance.toolTip = "将当前多窗格布局恢复为均分比例"
         menu.addItem(balance)
 
+        if paneViews.count > 1 {
+            menu.addItem(.separator())
+
+            let detachToTab = NSMenuItem(
+                title: "拆分为独立标签页",
+                action: #selector(handleGridSplitMenuAction(_:)),
+                keyEquivalent: ""
+            )
+            detachToTab.target = self
+            detachToTab.representedObject = GridSplitMenuAction.detachToTab(paneID: paneID)
+            detachToTab.toolTip = "将此窗格拆分为当前窗口的新标签页"
+            menu.addItem(detachToTab)
+
+            let detachToWindow = NSMenuItem(
+                title: "移至新窗口",
+                action: #selector(handleGridSplitMenuAction(_:)),
+                keyEquivalent: ""
+            )
+            detachToWindow.target = self
+            detachToWindow.representedObject = GridSplitMenuAction.detachToNewWindow(paneID: paneID)
+            detachToWindow.toolTip = "将此窗格拆出到独立窗口"
+            menu.addItem(detachToWindow)
+
+            let closeItem = NSMenuItem(
+                title: "关闭此窗格",
+                action: #selector(handleGridSplitMenuAction(_:)),
+                keyEquivalent: ""
+            )
+            closeItem.target = self
+            closeItem.representedObject = GridSplitMenuAction.closePane(paneID: paneID)
+            closeItem.applyShortcut(.closeTab)
+            closeItem.toolTip = "关闭当前分栏窗格"
+            menu.addItem(closeItem)
+        }
+
         return menu
     }
 
@@ -1439,6 +2402,12 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             setSplitRatio(for: paneID, vertical: vertical, ratio: ratio)
         case .balanceAll:
             balanceSplitDividers()
+        case .detachToTab(let paneID):
+            paneActionProxy?.onDetachPaneToTab?(paneID)
+        case .detachToNewWindow(let paneID):
+            paneActionProxy?.onDetachPaneToNewWindow?(paneID)
+        case .closePane(let paneID):
+            paneActionProxy?.onClosePane?(paneID)
         }
     }
 
@@ -1471,9 +2440,8 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             needsLayout = true
         }
 
-        let count = tab.layout.paneCount
-        let activePanes = Array(tab.panes.prefix(count))
-        let isMulti = count > 1
+        let activePanes = tab.visiblePanes
+        let isMulti = tab.isMultiPane
 
         // 创建或复用 PaneView
         let activeIDs = Set(activePanes.map(\.id))
@@ -1498,10 +2466,11 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             maximizedPaneID = nil
         }
 
-        let sig = "\(tab.layout.rawValue)|\(maximizedPaneID?.uuidString ?? "")|\(activePanes.map(\.id.uuidString).joined(separator: ","))"
+        let splitTree = tab.effectiveSplitTree
+        let sig = "\(splitTree.signature)|\(maximizedPaneID?.uuidString ?? "")"
         if sig != layoutSignature {
             layoutSignature = sig
-            rebuildLayoutTree(layout: tab.layout, orderedViews: orderedViews)
+            rebuildLayoutTree(tab: tab, orderedViews: orderedViews)
             onLayoutTreeDidRebuild?()
         }
 
@@ -1544,22 +2513,33 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         paneViews[id]
     }
 
-    private func rebuildLayoutTree(layout: PaneLayout, orderedViews: [PaneView]) {
+    private func rebuildLayoutTree(tab: WindowTab, orderedViews: [PaneView]) {
         for pv in paneViews.values {
             pv.removeFromSuperview()
             pv.translatesAutoresizingMaskIntoConstraints = true
         }
-        subviews.forEach { $0.removeFromSuperview() }
+        subviews.filter { $0 !== dockOverlayView }.forEach { $0.removeFromSuperview() }
         rootSplit = nil
         secondarySplits.removeAll()
+        pendingCustomTreeForLayout = nil
 
         let gridFrame = contentInsetFrame
         if let maxID = maximizedPaneID, let maxView = paneViews[maxID] {
             maxView.frame = gridFrame
             maxView.autoresizingMask = [.width, .height]
             addSubview(maxView)
+            ensureDockOverlayTopmost()
             return
         }
+
+        if let customTree = tab.customSplitTree {
+            defer { ensureDockOverlayTopmost() }
+            rebuildCustomSplitTree(node: customTree, gridFrame: gridFrame)
+            return
+        }
+
+        defer { ensureDockOverlayTopmost() }
+        let layout = tab.layout
 
         switch layout {
         case .single:
@@ -1762,6 +2742,96 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         }
     }
 
+    private func rebuildCustomSplitTree(node: PaneSplitNode, gridFrame: NSRect) {
+        let targetFrame = NSRect(
+            x: gridFrame.minX,
+            y: gridFrame.minY,
+            width: max(320, gridFrame.width),
+            height: max(200, gridFrame.height)
+        )
+        guard let rootView = buildCustomSplitView(node: node, inSize: targetFrame.size) else {
+            return
+        }
+        rootView.frame = gridFrame
+        rootView.autoresizingMask = [.width, .height]
+        addSubview(rootView)
+
+        if let split = rootView as? GotooCanvasSplitView {
+            rootSplit = split
+            secondarySplits.removeAll { $0 === split }
+            needsInitialDividerBalance = false
+            pendingCustomTreeForLayout = node
+            applyCustomSplitDividerPositions(node: node, view: split)
+        } else {
+            rootSplit = nil
+            needsInitialDividerBalance = false
+        }
+    }
+
+    private func buildCustomSplitView(node: PaneSplitNode, inSize size: NSSize) -> NSView? {
+        switch node {
+        case .leaf(let paneID):
+            guard let pv = paneViews[paneID] else { return nil }
+            pv.frame = NSRect(origin: .zero, size: size)
+            return pv
+
+        case .split(let axis, let ratio, let first, let second):
+            let isVerticalDivider = (axis == .horizontal)
+            let split = makeSplitView(vertical: isVerticalDivider)
+            split.frame = NSRect(origin: .zero, size: size)
+            let clamped = CGFloat(PaneSplitNode.clampedRatio(ratio))
+
+            let firstSize: NSSize
+            let secondSize: NSSize
+            let dividerPos: CGFloat
+            if isVerticalDivider {
+                let usableW = max(160, size.width - split.dividerThickness)
+                let w1 = floor(usableW * clamped)
+                let w2 = max(80, usableW - w1)
+                firstSize = NSSize(width: w1, height: size.height)
+                secondSize = NSSize(width: w2, height: size.height)
+                dividerPos = w1
+            } else {
+                let usableH = max(120, size.height - split.dividerThickness)
+                let h1 = floor(usableH * clamped)
+                let h2 = max(60, usableH - h1)
+                firstSize = NSSize(width: size.width, height: h1)
+                secondSize = NSSize(width: size.width, height: h2)
+                dividerPos = h1
+            }
+
+            let firstView = buildCustomSplitView(node: first, inSize: firstSize)
+            let secondView = buildCustomSplitView(node: second, inSize: secondSize)
+            if let firstView, let secondView {
+                split.addArrangedSubview(firstView)
+                split.addArrangedSubview(secondView)
+                secondarySplits.append(split)
+                split.adjustSubviews()
+                split.setPosition(dividerPos, ofDividerAt: 0)
+                return split
+            }
+            return firstView ?? secondView
+        }
+    }
+
+    private func applyCustomSplitDividerPositions(node: PaneSplitNode, view: NSView) {
+        guard case .split(let axis, let ratio, let first, let second) = node,
+            let split = view as? GotooCanvasSplitView,
+            split.arrangedSubviews.count >= 2
+        else {
+            return
+        }
+        split.adjustSubviews()
+        let isVerticalDivider = (axis == .horizontal)
+        let span = isVerticalDivider ? split.bounds.width : split.bounds.height
+        let usable = max(1, span - split.dividerThickness)
+        let pos = floor(usable * CGFloat(PaneSplitNode.clampedRatio(ratio)))
+        split.setPosition(pos, ofDividerAt: 0)
+
+        applyCustomSplitDividerPositions(node: first, view: split.arrangedSubviews[0])
+        applyCustomSplitDividerPositions(node: second, view: split.arrangedSubviews[1])
+    }
+
     private func makeSplitView(vertical: Bool) -> GotooCanvasSplitView {
         let s = GotooCanvasSplitView(frame: contentInsetFrame, dividerThickness: DesignTokens.paneGutter)
         s.isVertical = vertical
@@ -1794,6 +2864,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onCopyToOtherPane = { [weak self] pid in self?.paneActionProxy?.onCopyToOtherPane?(pid) }
         pv.onMoveToOtherPane = { [weak self] pid in self?.paneActionProxy?.onMoveToOtherPane?(pid) }
         pv.onToggleMaximize = { [weak self] pid in self?.paneActionProxy?.onToggleMaximize?(pid) }
+        pv.onClosePane = { [weak self] pid in self?.paneActionProxy?.onClosePane?(pid) }
         pv.onRequestSplitLayoutMenu = { [weak self] pid in self?.splitLayoutMenu(for: pid) }
         pv.onDirectoryChangedExternally = { [weak self] pid in self?.paneActionProxy?.onDirectoryChangedExternally?(pid) }
         pv.onOrganizeFolder = { [weak self] pid in self?.paneActionProxy?.onOrganizeFolder?(pid) }
@@ -1819,6 +2890,18 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onRetryRemoteLoad = { [weak self] pid in self?.paneActionProxy?.onRetryRemoteLoad?(pid) }
         pv.onReconnectRemote = { [weak self] pid in self?.paneActionProxy?.onReconnectRemote?(pid) }
         pv.onLoadStateAction = { [weak self] pid, action in self?.paneActionProxy?.onLoadStateAction?(pid, action) }
+        pv.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
+            self?.paneActionProxy?.onBeginPaneDrag?(pid, winPt, screenPt)
+        }
+        pv.onUpdatePaneDrag = { [weak self] screenPt in
+            self?.paneActionProxy?.onUpdatePaneDrag?(screenPt)
+        }
+        pv.onEndPaneDrag = { [weak self] screenPt in
+            self?.paneActionProxy?.onEndPaneDrag?(screenPt)
+        }
+        pv.onCancelPaneDrag = { [weak self] in
+            self?.paneActionProxy?.onCancelPaneDrag?()
+        }
         pv.setTypographyTier(typographyTier)
         return pv
     }
@@ -1848,6 +2931,9 @@ public final class PaneViewActionProxy {
     public var onCopyToOtherPane: ((UUID) -> Void)?
     public var onMoveToOtherPane: ((UUID) -> Void)?
     public var onToggleMaximize: ((UUID) -> Void)?
+    public var onDetachPaneToTab: ((UUID) -> Void)?
+    public var onDetachPaneToNewWindow: ((UUID) -> Void)?
+    public var onClosePane: ((UUID) -> Void)?
     public var onDirectoryChangedExternally: ((UUID) -> Void)?
     public var onOrganizeFolder: ((UUID) -> Void)?
     public var onDedupeFolder: ((UUID) -> Void)?
@@ -1864,6 +2950,10 @@ public final class PaneViewActionProxy {
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
     public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?
+    public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
+    public var onUpdatePaneDrag: ((NSPoint) -> Void)?
+    public var onEndPaneDrag: ((NSPoint) -> Void)?
+    public var onCancelPaneDrag: (() -> Void)?
 
     public init() {}
 }
