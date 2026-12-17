@@ -194,6 +194,29 @@ struct PluginSystemTests {
         #expect(process.terminationStatus == 0)
     }
 
+    private static func createTarArchive(from sourceDir: URL, to archiveURL: URL) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = [
+            "-c",
+            """
+            import os, sys, tarfile
+            src, dst = sys.argv[1], sys.argv[2]
+            with tarfile.open(dst, 'w') as tf:
+                for root, _, files in os.walk(src):
+                    for f in files:
+                        full = os.path.join(root, f)
+                        rel = os.path.relpath(full, src)
+                        tf.add(full, arcname=rel)
+            """,
+            sourceDir.path,
+            archiveURL.path,
+        ]
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+    }
+
     private static func utcCalendar() -> Calendar {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
@@ -455,6 +478,39 @@ struct PluginSystemTests {
         #expect(FileManager.default.fileExists(atPath: validDataDir.path))
         #expect(throws: PluginValidationError.self) {
             _ = try manager.pluginDataDirectory(for: "../escape")
+        }
+    }
+
+    @MainActor
+    @Test("PluginManager returns installFailed when unzip fails to extract a .zip archive")
+    func managerFailingZipExtractionReturnsInstallFailed() throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-manager-unzip-fail-test")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let builtInDir = workspace.appendingPathComponent("BuiltIn", isDirectory: true)
+        let installedDir = workspace.appendingPathComponent("Installed", isDirectory: true)
+        let dataDir = workspace.appendingPathComponent("PluginData", isDirectory: true)
+        let sourceDir = workspace.appendingPathComponent("tar-src", isDirectory: true)
+        try Self.writePluginFixture(at: sourceDir, id: "com.gotoo.badzip", name: "Bad Zip", version: "1.0.0")
+
+        // Valid tar archive with a .zip suffix passes tar -tvf safety validation, then fails in /usr/bin/unzip.
+        let nonZipArchive = workspace.appendingPathComponent("not-a-zip.gotooplugin.zip")
+        try Self.createTarArchive(from: sourceDir, to: nonZipArchive)
+
+        let settingsBox = SettingsBox(PluginSystemSettings(enabled: true))
+        let manager = PluginManager(
+            builtInDirectory: builtInDir,
+            installedDirectory: installedDir,
+            pluginDataDirectory: dataDir,
+            settingsProvider: { settingsBox.value },
+            settingsUpdater: { mutate in mutate(&settingsBox.value) }
+        )
+
+        let result = manager.installPlugin(from: nonZipArchive)
+        if case .failure(.installFailed(let message)) = result {
+            #expect(!message.isEmpty)
+        } else {
+            Issue.record("Expected installFailed when unzip fails to extract archive, got \(result)")
         }
     }
 

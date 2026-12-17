@@ -770,7 +770,7 @@ public final class PluginManager {
             return .failure(.installFailed("无法启动 unzip：\(error.localizedDescription)"))
         }
 
-        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
         process.waitUntilExit()
 
         guard process.terminationStatus == 0 else {
