@@ -7,6 +7,8 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     public var onExtracted: ((String) -> Void)?
 
     public let archiveURL: URL
+    private let passwordSessionID = UUID()
+    private let passwordStore: ArchiveSessionPasswordStore
     private var allEntries: [ArchiveEntry] = []
     private var displayedEntries: [ArchiveEntry] = []
     private var currentDirPath: String = ""
@@ -43,8 +45,9 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     private let extractPrimaryBtn = GotooPillButton(title: "全部解压", symbol: "archivebox", style: .accent)
     private let extractToBtn = GotooPillButton(title: "解压到…", symbol: "folder.badge.plus", style: .neutral)
 
-    public init(archiveURL: URL) {
+    public init(archiveURL: URL, passwordStore: ArchiveSessionPasswordStore = .shared) {
         self.archiveURL = archiveURL.standardizedFileURL
+        self.passwordStore = passwordStore
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 840, height: 550),
             styleMask: [.titled, .closable, .resizable],
@@ -67,11 +70,48 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
     public override func close() {
         cancelReadOnlyTasks()
+        passwordStore.clearSession(passwordSessionID)
         super.close()
     }
 
     public func windowWillClose(_ notification: Notification) {
         cancelReadOnlyTasks()
+        passwordStore.clearSession(passwordSessionID)
+    }
+
+    private func runWithArchivePassword<T>(
+        _ operation: @escaping (_ password: String?) async -> Result<T, FileOpError>
+    ) async -> Result<T, FileOpError> {
+        var currentPassword = passwordStore.password(for: archiveURL, sessionID: passwordSessionID)
+        while !Task.isCancelled {
+            let result = await operation(currentPassword)
+            switch result {
+            case .success:
+                return result
+            case .failure(let err):
+                guard err.isArchivePasswordError else {
+                    return .failure(err)
+                }
+                let isRetry = err.isArchiveWrongPassword || currentPassword != nil
+                if isRetry {
+                    passwordStore.removePassword(for: archiveURL, sessionID: passwordSessionID)
+                }
+                guard
+                    let entered = await ArchivePasswordPromptSheetController.presentSheet(
+                        in: window,
+                        archiveName: archiveURL.lastPathComponent,
+                        isRetry: isRetry,
+                        errorMessage: isRetry ? err.message : nil
+                    )
+                else {
+                    return .failure(err)
+                }
+                guard !Task.isCancelled else { return .failure(err) }
+                currentPassword = entered
+                passwordStore.setPassword(entered, for: archiveURL, sessionID: passwordSessionID)
+            }
+        }
+        return .failure(FileOpError(message: "操作已取消"))
     }
 
     private func cancelReadOnlyTasks() {
@@ -107,8 +147,11 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
         let url = archiveURL
         loadTask = Task { [weak self] in
-            let result = await ArchiveBrowseService.listEntriesAsync(in: url)
-            guard let self, !Task.isCancelled, self.loadGeneration == generation else { return }
+            guard let self else { return }
+            let result = await self.runWithArchivePassword { password in
+                await ArchiveBrowseService.listEntriesAsync(in: url, password: password)
+            }
+            guard !Task.isCancelled, self.loadGeneration == generation else { return }
             self.isLoadingEntries = false
             self.loadTask = nil
             switch result {
@@ -429,17 +472,28 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
         showPreviewMessage("正在加载预览…")
         previewTask = Task { [weak self] in
-            let data = await ArchiveBrowseService.previewDataAsync(for: entryPath, in: url, maxBytes: 512 * 1024)
-            guard let self,
-                !Task.isCancelled,
+            guard let self else { return }
+            let previewResult = await self.runWithArchivePassword { password in
+                await ArchiveBrowseService.previewDataResultAsync(
+                    for: entryPath,
+                    in: url,
+                    maxBytes: 512 * 1024,
+                    password: password
+                )
+            }
+            guard !Task.isCancelled,
                 self.previewGeneration == generation,
                 self.selectedArchiveEntries().first?.path == entryPath
             else {
                 return
             }
             self.previewTask = nil
-            guard let data else {
-                self.showPreviewMessage("无法读取预览数据（可能是加密归档或受限格式）。")
+            let data: Data
+            switch previewResult {
+            case .success(let previewData):
+                data = previewData
+            case .failure(let err):
+                self.showPreviewMessage(err.message)
                 return
             }
 
@@ -520,8 +574,15 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
         let url = archiveURL
         extractTask = Task { [weak self] in
-            let result = await ArchiveBrowseService.extractSelectedAsync(paths, from: url, to: destination)
             guard let self else { return }
+            let result = await self.runWithArchivePassword { password in
+                await ArchiveBrowseService.extractSelectedAsync(
+                    paths,
+                    from: url,
+                    to: destination,
+                    password: password
+                )
+            }
             self.isExtracting = false
             self.extractTask = nil
             self.updateActionButtons()
@@ -539,7 +600,28 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     @objc private func extractAllHere() {
         let entry = FileService.makeEntry(for: archiveURL)
         let dest = archiveURL.deletingLastPathComponent()
-        TaskQueue.shared.enqueue([entry], kind: .extract, destination: dest)
+        let storedPassword = passwordStore.password(for: archiveURL, sessionID: passwordSessionID)
+        if storedPassword == nil && ArchiveBrowseService.zipContainsEncryptedEntries(at: archiveURL) {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard
+                    let entered = await ArchivePasswordPromptSheetController.presentSheet(
+                        in: self.window,
+                        archiveName: self.archiveURL.lastPathComponent,
+                        isRetry: false
+                    )
+                else {
+                    return
+                }
+                self.passwordStore.setPassword(entered, for: self.archiveURL, sessionID: self.passwordSessionID)
+                TaskQueue.shared.enqueue([entry], kind: .extract, destination: dest, password: entered)
+                let msg = "已将全量解压加入任务队列"
+                self.statsLabel.stringValue = msg
+                self.onExtracted?(msg)
+            }
+            return
+        }
+        TaskQueue.shared.enqueue([entry], kind: .extract, destination: dest, password: storedPassword)
         let msg = "已将全量解压加入任务队列"
         statsLabel.stringValue = msg
         onExtracted?(msg)
@@ -549,6 +631,9 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
     internal var isLoadingForTesting: Bool { isLoadingEntries }
     internal var isExtractingForTesting: Bool { isExtracting }
+    internal var hasStoredPasswordForTesting: Bool {
+        passwordStore.password(for: archiveURL, sessionID: passwordSessionID) != nil
+    }
     internal var displayedEntryNamesForTesting: [String] { displayedEntries.map(\.name) }
     internal var statsTextForTesting: String { statsLabel.stringValue }
     internal var previewTextForTesting: String { previewTextLabel.stringValue }

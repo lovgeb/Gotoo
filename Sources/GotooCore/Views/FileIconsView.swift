@@ -691,7 +691,11 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
         let targetDir: URL?
         let highlightIP: IndexPath?
         let highlightAll: Bool
-        if dropOperation.pointee == .on, let entry = entry(at: ip), entry.isDirectory && !entry.isRemote && !entry.isArchiveMember {
+        if dropOperation.pointee == .on,
+            let entry = entry(at: ip),
+            entry.isDirectory && !entry.isRemote
+                && (!entry.isArchiveMember || FileDragDrop.isWritableArchiveDestination(entry.url))
+        {
             targetDir = entry.url
             highlightIP = ip
             highlightAll = false
@@ -711,7 +715,10 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
             let isCopy = FileDragDrop.isCopyForced(info: draggingInfo)
             op = FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy)
         } else {
-            op = (dest.isFileURL && !ArchiveLocationURL.isArchiveURL(dest)) ? .copy : []
+            let canReceivePromise =
+                (dest.isFileURL && !ArchiveLocationURL.isArchiveURL(dest))
+                || FileDragDrop.isWritableArchiveDestination(dest)
+            op = canReceivePromise ? .copy : []
         }
         if op.isEmpty {
             clearDropHighlights()
@@ -733,7 +740,11 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
         guard !urls.isEmpty || !promises.isEmpty else { return false }
 
         let target: URL?
-        if dropOperation == .on, let entry = entry(at: indexPath), entry.isDirectory && !entry.isRemote && !entry.isArchiveMember {
+        if dropOperation == .on,
+            let entry = entry(at: indexPath),
+            entry.isDirectory && !entry.isRemote
+                && (!entry.isArchiveMember || FileDragDrop.isWritableArchiveDestination(entry.url))
+        {
             target = entry.url
         } else {
             target = currentDirectory

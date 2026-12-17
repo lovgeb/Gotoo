@@ -50,6 +50,7 @@ public enum AsyncProcessRunner {
         currentDirectoryURL: URL? = nil,
         captureStdout: Bool = true,
         captureStderr: Bool = true,
+        useNullStdin: Bool = false,
         maxStdoutBytes: Int? = nil,
         timeoutSeconds: TimeInterval? = nil,
         terminationGraceSeconds: TimeInterval = 0.5
@@ -70,6 +71,7 @@ public enum AsyncProcessRunner {
             currentDirectoryURL: currentDirectoryURL,
             captureStdout: captureStdout,
             captureStderr: captureStderr,
+            useNullStdin: useNullStdin,
             maxStdoutBytes: maxStdoutBytes,
             terminationGraceSeconds: max(0.05, terminationGraceSeconds),
             escalationQueue: escalationQueue
@@ -133,6 +135,7 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
         currentDirectoryURL: URL?,
         captureStdout: Bool,
         captureStderr: Bool,
+        useNullStdin: Bool,
         maxStdoutBytes: Int?,
         terminationGraceSeconds: TimeInterval,
         escalationQueue: DispatchQueue
@@ -147,6 +150,9 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
             proc.currentDirectoryURL = currentDirectoryURL
         }
 
+        if useNullStdin {
+            proc.standardInput = FileHandle.nullDevice
+        }
         let outPipe: Pipe? = captureStdout ? Pipe() : nil
         let errPipe: Pipe? = captureStderr ? Pipe() : nil
         proc.standardOutput = outPipe ?? FileHandle.nullDevice

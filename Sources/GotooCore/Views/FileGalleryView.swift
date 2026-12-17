@@ -689,7 +689,11 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
         let targetDir: URL?
         let highlightIP: IndexPath?
         let highlightHero: Bool
-        if dropOperation.pointee == .on, let entry = entries[safe: ip.item], entry.isDirectory && !entry.isRemote && !entry.isArchiveMember {
+        if dropOperation.pointee == .on,
+            let entry = entries[safe: ip.item],
+            entry.isDirectory && !entry.isRemote
+                && (!entry.isArchiveMember || FileDragDrop.isWritableArchiveDestination(entry.url))
+        {
             targetDir = entry.url
             highlightIP = ip
             highlightHero = false
@@ -709,7 +713,10 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
             let isCopy = FileDragDrop.isCopyForced(info: draggingInfo)
             op = FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy)
         } else {
-            op = (dest.isFileURL && !ArchiveLocationURL.isArchiveURL(dest)) ? .copy : []
+            let canReceivePromise =
+                (dest.isFileURL && !ArchiveLocationURL.isArchiveURL(dest))
+                || FileDragDrop.isWritableArchiveDestination(dest)
+            op = canReceivePromise ? .copy : []
         }
         if op.isEmpty {
             clearDropHighlights()
@@ -731,7 +738,11 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
         guard !urls.isEmpty || !promises.isEmpty else { return false }
 
         let target: URL?
-        if dropOperation == .on, let entry = entries[safe: indexPath.item], entry.isDirectory && !entry.isRemote && !entry.isArchiveMember {
+        if dropOperation == .on,
+            let entry = entries[safe: indexPath.item],
+            entry.isDirectory && !entry.isRemote
+                && (!entry.isArchiveMember || FileDragDrop.isWritableArchiveDestination(entry.url))
+        {
             target = entry.url
         } else {
             target = currentDirectory

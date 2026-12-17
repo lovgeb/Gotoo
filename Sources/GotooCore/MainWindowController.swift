@@ -615,6 +615,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         cancelRemoteQuickLookDownload()
         archiveQuickLookTask?.cancel()
         archiveQuickLookTask = nil
+        for pane in state.tabs.flatMap(\.panes) {
+            ArchiveSessionPasswordStore.shared.clearSession(pane.id)
+        }
         RemoteEditSessionWatcher.shared.stopAll()
         RemotePreviewCache.shared.clearAll()
         FileDragDrop.transientServerResolver = nil
@@ -2315,8 +2318,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if let errorMessage, !errorMessage.isEmpty {
                     self.state.setStatus("拖出传输失败：\(errorMessage)", severity: .error)
                 } else if let dest {
-                    self.reloadVisiblePanesMatching(url: dest)
-                    self.state.setStatus("已拖出保存到 \(dest.lastPathComponent)", severity: .success)
+                    if let parsedArchive = ArchiveLocationURL.parse(dest) {
+                        self.reloadVisibleArchivePanes(for: parsedArchive.archiveURL)
+                        self.reloadVisiblePanesMatching(url: parsedArchive.archiveURL.deletingLastPathComponent())
+                        self.state.setStatus("已添加到 \(parsedArchive.archiveURL.lastPathComponent)", severity: .success)
+                    } else {
+                        self.reloadVisiblePanesMatching(url: dest)
+                        self.state.setStatus("已拖出保存到 \(dest.lastPathComponent)", severity: .success)
+                    }
                 }
             }
         }
@@ -3262,6 +3271,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         if wasBrowsingArchive {
             ArchivePreviewCache.shared.evictSession(paneID)
+            ArchiveSessionPasswordStore.shared.clearSession(paneID)
         }
         if !fromSync {
             state.setActivePane(id: paneID)
@@ -6593,8 +6603,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     @discardableResult
     public func deleteDirectly(entries overrideEntries: [FileEntry]? = nil) -> Task<Void, Never>? {
         if state.activePane?.isBrowsingArchive == true || (overrideEntries?.first?.isArchiveMember == true) {
-            state.setStatus("压缩包为只读虚拟目录，无法删除条目", severity: .info)
-            return nil
+            let sel = overrideEntries ?? activeSelection
+            guard !sel.isEmpty else { return nil }
+            let archiveURL =
+                sel.first.flatMap { ArchiveLocationURL.parse($0.url)?.archiveURL }
+                ?? state.activePane?.activeArchiveURL
+            guard let archiveURL, ArchiveBrowseService.isWritableArchive(archiveURL) else {
+                state.setStatus("此归档格式为只读，无法删除条目", severity: .info)
+                return nil
+            }
+            let internalPaths = sel.compactMap { ArchiveLocationURL.parse($0.url)?.internalPath }.filter { !$0.isEmpty }
+            guard !internalPaths.isEmpty else { return nil }
+            let targetPaneID = state.activePane?.id
+            return Task { @MainActor [weak self] in
+                guard let self else { return }
+                let confirmed = await WindowSheetCoordinator.confirm(
+                    in: self.window,
+                    title: "从 \(archiveURL.lastPathComponent) 删除 \(internalPaths.count) 个项目？",
+                    message: "此操作将直接更新压缩包内容，且无法撤销。",
+                    confirmTitle: "立即删除",
+                    cancelTitle: "取消",
+                    style: .critical,
+                    isDestructive: true
+                )
+                guard confirmed else { return }
+                let task = self.performArchiveDelete(internalPaths, from: archiveURL, targetPaneID: targetPaneID)
+                await task.value
+            }
         }
         if let pane = state.activePane,
             let cloudID = pane.activeCloudAccountID,
@@ -6626,6 +6661,35 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard confirmed else { return }
             let task = self?.performDirectDelete(sel, targetPaneID: targetPaneID)
             await task?.value
+        }
+    }
+
+    @discardableResult
+    internal func performArchiveDelete(
+        _ internalPaths: [String],
+        from archiveURL: URL,
+        targetPaneID: UUID? = nil
+    ) -> Task<Void, Never> {
+        let resolvedPaneID = targetPaneID ?? state.activePane?.id
+        state.setStatus("正在从 \(archiveURL.lastPathComponent) 删除 \(internalPaths.count) 项…", severity: .info)
+        return Task { @MainActor [weak self] in
+            let result = await ArchiveBrowseService.deleteEntriesAsync(internalPaths, fromZipArchive: archiveURL)
+            guard let self else { return }
+            switch result {
+            case .success:
+                if let pid = resolvedPaneID, self.paneExists(id: pid) {
+                    self.state.updatePane(id: pid) {
+                        $0.selection = []
+                        $0.resolvedSelectedEntries = []
+                    }
+                }
+                self.reloadVisibleArchivePanes(for: archiveURL)
+                self.reloadVisiblePanesMatching(url: archiveURL.deletingLastPathComponent())
+                self.state.setStatus("已从 \(archiveURL.lastPathComponent) 删除 \(internalPaths.count) 项", severity: .success)
+            case .failure(let err):
+                self.state.setStatus(err.inlineSummary, severity: .error)
+                UserFacingErrorMapper.presentAlert(title: "删除归档条目失败", error: err, for: self.window)
+            }
         }
     }
 
@@ -6873,8 +6937,53 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
+        if let parsedArchive = ArchiveLocationURL.parse(dest) {
+            guard ArchiveBrowseService.isWritableArchive(parsedArchive.archiveURL) else {
+                state.setStatus("此归档格式为只读，无法拖入添加文件", severity: .info)
+                return
+            }
+            let localURLs = urls.filter(\.isFileURL)
+            guard !localURLs.isEmpty else { return }
+            addLocalFilesToArchive(
+                localURLs,
+                archiveURL: parsedArchive.archiveURL,
+                internalDirectory: parsedArchive.internalPath,
+                paneID: paneID
+            )
+            return
+        }
+
         guard dest.isFileURL else { return }
         enqueueDroppedURLs(urls, to: dest, forceCopy: forceCopy)
+    }
+
+    private func addLocalFilesToArchive(
+        _ localURLs: [URL],
+        archiveURL: URL,
+        internalDirectory: String,
+        paneID: UUID
+    ) {
+        let targetLabel =
+            internalDirectory.isEmpty
+            ? archiveURL.lastPathComponent
+            : "\(archiveURL.lastPathComponent)/\(internalDirectory)"
+        state.setStatus("正在向 \(targetLabel) 添加 \(localURLs.count) 项…", severity: .info)
+        Task { @MainActor [weak self] in
+            let result = await ArchiveBrowseService.addEntriesAsync(
+                localURLs,
+                toZipArchive: archiveURL,
+                inInternalDirectory: internalDirectory
+            )
+            guard let self else { return }
+            switch result {
+            case .success:
+                self.reloadVisibleArchivePanes(for: archiveURL)
+                self.reloadVisiblePanesMatching(url: archiveURL.deletingLastPathComponent())
+                self.state.setStatus("已向 \(targetLabel) 添加 \(localURLs.count) 项", severity: .success)
+            case .failure(let err):
+                self.state.setStatus("添加到归档失败：\(err.message)", severity: .error)
+            }
+        }
     }
 
     @discardableResult
@@ -7233,8 +7342,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.setStatus("请选择压缩归档文件", severity: .error)
             return
         }
-        TaskQueue.shared.enqueue([first], kind: .extract, destination: dir)
-        state.setStatus("已加入解压任务队列", severity: .info)
+        enqueueArchiveExtraction(first, to: dir)
     }
 
     public func extractToFolder() {
@@ -7249,8 +7357,37 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         panel.message = "选择解压目标文件夹"
         panel.prompt = "解压到此处"
         guard panel.runModal() == .OK, let dest = panel.url else { return }
-        TaskQueue.shared.enqueue([first], kind: .extract, destination: dest)
-        state.setStatus("已加入解压任务队列 → \(dest.lastPathComponent)", severity: .info)
+        enqueueArchiveExtraction(first, to: dest)
+    }
+
+    private func enqueueArchiveExtraction(_ entry: FileEntry, to destination: URL) {
+        let archiveURL = entry.url.standardizedFileURL
+        let sessionID = state.activePane?.id
+        let cachedPassword = sessionID.flatMap {
+            ArchiveSessionPasswordStore.shared.password(for: archiveURL, sessionID: $0)
+        }
+        if cachedPassword == nil && ArchiveBrowseService.zipContainsEncryptedEntries(at: archiveURL) {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard
+                    let entered = await ArchivePasswordPromptSheetController.presentSheet(
+                        in: self.window,
+                        archiveName: archiveURL.lastPathComponent,
+                        isRetry: false
+                    )
+                else {
+                    return
+                }
+                if let sessionID {
+                    ArchiveSessionPasswordStore.shared.setPassword(entered, for: archiveURL, sessionID: sessionID)
+                }
+                TaskQueue.shared.enqueue([entry], kind: .extract, destination: destination, password: entered)
+                self.state.setStatus("已加入解压任务队列 → \(destination.lastPathComponent)", severity: .info)
+            }
+            return
+        }
+        TaskQueue.shared.enqueue([entry], kind: .extract, destination: destination, password: cachedPassword)
+        state.setStatus("已加入解压任务队列 → \(destination.lastPathComponent)", severity: .info)
     }
 
     public var currentArchiveInspectorWindow: ArchiveInspectorWindowController? { archiveInspectorWindow }
@@ -7357,7 +7494,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             syncWorkspace()
             syncToolbarAndStatus()
             let suffix = normalizedInternal.isEmpty ? stdArchive.lastPathComponent : "\(stdArchive.lastPathComponent)/\(normalizedInternal)"
-            state.setStatus("\(sorted.count) 个项目 · \(suffix)（只读归档）", severity: .info)
+            let modeTag = ArchiveBrowseService.isWritableArchive(stdArchive) ? "可写 ZIP" : "只读归档"
+            state.setStatus("\(sorted.count) 个项目 · \(suffix)（\(modeTag)）", severity: .info)
             return
         }
 
@@ -7367,6 +7505,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             && existingPane?.activeArchiveURL?.standardizedFileURL.path != stdArchive.path
         if wasDifferentArchive {
             ArchivePreviewCache.shared.evictSession(paneID)
+            ArchiveSessionPasswordStore.shared.clearSession(paneID)
         }
 
         var hadSearchState = false
@@ -7403,8 +7542,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setStatus("正在读取压缩包：\(stdArchive.lastPathComponent)…", severity: .info)
 
         directoryLoadTaskByPane[paneID] = Task { @MainActor [weak self] in
-            let result = await ArchiveBrowseService.listEntriesAsync(in: stdArchive)
             guard let self else { return }
+            let result = await self.runArchiveOperationWithPassword(archiveURL: stdArchive, sessionID: paneID) { password in
+                await ArchiveBrowseService.listEntriesAsync(in: stdArchive, password: password)
+            }
             defer {
                 if self.remoteLoadTokenByPane[paneID] == token {
                     self.directoryLoadTaskByPane.removeValue(forKey: paneID)
@@ -7435,7 +7576,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
                 if paneID == self.state.activePane?.id {
-                    self.state.setStatus("\(sorted.count) 个项目 · \(stdArchive.lastPathComponent)（只读归档）", severity: .info)
+                    let modeTag = ArchiveBrowseService.isWritableArchive(stdArchive) ? "可写 ZIP" : "只读归档"
+                    self.state.setStatus("\(sorted.count) 个项目 · \(stdArchive.lastPathComponent)（\(modeTag)）", severity: .info)
                 }
             case .failure(let err):
                 self.state.updatePane(id: paneID) { p in
@@ -7450,6 +7592,64 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private func runArchiveOperationWithPassword<T>(
+        archiveURL: URL,
+        sessionID: UUID?,
+        operation: @escaping (_ password: String?) async -> Result<T, FileOpError>
+    ) async -> Result<T, FileOpError> {
+        let stdArchive = archiveURL.standardizedFileURL
+        var currentPassword = sessionID.flatMap {
+            ArchiveSessionPasswordStore.shared.password(for: stdArchive, sessionID: $0)
+        }
+        while !Task.isCancelled {
+            let result = await operation(currentPassword)
+            switch result {
+            case .success:
+                return result
+            case .failure(let err):
+                guard err.isArchivePasswordError else {
+                    return .failure(err)
+                }
+                let isRetry = err.isArchiveWrongPassword || currentPassword != nil
+                if isRetry, let sessionID {
+                    ArchiveSessionPasswordStore.shared.removePassword(for: stdArchive, sessionID: sessionID)
+                }
+                guard
+                    let entered = await ArchivePasswordPromptSheetController.presentSheet(
+                        in: window,
+                        archiveName: stdArchive.lastPathComponent,
+                        isRetry: isRetry,
+                        errorMessage: isRetry ? err.message : nil
+                    )
+                else {
+                    return .failure(err)
+                }
+                guard !Task.isCancelled else { return .failure(err) }
+                currentPassword = entered
+                if let sessionID {
+                    ArchiveSessionPasswordStore.shared.setPassword(entered, for: stdArchive, sessionID: sessionID)
+                }
+            }
+        }
+        return .failure(FileOpError(message: "操作已取消"))
+    }
+
+    private func reloadVisibleArchivePanes(for archiveURL: URL) {
+        let stdPath = archiveURL.standardizedFileURL.path
+        let matchingPanes = (state.activeTab?.panes ?? []).filter {
+            $0.activeArchiveURL?.standardizedFileURL.path == stdPath
+        }
+        for pane in matchingPanes {
+            openArchiveDirectory(
+                archiveURL: archiveURL,
+                internalPath: pane.archiveInternalPath,
+                in: pane.id,
+                recordHistory: false,
+                forceReload: true
+            )
+        }
+    }
+
     private func openArchiveMemberEntry(
         _ entry: FileEntry,
         parsed: (archiveURL: URL, internalPath: String),
@@ -7457,12 +7657,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     ) {
         state.setStatus("正在提取预览文件：\(entry.name)…", severity: .info)
         Task { @MainActor [weak self] in
-            let result = await ArchivePreviewCache.shared.materializeAsync(
-                entryPath: parsed.internalPath,
-                in: parsed.archiveURL,
-                sessionID: paneID
-            )
             guard let self else { return }
+            let result = await self.runArchiveOperationWithPassword(archiveURL: parsed.archiveURL, sessionID: paneID) { password in
+                await ArchivePreviewCache.shared.materializeAsync(
+                    entryPath: parsed.internalPath,
+                    in: parsed.archiveURL,
+                    sessionID: paneID,
+                    password: password
+                )
+            }
             switch result {
             case .success(let localURL):
                 if FileQuarantine.hasQuarantineAttribute(at: parsed.archiveURL) {
@@ -7517,19 +7720,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         archiveQuickLookTask?.cancel()
         state.setStatus("正在准备快速查看（提取 \(uncached.count) 个归档文件）…", severity: .info)
         archiveQuickLookTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             var firstError: String?
             for item in uncached {
                 if Task.isCancelled { return }
-                let res = await ArchivePreviewCache.shared.materializeAsync(
-                    entryPath: item.internalPath,
-                    in: item.archiveURL,
-                    sessionID: paneID
-                )
+                let res = await self.runArchiveOperationWithPassword(archiveURL: item.archiveURL, sessionID: paneID) { password in
+                    await ArchivePreviewCache.shared.materializeAsync(
+                        entryPath: item.internalPath,
+                        in: item.archiveURL,
+                        sessionID: paneID,
+                        password: password
+                    )
+                }
                 if case .failure(let err) = res, firstError == nil {
                     firstError = err.message
                 }
             }
-            guard let self, !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return }
             if let firstError, self.resolvedQuickLookURLs().isEmpty {
                 self.state.setStatus("快速查看失败：\(firstError)", severity: .error)
                 return
@@ -8064,14 +8271,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         let label = internalPaths.isEmpty ? "全部内容" : "\(entries.count) 个项目"
+        let sessionID = state.activePane?.id
         state.setStatus("正在从 \(archiveURL.lastPathComponent) 解压 \(label) → \(destination.lastPathComponent)…", severity: .info)
         Task { @MainActor [weak self] in
-            let result = await ArchiveBrowseService.extractSelectedAsync(
-                internalPaths,
-                from: archiveURL,
-                to: destination
-            )
             guard let self else { return }
+            let result = await self.runArchiveOperationWithPassword(archiveURL: archiveURL, sessionID: sessionID) { password in
+                await ArchiveBrowseService.extractSelectedAsync(
+                    internalPaths,
+                    from: archiveURL,
+                    to: destination,
+                    password: password
+                )
+            }
             switch result {
             case .success(let count):
                 self.state.setStatus("已解压 \(count) 项到 \(destination.lastPathComponent)", severity: .success)
@@ -8090,12 +8301,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         }
         guard !grouped.isEmpty else { return }
+        let sessionID = state.activePane?.id
         state.setStatus("正在从压缩包提取 \(virtualURLs.count) 项 → \(destination.lastPathComponent)…", severity: .info)
         Task { @MainActor [weak self] in
+            guard let self else { return }
             var totalExtracted = 0
             var firstError: String?
             for (archiveURL, paths) in grouped {
-                let res = await ArchiveBrowseService.extractSelectedAsync(paths, from: archiveURL, to: destination)
+                let res = await self.runArchiveOperationWithPassword(archiveURL: archiveURL, sessionID: sessionID) { password in
+                    await ArchiveBrowseService.extractSelectedAsync(
+                        paths,
+                        from: archiveURL,
+                        to: destination,
+                        password: password
+                    )
+                }
                 switch res {
                 case .success(let count):
                     totalExtracted += count
@@ -8103,7 +8323,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     if firstError == nil { firstError = err.message }
                 }
             }
-            guard let self else { return }
             if let firstError, totalExtracted == 0 {
                 self.state.setStatus("粘贴提取失败：\(firstError)", severity: .error)
             } else {
@@ -8332,6 +8551,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             p.localLoadError = nil
                             if p.activeArchiveURL != nil {
                                 ArchivePreviewCache.shared.evictSession(paneID)
+                                ArchiveSessionPasswordStore.shared.clearSession(paneID)
                             }
                             p.activeArchiveURL = nil
                             p.archiveInternalPath = ""
@@ -8444,6 +8664,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         p.cloudBreadcrumbs = []
                         if p.activeArchiveURL != nil {
                             ArchivePreviewCache.shared.evictSession(paneID)
+                            ArchiveSessionPasswordStore.shared.clearSession(paneID)
                         }
                         p.activeArchiveURL = nil
                         p.archiveInternalPath = ""
@@ -8557,6 +8778,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             p.cloudBreadcrumbs = []
                             if p.activeArchiveURL != nil {
                                 ArchivePreviewCache.shared.evictSession(paneID)
+                                ArchiveSessionPasswordStore.shared.clearSession(paneID)
                             }
                             p.activeArchiveURL = nil
                             p.archiveInternalPath = ""
@@ -12070,6 +12292,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.remotePath = nil
             if p.activeArchiveURL != nil {
                 ArchivePreviewCache.shared.evictSession(paneID)
+                ArchiveSessionPasswordStore.shared.clearSession(paneID)
             }
             p.activeArchiveURL = nil
             p.archiveInternalPath = ""

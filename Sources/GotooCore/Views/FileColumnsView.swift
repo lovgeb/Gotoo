@@ -1993,7 +1993,11 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         let targetDir: URL?
         let highlightRow: Int?
         let highlightCol: Bool
-        if dropOperation == .on, let target = entryAtRow(row), target.isDirectory && !target.isRemote && !target.isArchiveMember {
+        if dropOperation == .on,
+            let target = entryAtRow(row),
+            target.isDirectory && !target.isRemote
+                && (!target.isArchiveMember || FileDragDrop.isWritableArchiveDestination(target.url))
+        {
             targetDir = target.url
             highlightRow = row
             highlightCol = false
@@ -2014,7 +2018,10 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             let isCopy = FileDragDrop.isCopyForced(info: info)
             op = FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy)
         } else {
-            op = (dest.isFileURL && !ArchiveLocationURL.isArchiveURL(dest)) ? .copy : []
+            let canReceivePromise =
+                (dest.isFileURL && !ArchiveLocationURL.isArchiveURL(dest))
+                || FileDragDrop.isWritableArchiveDestination(dest)
+            op = canReceivePromise ? .copy : []
         }
         if op.isEmpty {
             clearDropHighlights()
@@ -2036,7 +2043,11 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         guard !urls.isEmpty || !promises.isEmpty else { return false }
 
         let targetDir: URL?
-        if dropOperation == .on, let entry = entryAtRow(row), entry.isDirectory && !entry.isRemote && !entry.isArchiveMember {
+        if dropOperation == .on,
+            let entry = entryAtRow(row),
+            entry.isDirectory && !entry.isRemote
+                && (!entry.isArchiveMember || FileDragDrop.isWritableArchiveDestination(entry.url))
+        {
             targetDir = entry.url
         } else {
             targetDir = directoryURL
