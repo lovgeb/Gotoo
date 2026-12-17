@@ -786,6 +786,103 @@ struct PluginSystemTests {
             }
         }
 
+        // 4.5) 目录白名单授权：未选择目录被 directory_not_authorized 拦截；chooseFolder 授权后放行；切栏后仍允许原地覆写已打开文件
+        let unchosenDir = workspace.appendingPathComponent("unchosen", isDirectory: true)
+        try FileManager.default.createDirectory(at: unchosenDir, withIntermediateDirectories: true)
+
+        let deniedUnchosen = await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": unchosenDir.path,
+                "suggestedFileName": "blocked.md",
+                "content": "should not write",
+            ]
+        )
+        if case .failure(let err) = deniedUnchosen {
+            #expect(err.code == "directory_not_authorized")
+        } else {
+            Issue.record("Expected directory_not_authorized for unchosen directory outside activeDir")
+        }
+        #expect(!FileManager.default.fileExists(atPath: unchosenDir.appendingPathComponent("blocked.md").path))
+
+        hostContext.chosenFolderToReturn = unchosenDir
+        _ = try await bridge.handleRequest(
+            method: "workspace.chooseFolder",
+            params: ["defaultPath": unchosenDir.path]
+        ).get()
+        hostContext.chosenFolderToReturn = nil
+
+        let savedAfterChoose = try await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": unchosenDir.path,
+                "suggestedFileName": "authorized.md",
+                "content": "ok after chooseFolder",
+                "revealInMiddlePane": false,
+            ]
+        ).get()
+        #expect((savedAfterChoose["saved"] as? Bool) == true)
+        #expect(try String(contentsOf: unchosenDir.appendingPathComponent("authorized.md"), encoding: .utf8) == "ok after chooseFolder")
+
+        // 宿主打开另一个未授权目录中的文件后，切走 activeDir，原地 overwrite 该文件仍放行，但在同目录新建文件被拒
+        let openedOnlyDir = workspace.appendingPathComponent("opened-only", isDirectory: true)
+        try FileManager.default.createDirectory(at: openedOnlyDir, withIntermediateDirectories: true)
+        let hostOpenedFile = openedOnlyDir.appendingPathComponent("ledger.calc.md")
+        try Data("1 + 1\n".utf8).write(to: hostOpenedFile)
+        let hostOpenedPayload = try #require(PluginBridgeHandler.makeOpenedFilePayload(for: hostOpenedFile))
+        bridge.registerHostOpenedFile(canonicalURL: hostOpenedFile, payload: hostOpenedPayload)
+
+        let otherActiveDir = workspace.appendingPathComponent("other-active", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherActiveDir, withIntermediateDirectories: true)
+        let symlinkToOtherActive = workspace.appendingPathComponent("link-to-other-active", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkToOtherActive, withDestinationURL: otherActiveDir)
+        hostContext.activeDir = symlinkToOtherActive
+
+        let inPlaceAfterSwitch = try await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": openedOnlyDir.path,
+                "suggestedFileName": "ledger.calc.md",
+                "content": "2 + 2\n",
+                "conflictPolicy": "overwrite",
+                "revealInMiddlePane": false,
+            ]
+        ).get()
+        #expect((inPlaceAfterSwitch["overwritten"] as? Bool) == true)
+        #expect(try String(contentsOf: hostOpenedFile, encoding: .utf8) == "2 + 2\n")
+
+        let newFileInOpenedOnlyDir = await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": openedOnlyDir.path,
+                "suggestedFileName": "sneaky.md",
+                "content": "blocked",
+                "conflictPolicy": "overwrite",
+                "revealInMiddlePane": false,
+            ]
+        )
+        if case .failure(let err) = newFileInOpenedOnlyDir {
+            #expect(err.code == "directory_not_authorized")
+        } else {
+            Issue.record("Expected directory_not_authorized when creating new file in non-authorized opened-file parent dir")
+        }
+        #expect(!FileManager.default.fileExists(atPath: openedOnlyDir.appendingPathComponent("sneaky.md").path))
+
+        // 符号链接 activeDir 与真实路径 canonicalDir 匹配放行
+        let savedViaCanonicalActive = try await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": otherActiveDir.path,
+                "suggestedFileName": "via-symlink-active.md",
+                "content": "symlink ok",
+                "revealInMiddlePane": false,
+            ]
+        ).get()
+        #expect((savedViaCanonicalActive["saved"] as? Bool) == true)
+
+        // 恢复原 activeDir
+        hostContext.activeDir = saveDir
+
         // clipboard & ui.showStatus
         _ = try await bridge.handleRequest(method: "clipboard.writeText", params: ["text": "700.11"]).get()
         #expect(hostContext.clipboardTexts == ["700.11"])

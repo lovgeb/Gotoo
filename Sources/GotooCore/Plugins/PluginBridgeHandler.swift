@@ -1005,16 +1005,18 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             return .failure(PluginBridgeError(code: "invalid_params", message: "不支持的 conflictPolicy：\(conflictPolicy)"))
         }
 
+        let explicitDirectoryRaw = (params["directory"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasExplicitDirectory = explicitDirectoryRaw.map { !$0.isEmpty } ?? false
+
         let rawDirectoryURL: URL
-        if let rawDir = params["directory"] as? String, !rawDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let expanded = (rawDir.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+        if let rawDir = explicitDirectoryRaw, !rawDir.isEmpty {
+            let expanded = (rawDir as NSString).expandingTildeInPath
             rawDirectoryURL = URL(fileURLWithPath: expanded, isDirectory: true)
         } else if let activeDir = hostContext?.activeLocalDirectory() {
             rawDirectoryURL = activeDir
         } else {
-            rawDirectoryURL =
-                fileManager.urls(for: .documentDirectory, in: .userDomainMask).first
-                ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Documents", isDirectory: true)
+            rawDirectoryURL = defaultDocumentsDirectoryURL()
         }
 
         guard let canonicalDir = PrivacyGuard.canonicalFileURL(rawDirectoryURL) else {
@@ -1022,6 +1024,21 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         }
         guard !Self.isBlockedSystemDirectory(rawDirectoryURL), !Self.isBlockedSystemDirectory(canonicalDir) else {
             return .failure(PluginBridgeError(code: "unsafe_path", message: "拒绝向系统或敏感目录保存文件"))
+        }
+        guard
+            isAuthorizedSaveDirectory(
+                canonicalDir,
+                hasExplicitDirectory: hasExplicitDirectory,
+                conflictPolicy: conflictPolicy,
+                fileName: validatedName.fileName
+            )
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "directory_not_authorized",
+                    message: "目标保存目录未获本次会话授权，请先通过选择文件夹授权：\(canonicalDir.path)"
+                )
+            )
         }
 
         var isDir: ObjCBool = false
@@ -1130,6 +1147,44 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             "overwritten": overwritten,
             "revealed": revealed,
         ])
+    }
+
+    private func defaultDocumentsDirectoryURL() -> URL {
+        fileManager.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Documents", isDirectory: true)
+    }
+
+    private func isAuthorizedSaveDirectory(
+        _ canonicalDir: URL,
+        hasExplicitDirectory: Bool,
+        conflictPolicy: String,
+        fileName: String
+    ) -> Bool {
+        if authorizedDirectories.contains(canonicalDir.path) {
+            return true
+        }
+        if let activeDir = hostContext?.activeLocalDirectory(),
+            let canonicalActiveDir = PrivacyGuard.canonicalFileURL(activeDir),
+            canonicalActiveDir.path == canonicalDir.path
+        {
+            return true
+        }
+        if !hasExplicitDirectory,
+            let canonicalDocumentsDir = PrivacyGuard.canonicalFileURL(defaultDocumentsDirectoryURL()),
+            canonicalDocumentsDir.path == canonicalDir.path
+        {
+            return true
+        }
+        if conflictPolicy == "overwrite" {
+            let candidateFileURL = canonicalDir.appendingPathComponent(fileName, isDirectory: false)
+            if let canonicalFileURL = PrivacyGuard.canonicalFileURL(candidateFileURL),
+                canonicalFileURL.deletingLastPathComponent().path == canonicalDir.path,
+                authorizedEditableFilePaths.contains(canonicalFileURL.path)
+            {
+                return true
+            }
+        }
+        return false
     }
 
     private func splitForConflictRename(
