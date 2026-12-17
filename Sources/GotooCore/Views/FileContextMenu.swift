@@ -1008,7 +1008,8 @@ public final class FileContextMenu: NSObject {
                 ti.target = self
                 ti.representedObject = customName
                 ti.isEnabled = hasLocalEntries
-                ti.image = tintedCircle(color: FileService.finderTagColor(for: customName))
+                let colorIndex = localEntries.compactMap { $0.tagColorIndex(for: customName) }.first
+                ti.image = tintedCircle(color: FileService.finderTagColor(for: customName, colorIndex: colorIndex))
                 switch FileService.tagState(for: customName, in: localEntries) {
                 case .on: ti.state = .on
                 case .mixed: ti.state = .mixed

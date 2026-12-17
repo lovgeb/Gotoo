@@ -6382,6 +6382,22 @@
         }
       }
     },
+    "fileOp.error.localFileOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Operation is only supported for local files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅支持对本地文件执行此操作"
+          }
+        }
+      }
+    },
     "fileOp.error.mergeIntoSelf": {
       "localizations": {
         "en": {
@@ -6442,6 +6458,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有选择要压缩的条目"
+          }
+        }
+      }
+    },
+    "fileOp.error.partialPermissionsFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated %d items, %d failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新 %d 项权限，%d 项失败：%@"
           }
         }
       }

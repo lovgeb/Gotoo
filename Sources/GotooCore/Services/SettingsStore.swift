@@ -304,7 +304,7 @@ public struct UserSettings: Codable, Sendable {
     public var showHiddenFiles: Bool = false
     public var defaultSortKey: SortKey = .dateAdded
     public var defaultSortAscending: Bool = false
-    public var defaultGroupBy: GroupByKey = .date
+    public var defaultGroupBy: GroupByKey = .dateAdded
     public var folderPlacement: FolderPlacement = .mixed
     public var sortDefaultsVersion: Int = UserSettings.currentSortDefaultsVersion
     public var rememberFolderSort: Bool = true
@@ -458,7 +458,7 @@ public struct UserSettings: Codable, Sendable {
         let decodedSortDefaultsVersion = try c.decodeIfPresent(Int.self, forKey: .sortDefaultsVersion) ?? 1
         let decodedSortKey = try c.decodeIfPresent(SortKey.self, forKey: .defaultSortKey) ?? .dateAdded
         let decodedSortAscending = try c.decodeIfPresent(Bool.self, forKey: .defaultSortAscending) ?? decodedSortKey.defaultAscending
-        let decodedGroupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .defaultGroupBy) ?? .date
+        let decodedGroupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .defaultGroupBy) ?? .dateAdded
         let explicitFolderPlacement = try c.decodeIfPresent(FolderPlacement.self, forKey: .folderPlacement)
         let legacyFoldersOnTop = try legacyC.decodeIfPresent(Bool.self, forKey: .foldersOnTop)
         let decodedFolderPlacement: FolderPlacement =
@@ -472,7 +472,7 @@ public struct UserSettings: Codable, Sendable {
         {
             defaultSortKey = .dateAdded
             defaultSortAscending = false
-            defaultGroupBy = .date
+            defaultGroupBy = .dateAdded
             folderPlacement = (legacyFoldersOnTop == nil && decodedFolderPlacement == .top) ? .mixed : decodedFolderPlacement
         } else {
             defaultSortKey = decodedSortKey

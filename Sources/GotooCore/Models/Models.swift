@@ -154,7 +154,7 @@ public enum SortKey: String, CaseIterable, LegacyRawValueDecodable {
         case .date: return "date"
         case .created: return "created"
         case .dateAdded: return "dateAdded"
-        case .tag: return nil
+        case .tag: return "tags"
         }
     }
 
@@ -247,7 +247,7 @@ public struct FolderSortPreference: Codable, Equatable, Sendable {
     public var sortAscending: Bool
     public var groupBy: GroupByKey
 
-    public init(sortKey: SortKey = .dateAdded, sortAscending: Bool = false, groupBy: GroupByKey = .date) {
+    public init(sortKey: SortKey = .dateAdded, sortAscending: Bool = false, groupBy: GroupByKey = .dateAdded) {
         self.sortKey = sortKey
         self.sortAscending = sortAscending
         self.groupBy = groupBy
@@ -257,7 +257,7 @@ public struct FolderSortPreference: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sortKey = try c.decodeIfPresent(SortKey.self, forKey: .sortKey) ?? .dateAdded
         sortAscending = try c.decodeIfPresent(Bool.self, forKey: .sortAscending) ?? sortKey.defaultAscending
-        groupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .groupBy) ?? .date
+        groupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .groupBy) ?? .dateAdded
     }
 }
 
@@ -1089,6 +1089,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public let localizedKind: String
     public let fileExtension: String
     public let tagNames: [String]
+    public let tagColorIndices: [String: Int]
+    public let hasHiddenExtension: Bool
     public let isExecutable: Bool
     public let isRemote: Bool
     public let remoteID: String?
@@ -1110,6 +1112,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         addedDate: Date? = nil,
         localizedKind: String? = nil,
         tagNames: [String] = [],
+        tagColorIndices: [String: Int] = [:],
+        hasHiddenExtension: Bool = false,
         isExecutable: Bool = false,
         isRemote: Bool = false,
         remoteID: String? = nil,
@@ -1138,6 +1142,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         self.fileExtension = resolvedExt
         self.localizedKind = localizedKind ?? (isDirectory ? "文件夹" : (resolvedExt.isEmpty ? "文稿" : "\(resolvedExt.uppercased()) 文件"))
         self.tagNames = tagNames
+        self.tagColorIndices = tagColorIndices
+        self.hasHiddenExtension = hasHiddenExtension
         self.isExecutable = isExecutable
         self.isRemote = isRemote
         self.remoteID = remoteID
@@ -1217,11 +1223,29 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         ["jpg", "jpeg", "png", "gif", "webp", "tiff", "tif", "heic", "heif", "bmp", "svg", "icns"].contains(fileExtension)
     }
 
+    public func tagColorIndex(for tagName: String) -> Int? {
+        if let direct = tagColorIndices[tagName] {
+            return direct
+        }
+        let lower = tagName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return nil }
+        for (key, value) in tagColorIndices where key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower {
+            return value
+        }
+        return nil
+    }
+
     public func displayName(showExtension: Bool) -> String {
-        if showExtension || isDirectory || fileExtension.isEmpty {
+        if isDirectory || fileExtension.isEmpty {
+            if isPackage && hasHiddenExtension && !fileExtension.isEmpty {
+                return (name as NSString).deletingPathExtension
+            }
             return name
         }
-        return (name as NSString).deletingPathExtension
+        if !showExtension || hasHiddenExtension {
+            return (name as NSString).deletingPathExtension
+        }
+        return name
     }
 
     private static let dateFormatStyle = Date.VerbatimFormatStyle(
@@ -1287,6 +1311,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
             && fileSize == other.fileSize
             && modificationDate == other.modificationDate
             && tagNames == other.tagNames
+            && tagColorIndices == other.tagColorIndices
+            && hasHiddenExtension == other.hasHiddenExtension
             && cloudSyncState == other.cloudSyncState
             && sizeOnDisk == other.sizeOnDisk
     }
@@ -2151,7 +2177,7 @@ public struct PaneState: Identifiable, Sendable {
     public var viewMode: ViewMode
     public var sortKey: SortKey = .dateAdded
     public var sortAscending: Bool = false
-    public var groupBy: GroupByKey = .date
+    public var groupBy: GroupByKey = .dateAdded
     public var searchQuery: String = ""
     public var searchScope: SearchScope = .currentFolder
     public var searchMatchContent: Bool = false
@@ -2373,7 +2399,7 @@ public struct PaneState: Identifiable, Sendable {
         viewMode: ViewMode = .list,
         sortKey: SortKey = .dateAdded,
         sortAscending: Bool = false,
-        groupBy: GroupByKey = .date,
+        groupBy: GroupByKey = .dateAdded,
         activeServerID: UUID? = nil,
         remotePath: String? = nil,
         activeCloudAccountID: UUID? = nil,
