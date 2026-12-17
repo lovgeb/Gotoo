@@ -1484,6 +1484,16 @@ public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
     }
 }
 
+public struct SavedPaneTab: Codable, Hashable, Sendable {
+    public var path: String
+    public var customTitle: String?
+
+    public init(path: String, customTitle: String? = nil) {
+        self.path = path
+        self.customTitle = customTitle
+    }
+}
+
 public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
     public var layout: PaneLayout
     public var panePaths: [String]
@@ -1492,6 +1502,8 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
     public var isPinned: Bool
     public var syncBrowsing: Bool
     public var activePaneIndex: Int
+    public var paneTabs: [[SavedPaneTab]]?
+    public var activePaneTabIndices: [Int]?
 
     public init(
         layout: PaneLayout,
@@ -1500,7 +1512,9 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
         viewModes: [ViewMode] = [],
         isPinned: Bool = false,
         syncBrowsing: Bool = false,
-        activePaneIndex: Int = 0
+        activePaneIndex: Int = 0,
+        paneTabs: [[SavedPaneTab]]? = nil,
+        activePaneTabIndices: [Int]? = nil
     ) {
         self.layout = layout
         self.panePaths = panePaths
@@ -1509,10 +1523,12 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
         self.isPinned = isPinned
         self.syncBrowsing = syncBrowsing
         self.activePaneIndex = activePaneIndex
+        self.paneTabs = paneTabs
+        self.activePaneTabIndices = activePaneTabIndices
     }
 
     private enum CodingKeys: String, CodingKey {
-        case layout, panePaths, customTitle, viewModes, isPinned, syncBrowsing, activePaneIndex
+        case layout, panePaths, customTitle, viewModes, isPinned, syncBrowsing, activePaneIndex, paneTabs, activePaneTabIndices
     }
 
     public init(from decoder: Decoder) throws {
@@ -1524,6 +1540,8 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         syncBrowsing = try c.decodeIfPresent(Bool.self, forKey: .syncBrowsing) ?? false
         activePaneIndex = try c.decodeIfPresent(Int.self, forKey: .activePaneIndex) ?? 0
+        paneTabs = try c.decodeIfPresent([[SavedPaneTab]].self, forKey: .paneTabs)
+        activePaneTabIndices = try c.decodeIfPresent([Int].self, forKey: .activePaneTabIndices)
     }
 }
 
@@ -2059,11 +2077,77 @@ public enum PaneLoadState: Equatable, Sendable {
     }
 }
 
-public struct PaneState: Identifiable, Sendable {
+public struct PaneTabItem: Identifiable, Hashable, Sendable {
     public let id: UUID
     public var currentURL: URL
-    public var backStack: [URL] = []
-    public var forwardStack: [URL] = []
+    public var backStack: [URL]
+    public var forwardStack: [URL]
+    public var customTitle: String?
+    public var activeServerID: UUID?
+    public var remotePath: String?
+    public var activeCloudAccountID: UUID?
+    public var cloudFolderID: String?
+    public var cloudBreadcrumbs: [CloudBreadcrumb]
+    public var activeArchiveURL: URL?
+    public var archiveInternalPath: String
+
+    public init(
+        id: UUID = UUID(),
+        currentURL: URL,
+        backStack: [URL] = [],
+        forwardStack: [URL] = [],
+        customTitle: String? = nil,
+        activeServerID: UUID? = nil,
+        remotePath: String? = nil,
+        activeCloudAccountID: UUID? = nil,
+        cloudFolderID: String? = nil,
+        cloudBreadcrumbs: [CloudBreadcrumb] = [],
+        activeArchiveURL: URL? = nil,
+        archiveInternalPath: String = ""
+    ) {
+        self.id = id
+        self.currentURL = currentURL
+        self.backStack = backStack
+        self.forwardStack = forwardStack
+        self.customTitle = customTitle
+        self.activeServerID = activeServerID
+        self.remotePath = remotePath
+        self.activeCloudAccountID = activeCloudAccountID
+        self.cloudFolderID = cloudFolderID
+        self.cloudBreadcrumbs = cloudBreadcrumbs
+        self.activeArchiveURL = activeArchiveURL
+        self.archiveInternalPath = archiveInternalPath
+    }
+
+    public var displayTitle: String {
+        if let customTitle, !customTitle.isEmpty { return customTitle }
+        if activeCloudAccountID != nil {
+            return cloudBreadcrumbs.last?.name ?? currentURL.lastPathComponent
+        }
+        if let archiveURL = activeArchiveURL ?? ArchiveLocationURL.parse(currentURL)?.archiveURL {
+            let internalPath =
+                archiveInternalPath.isEmpty
+                ? (ArchiveLocationURL.parse(currentURL)?.internalPath ?? "")
+                : archiveInternalPath
+            if !internalPath.isEmpty {
+                return (internalPath as NSString).lastPathComponent
+            }
+            return archiveURL.lastPathComponent
+        }
+        if let remotePath, activeServerID != nil {
+            let trimmed = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed == "/" { return "/" }
+            return (trimmed as NSString).lastPathComponent
+        }
+        let name = currentURL.lastPathComponent
+        return name.isEmpty ? currentURL.path : name
+    }
+}
+
+public struct PaneState: Identifiable, Sendable {
+    public let id: UUID
+    public var paneTabs: [PaneTabItem]
+    public var activePaneTabID: UUID
     public var viewMode: ViewMode
     public var sortKey: SortKey = .dateAdded
     public var sortAscending: Bool = false
@@ -2079,17 +2163,95 @@ public struct PaneState: Identifiable, Sendable {
     public var activeRawSpotlightScopes: [String]? = nil
     public var entries: [FileEntry] = []
     public var selection: Set<URL> = []
-    public var activeServerID: UUID?
-    public var remotePath: String?
     public var resolvedSelectedEntries: [FileEntry] = []
-    public var activeCloudAccountID: UUID? = nil
-    public var cloudFolderID: String? = nil
-    public var cloudBreadcrumbs: [CloudBreadcrumb] = []
-    public var activeArchiveURL: URL? = nil
-    public var archiveInternalPath: String = ""
     public var archiveAllEntries: [ArchiveEntry] = []
     public var archiveErrorMessage: String? = nil
     public var loadState: PaneLoadState = .idle
+
+    private var activePaneTabIndex: Int {
+        paneTabs.firstIndex(where: { $0.id == activePaneTabID }) ?? 0
+    }
+
+    public var activePaneTab: PaneTabItem {
+        get {
+            paneTabs[safe: activePaneTabIndex] ?? PaneTabItem(id: activePaneTabID, currentURL: FileManager.default.homeDirectoryForCurrentUser)
+        }
+        set {
+            if let idx = paneTabs.firstIndex(where: { $0.id == activePaneTabID }) {
+                paneTabs[idx] = newValue
+            } else if !paneTabs.isEmpty {
+                paneTabs[0] = newValue
+                activePaneTabID = newValue.id
+            } else {
+                paneTabs = [newValue]
+                activePaneTabID = newValue.id
+            }
+        }
+    }
+
+    private mutating func mutateActivePaneTab(_ body: (inout PaneTabItem) -> Void) {
+        if let idx = paneTabs.firstIndex(where: { $0.id == activePaneTabID }) {
+            body(&paneTabs[idx])
+        } else if !paneTabs.isEmpty {
+            activePaneTabID = paneTabs[0].id
+            body(&paneTabs[0])
+        } else {
+            var tab = PaneTabItem(id: activePaneTabID, currentURL: FileManager.default.homeDirectoryForCurrentUser)
+            body(&tab)
+            paneTabs = [tab]
+            activePaneTabID = tab.id
+        }
+    }
+
+    public var currentURL: URL {
+        get { activePaneTab.currentURL }
+        set { mutateActivePaneTab { $0.currentURL = newValue } }
+    }
+
+    public var backStack: [URL] {
+        get { activePaneTab.backStack }
+        set { mutateActivePaneTab { $0.backStack = newValue } }
+    }
+
+    public var forwardStack: [URL] {
+        get { activePaneTab.forwardStack }
+        set { mutateActivePaneTab { $0.forwardStack = newValue } }
+    }
+
+    public var activeServerID: UUID? {
+        get { activePaneTab.activeServerID }
+        set { mutateActivePaneTab { $0.activeServerID = newValue } }
+    }
+
+    public var remotePath: String? {
+        get { activePaneTab.remotePath }
+        set { mutateActivePaneTab { $0.remotePath = newValue } }
+    }
+
+    public var activeCloudAccountID: UUID? {
+        get { activePaneTab.activeCloudAccountID }
+        set { mutateActivePaneTab { $0.activeCloudAccountID = newValue } }
+    }
+
+    public var cloudFolderID: String? {
+        get { activePaneTab.cloudFolderID }
+        set { mutateActivePaneTab { $0.cloudFolderID = newValue } }
+    }
+
+    public var cloudBreadcrumbs: [CloudBreadcrumb] {
+        get { activePaneTab.cloudBreadcrumbs }
+        set { mutateActivePaneTab { $0.cloudBreadcrumbs = newValue } }
+    }
+
+    public var activeArchiveURL: URL? {
+        get { activePaneTab.activeArchiveURL }
+        set { mutateActivePaneTab { $0.activeArchiveURL = newValue } }
+    }
+
+    public var archiveInternalPath: String {
+        get { activePaneTab.archiveInternalPath }
+        set { mutateActivePaneTab { $0.archiveInternalPath = newValue } }
+    }
 
     public static func makeLocalLoadErrorState(error: DirectoryLoadError, canGoUp: Bool) -> PaneLoadState {
         var actions: [PaneLoadAction] = []
@@ -2224,21 +2386,36 @@ public struct PaneState: Identifiable, Sendable {
         archiveInternalPath: String = "",
         archiveAllEntries: [ArchiveEntry] = [],
         archiveErrorMessage: String? = nil,
-        loadState: PaneLoadState = .idle
+        loadState: PaneLoadState = .idle,
+        paneTabs: [PaneTabItem]? = nil,
+        activePaneTabID: UUID? = nil
     ) {
         self.id = id
-        self.currentURL = currentURL
+        if let paneTabs, !paneTabs.isEmpty {
+            self.paneTabs = paneTabs
+            if let activePaneTabID, paneTabs.contains(where: { $0.id == activePaneTabID }) {
+                self.activePaneTabID = activePaneTabID
+            } else {
+                self.activePaneTabID = paneTabs[0].id
+            }
+        } else {
+            let initialTab = PaneTabItem(
+                currentURL: currentURL,
+                activeServerID: activeServerID,
+                remotePath: remotePath,
+                activeCloudAccountID: activeCloudAccountID,
+                cloudFolderID: cloudFolderID,
+                cloudBreadcrumbs: cloudBreadcrumbs,
+                activeArchiveURL: activeArchiveURL,
+                archiveInternalPath: archiveInternalPath
+            )
+            self.paneTabs = [initialTab]
+            self.activePaneTabID = initialTab.id
+        }
         self.viewMode = viewMode
         self.sortKey = sortKey
         self.sortAscending = sortAscending
         self.groupBy = groupBy
-        self.activeServerID = activeServerID
-        self.remotePath = remotePath
-        self.activeCloudAccountID = activeCloudAccountID
-        self.cloudFolderID = cloudFolderID
-        self.cloudBreadcrumbs = cloudBreadcrumbs
-        self.activeArchiveURL = activeArchiveURL
-        self.archiveInternalPath = archiveInternalPath
         self.archiveAllEntries = archiveAllEntries
         self.archiveErrorMessage = archiveErrorMessage
         if loadState != .idle {

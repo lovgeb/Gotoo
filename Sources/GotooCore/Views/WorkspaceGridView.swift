@@ -385,7 +385,13 @@ public final class PaneView: GotooFocusableView {
     public var onEndPaneDrag: ((NSPoint) -> Void)?
     public var onCancelPaneDrag: (() -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
+    public var onNewPaneTab: ((UUID) -> Void)?
+    public var onSelectPaneTab: ((UUID, UUID) -> Void)?
+    public var onClosePaneTab: ((UUID, UUID) -> Void)?
+    public var onCloseOtherPaneTabs: ((UUID, UUID) -> Void)?
+    public var onMovePaneTab: ((UUID, Int, Int) -> Void)?
 
+    public let paneTabStrip = PaneTabStripView(frame: .zero)
     public let header = PaneHeaderBar(frame: .zero)
     public let browserView = FileBrowserView(frame: .zero)
     public let topDragHandle = PaneTopDragHandleView(frame: .zero)
@@ -397,6 +403,7 @@ public final class PaneView: GotooFocusableView {
     private let watcher = DirectoryWatcher()
 
     private var headerVisible = false
+    private var paneTabStripVisible = false
     private var isActivePane = true
     private var isMaximizedPane = false
     private var isDragSourceDimmed = false
@@ -640,8 +647,35 @@ public final class PaneView: GotooFocusableView {
             self?.onEndPaneDrag?(screenPt)
         }
 
+        paneTabStrip.isHidden = true
+        paneTabStrip.onActivatePane = { [weak self] in
+            guard let self else { return }
+            self.onActivated?(self.paneID)
+        }
+        paneTabStrip.onNewPaneTab = { [weak self] in
+            guard let self else { return }
+            self.onNewPaneTab?(self.paneID)
+        }
+        paneTabStrip.onSelectPaneTab = { [weak self] tabID in
+            guard let self else { return }
+            self.onSelectPaneTab?(self.paneID, tabID)
+        }
+        paneTabStrip.onClosePaneTab = { [weak self] tabID in
+            guard let self else { return }
+            self.onClosePaneTab?(self.paneID, tabID)
+        }
+        paneTabStrip.onCloseOtherPaneTabs = { [weak self] tabID in
+            guard let self else { return }
+            self.onCloseOtherPaneTabs?(self.paneID, tabID)
+        }
+        paneTabStrip.onMovePaneTab = { [weak self] from, to in
+            guard let self else { return }
+            self.onMovePaneTab?(self.paneID, from, to)
+        }
+
         addSubview(shadowHost)
         shadowHost.addSubview(cardContainer)
+        cardContainer.addSubview(paneTabStrip)
         cardContainer.addSubview(header)
         cardContainer.addSubview(browserView)
         cardContainer.addSubview(inactiveOverlay)
@@ -664,15 +698,18 @@ public final class PaneView: GotooFocusableView {
         shadowHost.frame = bounds
         cardContainer.frame = shadowHost.bounds
         let hh: CGFloat = headerVisible ? DesignTokens.scaledPaneHeaderHeight : 0
+        let tabStripH: CGFloat = paneTabStripVisible ? PaneTabStripView.preferredHeight : 0
+        paneTabStrip.isHidden = !paneTabStripVisible
+        paneTabStrip.frame = NSRect(x: 0, y: max(0, bounds.height - tabStripH), width: bounds.width, height: tabStripH)
         header.isHidden = !headerVisible
         header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: hh)
-        browserView.frame = NSRect(x: 0, y: hh, width: bounds.width, height: max(0, bounds.height - hh))
+        browserView.frame = NSRect(x: 0, y: hh, width: bounds.width, height: max(0, bounds.height - hh - tabStripH))
         inactiveOverlay.frame = bounds
         let handleW = min(88, max(48, cardContainer.bounds.width - 120))
         let handleH: CGFloat = 18
         topDragHandle.frame = NSRect(
             x: floor((cardContainer.bounds.width - handleW) * 0.5),
-            y: max(0, cardContainer.bounds.height - handleH),
+            y: max(0, cardContainer.bounds.height - tabStripH - handleH),
             width: handleW,
             height: handleH
         )
@@ -706,6 +743,8 @@ public final class PaneView: GotooFocusableView {
     ) {
         self.isActivePane = isActive
         self.headerVisible = true
+        self.paneTabStripVisible = pane.paneTabs.count > 1
+        paneTabStrip.update(tabs: pane.paneTabs, activeID: pane.activePaneTabID)
 
         let state = AppState.shared
         let pathInfo = PanePathDisplayInfo.resolve(for: pane, state: state)
@@ -844,6 +883,7 @@ public final class PaneView: GotooFocusableView {
     }
 
     public func applyTheme(isMultiPane: Bool) {
+        paneTabStrip.applyTheme()
         browserView.applyTheme()
         header.applyTheme()
         topDragHandle.applyTheme()
@@ -854,8 +894,13 @@ public final class PaneView: GotooFocusableView {
     }
 
     public func setTypographyTier(_ tier: TypographyTier) {
+        paneTabStrip.setTypographyTier(tier)
         header.setTypographyTier(tier)
         browserView.setTypographyTier(tier)
+    }
+
+    public func stopWatching() {
+        watcher.stop()
     }
 
     public func refreshWindowFocusState() {
@@ -1406,6 +1451,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         case step(paneID: UUID, vertical: Bool, delta: CGFloat)
         case ratio(paneID: UUID, vertical: Bool, ratio: CGFloat)
         case balanceAll
+        case newPaneTab(paneID: UUID)
         case detachToTab(paneID: UUID)
         case detachToNewWindow(paneID: UUID)
         case closePane(paneID: UUID)
@@ -1633,6 +1679,16 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         balance.toolTip = "将当前多窗格布局恢复为均分比例"
         menu.addItem(balance)
 
+        let newPaneTabItem = NSMenuItem(
+            title: "在此窗格新建标签页",
+            action: #selector(handleGridSplitMenuAction(_:)),
+            keyEquivalent: ""
+        )
+        newPaneTabItem.target = self
+        newPaneTabItem.representedObject = GridSplitMenuAction.newPaneTab(paneID: paneID)
+        newPaneTabItem.toolTip = "仅在此窗格内新建独立标签页，不影响其他分栏"
+        menu.addItem(newPaneTabItem)
+
         if paneViews.count > 1 {
             menu.addItem(.separator())
 
@@ -1680,6 +1736,8 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             setSplitRatio(for: paneID, vertical: vertical, ratio: ratio)
         case .balanceAll:
             balanceSplitDividers()
+        case .newPaneTab(let paneID):
+            paneActionProxy?.onNewPaneTab?(paneID)
         case .detachToTab(let paneID):
             paneActionProxy?.onDetachPaneToTab?(paneID)
         case .detachToNewWindow(let paneID):
@@ -1724,6 +1782,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         // 创建或复用 PaneView
         let activeIDs = Set(activePanes.map(\.id))
         for (id, view) in paneViews where !activeIDs.contains(id) {
+            view.stopWatching()
             view.removeFromSuperview()
             paneViews[id] = nil
         }
@@ -2187,8 +2246,19 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
                 self?.onLayoutTreeDidRebuild?()
             }
         }
+        pv.onNewPaneTab = { [weak self] pid in self?.paneActionProxy?.onNewPaneTab?(pid) }
+        pv.onSelectPaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onSelectPaneTab?(pid, tid) }
+        pv.onClosePaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onClosePaneTab?(pid, tid) }
+        pv.onCloseOtherPaneTabs = { [weak self] pid, tid in self?.paneActionProxy?.onCloseOtherPaneTabs?(pid, tid) }
+        pv.onMovePaneTab = { [weak self] pid, from, to in self?.paneActionProxy?.onMovePaneTab?(pid, from, to) }
         pv.setTypographyTier(typographyTier)
         return pv
+    }
+
+    public func stopAllWatchers() {
+        for pv in paneViews.values {
+            pv.stopWatching()
+        }
     }
 }
 
@@ -2240,6 +2310,11 @@ public final class PaneViewActionProxy {
     public var onEndPaneDrag: ((NSPoint) -> Void)?
     public var onCancelPaneDrag: (() -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
+    public var onNewPaneTab: ((UUID) -> Void)?
+    public var onSelectPaneTab: ((UUID, UUID) -> Void)?
+    public var onClosePaneTab: ((UUID, UUID) -> Void)?
+    public var onCloseOtherPaneTabs: ((UUID, UUID) -> Void)?
+    public var onMovePaneTab: ((UUID, Int, Int) -> Void)?
 
     public init() {}
 }
