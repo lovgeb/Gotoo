@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import GotooCore
 
-@Suite("Search, Filter Bar & Smart Folders")
+@Suite("Search, Filter Bar & Smart Folders", .serialized)
 struct SearchAndSmartFoldersTests {
 
     @Test("SearchQuery chip extraction, addition, removal, and serialization round-trip")
@@ -286,5 +286,229 @@ struct SearchAndSmartFoldersTests {
 
         listView.setSearchResultsMode(true)
         #expect(listView.isSearchResultsMode == true)
+    }
+
+    @MainActor
+    @Test("ToolbarView removes scope button, fires focus immediately on empty field, and exits cleanly via clear and Esc")
+    func toolbarSearchBoxScopeRemovalFocusAndExit() throws {
+        let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 960, height: DesignTokens.titleToolbarHeight))
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 120),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 960, height: 120))
+        let otherField = NSTextField(frame: NSRect(x: 10, y: 10, width: 120, height: 24))
+        toolbar.frame = NSRect(x: 0, y: 80, width: 960, height: DesignTokens.titleToolbarHeight)
+        root.addSubview(otherField)
+        root.addSubview(toolbar)
+        win.contentView = root
+        toolbar.layoutSubtreeIfNeeded()
+        defer { win.orderOut(nil) }
+
+        // 1. Search container must no longer host a scope pill button
+        let container = toolbar.searchContainerForTesting
+        #expect(!container.subviews.contains(where: { $0 is GotooPillButton }))
+        #expect(toolbar.searchClearButtonFrameForTesting.width >= 24)
+        #expect(toolbar.searchClearButtonFrameForTesting.height >= 24)
+
+        var focusEvents: [Bool] = []
+        var exitCount = 0
+        toolbar.onSearchFocusChanged = { focusEvents.append($0) }
+        toolbar.onExitSearch = { exitCount += 1 }
+
+        // 2. Focusing empty searchField immediately signals focus = true; blurring signals false
+        win.makeFirstResponder(toolbar.searchFieldForTesting)
+        #expect(toolbar.isSearchFocused == true)
+        #expect(focusEvents == [true])
+
+        win.makeFirstResponder(otherField)
+        #expect(toolbar.isSearchFocused == false)
+        #expect(focusEvents == [true, false])
+
+        // 3. Clicking clear button triggers onExitSearch, clears text, hides clear button, and resigns focus
+        toolbar.setSearchQueryText("invoice", scope: .spotlight)
+        toolbar.layoutSubtreeIfNeeded()
+        #expect(!toolbar.searchClearButtonForTesting.isHidden)
+        win.makeFirstResponder(toolbar.searchFieldForTesting)
+        toolbar.searchClearButtonForTesting.onClick?()
+        #expect(exitCount == 1)
+        #expect(toolbar.searchFieldForTesting.stringValue.isEmpty)
+        #expect(toolbar.searchClearButtonForTesting.isHidden)
+        #expect(toolbar.isSearchFocused == false)
+
+        // 4. Pressing Esc (cancelOperation) in searchField also invokes onExitSearch
+        toolbar.setSearchQueryText("ext:pdf", scope: .currentFolder)
+        win.makeFirstResponder(toolbar.searchFieldForTesting)
+        if let editor = toolbar.searchFieldForTesting.currentEditor() as? NSTextView {
+            let handled = toolbar.control(
+                toolbar.searchFieldForTesting,
+                textView: editor,
+                doCommandBy: #selector(NSResponder.cancelOperation(_:))
+            )
+            #expect(handled == true)
+        } else {
+            toolbar.triggerSearchExitForTesting()
+        }
+        #expect(exitCount == 2)
+        #expect(toolbar.searchFieldForTesting.stringValue.isEmpty)
+        #expect(toolbar.isSearchFocused == false)
+    }
+
+    @Test("PaneState.resetSearchState clears search flags while preserving scope by default")
+    func paneStateResetSearchState() {
+        var pane = PaneState(currentURL: FileManager.default.homeDirectoryForCurrentUser)
+        pane.searchQuery = "ext:pdf"
+        pane.searchScope = .semantic
+        pane.searchMatchContent = true
+        pane.isSearching = true
+        pane.isSearchFilterBarVisible = true
+        pane.activeSmartFolderID = UUID()
+        pane.activeSmartFolderName = "Docs"
+        pane.activeRawSpotlightPredicate = "kMDItemFSName == '*pdf*'"
+        pane.activeRawSpotlightScopes = ["kMDQueryScopeHome"]
+
+        pane.resetSearchState()
+        #expect(pane.isSearching == false)
+        #expect(pane.searchQuery.isEmpty)
+        #expect(pane.searchMatchContent == false)
+        #expect(pane.isSearchFilterBarVisible == false)
+        #expect(pane.activeSmartFolderID == nil)
+        #expect(pane.activeSmartFolderName == nil)
+        #expect(pane.activeRawSpotlightPredicate == nil)
+        #expect(pane.activeRawSpotlightScopes == nil)
+        #expect(pane.searchScope == .semantic)
+
+        pane.resetSearchState(preserveScope: false)
+        #expect(pane.searchScope == .currentFolder)
+    }
+
+    @MainActor
+    @Test("MainWindowController hides SearchFilterBarView automatically on blur, clear/Esc exit, chip removal, navigation, and last-tab reset")
+    func mainWindowSearchFilterBarAutoDismissLifecycle() throws {
+        let dirA = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-search-bar-a-\(UUID().uuidString)", isDirectory: true)
+        let dirB = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-search-bar-b-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        try Data("alpha".utf8).write(to: dirA.appendingPathComponent("alpha.pdf"))
+        try Data("beta".utf8).write(to: dirB.appendingPathComponent("beta.txt"))
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        let win = try #require(controller.window)
+        let otherResponder = NSTextField(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+        win.contentView?.addSubview(otherResponder)
+        defer {
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        controller.bootstrap()
+        let tab = state.addTab(url: dirA, layout: .single, activate: true)
+        let paneID = try #require(tab.panes.first?.id)
+        controller.navigatePane(paneID, to: dirA, recordHistory: false)
+        win.contentView?.layoutSubtreeIfNeeded()
+
+        func activeBrowserBar() throws -> SearchFilterBarView {
+            let pv = try #require(controller.workspaceGrid.paneView(for: paneID))
+            return pv.browserView.searchFilterBar
+        }
+
+        // 1. Focusing empty search box shows SearchFilterBarView; blurring automatically hides it
+        controller.focusSearchField()
+        win.contentView?.layoutSubtreeIfNeeded()
+        #expect(state.activePane?.isSearchFilterBarVisible == true)
+        #expect(try !activeBrowserBar().isHidden)
+
+        win.makeFirstResponder(otherResponder)
+        win.contentView?.layoutSubtreeIfNeeded()
+        #expect(state.activePane?.isSearchFilterBarVisible == false)
+        #expect(try activeBrowserBar().isHidden)
+
+        // 2. Searching keeps bar visible after blur; toolbar exit hides bar immediately
+        controller.focusSearchField()
+        controller.toolbarView.setSearchQueryText("ext:pdf", scope: .currentFolder)
+        controller.performSearch(query: "ext:pdf", scope: .currentFolder, paneID: paneID)
+        win.makeFirstResponder(otherResponder)
+        win.contentView?.layoutSubtreeIfNeeded()
+        #expect(state.activePane?.isSearching == true)
+        #expect(state.activePane?.isSearchFilterBarVisible == true)
+        #expect(try !activeBrowserBar().isHidden)
+
+        controller.toolbarView.triggerSearchExitForTesting()
+        win.contentView?.layoutSubtreeIfNeeded()
+        #expect(state.activePane?.isSearching == false)
+        #expect(state.activePane?.searchQuery.isEmpty == true)
+        #expect(state.activePane?.isSearchFilterBarVisible == false)
+        #expect(try activeBrowserBar().isHidden)
+
+        // 3. Pressing Esc (MainWindowController.cancelOperation) while list has focus exits search and hides bar
+        controller.performSearch(query: "alpha", scope: .currentFolder, matchContent: true, paneID: paneID)
+        win.makeFirstResponder(otherResponder)
+        win.contentView?.layoutSubtreeIfNeeded()
+        #expect(state.activePane?.isSearchFilterBarVisible == true)
+        controller.cancelOperation(nil)
+        win.contentView?.layoutSubtreeIfNeeded()
+        #expect(state.activePane?.isSearching == false)
+        #expect(state.activePane?.searchMatchContent == false)
+        #expect(state.activePane?.isSearchFilterBarVisible == false)
+        #expect(try activeBrowserBar().isHidden)
+
+        // 4. Removing last chip (empty query) when search box is unfocused immediately hides bar
+        controller.performSearch(query: "ext:pdf", scope: .currentFolder, paneID: paneID)
+        win.makeFirstResponder(otherResponder)
+        controller.performSearch(query: "", scope: .currentFolder, paneID: paneID)
+        win.contentView?.layoutSubtreeIfNeeded()
+        #expect(state.activePane?.isSearching == false)
+        #expect(state.activePane?.isSearchFilterBarVisible == false)
+        #expect(try activeBrowserBar().isHidden)
+
+        // 5. Navigating away clears active search state & hides bar
+        controller.performSearch(query: "alpha", scope: .currentFolder, paneID: paneID)
+        #expect(state.activePane?.isSearchFilterBarVisible == true)
+        controller.navigatePane(paneID, to: dirB, recordHistory: true)
+        win.contentView?.layoutSubtreeIfNeeded()
+        #expect(state.activePane?.isSearching == false)
+        #expect(state.activePane?.isSearchFilterBarVisible == false)
+        #expect(try activeBrowserBar().isHidden)
+
+        // 6. AppState.closeTab last-tab reset-to-Home clears isSearchFilterBarVisible
+        let isolatedState = AppState(
+            settingsURL: dirA.appendingPathComponent("isolated-settings.json"),
+            initialSettings: UserSettings(),
+            monitorVolumes: false
+        )
+        let onlyTab = isolatedState.addTab(url: dirA, layout: .single, activate: true)
+        if let onlyPaneID = onlyTab.panes.first?.id {
+            isolatedState.updatePane(id: onlyPaneID) { p in
+                p.isSearching = true
+                p.searchQuery = "test"
+                p.searchMatchContent = true
+                p.isSearchFilterBarVisible = true
+            }
+        }
+        isolatedState.closeTab(id: onlyTab.id, force: true)
+        #expect(isolatedState.tabs.count == 1)
+        #expect(isolatedState.activePane?.isSearching == false)
+        #expect(isolatedState.activePane?.searchQuery.isEmpty == true)
+        #expect(isolatedState.activePane?.searchMatchContent == false)
+        #expect(isolatedState.activePane?.isSearchFilterBarVisible == false)
     }
 }

@@ -1778,6 +1778,20 @@ public struct PaneState: Identifiable, Sendable {
         activeArchiveURL != nil || ArchiveLocationURL.isArchiveURL(currentURL)
     }
 
+    public mutating func resetSearchState(preserveScope: Bool = true) {
+        isSearching = false
+        searchQuery = ""
+        searchMatchContent = false
+        isSearchFilterBarVisible = false
+        activeSmartFolderID = nil
+        activeSmartFolderName = nil
+        activeRawSpotlightPredicate = nil
+        activeRawSpotlightScopes = nil
+        if !preserveScope {
+            searchScope = .currentFolder
+        }
+    }
+
     public var cloudErrorMessage: String? {
         get {
             guard case .failed(let source, _, let message, _) = loadState else { return nil }

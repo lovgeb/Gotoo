@@ -1249,8 +1249,7 @@ public final class AppState {
                         tab.panes[pIdx].currentURL = home
                         tab.panes[pIdx].backStack.removeAll()
                         tab.panes[pIdx].forwardStack.removeAll()
-                        tab.panes[pIdx].isSearching = false
-                        tab.panes[pIdx].searchQuery = ""
+                        tab.panes[pIdx].resetSearchState()
                         tab.panes[pIdx].entries = []
                         tab.panes[pIdx].selection = []
                         tab.panes[pIdx].activeServerID = nil

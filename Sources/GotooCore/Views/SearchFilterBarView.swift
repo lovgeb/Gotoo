@@ -226,7 +226,7 @@ public final class SearchFilterBarView: NSView {
             let btn = GotooPillButton(
                 title: scopeDisplayTitle(scope),
                 style: .ghost,
-                tooltip: "搜索范围：\(scope.rawValue)"
+                tooltip: "搜索范围：\(scopeDisplayTitle(scope))"
             )
             btn.font = font
             btn.cornerRadius = 5
