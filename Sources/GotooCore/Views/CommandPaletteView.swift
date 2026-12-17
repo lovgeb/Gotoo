@@ -393,7 +393,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("双窗格同步浏览", "联动两侧窗格同步切换子目录", "arrow.left.arrow.right", sc(.toggleSyncBrowsing), "toggleSync"),
             ("同步选择对比…", "对比左右窗格差异并选中", "square.split.2x1", "", "syncSelect"),
             ("文件夹同步工作室（单向/双向）…", "镜像更新或双向合并左右两个文件夹", "arrow.triangle.2.circlepath", sc(.folderSync), "folderSync"),
-            ("浏览选中压缩包内容…", "免解压预览归档目录、文本图片并按需提取", "archivebox", "", "browseArchive"),
+            ("浏览选中压缩包内容…", "在当前窗格内联只读浏览归档目录，支持搜索、快速查看与按需提取", "archivebox", "", "browseArchive"),
             ("按条件选择…", "按名称/正则/扩展名/大小批量选中", "checklist", sc(.matchSelect), "matchSelect"),
             ("反向选择", "反转当前目录已选项目", "checkmark.circle.badge.xmark", sc(.invertSelection), "invertSelection"),
             ("选中同类文件", "按当前所选扩展名或文件夹批量选中", "doc.on.doc", sc(.selectSameType), "selectSameType"),

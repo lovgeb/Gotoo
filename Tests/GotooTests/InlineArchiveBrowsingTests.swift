@@ -247,4 +247,259 @@ struct InlineArchiveBrowsingTests {
         let decoded = try JSONDecoder().decode(UserSettings.self, from: minimalJSON)
         #expect(decoded.openArchivesInline == true)
     }
+
+    @Test("SearchService.searchArchiveEntries supports structured queries, path matching, subtree scoping, and hidden-file filtering")
+    func searchArchiveEntriesStructuredSubtreeAndHiddenFiles() {
+        let archiveURL = URL(fileURLWithPath: "/tmp/release-bundle.zip")
+        let entries: [ArchiveEntry] = [
+            ArchiveEntry(path: "docs", isDirectory: true, uncompressedSize: 0, modifiedText: "2026-10-12 09:30"),
+            ArchiveEntry(path: "docs/release-notes.pdf", isDirectory: false, uncompressedSize: 24_576, modifiedText: "2026-10-12 09:30"),
+            ArchiveEntry(path: "docs/guide/setup.md", isDirectory: false, uncompressedSize: 2_048, modifiedText: "2026-10-12 09:30"),
+            ArchiveEntry(path: "docs/.secret.pdf", isDirectory: false, uncompressedSize: 32_768, modifiedText: "2026-10-12 09:30"),
+            ArchiveEntry(path: "archive/old-notes.pdf", isDirectory: false, uncompressedSize: 40_960, modifiedText: "2026-10-12 09:30"),
+            ArchiveEntry(path: ".hidden/nested.pdf", isDirectory: false, uncompressedSize: 16_384, modifiedText: "2026-10-12 09:30"),
+            ArchiveEntry(path: ".DS_Store", isDirectory: false, uncompressedSize: 4_096, modifiedText: "2026-10-12 09:30"),
+            ArchiveEntry(path: "assets/logo.png", isDirectory: false, uncompressedSize: 8_192, modifiedText: "2026-10-12 09:30"),
+        ]
+
+        let structuredHits = SearchService.searchArchiveEntries(
+            entries,
+            in: archiveURL,
+            query: SearchQuery(rawQuery: "ext:pdf size:>20KB -archive"),
+            showHidden: false
+        )
+        #expect(structuredHits.map(\.name) == ["release-notes.pdf"])
+
+        let pathHits = SearchService.searchArchiveEntries(
+            entries,
+            in: archiveURL,
+            query: SearchQuery(rawQuery: "docs/guide"),
+            showHidden: false
+        )
+        #expect(pathHits.map(\.name) == ["setup.md"])
+
+        let scopedVisible = SearchService.searchArchiveEntries(
+            entries,
+            in: archiveURL,
+            internalPath: "docs",
+            query: SearchQuery(rawQuery: "ext:pdf"),
+            showHidden: false
+        )
+        #expect(scopedVisible.map(\.name) == ["release-notes.pdf"])
+
+        let scopedWithHidden = SearchService.searchArchiveEntries(
+            entries,
+            in: archiveURL,
+            internalPath: "docs",
+            query: SearchQuery(rawQuery: "ext:pdf"),
+            showHidden: true
+        )
+        #expect(Set(scopedWithHidden.map(\.name)) == Set(["release-notes.pdf", ".secret.pdf"]))
+
+        let rootWithHidden = SearchService.searchArchiveEntries(
+            entries,
+            in: archiveURL,
+            query: SearchQuery(rawQuery: "ext:pdf"),
+            showHidden: true
+        )
+        #expect(Set(rootWithHidden.map(\.name)) == Set(["release-notes.pdf", ".secret.pdf", "old-notes.pdf", "nested.pdf"]))
+
+        let cancelledHits = SearchService.searchArchiveEntries(
+            entries,
+            in: archiveURL,
+            query: SearchQuery(rawQuery: "ext:pdf"),
+            showHidden: true,
+            isCancelled: { true }
+        )
+        #expect(cancelledHits.isEmpty)
+    }
+
+    @Test("Command Palette browseArchive routes inline when openArchivesInline is enabled and falls back to inspector when disabled")
+    func commandPaletteBrowseArchiveRouting() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-palette-archive-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let srcDir = tempRoot.appendingPathComponent("src", isDirectory: true)
+        try fm.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: srcDir.appendingPathComponent("readme.txt"))
+
+        let zipURL = tempRoot.appendingPathComponent("palette-sample.zip")
+        let zipProc = Process()
+        zipProc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zipProc.currentDirectoryURL = srcDir
+        zipProc.arguments = ["-q", "-r", zipURL.path, "readme.txt"]
+        try zipProc.run()
+        zipProc.waitUntilExit()
+        #expect(zipProc.terminationStatus == 0)
+
+        var initialSettings = UserSettings()
+        initialSettings.openArchivesInline = true
+        initialSettings.motionSpeed = .off
+        let isolatedState = AppState(
+            settingsURL: tempRoot.appendingPathComponent("settings.json"),
+            initialSettings: initialSettings,
+            monitorVolumes: false
+        )
+        defer { isolatedState.detachFromSharedParent() }
+
+        let controller = MainWindowController(state: isolatedState)
+        controller.previewPanel.disableLiveQuickLookView = true
+        let win = try #require(controller.window)
+        defer {
+            controller.currentArchiveInspectorWindow?.close()
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+        }
+
+        let tab = isolatedState.addTab(url: tempRoot, layout: .single, activate: true)
+        let paneID = try #require(tab.panes.first?.id)
+        let zipEntry = FileEntry(url: zipURL, name: zipURL.lastPathComponent, isDirectory: false, fileSize: 512)
+        isolatedState.updatePane(id: paneID) { p in
+            p.currentURL = tempRoot
+            p.entries = [zipEntry]
+            p.selection = [zipURL]
+            p.resolvedSelectedEntries = [zipEntry]
+        }
+
+        let browseCmd = CommandPaletteView.Command(
+            title: "浏览选中压缩包内容…",
+            subtitle: "在当前窗格内联只读浏览归档目录",
+            icon: "archivebox",
+            shortcut: "",
+            payload: .action("browseArchive")
+        )
+        controller.executePaletteCommand(browseCmd)
+
+        #expect(isolatedState.activePane?.activeArchiveURL?.standardizedFileURL.path == zipURL.standardizedFileURL.path)
+        #expect(ArchiveLocationURL.isArchiveURL(isolatedState.activePane?.currentURL ?? tempRoot))
+        #expect(controller.currentArchiveInspectorWindow == nil)
+
+        isolatedState.updateSettings { $0.openArchivesInline = false }
+        isolatedState.updatePane(id: paneID) { p in
+            p.currentURL = tempRoot
+            p.activeArchiveURL = nil
+            p.archiveInternalPath = ""
+            p.archiveAllEntries = []
+            p.entries = [zipEntry]
+            p.selection = [zipURL]
+            p.resolvedSelectedEntries = [zipEntry]
+        }
+
+        controller.executePaletteCommand(browseCmd)
+
+        #expect(controller.currentArchiveInspectorWindow != nil)
+        #expect(isolatedState.activePane?.activeArchiveURL == nil)
+    }
+
+    @Test("Inline archive toolbar search supports structured queries, fallback status notices, async loading, and cached search-clear restoration")
+    func inlineArchiveSearchAndCachedClear() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-archive-search-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let srcDir = tempRoot.appendingPathComponent("src", isDirectory: true)
+        let docsDir = srcDir.appendingPathComponent("docs", isDirectory: true)
+        let assetsDir = srcDir.appendingPathComponent("assets", isDirectory: true)
+        try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+        try Data(repeating: 0x41, count: 4_096).write(to: docsDir.appendingPathComponent("release-notes.pdf"))
+        try Data("hello".utf8).write(to: docsDir.appendingPathComponent("readme.txt"))
+        try Data(repeating: 0x42, count: 4_096).write(to: docsDir.appendingPathComponent(".secret.pdf"))
+        try Data(repeating: 0x43, count: 2_048).write(to: assetsDir.appendingPathComponent("logo.png"))
+
+        let zipURL = tempRoot.appendingPathComponent("search-sample.zip")
+        let zipProc = Process()
+        zipProc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zipProc.currentDirectoryURL = srcDir
+        zipProc.arguments = ["-q", "-r", zipURL.path, "docs", "assets"]
+        try zipProc.run()
+        zipProc.waitUntilExit()
+        #expect(zipProc.terminationStatus == 0)
+
+        var initialSettings = UserSettings()
+        initialSettings.openArchivesInline = true
+        initialSettings.showHiddenFiles = false
+        initialSettings.motionSpeed = .off
+        let isolatedState = AppState(
+            settingsURL: tempRoot.appendingPathComponent("settings.json"),
+            initialSettings: initialSettings,
+            monitorVolumes: false
+        )
+        defer { isolatedState.detachFromSharedParent() }
+
+        let controller = MainWindowController(state: isolatedState)
+        controller.previewPanel.disableLiveQuickLookView = true
+        let win = try #require(controller.window)
+        defer {
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+        }
+
+        let tab = isolatedState.addTab(url: tempRoot, layout: .single, activate: true)
+        let paneID = try #require(tab.panes.first?.id)
+
+        controller.navigatePane(paneID, to: ArchiveLocationURL.make(archiveURL: zipURL, internalPath: ""), recordHistory: false)
+        for _ in 0..<150 {
+            if !(isolatedState.activePane?.archiveAllEntries.isEmpty ?? true) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!(isolatedState.activePane?.archiveAllEntries.isEmpty ?? true))
+        let reloadCountAfterInitialLoad = controller.archiveListReloadCountForTesting
+
+        // Navigate into nested "docs" folder from cache without spawning another reload.
+        controller.navigatePane(paneID, to: ArchiveLocationURL.make(archiveURL: zipURL, internalPath: "docs"), recordHistory: true)
+        #expect(isolatedState.activePane?.archiveInternalPath == "docs")
+        #expect(controller.archiveListReloadCountForTesting == reloadCountAfterInitialLoad)
+
+        // Structured search scoped to "docs" with showHiddenFiles == false excludes ".secret.pdf" and "assets/logo.png".
+        controller.performSearch(query: "ext:pdf", scope: .currentFolder, paneID: paneID)
+        for _ in 0..<150 {
+            if isolatedState.statusMessage.contains("归档搜索「ext:pdf」") {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(isolatedState.activePane?.entries.map(\.name) == ["release-notes.pdf"])
+        #expect(isolatedState.statusMessage.contains("命中 1 项"))
+
+        // Semantic + content search falls back to metadata/path search with an informative status notice.
+        controller.performSearch(query: "release", scope: .semantic, matchContent: true, paneID: paneID)
+        for _ in 0..<150 {
+            if isolatedState.statusMessage.contains("归档搜索「release」") {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(isolatedState.activePane?.entries.map(\.name) == ["release-notes.pdf"])
+        #expect(isolatedState.statusMessage.contains("暂不支持"))
+
+        // Clearing search restores the cached "docs" directory without spawning a redundant archive reload.
+        controller.exitSearch(paneID: paneID)
+        #expect(isolatedState.activePane?.isSearching == false)
+        #expect(isolatedState.activePane?.archiveInternalPath == "docs")
+        #expect(Set(isolatedState.activePane?.entries.map(\.name) ?? []).contains("readme.txt"))
+        #expect(controller.archiveListReloadCountForTesting == reloadCountAfterInitialLoad)
+
+        // Searching when archiveAllEntries is empty asynchronously loads entries before filtering.
+        isolatedState.updatePane(id: paneID) { p in
+            p.archiveInternalPath = ""
+            p.currentURL = ArchiveLocationURL.make(archiveURL: zipURL, internalPath: "")
+            p.archiveAllEntries = []
+            p.entries = []
+        }
+        controller.performSearch(query: "logo", scope: .currentFolder, paneID: paneID)
+        for _ in 0..<150 {
+            if isolatedState.statusMessage.contains("归档搜索「logo」") {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(isolatedState.activePane?.entries.map(\.name) == ["logo.png"])
+        #expect(!(isolatedState.activePane?.archiveAllEntries.isEmpty ?? true))
+    }
 }
