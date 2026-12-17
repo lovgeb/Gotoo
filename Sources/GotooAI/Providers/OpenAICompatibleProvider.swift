@@ -305,6 +305,138 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
         }
     }
 
+    public struct ModelDiscoveryResult: Sendable, Equatable {
+        public let models: [String]
+        public let errorMessage: String?
+
+        public var isSuccess: Bool { errorMessage == nil }
+
+        public init(models: [String], errorMessage: String? = nil) {
+            self.models = models
+            self.errorMessage = errorMessage
+        }
+    }
+
+    /// 主动发现服务端可用模型列表：优先查询 `/models`，本地端点失败或为空时回退 Ollama `/api/tags`。
+    /// 严格遵守现有回环地址、HTTPS 与外联宿主拦截规则。
+    public func discoverModels() async -> ModelDiscoveryResult {
+        guard let url = URL(string: baseURL),
+            let host = url.host,
+            !host.isEmpty
+        else {
+            return ModelDiscoveryResult(models: [], errorMessage: "接口地址无效")
+        }
+
+        let trimmedKey = (apiKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if isCloud {
+            guard url.scheme?.lowercased() == "https" else {
+                return ModelDiscoveryResult(models: [], errorMessage: "云端模型接口仅允许使用 HTTPS 加密连接")
+            }
+            guard !OutboundHostPolicy.isForbiddenHost(host),
+                !OutboundHostPolicy.resolvesToForbiddenIP(host)
+            else {
+                return ModelDiscoveryResult(models: [], errorMessage: "云端模型接口禁止访问本机回环、内网或保留地址")
+            }
+            if providerID == "cloud-byok" && trimmedKey.isEmpty {
+                return ModelDiscoveryResult(models: [], errorMessage: "未在偏好设置配置云端 API Key")
+            }
+
+            let modelsURL = url.appendingPathComponent("models")
+            var req = URLRequest(url: modelsURL)
+            req.httpMethod = "GET"
+            req.timeoutInterval = 5.0
+            if !trimmedKey.isEmpty {
+                req.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+            }
+
+            do {
+                let (data, resp) = try await urlSession.data(for: req)
+                guard let http = resp as? HTTPURLResponse else {
+                    return ModelDiscoveryResult(models: [], errorMessage: "云端端点响应异常")
+                }
+                if http.statusCode == 401 || http.statusCode == 403 {
+                    return ModelDiscoveryResult(models: [], errorMessage: "鉴权失败 (HTTP \(http.statusCode))，请检查 API Key")
+                }
+                guard (200..<300).contains(http.statusCode) else {
+                    return ModelDiscoveryResult(models: [], errorMessage: "云端端点返回 HTTP \(http.statusCode)")
+                }
+                guard let parsed = Self.parseModelIDs(from: data) else {
+                    return ModelDiscoveryResult(models: [], errorMessage: "云端接口返回了无法解析的模型列表")
+                }
+                return ModelDiscoveryResult(models: Self.deduplicatedModels(parsed))
+            } catch {
+                return ModelDiscoveryResult(models: [], errorMessage: "云端端点不可达（\(error.localizedDescription)）")
+            }
+        }
+
+        guard PrivacyGuard.isLoopbackEndpoint(baseURL) else {
+            return ModelDiscoveryResult(models: [], errorMessage: "本地模型端点仅允许回环地址 (localhost / 127.0.0.1 / ::1)")
+        }
+
+        var probeCandidates: [URL] = [url.appendingPathComponent("models")]
+        if baseURL.hasSuffix("/v1"), let ollamaTags = URL(string: String(baseURL.dropLast(3)) + "/api/tags") {
+            probeCandidates.append(ollamaTags)
+        } else if !baseURL.hasSuffix("/api/tags") {
+            probeCandidates.append(url.appendingPathComponent("api/tags"))
+        }
+
+        var sawEmptyValidList = false
+        var lastHTTPStatus: Int?
+        var lastErrorDescription: String?
+
+        for probeURL in probeCandidates {
+            var req = URLRequest(url: probeURL)
+            req.httpMethod = "GET"
+            req.timeoutInterval = 3.0
+            if !trimmedKey.isEmpty {
+                req.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+            }
+            do {
+                let (data, resp) = try await urlSession.data(for: req)
+                guard let http = resp as? HTTPURLResponse else { continue }
+                if (200..<300).contains(http.statusCode) {
+                    if let parsed = Self.parseModelIDs(from: data) {
+                        let cleaned = Self.deduplicatedModels(parsed)
+                        if !cleaned.isEmpty {
+                            return ModelDiscoveryResult(models: cleaned)
+                        }
+                        sawEmptyValidList = true
+                    }
+                } else {
+                    lastHTTPStatus = http.statusCode
+                }
+            } catch {
+                lastErrorDescription = error.localizedDescription
+            }
+        }
+
+        if sawEmptyValidList {
+            return ModelDiscoveryResult(models: [])
+        }
+        if let status = lastHTTPStatus {
+            return ModelDiscoveryResult(models: [], errorMessage: "本地模型服务返回 HTTP \(status)")
+        }
+        if let desc = lastErrorDescription, !desc.isEmpty {
+            return ModelDiscoveryResult(models: [], errorMessage: "未检测到运行中的本地模型服务（\(desc)）")
+        }
+        return ModelDiscoveryResult(models: [], errorMessage: "未检测到运行中的本地模型服务")
+    }
+
+    private static func deduplicatedModels(_ rawModels: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for raw in rawModels {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                result.append(trimmed)
+            }
+        }
+        return result
+    }
+
     /// 解析 OpenAI `/models`（`data[].id`）与 Ollama `/api/tags`（`models[].name`）响应中的模型名称列表。
     public static func parseModelIDs(from data: Data) -> [String]? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {

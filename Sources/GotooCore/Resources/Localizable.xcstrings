@@ -10136,6 +10136,23 @@
         }
       }
     },
+    "prefs.ai.cloudPresetSub": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fill standard HTTPS endpoint for OpenAI or OpenRouter"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速填充 OpenAI 或 OpenRouter 的标准 HTTPS 接口地址"
+          }
+        }
+      }
+    },
     "prefs.ai.cloudUrlTitle": {
       "localizations": {
         "en": {
@@ -10164,6 +10181,125 @@
           "stringUnit": {
             "state": "translated",
             "value": "复制连接配置"
+          }
+        }
+      }
+    },
+    "prefs.ai.discoverCloudIdle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Query HTTPS /v1/models with your API key to populate available models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 API Key 查询 HTTPS /v1/models 以填充可用模型列表"
+          }
+        }
+      }
+    },
+    "prefs.ai.discoverCloudTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discover Cloud Models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发现云端模型"
+          }
+        }
+      }
+    },
+    "prefs.ai.discoverLocalIdle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Query /v1/models or Ollama /api/tags to populate the model picker"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查询 /v1/models 或 Ollama /api/tags 以填充模型下拉列表"
+          }
+        }
+      }
+    },
+    "prefs.ai.discoverLocalTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discover Local Models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发现本地模型"
+          }
+        }
+      }
+    },
+    "prefs.ai.discoverModelsBtn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discover Models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发现模型"
+          }
+        }
+      }
+    },
+    "prefs.ai.discoveredModelsCount": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discovered %lld models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已发现 %lld 个模型"
+          }
+        }
+      }
+    },
+    "prefs.ai.discoveringModels": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discovering models…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在发现可用模型…"
           }
         }
       }
@@ -10456,6 +10592,176 @@
         }
       }
     },
+    "prefs.ai.indexedRoots.addBtn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Folder…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加文件夹…"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.countSub": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld folders indexed locally and allowed for MCP file plans (edit .gotooignore per folder to exclude subpaths)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已配置 %lld 个本地索引与 MCP 允许目录（可按目录编辑 .gotooignore 排除子路径）"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.emptyWarning": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No indexed roots configured — MCP file plans will be rejected until at least one folder is added"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未配置索引根目录 — 在添加至少一个文件夹之前，MCP 文件计划将被全部拒绝"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.ignoreOpenFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to create or open .gotooignore: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建或打开 .gotooignore 失败：%@"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.ignoreTooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create or open .gotooignore in this folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此文件夹中创建或打开 .gotooignore"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.removeLastMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing the last indexed root leaves indexedRoots empty, which causes Gotoo MCP to reject all file plan proposals until a folder is added."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除最后一个索引根目录将导致 indexedRoots 为空，Gotoo MCP 将拒绝所有文件计划提案，直到重新添加目录。"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.removeLastTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Last Indexed Root?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除最后一个索引根目录？"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.removeTooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Indexed Root"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除索引根目录"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.resetBtn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset Defaults"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复默认"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Indexed Roots & MCP Allowed Folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "索引根目录与 MCP 允许范围"
+          }
+        }
+      }
+    },
     "prefs.ai.loadingIndexStats": {
       "localizations": {
         "en": {
@@ -10488,6 +10794,23 @@
         }
       }
     },
+    "prefs.ai.localPresetSub": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fill standard loopback endpoint for Ollama or MLX / LM Studio"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速填充 Ollama 或 MLX / LM Studio 的标准本机回环地址"
+          }
+        }
+      }
+    },
     "prefs.ai.localUrlTitle": {
       "localizations": {
         "en": {
@@ -10500,6 +10823,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地服务地址"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpClientPickerTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target MCP Client"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标 MCP 客户端"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpCopiedForClientStatus": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Copied %@ MCP config JSON to clipboard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 已复制 %@ 的 MCP 配置 JSON 到剪贴板"
           }
         }
       }
@@ -10520,6 +10877,23 @@
         }
       }
     },
+    "prefs.ai.mcpLiveStatusTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP Server Status (--mcp-stdio)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 服务实时状态 (--mcp-stdio)"
+          }
+        }
+      }
+    },
     "prefs.ai.mcpNotice": {
       "localizations": {
         "en": {
@@ -10532,6 +10906,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "外部 AI 助手仅可进行只读搜索并提交变更预览提案，严禁静默删改文件"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpOutsideAppsShortWarning": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⚠ Running outside /Applications/Gotoo.app"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⚠ 未运行于 /Applications/Gotoo.app"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpOutsideAppsWarning": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Outside /Applications/Gotoo.app — move app to /Applications for a stable MCP path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前未运行于 /Applications/Gotoo.app — 建议移至「应用程序」以保持 MCP 路径稳定"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpProbeFailedFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✕ --mcp-stdio probe failed (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✕ --mcp-stdio 探测失败（%@）"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpProbePassedFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ --mcp-stdio ready (%lld tools)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ --mcp-stdio 就绪（%lld 个工具）"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpProbingStatus": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Probing --mcp-stdio handshake…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在探测 --mcp-stdio 握手…"
+          }
+        }
+      }
+    },
+    "prefs.ai.modelPickerTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discovered Model"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已发现模型"
           }
         }
       }
@@ -10808,6 +11284,23 @@
         }
       }
     },
+    "prefs.ai.providerPresetTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Provider Preset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务商预设"
+          }
+        }
+      }
+    },
     "prefs.ai.reindexCurrentBtn": {
       "localizations": {
         "en": {
@@ -10836,6 +11329,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新检测"
+          }
+        }
+      }
+    },
+    "prefs.ai.revealMcpConfigBtn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reveal Config File"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在访达中显示配置文件"
+          }
+        }
+      }
+    },
+    "prefs.ai.testMcpBtn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test MCP"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测试 MCP"
           }
         }
       }
@@ -10980,6 +11507,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "、"
+          }
+        }
+      }
+    },
+    "prefs.common.ok": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "好"
           }
         }
       }
@@ -14324,6 +14868,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "新增自动收入监控目录"
+          }
+        }
+      }
+    },
+    "prefs.panel.addIndexedRootTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Folder to Index & Allow for MCP"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择要建立索引并允许 MCP 访问的文件夹"
           }
         }
       }
@@ -18104,6 +18665,23 @@
         }
       }
     },
+    "prefs.section.ai.indexedRoots": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Indexed Roots & .gotooignore"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "索引根目录与 .gotooignore"
+          }
+        }
+      }
+    },
     "prefs.section.ai.localModel": {
       "localizations": {
         "en": {
@@ -19000,6 +19578,23 @@
         }
       }
     },
+    "prefs.serviceHub.btn.mcpHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP Help"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 帮助"
+          }
+        }
+      }
+    },
     "prefs.serviceHub.btn.mcpPending": {
       "localizations": {
         "en": {
@@ -19076,6 +19671,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "立即索引"
+          }
+        }
+      }
+    },
+    "prefs.serviceHub.mcpHelpTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo MCP Setup Summary"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo MCP 接入摘要"
           }
         }
       }
@@ -19268,6 +19880,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "系统与日志诊断包"
+          }
+        }
+      }
+    },
+    "prefs.serviceHub.row.diagBundleMcpHelpSub": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export app version, macOS environment, recent logs, redacted config summary, or view MCP setup help"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出应用版本、macOS 环境、近期日志、脱敏配置摘要，或查看 MCP 接入帮助"
           }
         }
       }
@@ -22568,150 +23197,6 @@
         }
       }
     },
-    "sidebar.search.accessibilityLabel": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search Files"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索文件"
-          }
-        }
-      }
-    },
-    "sidebar.search.activeTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Searching: \"%@\" · Click to edit"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索中：「%@」· 点击编辑"
-          }
-        }
-      }
-    },
-    "sidebar.search.clear": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Clear Search"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "清除搜索"
-          }
-        }
-      }
-    },
-    "sidebar.search.clearTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Clear Search (Esc)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "清除搜索 (Esc)"
-          }
-        }
-      }
-    },
-    "sidebar.search.closeTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close Search (Esc)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭搜索 (Esc)"
-          }
-        }
-      }
-    },
-    "sidebar.search.placeholderLong": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search files… (ext: kind: -exclude)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索文件… 支持 ext: kind: -排除"
-          }
-        }
-      }
-    },
-    "sidebar.search.placeholderShort": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search files…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索…"
-          }
-        }
-      }
-    },
-    "sidebar.search.syntaxTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Supports ext: kind: -exclude"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "支持 ext: kind: -排除"
-          }
-        }
-      }
-    },
-    "sidebar.search.tooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search Files"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索文件"
-          }
-        }
-      }
-    },
     "sidebar.menu.browseSFTP": {
       "localizations": {
         "en": {
@@ -23364,6 +23849,150 @@
           "stringUnit": {
             "state": "translated",
             "value": "取消隐藏「%@」"
+          }
+        }
+      }
+    },
+    "sidebar.search.accessibilityLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索文件"
+          }
+        }
+      }
+    },
+    "sidebar.search.activeTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Searching: \"%@\" · Click to edit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索中：「%@」· 点击编辑"
+          }
+        }
+      }
+    },
+    "sidebar.search.clear": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Search"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除搜索"
+          }
+        }
+      }
+    },
+    "sidebar.search.clearTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Search (Esc)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除搜索 (Esc)"
+          }
+        }
+      }
+    },
+    "sidebar.search.closeTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Search (Esc)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭搜索 (Esc)"
+          }
+        }
+      }
+    },
+    "sidebar.search.placeholderLong": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search files… (ext: kind: -exclude)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索文件… 支持 ext: kind: -排除"
+          }
+        }
+      }
+    },
+    "sidebar.search.placeholderShort": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search files…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索…"
+          }
+        }
+      }
+    },
+    "sidebar.search.syntaxTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supports ext: kind: -exclude"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持 ext: kind: -排除"
+          }
+        }
+      }
+    },
+    "sidebar.search.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索文件"
           }
         }
       }

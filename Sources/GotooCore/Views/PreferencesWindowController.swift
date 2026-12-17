@@ -14,6 +14,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public var onOpenRightPanelPlugin: ((String) -> Void)?
     public var onUserDidMove: (() -> Void)?
     public var defaultFileManagerService: DefaultFileManagerService = .shared
+    public var mcpProbeRunnerForTesting: (() async -> SystemIntegrationService.MCPProbeResult)?
+    public var openURLHandlerForTesting: ((URL) -> Void)?
+    public var revealURLsHandlerForTesting: (([URL]) -> Void)?
+    public var modelDiscoveryRunnerForTesting:
+        ((_ isCloud: Bool, _ baseURL: String, _ apiKey: String?) async -> OpenAICompatibleProvider.ModelDiscoveryResult)?
     public var currentDefaultFileManagerSummaryText: String? { defaultFileManagerStatusLabel?.stringValue }
     public var currentBodyScrollY: CGFloat { bodyScroll.contentView.bounds.origin.y }
     public var currentEditorChoiceNamesForTesting: [String] { editorChoices.map(\.name) }
@@ -172,17 +177,31 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private var ollamaURLField: GotooCapsuleTextField?
     private var ollamaModelField: GotooCapsuleTextField?
+    private var discoverLocalModelsBtn: GotooPillButton?
+    private var localDiscoveryStatusLabel: NSTextField?
     private var cloudURLField: GotooCapsuleTextField?
     private var cloudModelField: GotooCapsuleTextField?
     private var cloudKeyField: GotooCapsuleTextField?
+    private var discoverCloudModelsBtn: GotooPillButton?
+    private var cloudDiscoveryStatusLabel: NSTextField?
     private var customIgnoreField: GotooCapsuleTextField?
     private var aiIgnoreDebounce: DispatchWorkItem?
     private var engineStatusLabel: NSTextField?
     private var probeEnginesBtn: GotooPillButton?
     private var engineProbeGeneration: UInt64 = 0
+    private var localDiscoveryGeneration: UInt64 = 0
+    private var cloudDiscoveryGeneration: UInt64 = 0
+    private var discoveredLocalModels: [String] = []
+    private var discoveredCloudModels: [String] = []
     private var indexStatusLabel: NSTextField?
     private var serviceHubIndexStatusLabel: NSTextField?
     private var mcpStatusLabel: NSTextField?
+    private var serviceHubMCPStatusLabel: NSTextField?
+    private var testMCPBtn: GotooPillButton?
+    private var serviceHubTestMCPBtn: GotooPillButton?
+    private var selectedMCPClient: SystemIntegrationService.MCPClientKind = .claudeDesktop
+    private var lastMCPProbeResult: SystemIntegrationService.MCPProbeResult?
+    private var mcpProbeGeneration: UInt64 = 0
     private var defaultFileManagerStatusLabel: NSTextField?
     private var setDefaultFileManagerBtn: GotooPillButton?
     private var restoreFinderDefaultBtn: GotooPillButton?
@@ -835,14 +854,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         sshDefaultUsernameField = nil
         ollamaURLField = nil
         ollamaModelField = nil
+        discoverLocalModelsBtn = nil
+        localDiscoveryStatusLabel = nil
         cloudURLField = nil
         cloudModelField = nil
         cloudKeyField = nil
+        discoverCloudModelsBtn = nil
+        cloudDiscoveryStatusLabel = nil
         customIgnoreField = nil
         engineStatusLabel = nil
         indexStatusLabel = nil
         serviceHubIndexStatusLabel = nil
         mcpStatusLabel = nil
+        serviceHubMCPStatusLabel = nil
+        testMCPBtn = nil
+        serviceHubTestMCPBtn = nil
         defaultFileManagerStatusLabel = nil
         setDefaultFileManagerBtn = nil
         restoreFinderDefaultBtn = nil
@@ -901,12 +927,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         goTSBtn.target = self
         goTSBtn.action = #selector(openTailscaleCategoryClicked)
 
-        let mcpLbl = NSTextField(
-            labelWithString: GotooL10n.text(
-                "prefs.serviceHub.mcpReadyStatus", defaultValue: "External AI assistant connection ready (read-only search & change proposals only)"))
+        let mcpLbl = NSTextField(labelWithString: formattedMCPProbeSummary(lastMCPProbeResult))
         mcpLbl.font = DesignTokens.fontSmall(11)
-        mcpLbl.textColor = theme.inkTertiary
+        mcpLbl.textColor = mcpProbeStatusColor(lastMCPProbeResult, theme: theme)
         mcpLbl.lineBreakMode = .byTruncatingTail
+        self.serviceHubMCPStatusLabel = mcpLbl
+
+        let testMCPHubBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.testMcpBtn", defaultValue: "Test MCP"), symbol: "waveform.path.ecg", style: .neutral)
+        testMCPHubBtn.controlSize = .small
+        testMCPHubBtn.target = self
+        testMCPHubBtn.action = #selector(testMCPClicked)
+        self.serviceHubTestMCPBtn = testMCPHubBtn
 
         let copyMCPBtn = GotooPillButton(
             title: GotooL10n.text("prefs.serviceHub.copyConfig", defaultValue: "Copy Config"), symbol: "doc.on.doc", style: .neutral)
@@ -957,7 +989,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     title: GotooL10n.text("prefs.serviceHub.row.tailscale", defaultValue: "Tailscale Networking"), statusLabel: tsLbl, buttons: [goTSBtn]),
                 .statusAction(
                     title: GotooL10n.text("prefs.serviceHub.row.mcp", defaultValue: "Gotoo MCP External Agent Interface"), statusLabel: mcpLbl,
-                    buttons: [copyMCPBtn]),
+                    buttons: [testMCPHubBtn, copyMCPBtn]),
                 .statusAction(
                     title: GotooL10n.text("prefs.serviceHub.row.plugins", defaultValue: "Plugin Runtime & Community"), statusLabel: pluginLbl,
                     buttons: [reloadPluginsHubBtn, goPluginsBtn]),
@@ -985,18 +1017,36 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         openPendingDirBtn.target = self
         openPendingDirBtn.action = #selector(openSupportSubdirClicked(_:))
 
-        let mcpExe = Bundle.main.executablePath ?? "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
+        let mcpExe = SystemIntegrationService.mcpExecutablePath()
+        let mcpOutsideApps = !SystemIntegrationService.isExecutableInApplicationsApp(executablePath: mcpExe)
+        let mcpQueueSubBase = String(
+            format: GotooL10n.text("prefs.serviceHub.mcpQueueSubtitle", defaultValue: "Inspect pending Ghost-Diff JSON in Finder · %@ --mcp-stdio"),
+            mcpExe)
+        let mcpQueueSubtitle =
+            mcpOutsideApps
+            ? mcpQueueSubBase + " · "
+                + GotooL10n.text(
+                    "prefs.ai.mcpOutsideAppsWarning",
+                    defaultValue: "Outside /Applications/Gotoo.app — move app to /Applications for a stable MCP path")
+            : mcpQueueSubBase
+
         let copyMCPDiagBtn = GotooPillButton(
             title: GotooL10n.text("prefs.serviceHub.btn.copyMcp", defaultValue: "Copy MCP Config"), symbol: "doc.on.doc", style: .neutral)
         copyMCPDiagBtn.controlSize = .small
         copyMCPDiagBtn.target = self
         copyMCPDiagBtn.action = #selector(copyMCPConfig)
 
-        let openSpecBtn = GotooPillButton(
-            title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec"), symbol: "doc.text", style: .neutral)
-        openSpecBtn.controlSize = .small
-        openSpecBtn.target = self
-        openSpecBtn.action = #selector(openPluginArchSpecClicked)
+        let revealMCPHubBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.revealMcpConfigBtn", defaultValue: "Reveal Config File"), symbol: "folder", style: .neutral)
+        revealMCPHubBtn.controlSize = .small
+        revealMCPHubBtn.target = self
+        revealMCPHubBtn.action = #selector(revealMCPConfigClicked)
+
+        let mcpHelpBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.btn.mcpHelp", defaultValue: "MCP Help"), symbol: "questionmark.circle", style: .neutral)
+        mcpHelpBtn.controlSize = .small
+        mcpHelpBtn.target = self
+        mcpHelpBtn.action = #selector(openMCPHelpSummaryClicked)
 
         let exportDiagBtn = GotooPillButton(
             title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…"), symbol: "square.and.arrow.up", style: .neutral)
@@ -1013,21 +1063,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 ),
                 .action(
                     title: GotooL10n.text("prefs.serviceHub.row.mcpDiag", defaultValue: "MCP Pending Queue & CLI Diagnostics"),
-                    subtitle: String(
-                        format: GotooL10n.text("prefs.serviceHub.mcpQueueSubtitle", defaultValue: "Inspect pending Ghost-Diff JSON in Finder · %@ --mcp-stdio"),
-                        mcpExe),
-                    buttons: [copyMCPDiagBtn, openPendingDirBtn]
+                    subtitle: mcpQueueSubtitle,
+                    buttons: [revealMCPHubBtn, copyMCPDiagBtn, openPendingDirBtn]
                 ),
                 .action(
                     title: GotooL10n.text("prefs.serviceHub.row.diagBundle", defaultValue: "System & Log Diagnostic Bundle"),
                     subtitle: GotooL10n.text(
-                        "prefs.serviceHub.row.diagBundleSub",
-                        defaultValue: "Export app version, macOS environment, recent logs, redacted config summary, and architecture spec"),
-                    buttons: [openSpecBtn, exportDiagBtn]
+                        "prefs.serviceHub.row.diagBundleMcpHelpSub",
+                        defaultValue: "Export app version, macOS environment, recent logs, redacted config summary, or view MCP setup help"),
+                    buttons: [mcpHelpBtn, exportDiagBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         refreshIndexCountAsync()
+        probeMCPAsync()
         return y
     }
 
@@ -3012,6 +3061,26 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             y = addSectionHeading(
                 GotooL10n.text("prefs.section.ai.localModelOllamaMlx", defaultValue: "Local Model Service (Ollama / MLX)"), to: doc, x: cardX, y: y,
                 width: cardW, theme: theme)
+            let normalizedLocalURL = settings.ai.ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(
+                in: CharacterSet(charactersIn: "/"))
+            let ollamaPresetBtn = GotooPillButton(
+                title: AIProviderPreset.ollama.displayName,
+                style: normalizedLocalURL == AIProviderPreset.ollama.baseURL ? .accent : .neutral
+            )
+            ollamaPresetBtn.controlSize = .small
+            ollamaPresetBtn.identifier = NSUserInterfaceItemIdentifier("aipreset:\(AIProviderPreset.ollama.rawValue)")
+            ollamaPresetBtn.target = self
+            ollamaPresetBtn.action = #selector(applyAIProviderPresetClicked(_:))
+
+            let mlxPresetBtn = GotooPillButton(
+                title: AIProviderPreset.mlxLMStudio.displayName,
+                style: normalizedLocalURL == AIProviderPreset.mlxLMStudio.baseURL ? .accent : .neutral
+            )
+            mlxPresetBtn.controlSize = .small
+            mlxPresetBtn.identifier = NSUserInterfaceItemIdentifier("aipreset:\(AIProviderPreset.mlxLMStudio.rawValue)")
+            mlxPresetBtn.target = self
+            mlxPresetBtn.action = #selector(applyAIProviderPresetClicked(_:))
+
             let urlField = GotooCapsuleTextField()
             urlField.font = DesignTokens.fontMonoDigits(11.5)
             urlField.stringValue = settings.ai.ollamaBaseURL
@@ -3019,6 +3088,31 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             urlField.onTextChanged = { [weak self] _ in self?.commitAIServerFields(validateOnEndEditing: false) }
             urlField.onEndEditing = { [weak self] _ in self?.commitAIServerFields(validateOnEndEditing: true) }
             self.ollamaURLField = urlField
+
+            let discoverLocalBtn = GotooPillButton(
+                title: GotooL10n.text("prefs.ai.discoverModelsBtn", defaultValue: "Discover Models"),
+                symbol: "magnifyingglass",
+                style: .neutral
+            )
+            discoverLocalBtn.controlSize = .small
+            discoverLocalBtn.target = self
+            discoverLocalBtn.action = #selector(discoverLocalModelsClicked)
+            self.discoverLocalModelsBtn = discoverLocalBtn
+
+            let localDiscoveryText: String =
+                discoveredLocalModels.isEmpty
+                ? GotooL10n.text("prefs.ai.discoverLocalIdle", defaultValue: "Query /v1/models or Ollama /api/tags to populate the model picker")
+                : String(
+                    format: GotooL10n.text("prefs.ai.discoveredModelsCount", defaultValue: "Discovered %lld models"),
+                    Int64(discoveredLocalModels.count))
+            let localDiscLbl = NSTextField(labelWithString: localDiscoveryText)
+            localDiscLbl.font = DesignTokens.fontSmall(11)
+            localDiscLbl.textColor = discoveredLocalModels.isEmpty ? theme.inkTertiary : theme.success
+            localDiscLbl.lineBreakMode = .byTruncatingTail
+            self.localDiscoveryStatusLabel = localDiscLbl
+
+            let localPickerItems = Self.modelPickerItems(currentModel: settings.ai.ollamaModel, discovered: discoveredLocalModels)
+            let localSelectedIdx = localPickerItems.firstIndex(where: { $0.caseInsensitiveCompare(settings.ai.ollamaModel) == .orderedSame }) ?? 0
 
             let modelField = GotooCapsuleTextField()
             modelField.font = DesignTokens.fontMonoDigits(11.5)
@@ -3030,7 +3124,27 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
             y = addSettingGroup(
                 [
+                    .action(
+                        title: GotooL10n.text("prefs.ai.providerPresetTitle", defaultValue: "Provider Preset"),
+                        subtitle: GotooL10n.text("prefs.ai.localPresetSub", defaultValue: "Fill standard loopback endpoint for Ollama or MLX / LM Studio"),
+                        buttons: [mlxPresetBtn, ollamaPresetBtn]
+                    ),
                     .textField(title: GotooL10n.text("prefs.ai.localUrlTitle", defaultValue: "Local Server URL"), subtitle: nil, field: urlField),
+                    .statusAction(
+                        title: GotooL10n.text("prefs.ai.discoverLocalTitle", defaultValue: "Discover Local Models"),
+                        statusLabel: localDiscLbl,
+                        buttons: [discoverLocalBtn]
+                    ),
+                    .popup(
+                        title: GotooL10n.text("prefs.ai.modelPickerTitle", defaultValue: "Discovered Model"),
+                        subtitle: nil,
+                        items: localPickerItems,
+                        selectedIndex: localSelectedIdx
+                    ) { [weak self] _, title in
+                        guard !title.isEmpty else { return }
+                        self?.ollamaModelField?.stringValue = title
+                        AppState.shared.updateSettings { $0.ai.ollamaModel = title }
+                    },
                     .textField(title: GotooL10n.text("prefs.ai.localModelTitle", defaultValue: "Local Model Name"), subtitle: nil, field: modelField),
                 ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
         }
@@ -3038,6 +3152,26 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if canUseCloudAnywhere {
             y = addSectionHeading(
                 GotooL10n.text("prefs.section.ai.cloudModel", defaultValue: "Custom Cloud Model"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
+            let normalizedCloudURL = settings.ai.cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(
+                in: CharacterSet(charactersIn: "/"))
+            let openAIPresetBtn = GotooPillButton(
+                title: AIProviderPreset.openAI.displayName,
+                style: normalizedCloudURL == AIProviderPreset.openAI.baseURL ? .accent : .neutral
+            )
+            openAIPresetBtn.controlSize = .small
+            openAIPresetBtn.identifier = NSUserInterfaceItemIdentifier("aipreset:\(AIProviderPreset.openAI.rawValue)")
+            openAIPresetBtn.target = self
+            openAIPresetBtn.action = #selector(applyAIProviderPresetClicked(_:))
+
+            let openRouterPresetBtn = GotooPillButton(
+                title: AIProviderPreset.openRouter.displayName,
+                style: normalizedCloudURL == AIProviderPreset.openRouter.baseURL ? .accent : .neutral
+            )
+            openRouterPresetBtn.controlSize = .small
+            openRouterPresetBtn.identifier = NSUserInterfaceItemIdentifier("aipreset:\(AIProviderPreset.openRouter.rawValue)")
+            openRouterPresetBtn.target = self
+            openRouterPresetBtn.action = #selector(applyAIProviderPresetClicked(_:))
+
             let cURLField = GotooCapsuleTextField()
             cURLField.font = DesignTokens.fontMonoDigits(11.5)
             cURLField.stringValue = settings.ai.cloudBaseURL
@@ -3062,11 +3196,56 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             cKeyField.onEndEditing = { [weak self] _ in self?.saveCloudAPIKey() }
             self.cloudKeyField = cKeyField
 
+            let discoverCloudBtn = GotooPillButton(
+                title: GotooL10n.text("prefs.ai.discoverModelsBtn", defaultValue: "Discover Models"),
+                symbol: "magnifyingglass",
+                style: .neutral
+            )
+            discoverCloudBtn.controlSize = .small
+            discoverCloudBtn.target = self
+            discoverCloudBtn.action = #selector(discoverCloudModelsClicked)
+            self.discoverCloudModelsBtn = discoverCloudBtn
+
+            let cloudDiscoveryText: String =
+                discoveredCloudModels.isEmpty
+                ? GotooL10n.text("prefs.ai.discoverCloudIdle", defaultValue: "Query HTTPS /v1/models with your API key to populate available models")
+                : String(
+                    format: GotooL10n.text("prefs.ai.discoveredModelsCount", defaultValue: "Discovered %lld models"),
+                    Int64(discoveredCloudModels.count))
+            let cloudDiscLbl = NSTextField(labelWithString: cloudDiscoveryText)
+            cloudDiscLbl.font = DesignTokens.fontSmall(11)
+            cloudDiscLbl.textColor = discoveredCloudModels.isEmpty ? theme.inkTertiary : theme.success
+            cloudDiscLbl.lineBreakMode = .byTruncatingTail
+            self.cloudDiscoveryStatusLabel = cloudDiscLbl
+
+            let cloudPickerItems = Self.modelPickerItems(currentModel: settings.ai.cloudModel, discovered: discoveredCloudModels)
+            let cloudSelectedIdx = cloudPickerItems.firstIndex(where: { $0.caseInsensitiveCompare(settings.ai.cloudModel) == .orderedSame }) ?? 0
+
             y = addSettingGroup(
                 [
+                    .action(
+                        title: GotooL10n.text("prefs.ai.providerPresetTitle", defaultValue: "Provider Preset"),
+                        subtitle: GotooL10n.text("prefs.ai.cloudPresetSub", defaultValue: "Fill standard HTTPS endpoint for OpenAI or OpenRouter"),
+                        buttons: [openRouterPresetBtn, openAIPresetBtn]
+                    ),
                     .textField(title: GotooL10n.text("prefs.ai.cloudUrlTitle", defaultValue: "Cloud Server URL"), subtitle: nil, field: cURLField),
-                    .textField(title: GotooL10n.text("prefs.ai.cloudModelTitle", defaultValue: "Cloud Model Name"), subtitle: nil, field: cModelField),
                     .textField(title: GotooL10n.text("prefs.ai.cloudKeyTitle", defaultValue: "API Key (Keychain)"), subtitle: nil, field: cKeyField),
+                    .statusAction(
+                        title: GotooL10n.text("prefs.ai.discoverCloudTitle", defaultValue: "Discover Cloud Models"),
+                        statusLabel: cloudDiscLbl,
+                        buttons: [discoverCloudBtn]
+                    ),
+                    .popup(
+                        title: GotooL10n.text("prefs.ai.modelPickerTitle", defaultValue: "Discovered Model"),
+                        subtitle: nil,
+                        items: cloudPickerItems,
+                        selectedIndex: cloudSelectedIdx
+                    ) { [weak self] _, title in
+                        guard !title.isEmpty else { return }
+                        self?.cloudModelField?.stringValue = title
+                        AppState.shared.updateSettings { $0.ai.cloudModel = title }
+                    },
+                    .textField(title: GotooL10n.text("prefs.ai.cloudModelTitle", defaultValue: "Cloud Model Name"), subtitle: nil, field: cModelField),
                 ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
         }
 
@@ -3138,16 +3317,125 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading(
+            GotooL10n.text("prefs.section.ai.indexedRoots", defaultValue: "Indexed Roots & .gotooignore"),
+            to: doc, x: cardX, y: y, width: cardW, theme: theme
+        )
+        let addRootBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.indexedRoots.addBtn", defaultValue: "Add Folder…"),
+            symbol: "plus",
+            style: .accent
+        )
+        addRootBtn.controlSize = .small
+        addRootBtn.target = self
+        addRootBtn.action = #selector(addIndexedRootClicked)
+
+        let resetRootsBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.indexedRoots.resetBtn", defaultValue: "Reset Defaults"),
+            style: .neutral
+        )
+        resetRootsBtn.controlSize = .small
+        resetRootsBtn.target = self
+        resetRootsBtn.action = #selector(resetIndexedRootsClicked)
+
+        let rootsSubtitle: String =
+            settings.ai.indexedRoots.isEmpty
+            ? GotooL10n.text(
+                "prefs.ai.indexedRoots.emptyWarning",
+                defaultValue: "No indexed roots configured — MCP file plans will be rejected until at least one folder is added"
+            )
+            : String(
+                format: GotooL10n.text(
+                    "prefs.ai.indexedRoots.countSub",
+                    defaultValue: "%lld folders indexed locally and allowed for MCP file plans (edit .gotooignore per folder to exclude subpaths)"
+                ),
+                Int64(settings.ai.indexedRoots.count)
+            )
+
+        var rootRows: [SettingRow] = [
+            .action(
+                title: GotooL10n.text("prefs.ai.indexedRoots.title", defaultValue: "Indexed Roots & MCP Allowed Folders"),
+                subtitle: rootsSubtitle,
+                buttons: [resetRootsBtn, addRootBtn]
+            )
+        ]
+
+        for rawRoot in settings.ai.indexedRoots {
+            let rootPath = AISettings.normalizedPermissionPath(rawRoot)
+            let shortPath = (rootPath as NSString).abbreviatingWithTildeInPath
+            let folderName = URL(fileURLWithPath: rootPath).lastPathComponent
+            let displayTitle = folderName.isEmpty ? shortPath : folderName
+            rootRows.append(
+                .customView(height: 46) { [weak self] rowView, rowW, t in
+                    let delBtn = GotooPillButton(
+                        title: "",
+                        symbol: "trash",
+                        style: .ghost,
+                        compactIconOnly: true,
+                        tooltip: GotooL10n.text("prefs.ai.indexedRoots.removeTooltip", defaultValue: "Remove Indexed Root")
+                    )
+                    delBtn.controlSize = .small
+                    delBtn.frame = NSRect(x: rowW - 14 - 24, y: floor((46 - 24) / 2), width: 24, height: 24)
+                    delBtn.identifier = NSUserInterfaceItemIdentifier("indexedrootremove:\(rootPath)")
+                    delBtn.setAccessibilityLabel(
+                        GotooL10n.text("prefs.ai.indexedRoots.removeTooltip", defaultValue: "Remove Indexed Root")
+                    )
+                    delBtn.target = self
+                    delBtn.action = #selector(self?.removeIndexedRootClicked(_:))
+                    rowView.addSubview(delBtn)
+
+                    let ignoreBtn = GotooPillButton(
+                        title: ".gotooignore",
+                        symbol: "eye.slash",
+                        style: .neutral,
+                        tooltip: GotooL10n.text(
+                            "prefs.ai.indexedRoots.ignoreTooltip",
+                            defaultValue: "Create or open .gotooignore in this folder")
+                    )
+                    ignoreBtn.controlSize = .small
+                    ignoreBtn.identifier = NSUserInterfaceItemIdentifier("indexedrootignore:\(rootPath)")
+                    ignoreBtn.target = self
+                    ignoreBtn.action = #selector(self?.openGotooIgnoreClicked(_:))
+                    let ignoreW = max(104, ceil(ignoreBtn.intrinsicContentSize.width) + 10)
+                    let ignoreH = max(24, ceil(ignoreBtn.intrinsicContentSize.height))
+                    ignoreBtn.frame = NSRect(
+                        x: delBtn.frame.minX - 8 - ignoreW,
+                        y: floor((46 - ignoreH) / 2),
+                        width: ignoreW,
+                        height: ignoreH
+                    )
+                    rowView.addSubview(ignoreBtn)
+
+                    let textW = max(100, ignoreBtn.frame.minX - 14 - 10)
+                    self?.addRowLabelsFlipped(
+                        title: displayTitle,
+                        subtitle: shortPath,
+                        in: rowView,
+                        x: 14,
+                        rowH: 46,
+                        textW: textW,
+                        wrapSubtitle: false,
+                        theme: t
+                    )
+                }
+            )
+        }
+        y = addSettingGroup(rootRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading(
             GotooL10n.text("prefs.section.ai.externalAssistant", defaultValue: "External AI Assistant Access"), to: doc, x: cardX, y: y, width: cardW,
             theme: theme)
-        let mcpLbl = NSTextField(
-            labelWithString: GotooL10n.text(
-                "prefs.ai.mcpNotice",
-                defaultValue: "External AI assistants can only run read-only searches and submit preview proposals—never modify or delete files silently"))
+        let mcpLbl = NSTextField(labelWithString: formattedMCPProbeSummary(lastMCPProbeResult))
         mcpLbl.font = DesignTokens.fontSmall(11)
-        mcpLbl.textColor = theme.inkTertiary
+        mcpLbl.textColor = mcpProbeStatusColor(lastMCPProbeResult, theme: theme)
         mcpLbl.lineBreakMode = .byTruncatingTail
         self.mcpStatusLabel = mcpLbl
+
+        let testMCPAIBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.testMcpBtn", defaultValue: "Test MCP"), symbol: "waveform.path.ecg", style: .neutral)
+        testMCPAIBtn.controlSize = .small
+        testMCPAIBtn.target = self
+        testMCPAIBtn.action = #selector(testMCPClicked)
+        self.testMCPBtn = testMCPAIBtn
 
         let copyMCPBtn = GotooPillButton(
             title: GotooL10n.text("prefs.ai.copyMcpBtn", defaultValue: "Copy Connection Config"), symbol: "doc.on.doc", style: .neutral)
@@ -3155,15 +3443,52 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         copyMCPBtn.target = self
         copyMCPBtn.action = #selector(copyMCPConfig)
 
+        let revealMCPBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.revealMcpConfigBtn", defaultValue: "Reveal Config File"), symbol: "folder", style: .neutral)
+        revealMCPBtn.controlSize = .small
+        revealMCPBtn.target = self
+        revealMCPBtn.action = #selector(revealMCPConfigClicked)
+
+        let mcpExe = SystemIntegrationService.mcpExecutablePath()
+        let mcpOutsideApps = !SystemIntegrationService.isExecutableInApplicationsApp(executablePath: mcpExe)
+        let mcpBinarySubtitle =
+            mcpOutsideApps
+            ? "\(mcpExe) --mcp-stdio · "
+                + GotooL10n.text(
+                    "prefs.ai.mcpOutsideAppsWarning",
+                    defaultValue: "Outside /Applications/Gotoo.app — move app to /Applications for a stable MCP path")
+            : "\(mcpExe) --mcp-stdio"
+        let selectedConfigPath =
+            (SystemIntegrationService.mcpConfigFileURL(for: selectedMCPClient).path as NSString).abbreviatingWithTildeInPath
+        let clientTitles = SystemIntegrationService.MCPClientKind.allCases.map(\.displayName)
+        let selectedClientIdx = SystemIntegrationService.MCPClientKind.allCases.firstIndex(of: selectedMCPClient) ?? 0
+
         y = addSettingGroup(
             [
                 .statusAction(
-                    title: GotooL10n.text("prefs.ai.externalAssistantTitle", defaultValue: "External Assistant Setup"), statusLabel: mcpLbl,
-                    buttons: [copyMCPBtn])
+                    title: GotooL10n.text("prefs.ai.mcpLiveStatusTitle", defaultValue: "MCP Server Status (--mcp-stdio)"),
+                    statusLabel: mcpLbl,
+                    buttons: [testMCPAIBtn]
+                ),
+                .segmented(
+                    title: GotooL10n.text("prefs.ai.mcpClientPickerTitle", defaultValue: "Target MCP Client"),
+                    subtitle: selectedConfigPath,
+                    titles: clientTitles,
+                    selectedIndex: selectedClientIdx
+                ) { [weak self] idx in
+                    guard let client = SystemIntegrationService.MCPClientKind.allCases[safe: idx] else { return }
+                    self?.selectMCPClient(client)
+                },
+                .action(
+                    title: GotooL10n.text("prefs.ai.externalAssistantTitle", defaultValue: "External Assistant Setup"),
+                    subtitle: mcpBinarySubtitle,
+                    buttons: [revealMCPBtn, copyMCPBtn]
+                ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         refreshIndexCountAsync()
         probeEnginesAsync()
+        probeMCPAsync()
         return y
     }
 
@@ -3409,12 +3734,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         openDevBtn.target = self
         openDevBtn.action = #selector(openPluginsDeveloperPageClicked)
 
-        let openSpecBtn = GotooPillButton(
-            title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec"), symbol: "doc.text", style: .neutral)
-        openSpecBtn.controlSize = .small
-        openSpecBtn.target = self
-        openSpecBtn.action = #selector(openPluginArchSpecClicked)
-
         y = addSettingGroup(
             [
                 .textField(
@@ -3428,7 +3747,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     subtitle: GotooL10n.text(
                         "prefs.plugins.registryActionsSub",
                         defaultValue: "Restore the official registry, open developer hot-reload debugging, or view the plugin spec"),
-                    buttons: [openSpecBtn, openDevBtn, resetRegBtn]
+                    buttons: [openDevBtn, resetRegBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
@@ -4954,27 +5273,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    @objc private func openPluginArchSpecClicked() {
-        let fm = FileManager.default
-        var candidates: [URL] = []
-        if let bundleSpec = Bundle.main.url(forResource: "plugin-architecture-spec", withExtension: "md") {
-            candidates.append(bundleSpec)
-        }
-        let repoRootFromFile = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        candidates.append(repoRootFromFile.appendingPathComponent("docs/plugin-architecture-spec.md"))
-        candidates.append(URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("docs/plugin-architecture-spec.md"))
-
-        if let existing = candidates.first(where: { fm.fileExists(atPath: $0.path) }) {
-            NSWorkspace.shared.open(existing)
-        } else {
-            AppState.shared.setStatus(
-                GotooL10n.text("prefs.status.specPathHint", defaultValue: "Specification is located at docs/plugin-architecture-spec.md in the repository"),
-                severity: .info)
-        }
+    @objc private func openMCPHelpSummaryClicked() {
+        WindowSheetCoordinator.inform(
+            in: window,
+            title: GotooL10n.text("prefs.serviceHub.mcpHelpTitle", defaultValue: "Gotoo MCP Setup Summary"),
+            message: SystemIntegrationService.mcpHelpSummaryText(),
+            okTitle: GotooL10n.text("prefs.common.ok", defaultValue: "OK")
+        )
     }
 
     @objc private func openTailscaleLoginURLClicked() {
@@ -5626,11 +5931,355 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func copyMCPConfig() {
-        let json = SystemIntegrationService.mcpConfigSnippetJSON()
+        let json = SystemIntegrationService.mcpConfigSnippetJSON(for: selectedMCPClient)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(json, forType: .string)
-        mcpStatusLabel?.stringValue = GotooL10n.text("prefs.ai.mcpCopiedStatus", defaultValue: "✓ Copied MCP client config JSON to clipboard")
-        mcpStatusLabel?.textColor = AppState.shared.resolvedTheme.success
+        let statusText = String(
+            format: GotooL10n.text("prefs.ai.mcpCopiedForClientStatus", defaultValue: "✓ Copied %@ MCP config JSON to clipboard"),
+            selectedMCPClient.displayName
+        )
+        let col = AppState.shared.resolvedTheme.success
+        mcpStatusLabel?.stringValue = statusText
+        mcpStatusLabel?.textColor = col
+        serviceHubMCPStatusLabel?.stringValue = statusText
+        serviceHubMCPStatusLabel?.textColor = col
+        AppState.shared.setStatus(statusText, severity: .success)
+    }
+
+    public func selectMCPClient(_ client: SystemIntegrationService.MCPClientKind) {
+        selectedMCPClient = client
+        if selectedPage == .ai || selectedPage == .serviceHub {
+            showPage(selectedPage, preserveScroll: true)
+        }
+    }
+
+    @objc private func revealMCPConfigClicked() {
+        revealSelectedMCPConfig()
+    }
+
+    public func revealSelectedMCPConfig() {
+        let target = SystemIntegrationService.revealTargetURLForMCPConfig(for: selectedMCPClient)
+        if let handler = revealURLsHandlerForTesting {
+            handler([target])
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([target])
+        }
+    }
+
+    @objc private func testMCPClicked() {
+        probeMCPAsync(force: true)
+    }
+
+    private func formattedMCPProbeSummary(_ result: SystemIntegrationService.MCPProbeResult?) -> String {
+        let outsideApps = result?.isOutsideApplications ?? !SystemIntegrationService.isExecutableInApplicationsApp()
+        let warningSuffix =
+            outsideApps
+            ? " · "
+                + GotooL10n.text(
+                    "prefs.ai.mcpOutsideAppsShortWarning",
+                    defaultValue: "⚠ Running outside /Applications/Gotoo.app")
+            : ""
+        guard let result else {
+            return GotooL10n.text("prefs.ai.mcpProbingStatus", defaultValue: "Probing --mcp-stdio handshake…") + warningSuffix
+        }
+        if result.passed {
+            return String(
+                format: GotooL10n.text("prefs.ai.mcpProbePassedFormat", defaultValue: "✓ --mcp-stdio ready (%lld tools)"),
+                Int64(result.toolCount)
+            ) + warningSuffix
+        }
+        return String(
+            format: GotooL10n.text("prefs.ai.mcpProbeFailedFormat", defaultValue: "✕ --mcp-stdio probe failed (%@)"),
+            result.detail
+        ) + warningSuffix
+    }
+
+    private func mcpProbeStatusColor(_ result: SystemIntegrationService.MCPProbeResult?, theme: ResolvedTheme) -> NSColor {
+        guard let result else { return theme.inkTertiary }
+        if !result.passed { return theme.danger }
+        return result.isOutsideApplications ? theme.warning : theme.success
+    }
+
+    private func probeMCPAsync(force: Bool = false) {
+        if ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil && mcpProbeRunnerForTesting == nil && !force {
+            return
+        }
+        mcpProbeGeneration &+= 1
+        let gen = mcpProbeGeneration
+        testMCPBtn?.isEnabled = false
+        serviceHubTestMCPBtn?.isEnabled = false
+        let theme = AppState.shared.resolvedTheme
+        let probingText = formattedMCPProbeSummary(nil)
+        mcpStatusLabel?.stringValue = probingText
+        mcpStatusLabel?.textColor = theme.inkSecondary
+        serviceHubMCPStatusLabel?.stringValue = probingText
+        serviceHubMCPStatusLabel?.textColor = theme.inkSecondary
+
+        let customRunner = mcpProbeRunnerForTesting
+        Task { @MainActor [weak self] in
+            let result: SystemIntegrationService.MCPProbeResult
+            if let customRunner {
+                result = await customRunner()
+            } else {
+                result = await SystemIntegrationService.probeMCPStdioHandshake(timeout: 2.0)
+            }
+            guard let self, self.mcpProbeGeneration == gen else { return }
+            self.lastMCPProbeResult = result
+            self.testMCPBtn?.isEnabled = true
+            self.serviceHubTestMCPBtn?.isEnabled = true
+            let t = AppState.shared.resolvedTheme
+            let summary = self.formattedMCPProbeSummary(result)
+            let col = self.mcpProbeStatusColor(result, theme: t)
+            self.mcpStatusLabel?.stringValue = summary
+            self.mcpStatusLabel?.textColor = col
+            self.serviceHubMCPStatusLabel?.stringValue = summary
+            self.serviceHubMCPStatusLabel?.textColor = col
+        }
+    }
+
+    private static func modelPickerItems(currentModel: String, discovered: [String]) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        let trimmedCurrent = currentModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        for item in discovered + (trimmedCurrent.isEmpty ? [] : [trimmedCurrent]) {
+            let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if seen.insert(trimmed.lowercased()).inserted {
+                result.append(trimmed)
+            }
+        }
+        return result.isEmpty ? ["qwen2.5:7b"] : result
+    }
+
+    @objc private func applyAIProviderPresetClicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue,
+            raw.hasPrefix("aipreset:"),
+            let preset = AIProviderPreset(rawValue: String(raw.dropFirst("aipreset:".count)))
+        else {
+            return
+        }
+        if preset.isCloud {
+            AppState.shared.updateSettings { $0.ai.cloudBaseURL = preset.baseURL }
+            cloudURLField?.stringValue = preset.baseURL
+            discoveredCloudModels = []
+        } else {
+            AppState.shared.updateSettings { $0.ai.ollamaBaseURL = preset.baseURL }
+            ollamaURLField?.stringValue = preset.baseURL
+            discoveredLocalModels = []
+        }
+        showPage(.ai, preserveScroll: true)
+    }
+
+    @objc private func discoverLocalModelsClicked() {
+        discoverModels(isCloud: false)
+    }
+
+    @objc private func discoverCloudModelsClicked() {
+        discoverModels(isCloud: true)
+    }
+
+    public func discoverModels(isCloud: Bool) {
+        commitAIServerFields(validateOnEndEditing: true)
+        let aiSettings = AppState.shared.settings.ai
+        let theme = AppState.shared.resolvedTheme
+
+        if isCloud {
+            let allowCloud = aiSettings.privacyMode == .hybridOptIn || aiSettings.hasAllowCloudPathRules
+            guard allowCloud else {
+                let msg = GotooL10n.text(
+                    "prefs.ai.error.localOnlyLoopback",
+                    defaultValue: "Local-only mode allows loopback addresses only (localhost / 127.0.0.1 / ::1); previous setting kept")
+                cloudDiscoveryStatusLabel?.stringValue = msg
+                cloudDiscoveryStatusLabel?.textColor = theme.danger
+                AppState.shared.setStatus(msg, severity: .error)
+                return
+            }
+            let baseURL = (cloudURLField?.stringValue ?? aiSettings.cloudBaseURL).trimmingCharacters(in: .whitespacesAndNewlines)
+            let apiKey = KeychainHelper.loadPassword(account: "gotoo-ai-cloud-key")
+            cloudDiscoveryGeneration &+= 1
+            let gen = cloudDiscoveryGeneration
+            discoverCloudModelsBtn?.isEnabled = false
+            cloudDiscoveryStatusLabel?.stringValue = GotooL10n.text("prefs.ai.discoveringModels", defaultValue: "Discovering models…")
+            cloudDiscoveryStatusLabel?.textColor = theme.inkSecondary
+            let customRunner = modelDiscoveryRunnerForTesting
+            Task { @MainActor [weak self] in
+                let result: OpenAICompatibleProvider.ModelDiscoveryResult
+                if let customRunner {
+                    result = await customRunner(true, baseURL, apiKey)
+                } else {
+                    let provider = OpenAICompatibleProvider(
+                        providerID: "cloud-byok",
+                        displayName: "Cloud BYOK",
+                        isCloud: true,
+                        baseURL: baseURL,
+                        modelName: aiSettings.cloudModel,
+                        apiKey: apiKey
+                    )
+                    result = await provider.discoverModels()
+                }
+                guard let self, self.cloudDiscoveryGeneration == gen else { return }
+                self.discoverCloudModelsBtn?.isEnabled = true
+                if result.isSuccess {
+                    self.discoveredCloudModels = result.models
+                    if let first = result.models.first,
+                        aiSettings.cloudModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    {
+                        AppState.shared.updateSettings { $0.ai.cloudModel = first }
+                    }
+                    self.showPage(.ai, preserveScroll: true)
+                } else {
+                    self.cloudDiscoveryStatusLabel?.stringValue = result.errorMessage ?? ""
+                    self.cloudDiscoveryStatusLabel?.textColor = AppState.shared.resolvedTheme.danger
+                }
+            }
+        } else {
+            let baseURL = (ollamaURLField?.stringValue ?? aiSettings.ollamaBaseURL).trimmingCharacters(in: .whitespacesAndNewlines)
+            let isLoopback = PrivacyGuard.isLoopbackEndpoint(baseURL)
+            if aiSettings.privacyMode == .strictLocal && !isLoopback {
+                let msg = GotooL10n.text(
+                    "prefs.ai.error.localOnlyLoopback",
+                    defaultValue: "Local-only mode allows loopback addresses only (localhost / 127.0.0.1 / ::1); previous setting kept")
+                localDiscoveryStatusLabel?.stringValue = msg
+                localDiscoveryStatusLabel?.textColor = theme.danger
+                AppState.shared.setStatus(msg, severity: .error)
+                return
+            }
+            localDiscoveryGeneration &+= 1
+            let gen = localDiscoveryGeneration
+            discoverLocalModelsBtn?.isEnabled = false
+            localDiscoveryStatusLabel?.stringValue = GotooL10n.text("prefs.ai.discoveringModels", defaultValue: "Discovering models…")
+            localDiscoveryStatusLabel?.textColor = theme.inkSecondary
+            let customRunner = modelDiscoveryRunnerForTesting
+            Task { @MainActor [weak self] in
+                let result: OpenAICompatibleProvider.ModelDiscoveryResult
+                if let customRunner {
+                    result = await customRunner(false, baseURL, nil)
+                } else {
+                    let provider = OpenAICompatibleProvider(
+                        providerID: "local-openai",
+                        displayName: "Local Model",
+                        isCloud: !isLoopback,
+                        baseURL: baseURL,
+                        modelName: aiSettings.ollamaModel,
+                        apiKey: nil
+                    )
+                    result = await provider.discoverModels()
+                }
+                guard let self, self.localDiscoveryGeneration == gen else { return }
+                self.discoverLocalModelsBtn?.isEnabled = true
+                if result.isSuccess {
+                    self.discoveredLocalModels = result.models
+                    if let first = result.models.first,
+                        aiSettings.ollamaModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    {
+                        AppState.shared.updateSettings { $0.ai.ollamaModel = first }
+                    }
+                    self.showPage(.ai, preserveScroll: true)
+                } else {
+                    self.localDiscoveryStatusLabel?.stringValue = result.errorMessage ?? ""
+                    self.localDiscoveryStatusLabel?.textColor = AppState.shared.resolvedTheme.danger
+                }
+            }
+        }
+    }
+
+    @objc private func addIndexedRootClicked() {
+        let panel = NSOpenPanel()
+        panel.title = GotooL10n.text("prefs.panel.addIndexedRootTitle", defaultValue: "Choose Folder to Index & Allow for MCP")
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        for url in panel.urls {
+            addIndexedRootURL(url)
+        }
+    }
+
+    public func addIndexedRootURL(_ url: URL) {
+        let stdURL = url.standardizedFileURL
+        var added = false
+        AppState.shared.updateSettings { s in
+            added = s.ai.addIndexedRoot(stdURL.path)
+        }
+        if added {
+            AppState.shared.aiCoordinator.scheduleBackgroundIndex(for: stdURL, settings: AppState.shared.settings.ai)
+        }
+        if selectedPage == .ai {
+            showPage(.ai, preserveScroll: true)
+        }
+    }
+
+    @objc private func removeIndexedRootClicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue, raw.hasPrefix("indexedrootremove:") else { return }
+        let targetPath = String(raw.dropFirst("indexedrootremove:".count))
+        removeIndexedRootPath(targetPath)
+    }
+
+    public func removeIndexedRootPath(_ path: String) {
+        let currentRoots = AppState.shared.settings.ai.indexedRoots
+        if currentRoots.count <= 1 {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let confirmed = await WindowSheetCoordinator.confirm(
+                    in: self.window,
+                    title: GotooL10n.text("prefs.ai.indexedRoots.removeLastTitle", defaultValue: "Remove Last Indexed Root?"),
+                    message: GotooL10n.text(
+                        "prefs.ai.indexedRoots.removeLastMessage",
+                        defaultValue:
+                            "Removing the last indexed root leaves indexedRoots empty. "
+                            + "Gotoo MCP will reject file plan proposals until a folder is added."
+                    ),
+                    confirmTitle: GotooL10n.text("prefs.common.remove", defaultValue: "Remove"),
+                    cancelTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"),
+                    style: .warning,
+                    isDestructive: true
+                )
+                guard confirmed else { return }
+                AppState.shared.updateSettings { $0.ai.removeIndexedRoot(path) }
+                if self.selectedPage == .ai {
+                    self.showPage(.ai, preserveScroll: true)
+                }
+            }
+            return
+        }
+        AppState.shared.updateSettings { $0.ai.removeIndexedRoot(path) }
+        if selectedPage == .ai {
+            showPage(.ai, preserveScroll: true)
+        }
+    }
+
+    @objc private func resetIndexedRootsClicked() {
+        AppState.shared.updateSettings { $0.ai.resetIndexedRootsToDefaults() }
+        if selectedPage == .ai {
+            showPage(.ai, preserveScroll: true)
+        }
+    }
+
+    @objc private func openGotooIgnoreClicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue, raw.hasPrefix("indexedrootignore:") else { return }
+        let rootPath = String(raw.dropFirst("indexedrootignore:".count))
+        openGotooIgnore(forRootPath: rootPath)
+    }
+
+    public func openGotooIgnore(forRootPath path: String) {
+        let dirURL = URL(fileURLWithPath: path, isDirectory: true)
+        do {
+            let ignoreURL = try PrivacyGuard.ensureGotooIgnoreFile(in: dirURL)
+            if let handler = openURLHandlerForTesting {
+                handler(ignoreURL)
+            } else {
+                NSWorkspace.shared.open(ignoreURL)
+            }
+        } catch {
+            AppState.shared.setStatus(
+                String(
+                    format: GotooL10n.text("prefs.ai.indexedRoots.ignoreOpenFailed", defaultValue: "Failed to create or open .gotooignore: %@"),
+                    error.localizedDescription
+                ),
+                severity: .error
+            )
+        }
     }
 
     @objc private func shortcutPillClicked(_ sender: NSButton) {
