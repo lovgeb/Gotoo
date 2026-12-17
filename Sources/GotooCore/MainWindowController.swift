@@ -587,7 +587,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if allowCloseWithRunningTerminal || !terminalPanel.hasRunningTasks {
+        if allowCloseWithRunningTerminal
+            || (!terminalPanel.hasRunningTasks && !rightPanelContainer.hasDirtyPluginHosts)
+        {
             return true
         }
         requestConfirmedWindowClose(terminatingApp: GotooWindowManager.shared.allControllers.count <= 1)
@@ -618,6 +620,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         RemoteEditSessionWatcher.shared.stopAll()
         RemotePreviewCache.shared.clearAll()
         FileDragDrop.transientServerResolver = nil
+        rightPanelContainer.teardownAllPluginHosts()
         terminalPanel.terminateSession()
         stashExpiryTask?.cancel()
         stashExpiryTask = nil
@@ -1894,6 +1897,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.updateSettings { $0.pluginSystem.activeRightPanelPluginID = pluginID }
             }
             self.syncToolbarAndStatus()
+        }
+        rightPanelContainer.onPluginDirtyStateChanged = { [weak self] pluginID, dirtyState in
+            guard let self else { return }
+            if dirtyState.isDirty,
+                self.rightPanelMode == .plugin,
+                self.rightPanelContainer.activePluginID == pluginID
+            {
+                self.rightPanelAutoOpenedFromFileSelection = false
+            }
         }
         terminalPanel.onOpenInExternalTerminal = { [weak self] dir in
             self?.openExternalTerminal(in: dir)
@@ -3639,6 +3651,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             && ArchiveBrowseService.isSupportedArchive(entry.url)
         {
             navigatePane(paneID, to: ArchiveLocationURL.make(archiveURL: entry.url, internalPath: ""))
+        } else if !entry.isDirectory && !entry.isPackage && !entry.isRemote && entry.url.isFileURL
+            && openAssociatedFileInRightPanelPlugin(at: entry.url)
+        {
+            return
         } else {
             NSWorkspace.shared.open(entry.url)
         }
@@ -4450,9 +4466,56 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func reloadAllPlugins() {
+        guard !rightPanelContainer.hasDirtyPluginHosts else {
+            guard !isConfirmingTerminalClose else { return }
+            isConfirmingTerminalClose = true
+            pendingCloseConfirmationTaskForTesting = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer {
+                    self.isConfirmingTerminalClose = false
+                    self.pendingCloseConfirmationTaskForTesting = nil
+                }
+                let resolved = await self.resolveDirtyPluginEditsBeforeCloseOrQuit(
+                    terminatingApp: false,
+                    promptTitle: "重载插件前是否保存未保存的更改？"
+                )
+                guard !Task.isCancelled && resolved else { return }
+                PluginManager.shared.reloadAll()
+                let count = PluginManager.shared.enabledPlugins.count
+                self.state.setStatus("已重载插件（当前已启用 \(count) 个）", severity: .info)
+            }
+            return
+        }
         PluginManager.shared.reloadAll()
         let count = PluginManager.shared.enabledPlugins.count
         state.setStatus("已重载插件（当前已启用 \(count) 个）", severity: .info)
+    }
+
+    @discardableResult
+    private func openAssociatedFileInRightPanelPlugin(at fileURL: URL) -> Bool {
+        if PluginManager.shared.reloadGeneration == 0 {
+            PluginManager.shared.reloadAll()
+        }
+        guard let matchedPlugin = PluginManager.shared.pluginForFile(at: fileURL, requireAutoOpen: false) else {
+            return false
+        }
+        let enabled = PluginManager.shared.enabledRightPanelPlugins
+        guard enabled.contains(where: { $0.id == matchedPlugin.id }) else {
+            return false
+        }
+        if !rightPanelContainer.pluginTabs.contains(where: { $0.id == matchedPlugin.id }) {
+            rightPanelContainer.syncPlugins(
+                enabled,
+                pluginSystemSettings: state.settings.pluginSystem,
+                preferredPluginID: matchedPlugin.id,
+                notifyOnFallback: false
+            )
+        }
+        guard rightPanelContainer.openFileInPlugin(at: fileURL, pluginID: matchedPlugin.id) else {
+            return false
+        }
+        openRightPanelPlugin(id: matchedPlugin.id)
+        return true
     }
 
     private func syncPluginRuntimeState() {
@@ -5606,7 +5669,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             suppressFileAutoOpenForRevealCanonicalPath = nil
         }
 
-        if rightPanelAutoOpenedFromFileSelection {
+        if rightPanelAutoOpenedFromFileSelection && !rightPanelContainer.hasDirtyPluginHosts {
             let restoreMode = rightPanelModeBeforeFileAutoOpen
             rightPanelAutoOpenedFromFileSelection = false
             rightPanelMode = restoreMode
@@ -5729,39 +5792,113 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         requestConfirmedWindowClose(terminatingApp: shouldTerminateApp)
     }
 
+    public var hasDirtyPluginEdits: Bool {
+        rightPanelContainer.hasDirtyPluginHosts
+    }
+
+    /// 在窗口关闭、应用退出或插件重载前检查并处理脏绑定文件（返回 `true` 表示可继续执行，`false` 表示取消或保存失败）。
+    public func resolveDirtyPluginEditsBeforeCloseOrQuit(
+        terminatingApp: Bool,
+        promptTitle: String? = nil
+    ) async -> Bool {
+        let dirtyHosts = rightPanelContainer.dirtyPluginHosts
+        guard !dirtyHosts.isEmpty else { return true }
+
+        for host in dirtyHosts {
+            await host.flushDirtyDrafts(timeoutSeconds: 1.0)
+        }
+
+        let fileNames = rightPanelContainer.dirtyPluginFileNames
+        let summary = fileNames.isEmpty ? "计算文档" : fileNames.prefix(3).joined(separator: "、")
+        let suffix = fileNames.count > 3 ? " 等" : ""
+        let title =
+            promptTitle
+            ?? (terminatingApp
+                ? "有未保存的计算文档更改，退出 Gotoo 前是否保存？"
+                : "有未保存的计算文档更改，关闭窗口前是否保存？")
+        let message = "以下文件包含未保存的修改：\(summary)\(suffix)。"
+
+        let choice = await WindowSheetCoordinator.chooseSaveDiscardCancel(
+            in: self.window,
+            title: title,
+            message: message
+        )
+
+        switch choice {
+        case .cancel:
+            return false
+        case .discard:
+            for host in dirtyHosts {
+                await host.discardDirtyBoundFiles(timeoutSeconds: 1.5)
+            }
+            return true
+        case .save:
+            for host in dirtyHosts {
+                let result = await host.saveDirtyBoundFiles(timeoutSeconds: 3.0)
+                switch result {
+                case .saved:
+                    continue
+                case .conflict:
+                    openRightPanelPlugin(id: host.plugin.id)
+                    state.setStatus("保存因外部文件冲突中止，请在计算器中处理冲突", severity: .error)
+                    return false
+                case .timedOut:
+                    openRightPanelPlugin(id: host.plugin.id)
+                    state.setStatus("插件保存响应超时，已取消操作以保护未保存修改", severity: .error)
+                    return false
+                case .failed(let errMsg):
+                    openRightPanelPlugin(id: host.plugin.id)
+                    state.setStatus("保存失败：\(errMsg)", severity: .error)
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
     private func requestConfirmedWindowClose(terminatingApp: Bool) {
+        let hasDirtyPlugins = rightPanelContainer.hasDirtyPluginHosts
         let tasks = terminalPanel.runningTaskDescriptions
-        guard !tasks.isEmpty else {
+        guard hasDirtyPlugins || !tasks.isEmpty else {
             performConfirmedClose(terminatingApp: terminatingApp)
             return
         }
         guard !isConfirmingTerminalClose else { return }
         isConfirmingTerminalClose = true
 
-        let previewTasks = tasks.prefix(3).joined(separator: "、")
-        let suffix = tasks.count > 3 ? " 等" : ""
-        let title =
-            terminatingApp
-            ? "终端仍有任务正在运行，确定关闭 Gotoo？"
-            : "终端仍有任务正在运行，确定关闭此窗口？"
-        let message = "内置终端中仍有 \(tasks.count) 个运行中的任务（\(previewTasks)\(suffix)），关闭将中断这些任务。"
-
         pendingCloseConfirmationTaskForTesting = Task { @MainActor [weak self] in
             guard let self else { return }
-            let confirmed = await WindowSheetCoordinator.confirm(
-                in: self.window,
-                title: title,
-                message: message,
-                confirmTitle: "仍要关闭",
-                cancelTitle: "取消",
-                style: .warning,
-                isDestructive: true
-            )
-            self.isConfirmingTerminalClose = false
-            self.pendingCloseConfirmationTaskForTesting = nil
-            if !Task.isCancelled && confirmed {
-                self.performConfirmedClose(terminatingApp: terminatingApp)
+            defer {
+                self.isConfirmingTerminalClose = false
+                self.pendingCloseConfirmationTaskForTesting = nil
             }
+            if self.rightPanelContainer.hasDirtyPluginHosts {
+                let dirtyResolved = await self.resolveDirtyPluginEditsBeforeCloseOrQuit(terminatingApp: terminatingApp)
+                guard !Task.isCancelled && dirtyResolved else { return }
+            }
+
+            let remainingTasks = self.terminalPanel.runningTaskDescriptions
+            if !remainingTasks.isEmpty {
+                let previewTasks = remainingTasks.prefix(3).joined(separator: "、")
+                let suffix = remainingTasks.count > 3 ? " 等" : ""
+                let title =
+                    terminatingApp
+                    ? "终端仍有任务正在运行，确定关闭 Gotoo？"
+                    : "终端仍有任务正在运行，确定关闭此窗口？"
+                let message = "内置终端中仍有 \(remainingTasks.count) 个运行中的任务（\(previewTasks)\(suffix)），关闭将中断这些任务。"
+                let confirmed = await WindowSheetCoordinator.confirm(
+                    in: self.window,
+                    title: title,
+                    message: message,
+                    confirmTitle: "仍要关闭",
+                    cancelTitle: "取消",
+                    style: .warning,
+                    isDestructive: true
+                )
+                guard !Task.isCancelled && confirmed else { return }
+            }
+
+            self.performConfirmedClose(terminatingApp: terminatingApp)
         }
     }
 

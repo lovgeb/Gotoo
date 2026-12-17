@@ -610,6 +610,108 @@ button:focus-visible {
   flex: 0 0 auto;
 }
 
+/* ---- Inline Recovery / Conflict Banner ---- */
+.status-banner {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  font-size: 11.5px;
+  background: var(--calc-surface-raised);
+  border-bottom: 1px solid var(--calc-toolbar-border);
+  color: var(--calc-ink-primary);
+  z-index: 14;
+}
+
+.status-banner[hidden] {
+  display: none;
+}
+
+.status-banner.is-recovery {
+  background: color-mix(in srgb, var(--calc-accent) 9%, var(--calc-surface-raised));
+}
+
+.status-banner.is-conflict {
+  background: color-mix(in srgb, var(--calc-danger) 9%, var(--calc-surface-raised));
+}
+
+.status-banner-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.status-banner-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--calc-ink-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-banner.is-conflict .status-banner-title {
+  color: var(--calc-danger);
+}
+
+.status-banner.is-recovery .status-banner-title {
+  color: var(--calc-accent);
+}
+
+.status-banner-detail {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--calc-ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.status-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.banner-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--calc-ink-primary);
+  background: var(--calc-hover-bg);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.banner-btn:hover {
+  background: color-mix(in srgb, var(--calc-ink-primary) 12%, transparent);
+}
+
+.banner-btn.is-primary {
+  color: var(--calc-accent-fg);
+  background: var(--calc-accent);
+}
+
+.banner-btn.is-primary:hover {
+  background: color-mix(in srgb, var(--calc-accent) 88%, #000000);
+}
+
+.banner-btn.is-danger {
+  color: var(--calc-danger);
+  background: color-mix(in srgb, var(--calc-danger) 12%, transparent);
+}
+
+.banner-btn.is-danger:hover {
+  background: color-mix(in srgb, var(--calc-danger) 20%, transparent);
+}
+
 /* ---- Inline Toast Banner ---- */
 .toast-bar {
   flex: 0 0 auto;

@@ -1,5 +1,12 @@
 import AppKit
 
+/// 脏文档关闭/退出/重载时的原生三选一结果。
+public enum SaveDiscardCancelChoice: Equatable, Sendable {
+    case save
+    case discard
+    case cancel
+}
+
 /// 统一窗口级 Sheet 协调器：以非阻塞 `NSAlert.beginSheetModal(for:)` 与 `NSWindow.beginSheet(_:)` 替代阻塞主事件循环的 `runModal()`。
 @MainActor
 public final class WindowSheetCoordinator {
@@ -11,6 +18,10 @@ public final class WindowSheetCoordinator {
     /// 供单元测试注入的确认回调钩子（为 `nil` 时走真实窗口 Sheet）。
     public static var confirmHandlerForTesting:
         ((_ title: String, _ message: String, _ confirmTitle: String, _ cancelTitle: String, _ style: NSAlert.Style, _ isDestructive: Bool) -> Bool)?
+
+    /// 供单元测试注入的保存/放弃/取消三选一钩子（为 `nil` 时走真实窗口 Sheet）。
+    public static var saveDiscardCancelHandlerForTesting:
+        ((_ title: String, _ message: String, _ saveTitle: String, _ discardTitle: String, _ cancelTitle: String) -> SaveDiscardCancelChoice)?
 
     /// 供单元测试注入的文本输入回调钩子（为 `nil` 时走真实窗口 Sheet）。
     public static var promptTextHandlerForTesting:
@@ -48,6 +59,52 @@ public final class WindowSheetCoordinator {
         return await withCheckedContinuation { continuation in
             alert.beginSheetModal(for: hostWindow) { response in
                 continuation.resume(returning: response == .alertFirstButtonReturn)
+            }
+        }
+    }
+
+    /// 以窗口级三选一 Sheet 请求用户选择保存、放弃更改或取消。
+    public static func chooseSaveDiscardCancel(
+        in window: NSWindow?,
+        title: String,
+        message: String,
+        saveTitle: String = "保存",
+        discardTitle: String = "放弃更改",
+        cancelTitle: String = "取消",
+        style: NSAlert.Style = .warning
+    ) async -> SaveDiscardCancelChoice {
+        if let hook = saveDiscardCancelHandlerForTesting {
+            return hook(title, message, saveTitle, discardTitle, cancelTitle)
+        }
+        guard let hostWindow = resolveHostWindow(preferred: window) else {
+            return .cancel
+        }
+        let alert = NSAlert()
+        alert.alertStyle = style
+        alert.messageText = title
+        alert.informativeText = message
+
+        let saveButton = alert.addButton(withTitle: saveTitle)
+        saveButton.keyEquivalent = "\r"
+
+        let cancelButton = alert.addButton(withTitle: cancelTitle)
+        cancelButton.keyEquivalent = "\u{1b}"
+
+        let discardButton = alert.addButton(withTitle: discardTitle)
+        discardButton.hasDestructiveAction = true
+
+        alert.window.appearance = AppState.shared.resolvedTheme.appearance
+
+        return await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for: hostWindow) { response in
+                switch response {
+                case .alertFirstButtonReturn:
+                    continuation.resume(returning: .save)
+                case .alertThirdButtonReturn:
+                    continuation.resume(returning: .discard)
+                default:
+                    continuation.resume(returning: .cancel)
+                }
             }
         }
     }

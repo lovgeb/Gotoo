@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Darwin
 import Foundation
 import GotooAI
@@ -22,6 +23,26 @@ public protocol PluginHostContext: AnyObject {
         urgent: Bool
     ) -> PluginReminderDeliveryResult
     func pluginReminderPolicy() -> PluginReminderPolicySnapshot
+}
+
+/// 插件上报的绑定文件脏状态快照。
+public struct PluginDirtyState: Equatable, Sendable {
+    public let isDirty: Bool
+    public let dirtyFiles: [String]
+    public let activeFilePath: String?
+    public let activeFileName: String?
+
+    public init(
+        isDirty: Bool = false,
+        dirtyFiles: [String] = [],
+        activeFilePath: String? = nil,
+        activeFileName: String? = nil
+    ) {
+        self.isDirty = isDirty
+        self.dirtyFiles = dirtyFiles
+        self.activeFilePath = activeFilePath
+        self.activeFileName = activeFileName
+    }
 }
 
 /// 插件桥接调用结构化错误。
@@ -87,6 +108,9 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     private var authorizedDirectories: Set<String> = []
     private var authorizedEditableFilePaths: Set<String> = []
     private var openedFilePayload: [String: Any]?
+    private var openedFileCanonicalURL: URL?
+    public private(set) var dirtyState = PluginDirtyState()
+    public var onDirtyStateChanged: ((PluginDirtyState) -> Void)?
 
     public init(
         plugin: LoadedPlugin,
@@ -129,12 +153,39 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             return
         }
         authorizedEditableFilePaths.insert(canonical.path)
+        openedFileCanonicalURL = canonical
         openedFilePayload = payload
     }
 
     /// 返回当前由宿主推送或本插件最近保存/更新的文件载荷。
     public func currentOpenedFilePayload() -> [String: Any]? {
         openedFilePayload
+    }
+
+    /// 重新从磁盘刷新当前已打开文件载荷（用于外部变更重载或 WebContent 崩溃恢复）。
+    @discardableResult
+    public func refreshOpenedFilePayloadFromDisk() -> [String: Any]? {
+        guard let canonicalURL = openedFileCanonicalURL else {
+            return openedFilePayload
+        }
+        if let entry = Self.makeOpenedFileEntry(for: canonicalURL, fileManager: fileManager) {
+            openedFileCanonicalURL = entry.canonicalURL
+            openedFilePayload = entry.payload
+            return entry.payload
+        }
+        return openedFilePayload
+    }
+
+    /// 供宿主或单元测试显式同步插件脏状态。
+    public func updateDirtyState(_ nextState: PluginDirtyState) {
+        guard dirtyState != nextState else { return }
+        dirtyState = nextState
+        onDirtyStateChanged?(nextState)
+    }
+
+    public static func sha256Hex(of data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: - 主题快照与 CSS 变量
@@ -283,6 +334,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
               const themeListeners = new Set();
               const selectionListeners = new Set();
               const openFileListeners = new Set();
+              let lifecycleHandlers = { flushDirty: null, saveDirty: null, discardDirty: null };
               let lastOpenedFile = null;
 
               function applyThemeCSS(theme) {
@@ -378,6 +430,36 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                   try {
                     window.dispatchEvent(new CustomEvent("gotoo-shortcut", { detail: detail, cancelable: true }));
                   } catch (_) {}
+                },
+                flushDirty: function() {
+                  if (typeof lifecycleHandlers.flushDirty === "function") {
+                    try {
+                      return Promise.resolve(lifecycleHandlers.flushDirty());
+                    } catch (err) {
+                      return Promise.reject(err);
+                    }
+                  }
+                  return Promise.resolve({ ok: true });
+                },
+                saveDirty: function() {
+                  if (typeof lifecycleHandlers.saveDirty === "function") {
+                    try {
+                      return Promise.resolve(lifecycleHandlers.saveDirty());
+                    } catch (err) {
+                      return Promise.reject(err);
+                    }
+                  }
+                  return Promise.resolve({ saved: true, conflict: false });
+                },
+                discardDirty: function() {
+                  if (typeof lifecycleHandlers.discardDirty === "function") {
+                    try {
+                      return Promise.resolve(lifecycleHandlers.discardDirty());
+                    } catch (err) {
+                      return Promise.reject(err);
+                    }
+                  }
+                  return Promise.resolve({ ok: true });
                 }
               });
 
@@ -436,13 +518,26 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                     selectionListeners.add(cb);
                     return function() { selectionListeners.delete(cb); };
                   },
-                  getOpenedFile: function() {
-                    return invoke("workspace.getOpenedFile", {}).then(function(res) {
+                  getOpenedFile: function(options) {
+                    const normalized = (options && typeof options === "object") ? options : {};
+                    return invoke("workspace.getOpenedFile", normalized).then(function(res) {
                       if (res && Object.prototype.hasOwnProperty.call(res, "file")) {
                         return res.file;
                       }
                       return (res && typeof res.path === "string") ? res : null;
                     });
+                  },
+                  setDirtyState: function(state) {
+                    const normalized = (state && typeof state === "object") ? state : { isDirty: Boolean(state) };
+                    return invoke("workspace.setDirtyState", normalized);
+                  },
+                  registerLifecycleHandlers: function(handlers) {
+                    if (!handlers || typeof handlers !== "object") { return; }
+                    lifecycleHandlers = {
+                      flushDirty: typeof handlers.flushDirty === "function" ? handlers.flushDirty : lifecycleHandlers.flushDirty,
+                      saveDirty: typeof handlers.saveDirty === "function" ? handlers.saveDirty : lifecycleHandlers.saveDirty,
+                      discardDirty: typeof handlers.discardDirty === "function" ? handlers.discardDirty : lifecycleHandlers.discardDirty
+                    };
                   },
                   onOpenFile: function(cb) {
                     if (typeof cb !== "function") {
@@ -614,6 +709,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         guard !isBlockedSystemDirectory(canonicalParent) else { return nil }
 
         let readOnly = !fileManager.isWritableFile(atPath: canonicalURL.path)
+        let contentHash = sha256Hex(of: data)
         let modifiedAt: Any
         if let modDate = attrs[.modificationDate] as? Date {
             let formatter = ISO8601DateFormatter()
@@ -630,6 +726,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             "content": content,
             "readOnly": readOnly,
             "modifiedAt": modifiedAt,
+            "contentHash": contentHash,
         ]
         return OpenedFileEntry(canonicalURL: canonicalURL, payload: payload)
     }
@@ -752,7 +849,10 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             return requirePermission(.workspaceReadMetadata).map { handleGetActiveSelection() }
 
         case "workspace.getOpenedFile":
-            return .success(handleGetOpenedFile())
+            return .success(handleGetOpenedFile(params: params))
+
+        case "workspace.setDirtyState":
+            return .success(handleSetDirtyState(params: params))
 
         case "workspace.chooseFolder":
             return requirePermission(.workspaceChooseFolder).flatMap { handleChooseFolder(params: params) }
@@ -933,8 +1033,33 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         return Self.makeSelectionPayload(activeDirectory: activeDir, selectedEntries: selected, fileManager: fileManager)
     }
 
-    private func handleGetOpenedFile() -> [String: Any] {
-        ["file": openedFilePayload ?? NSNull()]
+    private func handleGetOpenedFile(params: [String: Any]) -> [String: Any] {
+        let shouldRefresh = (params["refresh"] as? Bool) ?? false
+        if shouldRefresh {
+            let refreshed = refreshOpenedFilePayloadFromDisk()
+            return ["file": refreshed ?? NSNull()]
+        }
+        return ["file": openedFilePayload ?? NSNull()]
+    }
+
+    private func handleSetDirtyState(params: [String: Any]) -> [String: Any] {
+        let isDirty = (params["isDirty"] as? Bool) ?? false
+        let rawDirtyFiles = (params["dirtyFiles"] as? [String]) ?? []
+        let dirtyFiles = rawDirtyFiles
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let activeFilePath = (params["activeFilePath"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeFileName = (params["activeFileName"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextState = PluginDirtyState(
+            isDirty: isDirty,
+            dirtyFiles: dirtyFiles,
+            activeFilePath: activeFilePath?.isEmpty == true ? nil : activeFilePath,
+            activeFileName: activeFileName?.isEmpty == true ? nil : activeFileName
+        )
+        updateDirtyState(nextState)
+        return ["ok": true]
     }
 
     private func handleChooseFolder(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
@@ -1064,6 +1189,40 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 guard fileManager.isWritableFile(atPath: canonicalExistingURL.path) else {
                     return .failure(PluginBridgeError(code: "io_error", message: "目标文件为只读，无法原地保存：\(finalFileName)"))
                 }
+                let expectedModifiedAt = (params["expectedModifiedAt"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let expectedContentHash = (params["expectedContentHash"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                let hasExpectedModifiedAt = expectedModifiedAt?.isEmpty == false
+                let hasExpectedContentHash = expectedContentHash?.isEmpty == false
+                if hasExpectedModifiedAt || hasExpectedContentHash {
+                    let diskAttrs = try? fileManager.attributesOfItem(atPath: canonicalExistingURL.path)
+                    let diskModifiedAt: String?
+                    if let modDate = diskAttrs?[.modificationDate] as? Date {
+                        let formatter = ISO8601DateFormatter()
+                        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                        diskModifiedAt = formatter.string(from: modDate)
+                    } else {
+                        diskModifiedAt = nil
+                    }
+                    let diskContentHash: String?
+                    if let diskData = try? Data(contentsOf: canonicalExistingURL) {
+                        diskContentHash = Self.sha256Hex(of: diskData)
+                    } else {
+                        diskContentHash = nil
+                    }
+                    let hashMismatch = hasExpectedContentHash && diskContentHash != expectedContentHash
+                    let modifiedAtMismatch = hasExpectedModifiedAt && diskModifiedAt != expectedModifiedAt
+                    if hashMismatch || modifiedAtMismatch {
+                        return .failure(
+                            PluginBridgeError(
+                                code: "file_conflict",
+                                message: "文件已在外部被修改，保存已中止以避免覆盖：\(finalFileName)"
+                            )
+                        )
+                    }
+                }
                 overwritten = true
             } else {
                 let renameParts = splitForConflictRename(validated: validatedName)
@@ -1099,18 +1258,25 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         }
 
         authorizedEditableFilePaths.insert(canonicalFinalURL.path)
+        openedFileCanonicalURL = canonicalFinalURL
+        let savedContentHash = Self.sha256Hex(of: contentData)
+        let savedModifiedAt: Any
         if let refreshedPayload = Self.makeOpenedFilePayload(for: canonicalFinalURL, fileManager: fileManager) {
             openedFilePayload = refreshedPayload
+            savedModifiedAt = refreshedPayload["modifiedAt"] ?? NSNull()
         } else {
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let fallbackModifiedAt = formatter.string(from: Date())
+            savedModifiedAt = fallbackModifiedAt
             openedFilePayload = [
                 "path": canonicalFinalURL.path,
                 "fileName": finalFileName,
                 "directory": canonicalDir.path,
                 "content": content,
                 "readOnly": false,
-                "modifiedAt": formatter.string(from: Date()),
+                "modifiedAt": fallbackModifiedAt,
+                "contentHash": savedContentHash,
             ]
         }
 
@@ -1126,6 +1292,8 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             "path": canonicalFinalURL.path,
             "fileName": finalFileName,
             "directory": canonicalDir.path,
+            "modifiedAt": savedModifiedAt,
+            "contentHash": savedContentHash,
             "renamedFromConflict": renamedFromConflict,
             "overwritten": overwritten,
             "revealed": revealed,
