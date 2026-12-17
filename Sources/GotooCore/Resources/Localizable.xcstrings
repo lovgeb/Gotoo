@@ -4005,6 +4005,22 @@
         }
       }
     },
+    "enum.folderSyncDiffStatus.conflict": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conflict"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "冲突"
+          }
+        }
+      }
+    },
     "enum.folderSyncDiffStatus.leftNewer": {
       "localizations": {
         "en": {

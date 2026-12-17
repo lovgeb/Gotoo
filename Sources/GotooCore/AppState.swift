@@ -2116,8 +2116,24 @@ public final class AppState {
         guard let tIdx = activeTabIndex else { return }
         tabs[tIdx].syncBrowsing.toggle()
         let on = tabs[tIdx].syncBrowsing
+        if on {
+            var anchors: [UUID: SyncBrowseAnchor] = [:]
+            for pane in tabs[tIdx].visiblePanes {
+                if let anchor = SyncBrowseAnchor.from(pane: pane) {
+                    anchors[pane.id] = anchor
+                }
+            }
+            tabs[tIdx].syncBrowseAnchors = anchors
+        } else {
+            tabs[tIdx].syncBrowseAnchors.removeAll()
+        }
         setStatus(on ? "已开启双窗格同步浏览" : "已关闭同步浏览", severity: .info)
         emit(.layout)
+    }
+
+    public func recordSyncBrowseAnchor(_ anchor: SyncBrowseAnchor, forPane paneID: UUID) {
+        guard let tIdx = activeTabIndex else { return }
+        tabs[tIdx].syncBrowseAnchors[paneID] = anchor
     }
 
     public func cycleActivePane(reverse: Bool = false) {
@@ -2156,6 +2172,12 @@ public final class AppState {
         swap(&a.loadState, &b.loadState)
         tabs[tIdx].panes[firstIdx] = a
         tabs[tIdx].panes[secondIdx] = b
+        if tabs[tIdx].syncBrowsing {
+            let anchorA = tabs[tIdx].syncBrowseAnchors[a.id]
+            let anchorB = tabs[tIdx].syncBrowseAnchors[b.id]
+            tabs[tIdx].syncBrowseAnchors[a.id] = anchorB
+            tabs[tIdx].syncBrowseAnchors[b.id] = anchorA
+        }
         updateSettings { s in
             if a.currentURL.isFileURL && a.activeServerID == nil && a.activeCloudAccountID == nil {
                 s.setPanePath(a.currentURL.path, at: firstIdx)
