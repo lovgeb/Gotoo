@@ -3,7 +3,7 @@ import GotooAI
 
 /// 自然语言「智能收件箱（Auto-Inbox）」窗口：待审变更收件箱 + 自然语言声明式规则管理器。
 @MainActor
-public final class AutoInboxRulesWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
+public final class AutoInboxRulesWindowController: NSWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     private let engine: AutoInboxEngine
     public let isEmbedded: Bool
@@ -18,12 +18,15 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     public var journal: TransactionJournal?
     public var onUserDidMove: (() -> Void)?
     public var onRequestClose: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
     var confirmAutoTrashMode: ((WatchRule) -> Bool)?
     private var pendingItems: [PendingInboxItem] = []
     private var rules: [WatchRule] = []
     private var editingRule: WatchRule?
     private var activeTabIndex: Int = 0
     private var hasCompiledMessage = false
+
+    private var announcementElement: Any { window ?? rootView.window ?? rootView }
 
     public var isEdgeToEdgeEmbedded: Bool { isEmbedded }
 
@@ -82,6 +85,10 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     public func windowDidMove(_ notification: Notification) {
         onUserDidMove?()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .autoInbox)
     }
 
     private func buildUI() {
@@ -194,6 +201,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
         // Pending edge-to-edge list + empty state
         configureTable(pendingTable, identifier: "pending", rowHeight: 38)
+        GotooAccessibilityHelpers.labelTable(pendingTable, label: "待审核自动整理项列表")
         let pendingScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: pendingTable)
         pendingContainer.addSubview(pendingScroll)
         pendingContainer.addSubview(emptyPendingBox)
@@ -216,12 +224,14 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         rulesInputStrip.addSubview(rulesInputHairline)
 
         promptField.placeholderString = "输入自然语言规则，按 ↵ 添加…"
+        promptField.setAccessibilityLabel("自动收件箱规则描述")
         promptField.font = DesignTokens.fontBody(12)
         promptField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         promptField.onTextChanged = { [weak self] _ in self?.promptTextChanged() }
         promptField.onSubmit = { [weak self] _ in self?.addRuleClicked() }
 
         execModePop.setCases(RuleExecutionMode.allCases, selected: .reviewFirst, title: \.localizedTitle)
+        execModePop.setAccessibilityLabel("规则命中后的处理方式")
         execModePop.toolTip = "规则命中后的处理方式"
 
         cancelEditBtn.font = DesignTokens.fontMicro(10.5)
@@ -268,6 +278,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         astPreviewStrip.addSubview(astPreviewHairline)
 
         configureTable(rulesTable, identifier: "rule", rowHeight: 40)
+        GotooAccessibilityHelpers.labelTable(rulesTable, label: "自动整理规则列表")
         let rulesScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: rulesTable)
         configureEmptyRulesBox()
 
@@ -341,7 +352,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         tableView.headerView = nil
         tableView.backgroundColor = .clear
-        tableView.rowHeight = rowHeight
+        tableView.rowHeight = DesignTokens.scaledRowHeight(rowHeight)
         tableView.selectionHighlightStyle = .none
         tableView.dataSource = self
         tableView.delegate = self
@@ -424,11 +435,23 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         emptyRulesTitle.textColor = theme.inkSecondary
         presetInvoiceBtn.needsDisplay = true
         presetInstallerBtn.needsDisplay = true
-        tabSeg.needsDisplay = true
+        tabSeg.applyTheme()
         approveAllBtn.needsDisplay = true
         cancelEditBtn.needsDisplay = true
         addRuleBtn.needsDisplay = true
-        execModePop.needsDisplay = true
+        execModePop.applyTheme()
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        pendingTable.rowHeight = DesignTokens.scaledRowHeight(38)
+        rulesTable.rowHeight = DesignTokens.scaledRowHeight(40)
+        if pendingTable.numberOfRows > 0 {
+            pendingTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<pendingTable.numberOfRows))
+        }
+        if rulesTable.numberOfRows > 0 {
+            rulesTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rulesTable.numberOfRows))
+        }
         pendingTable.reloadData()
         rulesTable.reloadData()
     }
@@ -474,6 +497,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             cancelEditingRule()
             return
         }
+        announcementService.cancelPending(for: .autoInbox)
         DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }
 
@@ -565,6 +589,29 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         promptTextChanged()
     }
 
+    internal func setPromptTextForTesting(_ text: String) {
+        promptField.stringValue = text
+        promptTextChanged()
+    }
+
+    internal func applyScanSummaryForTesting(pending: Int, succeeded: Int, skipped: Int, errors: Int) {
+        let summaryText = Self.formatScanSummary(
+            pendingCount: pending,
+            succeededCount: succeeded,
+            skippedCount: skipped,
+            errorCount: errors
+        )
+        let priority: NSAccessibilityPriorityLevel = errors > 0 ? .high : .medium
+        inlineStatusLabel.setAccessibleStatus(
+            summaryText,
+            priority: priority,
+            channel: .autoInbox,
+            service: announcementService,
+            element: announcementElement
+        )
+        inlineStatusLabel.isHidden = false
+    }
+
     @objc private func promptTextChanged() {
         let theme = AppState.shared.resolvedTheme
         let p = promptField.stringValue
@@ -572,13 +619,20 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         guard !p.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             astPreviewLbl.textColor = theme.inkTertiary
             astPreviewLbl.stringValue = "输入一句自然语言即可编译为低功耗确定性过滤规则"
+            announcementService.cancelPending(for: .autoInbox)
             updateAstPreviewVisibility()
             return
         }
         let compiled = WatchRuleCompiler.compile(prompt: p)
         let prefix = editingRule != nil ? "编辑预览：" : "AST 预览："
         astPreviewLbl.textColor = theme.accent
-        astPreviewLbl.stringValue = prefix + WatchRuleCompiler.describeAST(compiled.ast)
+        astPreviewLbl.setAccessibleStatus(
+            prefix + WatchRuleCompiler.describeAST(compiled.ast),
+            priority: .low,
+            channel: .autoInbox,
+            service: announcementService,
+            element: announcementElement
+        )
         updateAstPreviewVisibility()
     }
 
@@ -586,7 +640,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         let prompt = promptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
         let mode = execModePop.selectedCase(from: RuleExecutionMode.allCases) ?? .reviewFirst
-        let fallbackDir = editingRule.map { URL(fileURLWithPath: $0.watchDirectory) } ?? AppState.shared.activePane?.currentURL
+        let fallbackDir = editingRule.map { URL(fileURLWithPath: $0.watchDirectory) } ?? AppState.activeWindowState.activePane?.currentURL
         let compiled = WatchRuleCompiler.compile(
             prompt: prompt,
             defaultWatchDirectory: fallbackDir,
@@ -631,7 +685,13 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         updateEditingButtonState()
         hasCompiledMessage = true
         astPreviewLbl.textColor = AppState.shared.resolvedTheme.accent
-        astPreviewLbl.stringValue = "\(wasEditing ? "已更新规则" : "已编译规则")：\(WatchRuleCompiler.describeAST(ruleToSave.ast))"
+        astPreviewLbl.setAccessibleStatus(
+            "\(wasEditing ? "已更新规则" : "已编译规则")：\(WatchRuleCompiler.describeAST(ruleToSave.ast))",
+            priority: .medium,
+            channel: .autoInbox,
+            service: announcementService,
+            element: announcementElement
+        )
         updateAstPreviewVisibility()
         reloadData()
         onRulesChanged?()
@@ -648,7 +708,13 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     @objc private func scanAllNow() {
         scanNowIconBtn.isEnabled = false
-        inlineStatusLabel.stringValue = "扫描中…"
+        inlineStatusLabel.setAccessibleStatus(
+            "扫描中…",
+            priority: .low,
+            channel: .autoInbox,
+            service: announcementService,
+            element: announcementElement
+        )
         inlineStatusLabel.isHidden = false
         let settings = AppState.shared.settings.ai
         let effectiveJournal = self.journal ?? AppState.shared.aiCoordinator.journal
@@ -680,7 +746,14 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
                     skippedCount: totalSkipped,
                     errorCount: totalErrors.count
                 )
-                self.inlineStatusLabel.stringValue = summaryText
+                let completionPriority: NSAccessibilityPriorityLevel = totalErrors.isEmpty ? .medium : .high
+                self.inlineStatusLabel.setAccessibleStatus(
+                    summaryText,
+                    priority: completionPriority,
+                    channel: .autoInbox,
+                    service: self.announcementService,
+                    element: self.announcementElement
+                )
                 self.inlineStatusLabel.isHidden = false
                 self.onPendingChanged?()
                 let execSummary = AIWorkspaceCoordinator.AutoExecutionSummary(

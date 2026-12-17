@@ -181,11 +181,11 @@ struct ProgressiveDisclosureDefaultsTests {
         let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarDefaultWidth, height: 480))
         sidebar.layoutSubtreeIfNeeded()
 
-        let filterFrame = sidebar.filterTriggerButtonForTesting.frame
+        let searchFrame = sidebar.searchTriggerButtonForTesting.frame
         let addFrame = sidebar.addIntegrationButtonForTesting.frame
         #expect(addFrame.width >= 24)
         #expect(addFrame.height >= 24)
-        #expect(!addFrame.intersects(filterFrame))
+        #expect(!addFrame.intersects(searchFrame))
 
         let menu = sidebar.buildAddIntegrationMenuForTesting()
         #expect(menu.items.count == 4)

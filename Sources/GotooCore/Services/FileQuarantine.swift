@@ -151,7 +151,115 @@ public enum FileQuarantine {
         return .failure(FileOpError(message: "不支持打开非标准文件类型"))
     }
 
+    /// 将来源归档的 `com.apple.quarantine` 扩展属性递归传播至已解压的暂存根目录（含常规文件与目录/应用包）。
+    ///
+    /// - 若来源归档不带隔离属性（使用 `XATTR_NOFOLLOW` 检查），则不做任何修改并返回 `.success(())`。
+    /// - 若来源归档带隔离属性，优先保留其原始 `com.apple.quarantine` 文本值；若属性文本格式异常则回退至 `apply`。
+    /// - 遍历过程中使用 `lstat` 显式跳过所有符号链接，绝不跟随符号链接修改暂存目录之外的目标。
+    /// - 失败关闭（Fail-closed）：任意读取状态、遍历目录或写入属性失败均返回 `.failure`。
+    public static func propagate(from sourceArchive: URL, to extractedRoot: URL) -> OpResult {
+        guard hasQuarantineAttribute(at: sourceArchive) else {
+            return .success(())
+        }
+
+        let rawValue: String?
+        if let existing = readQuarantineAttribute(at: sourceArchive), isValidQuarantineValue(existing) {
+            rawValue = existing
+        } else {
+            rawValue = nil
+        }
+
+        var st = stat()
+        guard lstat(extractedRoot.path, &st) == 0 else {
+            let errCode = errno
+            return .failure(FileOpError(message: "无法读取已解压文件状态：\(String(cString: strerror(errCode)))"))
+        }
+
+        let fileType = st.st_mode & S_IFMT
+        if fileType == S_IFLNK {
+            return .success(())
+        }
+        if fileType == S_IFREG {
+            return applyPropagatedValue(rawValue, to: extractedRoot)
+        }
+        if fileType == S_IFDIR {
+            return propagateRecursively(rawValue: rawValue, toDirectory: extractedRoot)
+        }
+        return .success(())
+    }
+
     // MARK: - 内部实现
+
+    private static func isValidQuarantineValue(_ value: String) -> Bool {
+        guard !value.isEmpty, !value.contains("\0") else { return false }
+        let parts = value.split(separator: ";", omittingEmptySubsequences: false)
+        guard parts.count >= 3 else { return false }
+        guard !parts[0].isEmpty, UInt32(parts[0], radix: 16) != nil else { return false }
+        guard !parts[1].isEmpty, UInt64(parts[1], radix: 16) != nil else { return false }
+        return true
+    }
+
+    private static func applyPropagatedValue(_ rawValue: String?, to url: URL) -> OpResult {
+        if let rawValue {
+            return writeRawQuarantineAttribute(rawValue, to: url)
+        }
+        return applyToItem(at: url, dataURL: nil, originURL: nil)
+    }
+
+    private static func writeRawQuarantineAttribute(_ value: String, to url: URL) -> OpResult {
+        let data = Data(value.utf8)
+        let rc = data.withUnsafeBytes { ptr -> Int32 in
+            guard let base = ptr.baseAddress else { return -1 }
+            return setxattr(url.path, attributeName, base, data.count, 0, XATTR_NOFOLLOW)
+        }
+        guard rc == 0 else {
+            let errCode = errno
+            return .failure(FileOpError(message: "写入安全隔离属性失败 (errno \(errCode)：\(String(cString: strerror(errCode))))"))
+        }
+        return .success(())
+    }
+
+    private static func propagateRecursively(rawValue: String?, toDirectory rootURL: URL) -> OpResult {
+        let fm = FileManager.default
+        var pendingDirectories: [URL] = [rootURL]
+
+        while let dirURL = pendingDirectories.popLast() {
+            if case .failure(let err) = applyPropagatedValue(rawValue, to: dirURL) {
+                return .failure(err)
+            }
+
+            let children: [URL]
+            do {
+                children = try fm.contentsOfDirectory(
+                    at: dirURL,
+                    includingPropertiesForKeys: nil,
+                    options: []
+                )
+            } catch {
+                return .failure(FileOpError.from(error, action: "传播归档安全隔离属性"))
+            }
+
+            for childURL in children {
+                var childStat = stat()
+                guard lstat(childURL.path, &childStat) == 0 else {
+                    let errCode = errno
+                    return .failure(FileOpError(message: "读取子项状态失败（\(childURL.lastPathComponent)）：\(String(cString: strerror(errCode)))"))
+                }
+                let childType = childStat.st_mode & S_IFMT
+                if childType == S_IFLNK {
+                    continue
+                }
+                if childType == S_IFDIR {
+                    pendingDirectories.append(childURL)
+                } else if childType == S_IFREG {
+                    if case .failure(let err) = applyPropagatedValue(rawValue, to: childURL) {
+                        return .failure(err)
+                    }
+                }
+            }
+        }
+        return .success(())
+    }
 
     private static func applyRecursively(
         toDirectory rootURL: URL,

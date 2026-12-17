@@ -210,7 +210,7 @@ private final class LoopbackWebDAVTestServer: @unchecked Sendable {
 
     private func respond(method: String, path: String, on connection: NWConnection, leftover: Data) {
         _ = concurrencyCounter.increment()
-        let sendResponse = { [weak self] in
+        let sendResponse: @Sendable () -> Void = { [weak self] in
             guard let self else {
                 connection.cancel()
                 return
@@ -384,7 +384,7 @@ struct BatchUploadAndWebDAVPoolTests {
     @Test("buildSFTPBatchUploadPlan validates paths and scales timeout with item count and bytes")
     func sftpBatchValidationAndTimeoutScaling() {
         let smallItems = [
-            NetworkService.SFTPUploadItem(localURL: URL(fileURLWithPath: "/tmp/a.txt"), remotePath: "/srv/a.txt", byteSize: 1024),
+            NetworkService.SFTPUploadItem(localURL: URL(fileURLWithPath: "/tmp/a.txt"), remotePath: "/srv/a.txt", byteSize: 1024)
         ]
         let largeItems = (0..<25).map { idx in
             NetworkService.SFTPUploadItem(
@@ -445,7 +445,7 @@ struct BatchUploadAndWebDAVPoolTests {
         let config = ServerConnectionConfig(name: "Slow SFTP", kind: .sftp, host: "127.0.0.1", port: 22, username: "u", basePath: "/")
         let taskItem = TaskQueue.TaskItem(kind: .upload, title: "Cancel SFTP", destination: dir)
 
-        let started = DispatchSemaphore(value: 0)
+        let started = LockedCounter()
         let startTime = Date()
 
         let uploadTask = Task.detached {
@@ -457,13 +457,15 @@ struct BatchUploadAndWebDAVPoolTests {
                 executableURL: slowSFTP,
                 onProcessCreated: { proc in
                     taskItem.bindSubprocess(proc)
-                    started.signal()
+                    _ = started.increment()
                 }
             )
         }
 
-        let waitResult = started.wait(timeout: .now() + 5.0)
-        #expect(waitResult == .success)
+        while started.currentValue == 0 && Date().timeIntervalSince(startTime) < 5.0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(started.currentValue > 0)
         taskItem.isCancelled = true
         taskItem.activeProcess?.terminate()
 

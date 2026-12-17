@@ -42,7 +42,8 @@ public final class CloudDriveService {
         transport: any CloudHTTPTransport = URLSessionCloudTransport(),
         secretStore: any CloudSecretStore = KeychainCloudSecretStore(),
         cacheManager: CloudCacheManager = CloudCacheManager(),
-        retryPolicy: CloudRetryPolicy = CloudRetryPolicy()
+        retryPolicy: CloudRetryPolicy = CloudRetryPolicy(),
+        googleBundledOAuthConfig: GoogleDriveClient.BundledOAuthConfiguration = .fromBundle()
     ) {
         self.transport = transport
         self.secretStore = secretStore
@@ -50,7 +51,8 @@ public final class CloudDriveService {
         self.googleClient = GoogleDriveClient(
             transport: transport,
             secretStore: secretStore,
-            retryPolicy: retryPolicy
+            retryPolicy: retryPolicy,
+            bundledOAuthConfig: googleBundledOAuthConfig
         )
         self.pan123Client = Pan123Client(
             transport: transport,
@@ -84,6 +86,58 @@ public final class CloudDriveService {
             return .failure(err)
         } catch {
             return .failure(FileOpError.from(error, action: "读取云盘目录"))
+        }
+    }
+
+    public func listDirectoryPages(
+        account: CloudDriveAccount,
+        folderID: String? = nil
+    ) -> AsyncThrowingStream<[FileEntry], Error> {
+        let targetID = (folderID?.isEmpty == false) ? folderID! : account.rootFolderID
+        switch account.provider {
+        case .googleDrive:
+            return googleClient.listDirectoryPages(
+                account: account,
+                folderID: targetID,
+                cacheManager: cacheManager
+            )
+        case .cloud123:
+            return Self.makePan123DirectoryStream(
+                client: pan123Client,
+                account: account,
+                parentID: targetID,
+                cacheManager: cacheManager
+            )
+        }
+    }
+
+    private nonisolated static func makePan123DirectoryStream(
+        client: Pan123Client,
+        account: CloudDriveAccount,
+        parentID: String,
+        cacheManager: CloudCacheManager
+    ) -> AsyncThrowingStream<[FileEntry], Error> {
+        AsyncThrowingStream { continuation in
+            let producerTask = Task {
+                do {
+                    try Task.checkCancellation()
+                    let items = try await client.listDirectory(
+                        account: account,
+                        parentID: parentID,
+                        cacheManager: cacheManager
+                    )
+                    try Task.checkCancellation()
+                    continuation.yield(items)
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in
+                producerTask.cancel()
+            }
         }
     }
 
@@ -352,7 +406,8 @@ public final class CloudDriveService {
         account: CloudDriveAccount,
         fileIDs: [String],
         toParentID: String,
-        currentParentIDs: [String]? = nil
+        currentParentIDs: [String]? = nil,
+        parentIDsByFileID: [String: [String]]? = nil
     ) async -> CloudBatchOpResult {
         guard !fileIDs.isEmpty else {
             return CloudBatchOpResult(succeededIDs: [], lastError: nil)
@@ -360,15 +415,17 @@ public final class CloudDriveService {
         switch account.provider {
         case .googleDrive:
             let gClient = googleClient
+            let perFileParents = parentIDsByFileID
             return await Self.runBoundedBatch(
                 fileIDs: fileIDs,
                 maxConcurrency: Self.googleBatchConcurrencyLimit
             ) { fileID in
+                let resolvedParents = perFileParents?[fileID] ?? currentParentIDs
                 _ = try await gClient.move(
                     account: account,
                     fileID: fileID,
                     toParentID: toParentID,
-                    currentParentIDs: currentParentIDs
+                    currentParentIDs: resolvedParents
                 )
             }
         case .cloud123:
@@ -769,6 +826,7 @@ public final class CloudDriveService {
         parentFolderID: String,
         filename: String? = nil,
         mimeType: String? = nil,
+        existingFileID: String? = nil,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void = { _, _, _ in },
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void = { _ in }
     ) async -> Result<FileEntry, FileOpError> {
@@ -780,6 +838,7 @@ public final class CloudDriveService {
                 parentFolderID: parentFolderID,
                 filename: filename,
                 mimeType: mimeType,
+                existingFileID: existingFileID,
                 onProgress: onProgress,
                 onTaskCreated: onTaskCreated
             )
@@ -837,16 +896,6 @@ public final class CloudDriveService {
             return .success(())
         } catch {
             return .failure(FileOpError.from(error, action: "清理云盘本地缓存"))
-        }
-    }
-
-    @discardableResult
-    public func evictAccountCache(accountID: UUID) -> OpResult {
-        do {
-            try cacheManager.evictAll(accountID: accountID)
-            return .success(())
-        } catch {
-            return .failure(FileOpError.from(error, action: "清空云盘本地缓存"))
         }
     }
 
@@ -1033,31 +1082,6 @@ public final class CloudDriveService {
             scope: scope
         )
         return (url, verifier, state)
-    }
-
-    public func finishGoogleOAuthPKCE(
-        account: CloudDriveAccount,
-        code: String,
-        clientID: String,
-        redirectURI: String,
-        codeVerifier: String,
-        clientSecret: String? = nil
-    ) async -> Result<CloudOAuthToken, FileOpError> {
-        do {
-            let token = try await googleClient.exchangeAuthorizationCode(
-                account: account,
-                code: code,
-                clientID: clientID,
-                redirectURI: redirectURI,
-                codeVerifier: codeVerifier,
-                clientSecret: clientSecret
-            )
-            return .success(token)
-        } catch let err as FileOpError {
-            return .failure(err)
-        } catch {
-            return .failure(FileOpError.from(error, action: "完成 Google 登录授权"))
-        }
     }
 
     public func authenticateGoogleDrive(

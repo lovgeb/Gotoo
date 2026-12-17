@@ -197,14 +197,14 @@ struct FinderTagServiceTests {
             hasClipboard: false,
             hasOtherPane: false
         )
-        let moreSub = menu.items.first { $0.title == "更多操作" }?.submenu
-        let tagSub = moreSub?.items.first { $0.title == "标签" }?.submenu
+        let moreSub = menu.items.first { $0.title == GotooL10n.text("contextMenu.moreActions", defaultValue: "More Actions") }?.submenu
+        let tagSub = moreSub?.items.first { $0.title == GotooL10n.text("contextMenu.tags", defaultValue: "Tags") }?.submenu
         #expect(tagSub != nil)
 
         let redItem = tagSub?.items.first { $0.title == redName }
         let blueItem = tagSub?.items.first { $0.title == blueName }
         let workItem = tagSub?.items.first { $0.title == "Work" }
-        let editItem = tagSub?.items.first { $0.title == "标签…" }
+        let editItem = tagSub?.items.first { $0.title == GotooL10n.text("contextMenu.tagsEllipsis", defaultValue: "Tags…") }
 
         #expect(redItem?.state == .mixed)
         #expect(blueItem?.state == .off)

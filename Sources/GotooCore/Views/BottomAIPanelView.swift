@@ -161,6 +161,12 @@ internal final class BottomPanelResizeBar: GotooFocusableView {
 @MainActor
 public final class BottomAIPanelView: NSView {
 
+    private enum HeightMenuAction {
+        case step(CGFloat)
+        case preset(CGFloat)
+        case resetDefault
+    }
+
     public static let defaultHeight: CGFloat = 236
     public static let minHeight: CGFloat = 172
     public static let collapseThresholdHeight: CGFloat = 116
@@ -183,6 +189,7 @@ public final class BottomAIPanelView: NSView {
     }
 
     public var resizeBarFrame: NSRect { resizeBar.frame }
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public var headerBarFrame: NSRect { headerBar.frame }
     public var bodyContainerFrame: NSRect { bodyContainer.frame }
     public var accessoryContainerFrame: NSRect { accessoryContainer.frame }
@@ -199,6 +206,9 @@ public final class BottomAIPanelView: NSView {
     public var pendingBadgeTextForTesting: String { pendingBadgeLabel.stringValue }
     public var isPendingBadgeVisibleForTesting: Bool { !pendingBadgeContainer.isHidden }
     internal var resizeBarForTesting: BottomPanelResizeBar { resizeBar }
+    internal var heightMenuButtonForTesting: IconToolButton { heightMenuBtn }
+    internal var expandToggleButtonForTesting: IconToolButton { expandToggleBtn }
+    internal var collapseButtonForTesting: IconToolButton { collapseBtn }
 
     private let shadowHost = ShadowCardHostView(frame: .zero)
     private let cardContainer = InnerRimCardView(frame: .zero)
@@ -211,6 +221,7 @@ public final class BottomAIPanelView: NSView {
     private let leftMetaStack = NSStackView(frame: .zero)
     private let accessoryContainer = NSView(frame: .zero)
     private let collapseHintLabel = NSTextField.gotooOpticallyCenteredLabel("松开以收起底栏", font: DesignTokens.fontMedium(11), alignment: .right)
+    private let heightMenuBtn = IconToolButton(symbol: "arrow.up.and.down", tooltip: "调整底栏高度")
     private let expandToggleBtn = IconToolButton(symbol: "arrow.up.left.and.arrow.down.right", tooltip: "展开底栏高度")
     private let collapseBtn = IconToolButton(symbol: "chevron.down", tooltip: "收起底栏 (Esc)")
     private let headerHairline = HairlineView(frame: .zero)
@@ -347,13 +358,28 @@ public final class BottomAIPanelView: NSView {
         collapseHintLabel.isHidden = true
         collapseHintLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        heightMenuBtn.acceptsKeyboardFocus = true
+        heightMenuBtn.symbolPointSize = 11
+        heightMenuBtn.setAccessibilityLabel("调整底栏高度")
+        heightMenuBtn.translatesAutoresizingMaskIntoConstraints = false
+        heightMenuBtn.onClick = { [weak self] in
+            self?.presentHeightActionMenu()
+        }
+        heightMenuBtn.onKeyboardOpenMenu = { [weak self] in
+            self?.presentHeightActionMenu()
+        }
+
+        expandToggleBtn.acceptsKeyboardFocus = true
         expandToggleBtn.symbolPointSize = 10.5
+        expandToggleBtn.setAccessibilityLabel("展开或还原底栏高度")
         expandToggleBtn.translatesAutoresizingMaskIntoConstraints = false
         expandToggleBtn.onClick = { [weak self] in
             self?.onToggleExpandRequested?()
         }
 
+        collapseBtn.acceptsKeyboardFocus = true
         collapseBtn.symbolPointSize = 11
+        collapseBtn.setAccessibilityLabel("收起底栏")
         collapseBtn.translatesAutoresizingMaskIntoConstraints = false
         collapseBtn.onClick = { [weak self] in
             self?.onCollapseRequested?()
@@ -362,7 +388,7 @@ public final class BottomAIPanelView: NSView {
         headerHairline.translatesAutoresizingMaskIntoConstraints = false
         bodyContainer.translatesAutoresizingMaskIntoConstraints = false
 
-        for v: NSView in [modeSeg, leftMetaStack, accessoryContainer, collapseHintLabel, expandToggleBtn, collapseBtn, headerHairline] {
+        for v: NSView in [modeSeg, leftMetaStack, accessoryContainer, collapseHintLabel, heightMenuBtn, expandToggleBtn, collapseBtn, headerHairline] {
             headerBar.addSubview(v)
         }
         for v: NSView in [headerBar, bodyContainer, resizeBar] {
@@ -371,6 +397,8 @@ public final class BottomAIPanelView: NSView {
 
         let lead = shadowHost.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4)
         leadingConstraint = lead
+        let btnSize = DesignTokens.minPointerTargetSize
+        let btnGap = DesignTokens.compactControlGap
 
         NSLayoutConstraint.activate([
             shadowHost.topAnchor.constraint(equalTo: topAnchor),
@@ -386,37 +414,42 @@ public final class BottomAIPanelView: NSView {
             headerBar.topAnchor.constraint(equalTo: cardContainer.topAnchor),
             headerBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
             headerBar.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
-            headerBar.heightAnchor.constraint(equalToConstant: 30),
+            headerBar.heightAnchor.constraint(equalToConstant: 34),
 
             resizeBar.topAnchor.constraint(equalTo: cardContainer.topAnchor),
             resizeBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 8),
-            resizeBar.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -8),
+            resizeBar.trailingAnchor.constraint(equalTo: heightMenuBtn.leadingAnchor, constant: -btnGap),
             resizeBar.heightAnchor.constraint(equalToConstant: 4),
 
             modeSeg.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 8),
             modeSeg.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            modeSeg.heightAnchor.constraint(equalToConstant: 22),
+            modeSeg.heightAnchor.constraint(equalToConstant: 24),
 
             leftMetaStack.leadingAnchor.constraint(equalTo: modeSeg.trailingAnchor, constant: 6),
             leftMetaStack.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
 
             collapseBtn.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -8),
             collapseBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            collapseBtn.widthAnchor.constraint(equalToConstant: 22),
-            collapseBtn.heightAnchor.constraint(equalToConstant: 22),
+            collapseBtn.widthAnchor.constraint(equalToConstant: btnSize),
+            collapseBtn.heightAnchor.constraint(equalToConstant: btnSize),
 
-            expandToggleBtn.trailingAnchor.constraint(equalTo: collapseBtn.leadingAnchor, constant: -3),
+            expandToggleBtn.trailingAnchor.constraint(equalTo: collapseBtn.leadingAnchor, constant: -btnGap),
             expandToggleBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            expandToggleBtn.widthAnchor.constraint(equalToConstant: 22),
-            expandToggleBtn.heightAnchor.constraint(equalToConstant: 22),
+            expandToggleBtn.widthAnchor.constraint(equalToConstant: btnSize),
+            expandToggleBtn.heightAnchor.constraint(equalToConstant: btnSize),
+
+            heightMenuBtn.trailingAnchor.constraint(equalTo: expandToggleBtn.leadingAnchor, constant: -btnGap),
+            heightMenuBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            heightMenuBtn.widthAnchor.constraint(equalToConstant: btnSize),
+            heightMenuBtn.heightAnchor.constraint(equalToConstant: btnSize),
 
             accessoryContainer.leadingAnchor.constraint(equalTo: leftMetaStack.trailingAnchor, constant: 8),
-            accessoryContainer.trailingAnchor.constraint(equalTo: expandToggleBtn.leadingAnchor, constant: -6),
+            accessoryContainer.trailingAnchor.constraint(equalTo: heightMenuBtn.leadingAnchor, constant: -6),
             accessoryContainer.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            accessoryContainer.heightAnchor.constraint(equalToConstant: 24),
+            accessoryContainer.heightAnchor.constraint(equalToConstant: btnSize),
 
             collapseHintLabel.leadingAnchor.constraint(greaterThanOrEqualTo: headerBar.leadingAnchor, constant: 10),
-            collapseHintLabel.trailingAnchor.constraint(equalTo: expandToggleBtn.leadingAnchor, constant: -8),
+            collapseHintLabel.trailingAnchor.constraint(equalTo: heightMenuBtn.leadingAnchor, constant: -8),
             collapseHintLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             collapseHintLabel.heightAnchor.constraint(equalToConstant: 22),
 
@@ -489,10 +522,19 @@ public final class BottomAIPanelView: NSView {
     }
 
     public func setMode(_ newMode: BottomAIPanelMode, notify: Bool = false) {
+        let changed = (mode != newMode)
         mode = newMode
         modeSeg.selectedIndex = newMode.rawValue
         syncMountedVisibility()
         refreshCollapseTooltip()
+        if changed {
+            announcementService.announce(
+                "已切换到\(newMode.title)",
+                priority: .medium,
+                channel: .bottomAIPanel,
+                element: window ?? self
+            )
+        }
         if notify {
             onModeSelected?(newMode)
         }
@@ -507,13 +549,22 @@ public final class BottomAIPanelView: NSView {
         needsLayout = true
     }
 
-    public func setExpandedState(_ expanded: Bool) {
+    public func setExpandedState(_ expanded: Bool, announce: Bool = true) {
+        let changed = (isExpanded != expanded)
         isExpanded = expanded
         expandToggleBtn.symbolName =
             expanded
             ? "arrow.down.right.and.arrow.up.left"
             : "arrow.up.left.and.arrow.down.right"
         expandToggleBtn.toolTip = expanded ? "还原默认高度" : "展开底栏高度"
+        if announce && changed {
+            announcementService.announce(
+                expanded ? "已展开底部面板" : "已还原底部面板高度",
+                priority: .medium,
+                channel: .bottomAIPanel,
+                element: window ?? self
+            )
+        }
     }
 
     public func setCollapsePreviewActive(_ active: Bool) {
@@ -524,6 +575,14 @@ public final class BottomAIPanelView: NSView {
         collapseHintLabel.isHidden = !active
         let theme = AppState.shared.resolvedTheme
         cardContainer.layer?.borderColor = (active ? theme.warning : theme.paneBorderOuter).cgColor
+        if active {
+            announcementService.announce(
+                collapseHintLabel.stringValue,
+                priority: .low,
+                channel: .bottomAIPanel,
+                element: window ?? self
+            )
+        }
     }
 
     public func updatePendingInboxCount(_ count: Int) {
@@ -580,7 +639,65 @@ public final class BottomAIPanelView: NSView {
         }
     }
 
+    public func heightActionMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let growItem = NSMenuItem(title: "增加高度 (+24pt)", action: #selector(handleHeightMenuAction(_:)), keyEquivalent: "")
+        growItem.target = self
+        growItem.representedObject = HeightMenuAction.step(24)
+        growItem.toolTip = "将底栏高度增加 24pt"
+        menu.addItem(growItem)
+
+        let shrinkItem = NSMenuItem(title: "减小高度 (-24pt)", action: #selector(handleHeightMenuAction(_:)), keyEquivalent: "")
+        shrinkItem.target = self
+        shrinkItem.representedObject = HeightMenuAction.step(-24)
+        shrinkItem.toolTip = "将底栏高度减小 24pt"
+        menu.addItem(shrinkItem)
+
+        menu.addItem(.separator())
+
+        let compactItem = NSMenuItem(title: "紧凑高度 (172pt)", action: #selector(handleHeightMenuAction(_:)), keyEquivalent: "")
+        compactItem.target = self
+        compactItem.representedObject = HeightMenuAction.preset(Self.minHeight)
+        compactItem.toolTip = "将底栏高度设为 172pt"
+        menu.addItem(compactItem)
+
+        let defaultItem = NSMenuItem(title: "默认高度 (236pt)", action: #selector(handleHeightMenuAction(_:)), keyEquivalent: "")
+        defaultItem.target = self
+        defaultItem.representedObject = HeightMenuAction.resetDefault
+        defaultItem.toolTip = "恢复底栏默认高度 236pt"
+        menu.addItem(defaultItem)
+
+        let tallItem = NSMenuItem(title: "扩展高度 (360pt)", action: #selector(handleHeightMenuAction(_:)), keyEquivalent: "")
+        tallItem.target = self
+        tallItem.representedObject = HeightMenuAction.preset(360)
+        tallItem.toolTip = "将底栏高度设为 360pt"
+        menu.addItem(tallItem)
+
+        return menu
+    }
+
+    private func presentHeightActionMenu() {
+        let menu = heightActionMenu()
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: heightMenuBtn.bounds.height + 2), in: heightMenuBtn)
+    }
+
+    @objc private func handleHeightMenuAction(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? HeightMenuAction else { return }
+        switch action {
+        case .step(let delta):
+            let base = max(Self.minHeight, bounds.height)
+            onHeightChanged?(max(Self.minHeight, base + delta), true)
+        case .preset(let height):
+            onHeightChanged?(height, true)
+        case .resetDefault:
+            onResetHeightRequested?()
+        }
+    }
+
     public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .bottomAIPanel)
         onCollapseRequested?()
     }
 
@@ -606,6 +723,7 @@ public final class BottomAIPanelView: NSView {
 
         collapseHintLabel.textColor = theme.warning
         headerHairline.lineColor = theme.hairline
+        heightMenuBtn.needsDisplay = true
         expandToggleBtn.needsDisplay = true
         collapseBtn.needsDisplay = true
         needsDisplay = true

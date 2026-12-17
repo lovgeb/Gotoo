@@ -488,6 +488,55 @@ button:focus-visible {
   padding: 0 7px;
 }
 
+.app-shell.tier-icon-only {
+  --calc-gutter-width: 0px;
+  --calc-answer-width: clamp(64px, 34%, 84px);
+}
+
+.app-shell.tier-icon-only .gutter-col {
+  visibility: hidden;
+  padding: 0;
+}
+
+.app-shell.tier-icon-only .toolbar {
+  padding: 0 6px;
+  gap: 4px;
+}
+
+.app-shell.tier-icon-only .folder-pill {
+  width: 24px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+}
+
+.app-shell.tier-icon-only .folder-pill .folder-name,
+.app-shell.tier-icon-only .filename-preview {
+  display: none;
+}
+
+.app-shell.tier-icon-only .file-pill {
+  min-width: 24px;
+  padding: 0 5px;
+  justify-content: center;
+  gap: 3px;
+}
+
+.app-shell.tier-icon-only .file-pill .file-pill-name,
+.app-shell.tier-icon-only .file-pill .file-readonly-tag {
+  display: none;
+}
+
+.app-shell.tier-icon-only .save-btn {
+  width: 24px;
+  padding: 0;
+  gap: 0;
+}
+
+.app-shell.tier-icon-only .save-btn span {
+  display: none;
+}
+
 .toolbar-actions {
   flex: 0 0 auto;
   display: inline-flex;
@@ -990,6 +1039,42 @@ button:focus-visible {
 .total-mode-btn[aria-expanded="true"] {
   background: var(--calc-hover-bg);
   color: var(--calc-ink-primary);
+}
+
+.total-mode-symbol {
+  display: none;
+  font-weight: 600;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.app-shell.tier-icon-only .total-capsule {
+  right: 8px;
+  bottom: 8px;
+  max-width: calc(100% - 16px);
+  gap: 4px;
+  padding: 3px 8px 3px 6px;
+  min-height: 28px;
+}
+
+.app-shell.tier-icon-only #total-mode-label {
+  display: none;
+}
+
+.app-shell.tier-icon-only .total-mode-symbol {
+  display: inline;
+}
+
+.app-shell.tier-icon-only .more-popover {
+  right: 6px;
+  width: min(212px, calc(100% - 12px));
+  min-width: 0;
+}
+
+.app-shell.tier-icon-only .total-popover {
+  right: 8px;
+  min-width: 0;
+  max-width: calc(100% - 16px);
 }
 
 .caret-icon {

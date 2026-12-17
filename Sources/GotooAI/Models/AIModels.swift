@@ -20,6 +20,37 @@ public enum AIPrivacyMode: String, CaseIterable, LegacyRawValueDecodable {
     }
 }
 
+public enum AIPathPermission: String, CaseIterable, LegacyRawValueDecodable {
+    case localOnly
+    case allowCloud
+
+    public static let legacyRawValues: [String: Self] = [
+        "仅限本地 AI": .localOnly,
+        "仅限本地": .localOnly,
+        "允许云端 AI": .allowCloud,
+        "允许云端": .allowCloud,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .localOnly: return GotooAIL10n.text("enum.aiPathPermission.localOnly", defaultValue: "Local AI Only")
+        case .allowCloud: return GotooAIL10n.text("enum.aiPathPermission.allowCloud", defaultValue: "Allow Cloud AI")
+        }
+    }
+}
+
+public struct AIPathPermissionRule: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public var path: String
+    public var permission: AIPathPermission
+
+    public init(id: UUID = UUID(), path: String, permission: AIPathPermission) {
+        self.id = id
+        self.path = AISettings.normalizedPermissionPath(path)
+        self.permission = permission
+    }
+}
+
 public enum AIProviderPreference: String, CaseIterable, LegacyRawValueDecodable {
     case auto
     case appleOnDevice
@@ -59,8 +90,48 @@ public struct AISettings: Codable, Sendable, Equatable {
     public var enableLiquidGlass: Bool = true
     public var backgroundIndexingEnabled: Bool = true
     public var customIgnorePatterns: [String] = []
+    public var pathPermissionRules: [AIPathPermissionRule] = []
 
     public init() {}
+
+    public var hasAllowCloudPathRules: Bool {
+        pathPermissionRules.contains { $0.permission == .allowCloud }
+    }
+
+    public static func normalizedPermissionPath(_ rawPath: String) -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: expanded).standardizedFileURL.path
+    }
+
+    public func explicitPathPermissionRule(forPath rawPath: String) -> AIPathPermissionRule? {
+        let normalized = Self.normalizedPermissionPath(rawPath).lowercased()
+        guard !normalized.isEmpty else { return nil }
+        return pathPermissionRules.first { Self.normalizedPermissionPath($0.path).lowercased() == normalized }
+    }
+
+    public mutating func setPathPermission(_ permission: AIPathPermission, forPath rawPath: String) {
+        let normalized = Self.normalizedPermissionPath(rawPath)
+        guard !normalized.isEmpty else { return }
+        let lower = normalized.lowercased()
+        if let idx = pathPermissionRules.firstIndex(where: { Self.normalizedPermissionPath($0.path).lowercased() == lower }) {
+            pathPermissionRules[idx].path = normalized
+            pathPermissionRules[idx].permission = permission
+        } else {
+            pathPermissionRules.append(AIPathPermissionRule(path: normalized, permission: permission))
+        }
+    }
+
+    public mutating func removePathPermission(id: UUID) {
+        pathPermissionRules.removeAll { $0.id == id }
+    }
+
+    public mutating func removePathPermission(forPath rawPath: String) {
+        let normalized = Self.normalizedPermissionPath(rawPath).lowercased()
+        guard !normalized.isEmpty else { return }
+        pathPermissionRules.removeAll { Self.normalizedPermissionPath($0.path).lowercased() == normalized }
+    }
 
     public static func defaultIndexedRoots() -> [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -82,6 +153,7 @@ public struct AISettings: Codable, Sendable, Equatable {
         enableLiquidGlass = try c.decodeIfPresent(Bool.self, forKey: .enableLiquidGlass) ?? true
         backgroundIndexingEnabled = try c.decodeIfPresent(Bool.self, forKey: .backgroundIndexingEnabled) ?? true
         customIgnorePatterns = try c.decodeIfPresent([String].self, forKey: .customIgnorePatterns) ?? []
+        pathPermissionRules = try c.decodeIfPresent([AIPathPermissionRule].self, forKey: .pathPermissionRules) ?? []
     }
 }
 

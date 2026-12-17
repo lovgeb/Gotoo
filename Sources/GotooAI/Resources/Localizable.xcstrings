@@ -1,6 +1,38 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "enum.aiPathPermission.allowCloud": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow Cloud AI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许云端 AI"
+          }
+        }
+      }
+    },
+    "enum.aiPathPermission.localOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local AI Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅限本地 AI"
+          }
+        }
+      }
+    },
     "enum.aiPrivacyMode.hybridOptIn": {
       "localizations": {
         "en": {
@@ -157,6 +189,966 @@
           "stringUnit": {
             "state": "translated",
             "value": "进入审批收件箱"
+          }
+        }
+      }
+    },
+    "error.cancelled.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The operation was cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作已取消"
+          }
+        }
+      }
+    },
+    "error.cocoa.corruptFile.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file is corrupted or in an unrecognized format"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件已损坏或格式无法识别"
+          }
+        }
+      }
+    },
+    "error.cocoa.corruptFile.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify that the file is intact, or download it again before opening."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认文件完整无损，或尝试重新下载后再打开。"
+          }
+        }
+      }
+    },
+    "error.cocoa.fileExists.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a different name, or select Replace / Keep Both to continue."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更换名称或选择替换/保留两者后再继续。"
+          }
+        }
+      }
+    },
+    "error.cocoa.fileLocked.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file is currently locked or in use by another app"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件当前已被锁定或正在被其他应用占用"
+          }
+        }
+      }
+    },
+    "error.cocoa.fileLocked.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock the item in Get Info or close the app using this file, then try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在「显示简介」中取消勾选锁定，或关闭正在使用该文件的应用后重试。"
+          }
+        }
+      }
+    },
+    "error.cocoa.invalidFileName.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file name contains unsupported characters or is invalid"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件名包含系统不支持的字符或格式无效"
+          }
+        }
+      }
+    },
+    "error.cocoa.invalidFileName.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove special characters such as slashes or colons and shorten the name, then try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请移除斜杠、冒号等特殊字符并缩短名称后重试。"
+          }
+        }
+      }
+    },
+    "error.cocoa.permissionDenied.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check read/write permissions in Get Info, or grant Gotoo folder access in System Settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在「显示简介」中检查读写权限，或在系统设置中授予 Gotoo 对应文件夹的访问权限。"
+          }
+        }
+      }
+    },
+    "error.cocoa.unsupported.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This operation is not supported at the current location"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前位置不支持此操作"
+          }
+        }
+      }
+    },
+    "error.cocoa.unsupported.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move the file to a local folder and try the operation again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请尝试将文件移至本机文件夹后再执行该操作。"
+          }
+        }
+      }
+    },
+    "error.cocoa.volumeReadOnly.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save to a writable local folder, or check write protection and mount permissions on the external drive."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请改存到本机可写文件夹，或检查外接磁盘的写保护与挂载权限。"
+          }
+        }
+      }
+    },
+    "error.fallback.operationIncomplete": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The operation could not be completed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作未能完成"
+          }
+        }
+      }
+    },
+    "error.fallback.retryOrCheckTarget": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please try again later or check the target file status."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请稍后重试，或检查目标文件状态。"
+          }
+        }
+      }
+    },
+    "error.fallback.retryOrInspectDetails": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please try again later, or expand Technical Details to see the cause."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请稍后重试，或展开技术详情查看具体原因。"
+          }
+        }
+      }
+    },
+    "error.fallback.systemOperationIncomplete": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The system operation could not be completed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统操作未能完成"
+          }
+        }
+      }
+    },
+    "error.fallback.unableToAction": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法%@"
+          }
+        }
+      }
+    },
+    "error.fileExists.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An item with the same name already exists at the destination"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标位置已存在同名项目"
+          }
+        }
+      }
+    },
+    "error.format.actionFailedReason": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@失败：%@"
+          }
+        }
+      }
+    },
+    "error.format.alertInformative": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@\n\nSuggestion: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@\n\n建议：%@"
+          }
+        }
+      }
+    },
+    "error.format.inlineSummary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@. %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@。%@"
+          }
+        }
+      }
+    },
+    "error.notFound.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The target file or folder could not be found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到目标文件或文件夹"
+          }
+        }
+      }
+    },
+    "error.notFound.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The item may have been moved, renamed, or deleted. Refresh the folder and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该项目可能已被移动、重命名或删除，请刷新目录后重试。"
+          }
+        }
+      }
+    },
+    "error.outOfSpace.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not enough free disk space"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁盘可用空间不足"
+          }
+        }
+      }
+    },
+    "error.outOfSpace.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empty the Trash or free up some storage space, then try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请清理废纸篓或释放部分存储空间后再重试。"
+          }
+        }
+      }
+    },
+    "error.permissionDenied.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You do not have permission to access or modify this item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有访问或修改此项目的权限"
+          }
+        }
+      }
+    },
+    "error.posix.busy.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file or volume is in use by another app"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件或磁盘正在被其他应用占用"
+          }
+        }
+      }
+    },
+    "error.posix.busy.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close any apps currently using this item and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请关闭正在打开或使用该项目的应用程序后再重试。"
+          }
+        }
+      }
+    },
+    "error.posix.connectionRefused.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The target server refused or closed the connection"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标服务器拒绝了连接或连接已中断"
+          }
+        }
+      }
+    },
+    "error.posix.connectionRefused.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify that the server is running and the host address and port are correct."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认服务器已启动且地址、端口填写正确。"
+          }
+        }
+      }
+    },
+    "error.posix.crossDevice.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot move this item directly across volumes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法跨磁盘直接移动该项目"
+          }
+        }
+      }
+    },
+    "error.posix.crossDevice.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy the item instead, then delete the original after copying completes."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请改用复制操作，完成后再删除原文件。"
+          }
+        }
+      }
+    },
+    "error.posix.fileExists.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a different name and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更换名称后再重试。"
+          }
+        }
+      }
+    },
+    "error.posix.networkUnreachable.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to reach the network or target server"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前无法连接到网络或目标服务器"
+          }
+        }
+      }
+    },
+    "error.posix.networkUnreachable.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check your network connection and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查网络连接状态后重试。"
+          }
+        }
+      }
+    },
+    "error.posix.notEmpty.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The folder is not empty and cannot be removed directly"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件夹不为空，无法直接移除"
+          }
+        }
+      }
+    },
+    "error.posix.notEmpty.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empty the items inside the folder first, then try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先清空文件夹内的项目后再重试。"
+          }
+        }
+      }
+    },
+    "error.posix.permissionDenied.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check file permissions, or grant Gotoo folder access in System Settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查文件权限设置，或在系统设置中授予 Gotoo 对应文件夹的访问权限。"
+          }
+        }
+      }
+    },
+    "error.posix.timedOut.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection timed out; the server did not respond in time"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接超时，服务器未及时响应"
+          }
+        }
+      }
+    },
+    "error.posix.timedOut.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check your network connection or try again later."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查网络连接或稍后重试。"
+          }
+        }
+      }
+    },
+    "error.posix.volumeReadOnly.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save to a writable local folder, or check write permissions on the external drive."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请改存到本机可写文件夹，或检查外接磁盘的写入权限。"
+          }
+        }
+      }
+    },
+    "error.url.authRequired.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign-in credentials have expired or require re-authentication"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录凭据已失效或需要重新验证"
+          }
+        }
+      }
+    },
+    "error.url.authRequired.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in again or verify your username and password."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请重新登录账号或核对用户名与密码。"
+          }
+        }
+      }
+    },
+    "error.url.badServerResponse.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server returned an unexpected response"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器返回了异常响应"
+          }
+        }
+      }
+    },
+    "error.url.badServerResponse.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please try again later or check the server status."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请稍后重试，或检查服务端运行状态。"
+          }
+        }
+      }
+    },
+    "error.url.badURL.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server address format is invalid"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器地址格式无效"
+          }
+        }
+      }
+    },
+    "error.url.badURL.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ensure the URL starts with https:// or http:// and contains no extra spaces."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查网址是否以 https:// 或 http:// 开头且没有多余空格。"
+          }
+        }
+      }
+    },
+    "error.url.cannotConnect.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to connect to the target server"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接到目标服务器"
+          }
+        }
+      }
+    },
+    "error.url.cannotConnect.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm that the server is online, the port is open, and no firewall is blocking the connection."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认服务器在线、端口开放且网络未被防火墙拦截。"
+          }
+        }
+      }
+    },
+    "error.url.cannotFindHost.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not resolve or locate the server address"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解析或找到目标服务器地址"
+          }
+        }
+      }
+    },
+    "error.url.cannotFindHost.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the spelling of the server address and your network settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请核对服务器地址拼写及当前网络设置。"
+          }
+        }
+      }
+    },
+    "error.url.connectionLost.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The network connection was interrupted during transfer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网络连接在传输过程中意外中断"
+          }
+        }
+      }
+    },
+    "error.url.connectionLost.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make sure your network is stable and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认网络稳定后重新尝试。"
+          }
+        }
+      }
+    },
+    "error.url.offline.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not connected to the internet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前未连接到互联网"
+          }
+        }
+      }
+    },
+    "error.url.offline.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check your Wi-Fi or wired network connection and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查 Wi-Fi 或有线网络连接后再重试。"
+          }
+        }
+      }
+    },
+    "error.url.secureConnectionFailed.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not establish a secure connection to the server"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法与服务器建立安全连接"
+          }
+        }
+      }
+    },
+    "error.url.secureConnectionFailed.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check that your system clock is accurate and that the server certificate is valid."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查本机系统时间是否正确，或确认服务器证书有效。"
+          }
+        }
+      }
+    },
+    "error.url.timedOut.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The network request timed out"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网络请求超时"
+          }
+        }
+      }
+    },
+    "error.url.timedOut.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server is responding slowly or the network is unstable. Please try again later."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器响应较慢或网络不稳定，请稍后重试。"
+          }
+        }
+      }
+    },
+    "error.volumeReadOnly.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The destination volume is read-only and cannot be modified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标磁盘处于只读状态，无法写入更改"
           }
         }
       }

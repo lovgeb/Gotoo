@@ -108,14 +108,14 @@ public struct SystemDiskImageEjectBackend: DiskImageEjectBackend, Sendable {
         let mountPoint = image.mountPoint
         let devEntry = image.devEntry
 
-        let workspaceError: String? = await Task.detached(priority: .userInitiated) {
+        let workspaceError: String? = await BlockingIOExecutor.run(qos: .userInitiated) {
             do {
                 try NSWorkspace.shared.unmountAndEjectDevice(at: mountPoint)
                 return nil
             } catch {
                 return UserFacingErrorMapper.map(error, action: "推出磁盘").message
             }
-        }.value
+        }
 
         if workspaceError == nil {
             return nil
@@ -171,36 +171,22 @@ public struct SystemDiskImageEjectBackend: DiskImageEjectBackend, Sendable {
     }
 
     private static func runHdiutil(arguments: [String]) async -> ProcessOutput {
-        await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-            process.arguments = arguments
-
-            let stdoutPipe = Pipe()
-            let stderrPipe = Pipe()
-            process.standardOutput = stdoutPipe
-            process.standardError = stderrPipe
-
-            do {
-                try process.run()
-            } catch {
-                return ProcessOutput(
-                    terminationStatus: -1,
-                    stdout: Data(),
-                    stderr: Data(error.localizedDescription.utf8)
-                )
-            }
-
-            let stdoutData = (try? stdoutPipe.fileHandleForReading.readToEnd()) ?? Data()
-            let stderrData = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
-            process.waitUntilExit()
-
+        let result = await AsyncProcessRunner.run(
+            executableURL: URL(fileURLWithPath: "/usr/bin/hdiutil"),
+            arguments: arguments
+        )
+        if let error = result.launchError {
             return ProcessOutput(
-                terminationStatus: process.terminationStatus,
-                stdout: stdoutData,
-                stderr: stderrData
+                terminationStatus: -1,
+                stdout: Data(),
+                stderr: Data(error.localizedDescription.utf8)
             )
-        }.value
+        }
+        return ProcessOutput(
+            terminationStatus: result.terminationStatus,
+            stdout: result.stdout,
+            stderr: result.stderr
+        )
     }
 }
 
