@@ -17,8 +17,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public var mcpProbeRunnerForTesting: (() async -> SystemIntegrationService.MCPProbeResult)?
     public var openURLHandlerForTesting: ((URL) -> Void)?
     public var revealURLsHandlerForTesting: (([URL]) -> Void)?
-    public var modelDiscoveryRunnerForTesting:
-        ((_ isCloud: Bool, _ baseURL: String, _ apiKey: String?) async -> OpenAICompatibleProvider.ModelDiscoveryResult)?
+    public typealias ModelDiscoveryRunner =
+        (_ isCloud: Bool, _ baseURL: String, _ apiKey: String?) async -> OpenAICompatibleProvider.ModelDiscoveryResult
+    public var modelDiscoveryRunnerForTesting: ModelDiscoveryRunner?
     public var currentDefaultFileManagerSummaryText: String? { defaultFileManagerStatusLabel?.stringValue }
     public var currentBodyScrollY: CGFloat { bodyScroll.contentView.bounds.origin.y }
     public var currentEditorChoiceNamesForTesting: [String] { editorChoices.map(\.name) }
@@ -6259,7 +6260,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     title: GotooL10n.text("prefs.ai.indexedRoots.removeLastTitle", defaultValue: "Remove Last Indexed Root?"),
                     message: GotooL10n.text(
                         "prefs.ai.indexedRoots.removeLastMessage",
-                        defaultValue: "Removing the last indexed root leaves indexedRoots empty. Gotoo MCP will reject file plan proposals until a folder is added."
+                        defaultValue: """
+                            Removing the last indexed root leaves indexedRoots empty. \
+                            Gotoo MCP will reject file plan proposals until a folder is added.
+                            """
                     ),
                     confirmTitle: GotooL10n.text("prefs.common.remove", defaultValue: "Remove"),
                     cancelTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"),

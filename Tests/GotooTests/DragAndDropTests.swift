@@ -150,7 +150,7 @@ struct DragAndDropTests {
         let hoveredFolderURL = fallbackDir.appendingPathComponent("TargetFolder", isDirectory: true)
         let hoveredFileURL = fallbackDir.appendingPathComponent("plain.txt")
         let draggedFileURL = srcDir.appendingPathComponent("payload.txt")
-        let archiveFileURL = root.appendingPathComponent("bundle.zip")
+        let archiveFileURL = root.appendingPathComponent("bundle.tar.gz")
 
         try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: hoveredFolderURL, withIntermediateDirectories: true)
@@ -396,6 +396,59 @@ struct DragAndDropTests {
         #expect(urlHandlerCalled == false)
         #expect(promisedDrop?.count == 1)
         #expect(promisedDrop?.destination.standardizedFileURL.path == hoveredFolderURL.standardizedFileURL.path)
+
+        // 6. Writable ZIP destinations accept drops and file promises when allowWritableArchive is enabled; non-ZIP archives remain rejected.
+        let writableZipURL = root.appendingPathComponent("editable.zip")
+        let writableZipFolderURL = ArchiveLocationURL.make(archiveURL: writableZipURL, internalPath: "docs")
+        let writableZipFolderEntry = FileEntry(url: writableZipFolderURL, name: "docs", isDirectory: true)
+        #expect(FileDragDrop.canDropIntoEntry(writableZipFolderEntry, allowWritableArchive: false) == false)
+        #expect(FileDragDrop.canDropIntoEntry(writableZipFolderEntry, allowWritableArchive: true) == true)
+        #expect(FileDragDrop.canDropIntoEntry(archiveFolderEntry, allowWritableArchive: true) == false)
+
+        let writableZipFileDrop = FileDragDrop.validateDrop(
+            info: moveInfo,
+            hoveredEntry: writableZipFolderEntry,
+            fallbackDirectory: fallbackDir,
+            allowPromises: true,
+            allowWritableArchive: true,
+            modifierFlags: [],
+            sameVolumeMove: true
+        )
+        #expect(writableZipFileDrop.operation == .copy)
+        #expect(writableZipFileDrop.destination == writableZipFolderURL)
+        #expect(writableZipFileDrop.targetsHoveredEntry == true)
+
+        let writableZipPromiseDrop = FileDragDrop.validateDrop(
+            info: promiseInfo,
+            hoveredEntry: nil,
+            fallbackDirectory: writableZipFolderURL,
+            allowPromises: true,
+            allowWritableArchive: true,
+            modifierFlags: [],
+            sameVolumeMove: true
+        )
+        #expect(writableZipPromiseDrop.operation == .copy)
+        #expect(writableZipPromiseDrop.destination == writableZipFolderURL)
+
+        var zipPromisedDrop: (count: Int, destination: URL)?
+        let acceptedZipPromise = FileDragDrop.acceptDrop(
+            info: promiseInfo,
+            hoveredEntry: writableZipFolderEntry,
+            fallbackDirectory: fallbackDir,
+            allowPromises: true,
+            allowWritableArchive: true,
+            modifierFlags: [],
+            sameVolumeMove: true,
+            onDropPromises: { receivers, destination in
+                zipPromisedDrop = (receivers.count, destination)
+                return !receivers.isEmpty
+            }
+        ) { _, _, _ in
+            urlHandlerCalled = true
+        }
+        #expect(acceptedZipPromise == true)
+        #expect(zipPromisedDrop?.count == 1)
+        #expect(zipPromisedDrop?.destination == writableZipFolderURL)
     }
 
     @Test("EmptyFolderView passes hit-testing through for drops into empty folders")

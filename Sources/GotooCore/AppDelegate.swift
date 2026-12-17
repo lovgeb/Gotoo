@@ -30,8 +30,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
     private var shortcutMenuItems: [ShortcutActionID: NSMenuItem] = [:]
     private var shortcutsObserverID: UUID?
-    private let sortSubMenu = NSMenu(title: GotooL10n.text("menu.view.sort", defaultValue: "Sort By", comment: "Sort submenu title"))
-    private let groupSubMenu = NSMenu(title: GotooL10n.text("menu.view.group", defaultValue: "Group By", comment: "Group submenu title"))
+    private var sortSubMenu = NSMenu(title: GotooL10n.text("menu.view.sort", defaultValue: "Sort By", comment: "Sort submenu title"))
+    private var groupSubMenu = NSMenu(title: GotooL10n.text("menu.view.group", defaultValue: "Group By", comment: "Group submenu title"))
     private var sortKeyMenuItems: [(SortKey, NSMenuItem)] = []
     private var sortAscMenuItem: NSMenuItem?
     private var sortDescMenuItem: NSMenuItem?
@@ -39,12 +39,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var rememberFolderSortMenuItem: NSMenuItem?
     private var resetFolderSortMenuItem: NSMenuItem?
     private var groupByMenuItems: [(GroupByKey, NSMenuItem)] = []
-    private let themeSubMenu = NSMenu(title: GotooL10n.text("menu.view.themeAndAppearance", defaultValue: "Theme & Appearance", comment: "Theme submenu title"))
+    private var themeSubMenu = NSMenu(title: GotooL10n.text("menu.view.themeAndAppearance", defaultValue: "Theme & Appearance", comment: "Theme submenu title"))
     private var themePresetMenuItems: [(ThemePreset, NSMenuItem)] = []
     private var appearanceMenuItems: [(AppearanceMode, NSMenuItem)] = []
-    private let layoutSubMenu = NSMenu(title: GotooL10n.text("menu.view.paneLayout", defaultValue: "Pane Layout", comment: "Pane layout submenu title"))
+    private var layoutSubMenu = NSMenu(title: GotooL10n.text("menu.view.paneLayout", defaultValue: "Pane Layout", comment: "Pane layout submenu title"))
     private var layoutMenuItems: [(PaneLayout, NSMenuItem)] = []
-    private let sidebarSectionsSubMenu = NSMenu(
+    private var sidebarSectionsSubMenu = NSMenu(
         title: GotooL10n.text("menu.view.sidebarSections", defaultValue: "Sidebar Sections", comment: "Sidebar sections submenu title"))
     private var sidebarSectionMenuItems: [(SidebarToggleableSection, NSMenuItem)] = []
     private var showHiddenSidebarItemsMenuItem: NSMenuItem?
@@ -347,6 +347,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private func buildMainMenu() {
         let app = NSApplication.shared
         shortcutMenuItems.removeAll()
+        sortSubMenu = NSMenu(title: GotooL10n.text("menu.view.sort", defaultValue: "Sort By", comment: "Sort submenu title"))
+        groupSubMenu = NSMenu(title: GotooL10n.text("menu.view.group", defaultValue: "Group By", comment: "Group submenu title"))
+        themeSubMenu = NSMenu(title: GotooL10n.text("menu.view.themeAndAppearance", defaultValue: "Theme & Appearance", comment: "Theme submenu title"))
+        layoutSubMenu = NSMenu(title: GotooL10n.text("menu.view.paneLayout", defaultValue: "Pane Layout", comment: "Pane layout submenu title"))
+        sidebarSectionsSubMenu = NSMenu(
+            title: GotooL10n.text("menu.view.sidebarSections", defaultValue: "Sidebar Sections", comment: "Sidebar sections submenu title"))
         let mainMenu = NSMenu()
 
         // 0. App menu

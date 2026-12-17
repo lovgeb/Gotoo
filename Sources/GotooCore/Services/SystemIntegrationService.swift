@@ -348,7 +348,7 @@ public final class SystemIntegrationService {
                 {
                     serverName = name
                     initOK = true
-                } else if result["protocolVersion"] as? String != nil {
+                } else if result["protocolVersion"] is String {
                     initOK = true
                 }
             } else if idVal == 2, let tools = result["tools"] as? [[String: Any]] {
