@@ -3236,6 +3236,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             pane.currentURL = std
             pane.resetSearchState()
+            if pane.searchScope == .remote {
+                pane.searchScope = .currentFolder
+            }
             pane.selection = []
             pane.resolvedSelectedEntries = []
             pane.activeServerID = nil
@@ -4994,6 +4997,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         spotlightSession.stop()
         directorySearchCancellation?.cancel()
         directorySearchToken = UUID()
+        statusBar.clearInlineAction()
         state.updatePane(id: pid) { p in
             p.resetSearchState()
             p.loadState = .idle
@@ -5011,12 +5015,89 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private enum SearchPaginationDefaults {
+        static let localInitialLimit = 400
+        static let localMaxLimit = 2_000
+        static let localInitialDepth = 5
+        static let localMaxDepth = 11
+
+        static let remoteInitialLimit = 300
+        static let remoteMaxLimit = 1_000
+        static let remoteInitialDepth = 4
+        static let remoteMaxDepth = 10
+
+        static let spotlightInitialLimit = 300
+        static let spotlightMaxLimit = 2_000
+    }
+
+    private func applySearchResultStatus(
+        prefix: String,
+        displayedCount: Int,
+        page: SearchResultPage,
+        currentLimit: Int,
+        maxLimit: Int,
+        currentDepth: Int? = nil,
+        maxDepth: Int? = nil,
+        onLoadMore: @escaping (Int, Int?) -> Void
+    ) {
+        guard page.isTruncated else {
+            statusBar.clearInlineAction()
+            state.setStatus("\(prefix)命中 \(displayedCount) 项", severity: .info)
+            return
+        }
+
+        let nextLimit = page.reachedLimit ? min(currentLimit * 2, maxLimit) : currentLimit
+        let nextDepth: Int? = {
+            guard let currentDepth, let maxDepth else { return nil }
+            return page.reachedDepthLimit ? min(currentDepth + 2, maxDepth) : currentDepth
+        }()
+        let canExpandLimit = nextLimit > currentLimit
+        let canExpandDepth = (nextDepth ?? 0) > (currentDepth ?? 0)
+        let canLoadMore = canExpandLimit || canExpandDepth
+
+        let statusMessage: String
+        if let total = page.totalAvailableCount, total > displayedCount {
+            let suffix = canLoadMore ? "（结果已截断）" : "（已达最大显示上限）"
+            statusMessage = "\(prefix)显示前 \(displayedCount) / 共 \(total) 项\(suffix)"
+        } else if page.reachedLimit && page.reachedDepthLimit {
+            let suffix = canLoadMore ? "（已达数量与深度上限）" : "（已达最大搜索上限）"
+            statusMessage = "\(prefix)显示前 \(displayedCount) 项\(suffix)"
+        } else if page.reachedLimit {
+            let suffix = canLoadMore ? "（已达数量上限）" : "（已达最大显示上限）"
+            statusMessage = "\(prefix)显示前 \(displayedCount) 项\(suffix)"
+        } else if let currentDepth {
+            let suffix = canLoadMore ? "（已达目录深度上限 \(currentDepth)）" : "（已达最大目录深度上限）"
+            statusMessage = "\(prefix)命中 \(displayedCount) 项\(suffix)"
+        } else {
+            let suffix = canLoadMore ? "（结果已截断）" : "（已达最大显示上限）"
+            statusMessage = "\(prefix)显示前 \(displayedCount) 项\(suffix)"
+        }
+
+        state.setStatus(statusMessage, severity: .info)
+        if canLoadMore {
+            statusBar.setInlineAction(title: "加载更多", tooltip: "扩大搜索上限并加载更多结果") {
+                onLoadMore(nextLimit, nextDepth)
+            }
+        } else {
+            statusBar.clearInlineAction()
+        }
+    }
+
+    private func resolvedLocalSearchRootURL(for pane: PaneState) -> URL {
+        if pane.currentURL.isFileURL {
+            return pane.currentURL
+        }
+        return pane.backStack.last(where: \.isFileURL) ?? FileManager.default.homeDirectoryForCurrentUser
+    }
+
     public func performSearch(
         query: String,
         scope: SearchScope,
         matchContent: Bool? = nil,
         smartFolder: SmartFolder? = nil,
-        paneID: UUID? = nil
+        paneID: UUID? = nil,
+        limitOverride: Int? = nil,
+        maxDepthOverride: Int? = nil
     ) {
         let targetPane: PaneState?
         if let paneID {
@@ -5027,7 +5108,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let pane = targetPane else { return }
         let pid = pane.id
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveScope: SearchScope = pane.activeServerID != nil ? .remote : scope
+        let effectiveScope: SearchScope = (scope == .remote && pane.activeServerID == nil) ? .currentFolder : scope
         let effectiveMatchContent = matchContent ?? pane.searchMatchContent
 
         if trimmed.isEmpty {
@@ -5035,6 +5116,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             spotlightSession.stop()
             directorySearchCancellation?.cancel()
             directorySearchToken = UUID()
+            statusBar.clearInlineAction()
             state.updatePane(id: pid) { p in
                 p.isSearching = false
                 p.searchQuery = ""
@@ -5053,20 +5135,39 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
+        statusBar.clearInlineAction()
+        let shouldPreserveSmartFolderPredicate =
+            smartFolder == nil
+            && effectiveScope == .spotlight
+            && !(pane.activeRawSpotlightPredicate ?? "").isEmpty
+        let resolvedSmartFolderID =
+            smartFolder?.id ?? (shouldPreserveSmartFolderPredicate ? pane.activeSmartFolderID : nil)
+        let resolvedSmartFolderName =
+            smartFolder?.name ?? (shouldPreserveSmartFolderPredicate ? pane.activeSmartFolderName : nil)
+        let resolvedRawSpotlightPredicate =
+            smartFolder?.rawSpotlightPredicate
+            ?? (shouldPreserveSmartFolderPredicate ? pane.activeRawSpotlightPredicate : nil)
+        let resolvedRawSpotlightScopes =
+            smartFolder?.rawSpotlightScopes
+            ?? (shouldPreserveSmartFolderPredicate ? pane.activeRawSpotlightScopes : nil)
+
         state.updatePane(id: pid) { p in
             p.isSearching = true
             p.isSearchFilterBarVisible = true
             p.searchQuery = trimmed
             p.searchScope = effectiveScope
             p.searchMatchContent = effectiveMatchContent
-            p.activeSmartFolderID = smartFolder?.id
-            p.activeSmartFolderName = smartFolder?.name
-            p.activeRawSpotlightPredicate = nil
-            p.activeRawSpotlightScopes = []
+            p.activeSmartFolderID = resolvedSmartFolderID
+            p.activeSmartFolderName = resolvedSmartFolderName
+            p.activeRawSpotlightPredicate = resolvedRawSpotlightPredicate
+            p.activeRawSpotlightScopes = resolvedRawSpotlightScopes
             p.loadState = .idle
         }
 
         if let cloudID = pane.activeCloudAccountID {
+            let parsed = SearchQuery(rawQuery: trimmed)
+            let cloudQuery = parsed.cloudSearchQuery
+            let cloudFolderID = pane.cloudFolderID
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
@@ -5104,14 +5205,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.setStatus("正在云端搜索「\(trimmed)」…", severity: .info)
             Task { [weak self] in
                 guard let self else { return }
-                let res = await self.state.cloudDriveService.search(account: account, query: trimmed)
+                let res: Result<[FileEntry], FileOpError>
+                if !cloudQuery.isEmpty {
+                    res = await self.state.cloudDriveService.search(account: account, query: cloudQuery)
+                } else {
+                    res = await self.state.cloudDriveService.listDirectory(account: account, folderID: cloudFolderID)
+                }
                 await MainActor.run {
                     guard self.directorySearchToken == token else { return }
                     switch res {
                     case .success(let items):
+                        let searchNow = Date()
+                        let filtered = items.filter { parsed.matches($0, now: searchNow) }
                         let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
                         let sorted = FileService.sortEntries(
-                            items,
+                            filtered,
                             by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
                             ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                             folderPlacement: self.state.settings.folderPlacement
@@ -5141,11 +5249,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
-        if let serverID = pane.activeServerID,
+        if effectiveScope == .remote,
+            let serverID = pane.activeServerID,
             let cfg = resolveServerConfig(id: serverID),
             cfg.kind == .sftp || cfg.kind == .webdav
         {
             let parsed = SearchQuery(rawQuery: trimmed)
+            let activeLimit = min(
+                max(1, limitOverride ?? SearchPaginationDefaults.remoteInitialLimit),
+                SearchPaginationDefaults.remoteMaxLimit
+            )
+            let activeDepth = min(
+                max(0, maxDepthOverride ?? SearchPaginationDefaults.remoteInitialDepth),
+                SearchPaginationDefaults.remoteMaxDepth
+            )
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
@@ -5158,19 +5275,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let showHidden = state.settings.showHiddenFiles
             state.setStatus("正在远程搜索「\(trimmed)」…", severity: .info)
             Task { [weak self] in
-                let res = await SearchService.searchRemoteDirectory(
+                let res = await SearchService.searchRemoteDirectoryPage(
                     config: cfg,
                     rootPath: rootRemotePath,
                     query: parsed,
                     password: pwd,
                     tailscaleRoute: tailscaleRoute,
+                    maxDepth: activeDepth,
+                    limit: activeLimit,
                     isCancelled: { cancelToken.isCancelled }
                 )
                 await MainActor.run { [weak self] in
                     guard let self, !cancelToken.isCancelled, self.directorySearchToken == token else { return }
                     switch res {
-                    case .success(let hits):
-                        let visibleHits = showHidden ? hits : hits.filter { !$0.name.hasPrefix(".") }
+                    case .success(let page):
+                        let visibleHits = showHidden ? page.entries : page.entries.filter { !$0.name.hasPrefix(".") }
                         let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
                         let sorted = FileService.sortEntries(
                             visibleHits,
@@ -5181,8 +5300,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         self.state.updatePane(id: pid) { $0.entries = sorted }
                         self.syncWorkspace()
                         self.syncToolbarAndStatus()
-                        self.state.setStatus("远程搜索「\(trimmed)」命中 \(sorted.count) 项", severity: .info)
+                        self.applySearchResultStatus(
+                            prefix: "远程搜索「\(trimmed)」",
+                            displayedCount: sorted.count,
+                            page: page,
+                            currentLimit: activeLimit,
+                            maxLimit: SearchPaginationDefaults.remoteMaxLimit,
+                            currentDepth: activeDepth,
+                            maxDepth: SearchPaginationDefaults.remoteMaxDepth
+                        ) { [weak self] nextLimit, nextDepth in
+                            self?.performSearch(
+                                query: trimmed,
+                                scope: effectiveScope,
+                                matchContent: effectiveMatchContent,
+                                smartFolder: smartFolder,
+                                paneID: pid,
+                                limitOverride: nextLimit,
+                                maxDepthOverride: nextDepth
+                            )
+                        }
                     case .failure(let err):
+                        self.statusBar.clearInlineAction()
                         self.state.setStatus("远程搜索失败：\(err.message)", severity: .error)
                     }
                 }
@@ -5192,19 +5330,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         if effectiveScope == .spotlight {
             let parsed = SearchQuery(rawQuery: trimmed)
+            let activeLimit = min(
+                max(1, limitOverride ?? SearchPaginationDefaults.spotlightInitialLimit),
+                SearchPaginationDefaults.spotlightMaxLimit
+            )
+            let rawPred = resolvedRawSpotlightPredicate.flatMap { SearchQuery.spotlightPredicate(fromRawQuery: $0) }
+            let scopeURLs = resolveSpotlightScopeURLs(resolvedRawSpotlightScopes ?? [])
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
-            spotlightSession.search(
+            spotlightSession.searchPage(
                 queryText: trimmed,
                 scopeURL: nil,
                 searchQuery: parsed,
-                matchContent: effectiveMatchContent
-            ) { [weak self] results in
+                matchContent: effectiveMatchContent,
+                rawPredicate: rawPred,
+                scopeURLs: scopeURLs,
+                limit: activeLimit
+            ) { [weak self] page in
                 guard let self, self.directorySearchToken == token else { return }
                 let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
                 let sorted = FileService.sortEntries(
-                    results,
+                    page.entries,
                     by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
                     ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                     folderPlacement: self.state.settings.folderPlacement
@@ -5212,7 +5359,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.updatePane(id: pid) { $0.entries = sorted }
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
-                self.state.setStatus("Spotlight 命中 \(sorted.count) 项", severity: .info)
+                self.applySearchResultStatus(
+                    prefix: "Spotlight ",
+                    displayedCount: sorted.count,
+                    page: page,
+                    currentLimit: activeLimit,
+                    maxLimit: SearchPaginationDefaults.spotlightMaxLimit
+                ) { [weak self] nextLimit, _ in
+                    self?.performSearch(
+                        query: trimmed,
+                        scope: effectiveScope,
+                        matchContent: effectiveMatchContent,
+                        smartFolder: smartFolder,
+                        paneID: pid,
+                        limitOverride: nextLimit
+                    )
+                }
             }
         } else if effectiveScope == .semantic {
             if case .degraded(let reason) = state.aiCoordinator.storageHealth {
@@ -5223,6 +5385,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return
             }
             let rootURL = pane.currentURL
+            let scopeDirectory = rootURL.isFileURL ? rootURL : nil
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
@@ -5230,10 +5393,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             toolbarView.setAIActivity(true)
             Task { [weak self] in
                 guard let self else { return }
-                await self.state.aiCoordinator.indexStore?.indexDirectory(
-                    rootURL, settings: self.state.settings.ai, recursive: true, maxFiles: 400, respectAllowedRoots: true
-                )
-                let hits = await self.state.aiCoordinator.searchSemantic(query: trimmed, scopeDirectory: nil, limit: 80)
+                if let scopeDirectory {
+                    await self.state.aiCoordinator.indexStore?.indexDirectory(
+                        scopeDirectory, settings: self.state.settings.ai, recursive: true, maxFiles: 400, respectAllowedRoots: true
+                    )
+                }
+                let hits = await self.state.aiCoordinator.searchSemantic(query: trimmed, scopeDirectory: scopeDirectory, limit: 80)
                 let entries = hits.map { FileService.makeEntry(for: $0.url) }
                 await MainActor.run {
                     self.toolbarView.setAIActivity(false)
@@ -5246,19 +5411,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         } else if effectiveMatchContent {
             let parsed = SearchQuery(rawQuery: trimmed)
+            let localRootURL = resolvedLocalSearchRootURL(for: pane)
+            let activeLimit = min(
+                max(1, limitOverride ?? SearchPaginationDefaults.spotlightInitialLimit),
+                SearchPaginationDefaults.spotlightMaxLimit
+            )
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
-            spotlightSession.search(
+            spotlightSession.searchPage(
                 queryText: trimmed,
-                scopeURL: pane.currentURL,
+                scopeURL: localRootURL,
                 searchQuery: parsed,
-                matchContent: true
-            ) { [weak self] results in
+                matchContent: true,
+                limit: activeLimit
+            ) { [weak self] page in
                 guard let self, self.directorySearchToken == token else { return }
                 let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
                 let sorted = FileService.sortEntries(
-                    results,
+                    page.entries,
                     by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
                     ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                     folderPlacement: self.state.settings.folderPlacement
@@ -5266,30 +5437,55 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.updatePane(id: pid) { $0.entries = sorted }
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
-                self.state.setStatus("全文搜索「\(trimmed)」命中 \(sorted.count) 项", severity: .info)
+                self.applySearchResultStatus(
+                    prefix: "全文搜索「\(trimmed)」",
+                    displayedCount: sorted.count,
+                    page: page,
+                    currentLimit: activeLimit,
+                    maxLimit: SearchPaginationDefaults.spotlightMaxLimit
+                ) { [weak self] nextLimit, _ in
+                    self?.performSearch(
+                        query: trimmed,
+                        scope: effectiveScope,
+                        matchContent: true,
+                        smartFolder: smartFolder,
+                        paneID: pid,
+                        limitOverride: nextLimit
+                    )
+                }
             }
         } else {
             let parsed = SearchQuery(rawQuery: trimmed)
+            let activeLimit = min(
+                max(1, limitOverride ?? SearchPaginationDefaults.localInitialLimit),
+                SearchPaginationDefaults.localMaxLimit
+            )
+            let activeDepth = min(
+                max(0, maxDepthOverride ?? SearchPaginationDefaults.localInitialDepth),
+                SearchPaginationDefaults.localMaxDepth
+            )
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
             let cancelToken = CancellationToken()
             directorySearchCancellation = cancelToken
             spotlightSession.stop()
-            let rootURL = pane.currentURL
+            let rootURL = resolvedLocalSearchRootURL(for: pane)
             let showHidden = state.settings.showHiddenFiles
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let hits = SearchService.searchDirectory(
+                let page = SearchService.searchDirectoryPage(
                     at: rootURL,
                     query: parsed,
                     showHidden: showHidden,
+                    maxDepth: activeDepth,
+                    limit: activeLimit,
                     isCancelled: { cancelToken.isCancelled }
                 )
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !cancelToken.isCancelled, self.directorySearchToken == token else { return }
                     let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
                     let sorted = FileService.sortEntries(
-                        hits,
+                        page.entries,
                         by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
                         ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                         folderPlacement: self.state.settings.folderPlacement
@@ -5297,19 +5493,42 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.state.updatePane(id: pid) { $0.entries = sorted }
                     self.syncWorkspace()
                     self.syncToolbarAndStatus()
-                    self.state.setStatus("搜索「\(trimmed)」命中 \(sorted.count) 项", severity: .info)
+                    self.applySearchResultStatus(
+                        prefix: "搜索「\(trimmed)」",
+                        displayedCount: sorted.count,
+                        page: page,
+                        currentLimit: activeLimit,
+                        maxLimit: SearchPaginationDefaults.localMaxLimit,
+                        currentDepth: activeDepth,
+                        maxDepth: SearchPaginationDefaults.localMaxDepth
+                    ) { [weak self] nextLimit, nextDepth in
+                        self?.performSearch(
+                            query: trimmed,
+                            scope: effectiveScope,
+                            matchContent: effectiveMatchContent,
+                            smartFolder: smartFolder,
+                            paneID: pid,
+                            limitOverride: nextLimit,
+                            maxDepthOverride: nextDepth
+                        )
+                    }
                 }
             }
         }
     }
 
-    public func openSmartFolder(_ smartFolder: SmartFolder, in paneID: UUID) {
+    public func openSmartFolder(_ smartFolder: SmartFolder, in paneID: UUID, limitOverride: Int? = nil) {
         if let rawPredicate = smartFolder.rawSpotlightPredicate, !rawPredicate.isEmpty {
             let compiled = SearchQuery.spotlightPredicate(fromRawQuery: rawPredicate)
             let resolvedScopeURLs = resolveSpotlightScopeURLs(smartFolder.rawSpotlightScopes ?? [])
+            let activeLimit = min(
+                max(1, limitOverride ?? SearchPaginationDefaults.spotlightInitialLimit),
+                SearchPaginationDefaults.spotlightMaxLimit
+            )
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
+            statusBar.clearInlineAction()
             state.updatePane(id: paneID) { p in
                 p.isSearching = true
                 p.isSearchFilterBarVisible = true
@@ -5332,16 +5551,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             syncTabBar()
             syncWorkspace()
             syncToolbarAndStatus()
-            spotlightSession.search(
+            spotlightSession.searchPage(
                 queryText: smartFolder.query,
                 scopeURL: nil,
+                matchContent: smartFolder.matchContent,
                 rawPredicate: compiled,
-                scopeURLs: resolvedScopeURLs
-            ) { [weak self] results in
+                scopeURLs: resolvedScopeURLs,
+                limit: activeLimit
+            ) { [weak self] page in
                 guard let self, self.directorySearchToken == token else { return }
                 let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })
                 let sorted = FileService.sortEntries(
-                    results,
+                    page.entries,
                     by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
                     ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                     folderPlacement: self.state.settings.folderPlacement
@@ -5349,7 +5570,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.updatePane(id: paneID) { $0.entries = sorted }
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
-                self.state.setStatus("智能文件夹「\(smartFolder.name)」命中 \(sorted.count) 项", severity: .info)
+                self.applySearchResultStatus(
+                    prefix: "智能文件夹「\(smartFolder.name)」",
+                    displayedCount: sorted.count,
+                    page: page,
+                    currentLimit: activeLimit,
+                    maxLimit: SearchPaginationDefaults.spotlightMaxLimit
+                ) { [weak self] nextLimit, _ in
+                    self?.openSmartFolder(smartFolder, in: paneID, limitOverride: nextLimit)
+                }
             }
             return
         }
@@ -5373,9 +5602,57 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             scope: smartFolder.scope,
             matchContent: smartFolder.matchContent,
             smartFolder: smartFolder,
-            paneID: paneID
+            paneID: paneID,
+            limitOverride: limitOverride
         )
         syncTabBar()
+    }
+
+    private func performTagSearch(tag: String, in paneID: UUID, limitOverride: Int? = nil) {
+        let activeLimit = min(
+            max(1, limitOverride ?? SearchPaginationDefaults.spotlightInitialLimit),
+            SearchPaginationDefaults.spotlightMaxLimit
+        )
+        let token = UUID()
+        directorySearchToken = token
+        directorySearchCancellation?.cancel()
+        statusBar.clearInlineAction()
+        spotlightSession.searchPage(
+            queryText: "",
+            scopeURL: nil,
+            tagFilter: tag,
+            limit: activeLimit
+        ) { [weak self] page in
+            guard let self, self.directorySearchToken == token else { return }
+            let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })
+            let sorted = FileService.sortEntries(
+                page.entries,
+                by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
+                ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
+                folderPlacement: self.state.settings.folderPlacement
+            )
+            self.state.updatePane(id: paneID) { p in
+                p.isSearching = true
+                p.isSearchFilterBarVisible = true
+                p.searchQuery = "tag:\(tag)"
+                p.searchScope = .spotlight
+                p.selection = []
+                p.resolvedSelectedEntries = []
+                p.loadState = .idle
+                p.entries = sorted
+            }
+            self.syncWorkspace()
+            self.syncToolbarAndStatus()
+            self.applySearchResultStatus(
+                prefix: "标签「\(tag)」",
+                displayedCount: sorted.count,
+                page: page,
+                currentLimit: activeLimit,
+                maxLimit: SearchPaginationDefaults.spotlightMaxLimit
+            ) { [weak self] nextLimit, _ in
+                self?.performTagSearch(tag: tag, in: paneID, limitOverride: nextLimit)
+            }
+        }
     }
 
     private func resolveSpotlightScopeURLs(_ scopes: [String]) -> [URL]? {
@@ -8127,32 +8404,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         case .tag:
             guard let pid = state.activePane?.id else { return }
-            let token = UUID()
-            directorySearchToken = token
-            directorySearchCancellation?.cancel()
-            spotlightSession.search(queryText: "", scopeURL: nil, tagFilter: node.title) { [weak self] results in
-                guard let self, self.directorySearchToken == token else { return }
-                let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
-                let sorted = FileService.sortEntries(
-                    results,
-                    by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
-                    ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
-                    folderPlacement: self.state.settings.folderPlacement
-                )
-                self.state.updatePane(id: pid) { p in
-                    p.isSearching = true
-                    p.isSearchFilterBarVisible = true
-                    p.searchQuery = "tag:\(node.title)"
-                    p.searchScope = .spotlight
-                    p.selection = []
-                    p.resolvedSelectedEntries = []
-                    p.loadState = .idle
-                    p.entries = sorted
-                }
-                self.syncWorkspace()
-                self.syncToolbarAndStatus()
-                self.state.setStatus("标签「\(node.title)」：找到 \(sorted.count) 项", severity: .info)
-            }
+            performTagSearch(tag: node.title, in: pid)
         case .server:
             if let sid = node.serverID {
                 if let cfg = resolveServerConfig(id: sid), cfg.kind == .ssh {
@@ -8404,6 +8656,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 p.currentURL = targetURL
                 p.resetSearchState()
+                p.searchScope = .remote
                 p.selection = []
                 p.resolvedSelectedEntries = []
                 p.activeServerID = config.id
@@ -8435,6 +8688,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.state.updatePane(id: paneID) { p in
                         p.currentURL = targetURL
                         p.resetSearchState()
+                        p.searchScope = .remote
                         p.selection = []
                         p.resolvedSelectedEntries = []
                         p.activeServerID = config.id
@@ -8514,6 +8768,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 p.currentURL = provisionalURL
                 p.resetSearchState()
+                p.searchScope = .remote
                 p.selection = []
                 p.resolvedSelectedEntries = []
                 p.activeServerID = config.id
@@ -8548,6 +8803,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         self.state.updatePane(id: paneID) { p in
                             p.currentURL = url
                             p.resetSearchState()
+                            p.searchScope = .remote
                             p.selection = []
                             p.resolvedSelectedEntries = []
                             p.activeServerID = config.id
