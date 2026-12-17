@@ -347,7 +347,7 @@ public final class CloudDriveService {
             } catch let err as FileOpError {
                 return .failure(err)
             } catch {
-                return .failure(FileOpError(message: error.localizedDescription))
+                return .failure(UserFacingErrorMapper.fileOpError(from: error, action: "复制云端文件"))
             }
 
         case .cloud123:
@@ -356,7 +356,7 @@ public final class CloudDriveService {
             do {
                 try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
             } catch {
-                return .failure(FileOpError(message: error.localizedDescription))
+                return .failure(UserFacingErrorMapper.fileOpError(from: error, action: "创建临时目录"))
             }
             defer { try? FileManager.default.removeItem(at: tempDir) }
             let safeName = Self.sanitizeDownloadFilename(targetName)
@@ -758,7 +758,7 @@ public final class CloudDriveService {
                     options: []
                 )
             } catch {
-                return FileOpError(message: "无法读取本地目录 \(url.lastPathComponent)：\(error.localizedDescription)")
+                return UserFacingErrorMapper.fileOpError(from: error, action: "读取本地目录 \(url.lastPathComponent)")
             }
             for child in children {
                 if let err = await walkLocal(url: child, remoteParentID: createdID) {

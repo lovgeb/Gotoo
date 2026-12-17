@@ -431,7 +431,16 @@ public enum FileService {
         if let classified = classifyNSError(error as NSError, path: path) {
             return classified
         }
-        return .readFailed(path: path, message: error.localizedDescription)
+        let nsError = error as NSError
+        let rawMessage = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isSystemDomain =
+            nsError.domain == NSCocoaErrorDomain
+            || nsError.domain == NSPOSIXErrorDomain
+            || nsError.domain == NSURLErrorDomain
+        if isSystemDomain || rawMessage.isEmpty || UserFacingErrorCore.looksLikeRawSystemError(rawMessage) {
+            return .readFailed(path: path, message: UserFacingErrorMapper.map(error).inlineSummary)
+        }
+        return .readFailed(path: path, message: rawMessage)
     }
 
     private static func classifyNSError(_ nsError: NSError, path: String) -> DirectoryLoadError? {
@@ -2316,7 +2325,7 @@ public enum FileService {
             }
             return .success(())
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(UserFacingErrorMapper.fileOpError(from: error))
         }
     }
 
@@ -2792,7 +2801,7 @@ public enum FileService {
                 try (url as NSURL).setResourceValue(updated, forKey: .tagNamesKey)
                 affected += 1
             } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append(formatItemFailure(name: url.lastPathComponent, reason: UserFacingErrorMapper.map(error).inlineSummary))
             }
         }
 
@@ -2827,7 +2836,7 @@ public enum FileService {
                 try (url as NSURL).setResourceValue(tags, forKey: .tagNamesKey)
                 affected += 1
             } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append(formatItemFailure(name: url.lastPathComponent, reason: UserFacingErrorMapper.map(error).inlineSummary))
             }
         }
 
@@ -2887,7 +2896,7 @@ public enum FileService {
                 try (url as NSURL).setResourceValue(updated, forKey: .tagNamesKey)
                 affected += 1
             } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append(formatItemFailure(name: url.lastPathComponent, reason: UserFacingErrorMapper.map(error).inlineSummary))
             }
         }
 
@@ -2913,7 +2922,7 @@ public enum FileService {
                 try (url as NSURL).setResourceValue([], forKey: .tagNamesKey)
                 affected += 1
             } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append(formatItemFailure(name: url.lastPathComponent, reason: UserFacingErrorMapper.map(error).inlineSummary))
             }
         }
 
@@ -4165,7 +4174,12 @@ public enum FileService {
                     try? journal?.markOperationRolledBack(opID: record.opID)
                     restoredPairs.append((from: trashedURL, to: target))
                 } catch {
-                    failures.append(formatItemFailure(name: trashedURL.lastPathComponent, reason: error.localizedDescription))
+                    failures.append(
+                        formatItemFailure(
+                            name: trashedURL.lastPathComponent,
+                            reason: UserFacingErrorMapper.map(error).inlineSummary
+                        )
+                    )
                 }
             } else {
                 switch fallback(trashedURL) {

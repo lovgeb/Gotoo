@@ -272,11 +272,12 @@ public final class PluginManager {
 
         func ingestPluginRoot(_ candidateURL: URL, source: PluginSource) {
             guard let canonicalRoot = PrivacyGuard.canonicalFileURL(candidateURL) else {
+                let err = PluginValidationError.symlinkEscape(candidateURL.path)
                 collectedDiagnostics.append(
                     PluginLoadDiagnostic(
                         path: candidateURL.path,
                         source: source,
-                        message: PluginValidationError.symlinkEscape(candidateURL.path).localizedDescription,
+                        message: UserFacingErrorMapper.map(err).inlineSummary,
                         occurredAt: now
                     )
                 )
@@ -289,7 +290,7 @@ public final class PluginManager {
                         PluginLoadDiagnostic(
                             path: canonicalRoot.path,
                             source: source,
-                            message: containmentError.localizedDescription,
+                            message: UserFacingErrorMapper.map(containmentError).inlineSummary,
                             occurredAt: now
                         )
                     )
@@ -326,7 +327,7 @@ public final class PluginManager {
                     PluginLoadDiagnostic(
                         path: canonicalRoot.path,
                         source: source,
-                        message: error.localizedDescription,
+                        message: UserFacingErrorMapper.map(error).inlineSummary,
                         occurredAt: now
                     )
                 )
@@ -539,14 +540,20 @@ public final class PluginManager {
         do {
             try fileManager.createDirectory(at: installedDirectoryURL, withIntermediateDirectories: true)
         } catch {
-            return .failure(.ioError(error.localizedDescription))
+            DiagnosticsService.pluginLogger.error(
+                "Failed to create installed plugins directory: \(error.localizedDescription, privacy: .public)"
+            )
+            return .failure(.ioError(UserFacingErrorMapper.map(error, action: "创建插件目录").inlineSummary))
         }
 
         let stagingRoot: URL
         do {
             stagingRoot = try ArchiveBrowseService.makeStagingDirectory(appropriateFor: installedDirectoryURL)
         } catch {
-            return .failure(.ioError(error.localizedDescription))
+            DiagnosticsService.pluginLogger.error(
+                "Failed to create plugin staging directory: \(error.localizedDescription, privacy: .public)"
+            )
+            return .failure(.ioError(UserFacingErrorMapper.map(error, action: "创建临时安装目录").inlineSummary))
         }
         defer { try? fileManager.removeItem(at: stagingRoot) }
 
@@ -567,7 +574,10 @@ public final class PluginManager {
             do {
                 try fileManager.copyItem(at: canonicalSource, to: copiedDir)
             } catch {
-                return .failure(.installFailed(error.localizedDescription))
+                DiagnosticsService.pluginLogger.error(
+                    "Failed to copy plugin directory from \(canonicalSource.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                )
+                return .failure(.installFailed(UserFacingErrorMapper.map(error, action: "复制插件目录").inlineSummary))
             }
             if case .failure(let containmentError) = Self.verifyDirectoryContainment(rootURL: copiedDir, fileManager: fileManager) {
                 return .failure(containmentError)
@@ -583,7 +593,10 @@ public final class PluginManager {
             do {
                 actualSHA = try Self.computeSHA256(of: sourceURL)
             } catch {
-                return .failure(.ioError(error.localizedDescription))
+                DiagnosticsService.pluginLogger.error(
+                    "Failed to compute plugin archive SHA-256: \(error.localizedDescription, privacy: .public)"
+                )
+                return .failure(.ioError(UserFacingErrorMapper.map(error, action: "校验插件包").inlineSummary))
             }
             computedSHA256 = actualSHA
 
@@ -597,7 +610,10 @@ public final class PluginManager {
             do {
                 try fileManager.createDirectory(at: extractDir, withIntermediateDirectories: true)
             } catch {
-                return .failure(.ioError(error.localizedDescription))
+                DiagnosticsService.pluginLogger.error(
+                    "Failed to create plugin extraction directory: \(error.localizedDescription, privacy: .public)"
+                )
+                return .failure(.ioError(UserFacingErrorMapper.map(error, action: "准备解压目录").inlineSummary))
             }
 
             if case .failure(let safetyErr) = ArchiveBrowseService.validateSafeExtraction(of: sourceURL, to: extractDir) {
@@ -647,7 +663,10 @@ public final class PluginManager {
                 try fileManager.moveItem(at: stagedPluginRoot, to: destinationURL)
             }
         } catch {
-            return .failure(.installFailed(error.localizedDescription))
+            DiagnosticsService.pluginLogger.error(
+                "Failed to install plugin \(manifest.id, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            return .failure(.installFailed(UserFacingErrorMapper.map(error, action: "安装插件").inlineSummary))
         }
 
         reloadAll()
@@ -691,7 +710,10 @@ public final class PluginManager {
         do {
             try fileManager.removeItem(at: targetURL)
         } catch {
-            return .failure(.ioError(error.localizedDescription))
+            DiagnosticsService.pluginLogger.error(
+                "Failed to uninstall plugin \(id, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            return .failure(.ioError(UserFacingErrorMapper.map(error, action: "卸载插件").inlineSummary))
         }
 
         reloadAll()
@@ -767,7 +789,10 @@ public final class PluginManager {
         do {
             try process.run()
         } catch {
-            return .failure(.installFailed("无法启动 unzip：\(error.localizedDescription)"))
+            DiagnosticsService.pluginLogger.error(
+                "Failed to launch unzip for plugin archive: \(error.localizedDescription, privacy: .public)"
+            )
+            return .failure(.installFailed(UserFacingErrorMapper.map(error, action: "解压插件归档").inlineSummary))
         }
 
         let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()

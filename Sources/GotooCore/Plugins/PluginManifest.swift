@@ -553,14 +553,20 @@ public struct PluginManifest: Codable, Hashable, Sendable {
                 return .failure(.manifestDecodeFailed("manifest.json 超过大小上限（1 MB）"))
             }
         } catch {
-            return .failure(.ioError(error.localizedDescription))
+            DiagnosticsService.pluginLogger.error(
+                "Failed to read plugin manifest at \(manifestURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            return .failure(.ioError(UserFacingErrorMapper.map(error, action: "读取插件清单").inlineSummary))
         }
 
         let manifest: PluginManifest
         do {
             manifest = try JSONDecoder().decode(PluginManifest.self, from: data)
         } catch {
-            return .failure(.manifestDecodeFailed(error.localizedDescription))
+            DiagnosticsService.pluginLogger.error(
+                "Failed to decode plugin manifest at \(manifestURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            return .failure(.manifestDecodeFailed(UserFacingErrorMapper.map(error, action: "解析插件清单").inlineSummary))
         }
 
         guard manifest.schemaVersion == supportedSchemaVersion else {

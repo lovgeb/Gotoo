@@ -873,7 +873,7 @@ public enum ArchiveBrowseService {
             try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
             tempRoot = try makeStagingDirectory(appropriateFor: parentDir)
         } catch {
-            return .failure(FileOpError(message: "无法创建临时解压目录：\(error.localizedDescription)"))
+            return .failure(UserFacingErrorMapper.fileOpError(from: error, action: "创建临时解压目录"))
         }
         defer { try? fm.removeItem(at: tempRoot) }
 
@@ -892,7 +892,7 @@ public enum ArchiveBrowseService {
             try fm.moveItem(at: extractedItem, to: destinationURL)
             return .success(destinationURL)
         } catch {
-            return .failure(FileOpError(message: "写入拖拽解压目标失败：\(error.localizedDescription)"))
+            return .failure(UserFacingErrorMapper.fileOpError(from: error, action: "写入拖拽解压目标"))
         }
     }
 

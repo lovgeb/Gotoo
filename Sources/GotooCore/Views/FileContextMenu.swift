@@ -1094,7 +1094,7 @@ public final class FileContextMenu: NSObject {
         )
         let copyPathSub = NSMenu()
         copyPathSub.autoenablesItems = false
-        add(copyPathSub, GotooL10n.text("contextMenu.copyPathPosix", defaultValue: "Copy Path (POSIX)"), #selector(actCopyPosix), enabled: true)
+        add(copyPathSub, GotooL10n.text("contextMenu.copyPathPosix", defaultValue: "Copy Full Path"), #selector(actCopyPosix), enabled: true)
         add(copyPathSub, GotooL10n.text("contextMenu.copyPathShell", defaultValue: "Copy Shell-Escaped Path"), #selector(actCopyShell), enabled: true)
         add(copyPathSub, GotooL10n.text("contextMenu.copyFilename", defaultValue: "Copy Filename"), #selector(actCopyFilename), enabled: true)
         add(copyPathSub, GotooL10n.text("contextMenu.copyFileURL", defaultValue: "Copy File URL"), #selector(actCopyURL), enabled: true)
