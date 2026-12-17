@@ -1768,16 +1768,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 )
             } catch {
                 DiagnosticsService.diagnosticsLogger.error("Diagnostics export failed: \(error.localizedDescription, privacy: .public)")
-                let errText = error.localizedDescription
                 let alertHost = self.activeController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
-                _ = await WindowSheetCoordinator.confirm(
-                    in: alertHost,
+                UserFacingErrorMapper.presentAlert(
                     title: GotooL10n.text(
-                        "diagnostics.alert.exportFailed.title", defaultValue: "Failed to Export Diagnostics", comment: "Export diagnostics failed title"),
-                    message: errText,
-                    confirmTitle: GotooL10n.text("common.ok", defaultValue: "OK", comment: "OK button title"),
-                    cancelTitle: GotooL10n.text("common.close", defaultValue: "Close", comment: "Close button title"),
-                    style: .warning
+                        "diagnostics.alert.exportFailed.title",
+                        defaultValue: "Failed to Export Diagnostics",
+                        comment: "Export diagnostics failed title"
+                    ),
+                    error: error,
+                    action: GotooL10n.text("diagnostics.action.export", defaultValue: "Export diagnostics"),
+                    style: .warning,
+                    for: alertHost
                 )
             }
         }

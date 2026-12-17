@@ -1372,7 +1372,8 @@ public enum FolderSyncService {
             if isCancelled() || Task.isCancelled {
                 return .cancelled
             }
-            return .failed(error: "\(item.relativePath): \(error.localizedDescription)", path: item.relativePath)
+            let mapped = UserFacingErrorMapper.map(error)
+            return .failed(error: "\(item.relativePath): \(mapped.inlineSummary)", path: item.relativePath)
         }
     }
 

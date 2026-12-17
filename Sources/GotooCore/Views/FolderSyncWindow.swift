@@ -189,7 +189,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 self.activeScanToken = nil
                 self.lastPlan = nil
                 self.setProgressUI(active: false)
-                let msg = "扫描失败：\(error.localizedDescription)"
+                let msg = UserFacingErrorMapper.map(error, action: "扫描目录").inlineSummary
                 self.items = []
                 self.tableView.reloadData()
                 self.summaryLabel.setAccessibleStatus(

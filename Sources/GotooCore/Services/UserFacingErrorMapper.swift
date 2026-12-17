@@ -78,6 +78,14 @@ public enum UserFacingErrorMapper {
             )
         }
 
+        if let pluginError = error as? PluginValidationError {
+            return mapPluginValidationError(pluginError, action: action)
+        }
+
+        if let bridgeError = error as? PluginBridgeError {
+            return mapPluginBridgeError(bridgeError, action: action)
+        }
+
         return UserFacingErrorCore.map(error, action: action)
     }
 
@@ -246,6 +254,359 @@ public enum UserFacingErrorMapper {
                 message: applyActionPrefix(detail, action: action),
                 recoverySuggestion: fsRecovery,
                 technicalDetail: nil
+            )
+        }
+    }
+
+    private static func mapPluginValidationError(_ error: PluginValidationError, action: String?) -> UserFacingError {
+        switch error {
+        case .manifestNotFound(let detail):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.plugin.manifestNotFound.message", defaultValue: "The plugin package is missing manifest.json"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.manifestNotFound.recovery",
+                    defaultValue: "Select a valid Gotoo plugin folder or .zip archive that contains manifest.json at its root."
+                ),
+                technicalDetail: detail.isEmpty ? nil : detail
+            )
+        case .manifestDecodeFailed(let detail):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text(
+                        "errorMapper.plugin.manifestDecodeFailed.message",
+                        defaultValue: "The plugin manifest (manifest.json) is invalid or unreadable"
+                    ),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.manifestDecodeFailed.recovery",
+                    defaultValue: "Verify that manifest.json is valid UTF-8 JSON matching the Gotoo plugin format, or reinstall the plugin."
+                ),
+                technicalDetail: detail.isEmpty ? nil : detail
+            )
+        case .unsupportedSchemaVersion(let version):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    String(
+                        format: GotooL10n.text(
+                            "errorMapper.plugin.unsupportedSchema.message",
+                            defaultValue: "This plugin uses an unsupported manifest version (%lld)"
+                        ),
+                        Int64(version)
+                    ),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.unsupportedSchema.recovery",
+                    defaultValue: "Update Gotoo or install a version of this plugin compatible with schema version 1."
+                ),
+                technicalDetail: "schemaVersion=\(version)"
+            )
+        case .invalidPluginID(let id):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.plugin.invalidID.message", defaultValue: "The plugin identifier is invalid"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.invalidID.recovery",
+                    defaultValue: "Use a reverse-domain plugin ID such as com.example.plugin and try again."
+                ),
+                technicalDetail: id.isEmpty ? nil : id
+            )
+        case .missingRequiredField(let field):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    String(
+                        format: GotooL10n.text(
+                            "errorMapper.plugin.missingField.message",
+                            defaultValue: "The plugin manifest is missing a required field (%@)"
+                        ),
+                        field
+                    ),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.missingField.recovery",
+                    defaultValue: "Contact the plugin author or add the required field to manifest.json."
+                ),
+                technicalDetail: field.isEmpty ? nil : field
+            )
+        case .invalidSlotConfiguration(let detail):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.plugin.invalidSlot.message", defaultValue: "The plugin panel or file association settings are invalid"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.invalidSlot.recovery",
+                    defaultValue: "Review the plugin's slot and widget configuration in manifest.json."
+                ),
+                technicalDetail: detail.isEmpty ? nil : detail
+            )
+        case .unsafeRelativePath(let path):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.plugin.unsafePath.message", defaultValue: "The plugin references an unsafe file path"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.securityBlocked.recovery",
+                    defaultValue: "Loading was blocked to protect your system. Verify that the plugin comes from a trusted source."
+                ),
+                technicalDetail: path.isEmpty ? nil : path
+            )
+        case .missingReferencedFile(let path):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.plugin.missingFile.message", defaultValue: "A file referenced by the plugin is missing"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.missingFile.recovery",
+                    defaultValue: "Re-download the complete plugin package and try again."
+                ),
+                technicalDetail: path.isEmpty ? nil : path
+            )
+        case .checksumMismatch(let expected, let actual):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.plugin.checksumMismatch.message", defaultValue: "The plugin package failed integrity verification"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.checksumMismatch.recovery",
+                    defaultValue: "The download may be corrupted or modified. Download the plugin again from a trusted source."
+                ),
+                technicalDetail: "expected=\(expected), actual=\(actual)"
+            )
+        case .unsafeArchive(let detail):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.plugin.unsafeArchive.message", defaultValue: "The plugin archive failed security checks"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.securityBlocked.recovery",
+                    defaultValue: "Loading was blocked to protect your system. Verify that the plugin comes from a trusted source."
+                ),
+                technicalDetail: detail.isEmpty ? nil : detail
+            )
+        case .symlinkEscape(let detail):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.plugin.symlinkEscape.message", defaultValue: "The plugin contains an unsafe or broken symbolic link"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.symlinkEscape.recovery",
+                    defaultValue: "Loading was blocked for security. Remove external symbolic links from the plugin folder and try again."
+                ),
+                technicalDetail: detail.isEmpty ? nil : detail
+            )
+        case .unsupportedPackageFormat(let detail):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.plugin.unsupportedFormat.message", defaultValue: "This plugin package format is not supported"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.unsupportedFormat.recovery",
+                    defaultValue: "Select an unpacked plugin folder, .gotooplugin bundle, or .zip archive."
+                ),
+                technicalDetail: detail.isEmpty ? nil : detail
+            )
+        case .installFailed(let detail):
+            let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            let recovery = GotooL10n.text(
+                "errorMapper.plugin.installFailed.recovery",
+                defaultValue: "Check folder permissions, available disk space, and archive integrity, then try again."
+            )
+            if trimmed.isEmpty || UserFacingErrorCore.looksLikeRawSystemError(trimmed) {
+                return UserFacingError(
+                    message: applyActionPrefix(
+                        GotooL10n.text("errorMapper.plugin.installFailed.message", defaultValue: "Could not install the plugin"),
+                        action: action
+                    ),
+                    recoverySuggestion: recovery,
+                    technicalDetail: trimmed.isEmpty ? nil : trimmed
+                )
+            }
+            return UserFacingError(
+                message: applyActionPrefix(trimmed, action: action),
+                recoverySuggestion: recovery,
+                technicalDetail: trimmed
+            )
+        case .uninstallNotAllowed(let detail):
+            let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            let message =
+                (!trimmed.isEmpty && !UserFacingErrorCore.looksLikeRawSystemError(trimmed))
+                ? trimmed
+                : GotooL10n.text("errorMapper.plugin.uninstallNotAllowed.message", defaultValue: "This plugin cannot be uninstalled here")
+            return UserFacingError(
+                message: applyActionPrefix(message, action: action),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.uninstallNotAllowed.recovery",
+                    defaultValue: "Built-in plugins cannot be removed; remove local developer plugins from Developer settings."
+                ),
+                technicalDetail: nil
+            )
+        case .pluginNotFound(let id):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.plugin.notFound.message", defaultValue: "The specified plugin could not be found"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.notFound.recovery",
+                    defaultValue: "Reload the plugin list and try again."
+                ),
+                technicalDetail: id.isEmpty ? nil : id
+            )
+        case .ioError(let detail):
+            let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            let recovery = GotooL10n.text(
+                "errorMapper.plugin.ioError.recovery",
+                defaultValue: "Check folder permissions and available disk space, then try again."
+            )
+            if trimmed.isEmpty || UserFacingErrorCore.looksLikeRawSystemError(trimmed) {
+                return UserFacingError(
+                    message: applyActionPrefix(
+                        GotooL10n.text("errorMapper.plugin.ioError.message", defaultValue: "Could not read or write plugin files"),
+                        action: action
+                    ),
+                    recoverySuggestion: recovery,
+                    technicalDetail: trimmed.isEmpty ? nil : trimmed
+                )
+            }
+            return UserFacingError(
+                message: applyActionPrefix(trimmed, action: action),
+                recoverySuggestion: recovery,
+                technicalDetail: trimmed
+            )
+        }
+    }
+
+    private static func mapPluginBridgeError(_ error: PluginBridgeError, action: String?) -> UserFacingError {
+        let trimmed = error.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let technical = trimmed.isEmpty ? error.code : "\(error.code): \(trimmed)"
+        let isRaw = trimmed.isEmpty || UserFacingErrorCore.looksLikeRawSystemError(trimmed)
+
+        switch error.code {
+        case "io_error":
+            let recovery = GotooL10n.text(
+                "errorMapper.plugin.ioError.recovery",
+                defaultValue: "Check folder permissions and available disk space, then try again."
+            )
+            let message =
+                isRaw
+                ? GotooL10n.text("errorMapper.pluginBridge.ioError.message", defaultValue: "Could not read or write plugin data")
+                : trimmed
+            return UserFacingError(
+                message: applyActionPrefix(message, action: action),
+                recoverySuggestion: recovery,
+                technicalDetail: technical
+            )
+        case "permission_denied":
+            let message =
+                isRaw
+                ? GotooL10n.text("errorMapper.pluginBridge.permissionDenied.message", defaultValue: "This plugin does not have permission for that action")
+                : trimmed
+            return UserFacingError(
+                message: applyActionPrefix(message, action: action),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.pluginBridge.permissionDenied.recovery",
+                    defaultValue: "Review the plugin's declared permissions in manifest.json."
+                ),
+                technicalDetail: technical
+            )
+        case "storage_limit_exceeded":
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.pluginBridge.storageLimit.message", defaultValue: "Plugin local storage has reached its 4 MB limit"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.pluginBridge.storageLimit.recovery",
+                    defaultValue: "Remove older saved data in this plugin and try again."
+                ),
+                technicalDetail: technical
+            )
+        case "file_too_large":
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.pluginBridge.fileTooLarge.message", defaultValue: "The file content exceeds the 10 MB save limit"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.pluginBridge.fileTooLarge.recovery",
+                    defaultValue: "Reduce the document size and try saving again."
+                ),
+                technicalDetail: technical
+            )
+        case "file_exists":
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.pluginBridge.fileExists.message", defaultValue: "A file with the same name already exists"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.pluginBridge.fileExists.recovery",
+                    defaultValue: "Choose a different file name or folder and try again."
+                ),
+                technicalDetail: technical
+            )
+        case "overwrite_not_authorized":
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.pluginBridge.overwriteDenied.message", defaultValue: "Saving over this file is not authorized"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.pluginBridge.overwriteDenied.recovery",
+                    defaultValue: "Save as a new file instead, or reopen the file from Gotoo first."
+                ),
+                technicalDetail: technical
+            )
+        case "unsafe_path":
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.pluginBridge.unsafePath.message", defaultValue: "The selected location is protected and cannot be modified"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.pluginBridge.unsafePath.recovery",
+                    defaultValue: "Choose a regular user folder such as Documents or Desktop and try again."
+                ),
+                technicalDetail: technical
+            )
+        case "host_unavailable":
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text("errorMapper.pluginBridge.hostUnavailable.message", defaultValue: "The host window is currently unavailable"),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.pluginBridge.hostUnavailable.recovery",
+                    defaultValue: "Focus a Gotoo window and try again."
+                ),
+                technicalDetail: technical
+            )
+        default:
+            let message =
+                isRaw
+                ? GotooL10n.text("errorMapper.pluginBridge.generic.message", defaultValue: "The plugin action could not be completed")
+                : trimmed
+            return UserFacingError(
+                message: applyActionPrefix(message, action: action),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.pluginBridge.generic.recovery",
+                    defaultValue: "Please try again, or reload the plugin if the issue persists."
+                ),
+                technicalDetail: technical
             )
         }
     }

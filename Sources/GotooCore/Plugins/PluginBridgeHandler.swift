@@ -1041,7 +1041,11 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         do {
             try fileManager.createDirectory(at: pluginDataDirectory, withIntermediateDirectories: true)
         } catch {
-            return .failure(PluginBridgeError(code: "io_error", message: error.localizedDescription))
+            DiagnosticsService.pluginLogger.error(
+                "Plugin \(self.plugin.id, privacy: .public) storage directory error: \(error.localizedDescription, privacy: .public)"
+            )
+            let mapped = UserFacingErrorMapper.map(error, action: "准备插件存储目录")
+            return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
         }
         guard let canonicalDir = PrivacyGuard.canonicalFileURL(pluginDataDirectory) else {
             return .failure(
@@ -1078,15 +1082,11 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             }
             return .success(dict)
         } catch {
-            return .failure(
-                PluginBridgeError(
-                    code: "io_error",
-                    message: String(
-                        format: GotooL10n.text("plugin.bridge.error.storageReadFailed", defaultValue: "Failed to read plugin storage: %@"),
-                        error.localizedDescription
-                    )
-                )
+            DiagnosticsService.pluginLogger.error(
+                "Plugin \(self.plugin.id, privacy: .public) storage read error: \(error.localizedDescription, privacy: .public)"
             )
+            let mapped = UserFacingErrorMapper.map(error, action: "读取插件存储")
+            return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
         }
     }
 
@@ -1112,15 +1112,11 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             try data.write(to: kvURL, options: .atomic)
             return .success(())
         } catch {
-            return .failure(
-                PluginBridgeError(
-                    code: "io_error",
-                    message: String(
-                        format: GotooL10n.text("plugin.bridge.error.storageWriteFailed", defaultValue: "Failed to write plugin storage: %@"),
-                        error.localizedDescription
-                    )
-                )
+            DiagnosticsService.pluginLogger.error(
+                "Plugin \(self.plugin.id, privacy: .public) storage write error: \(error.localizedDescription, privacy: .public)"
             )
+            let mapped = UserFacingErrorMapper.map(error, action: "写入插件存储")
+            return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
         }
     }
 
@@ -1585,15 +1581,11 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         do {
             try contentData.write(to: canonicalFinalURL, options: .atomic)
         } catch {
-            return .failure(
-                PluginBridgeError(
-                    code: "io_error",
-                    message: String(
-                        format: GotooL10n.text("plugin.bridge.error.writeFileFailed", defaultValue: "Failed to write file: %@"),
-                        error.localizedDescription
-                    )
-                )
+            DiagnosticsService.pluginLogger.error(
+                "Plugin \(self.plugin.id, privacy: .public) file save error: \(error.localizedDescription, privacy: .public)"
             )
+            let mapped = UserFacingErrorMapper.map(error, action: "保存文件")
+            return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
         }
 
         authorizedEditableFilePaths.insert(canonicalFinalURL.path)

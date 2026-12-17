@@ -9927,7 +9927,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             do {
                 try fm.createDirectory(at: destinationDir, withIntermediateDirectories: true)
             } catch {
-                return .failure(FileOpError(message: error.localizedDescription))
+                return .failure(UserFacingErrorMapper.fileOpError(from: error, action: "创建下载目录"))
             }
             var visitedPaths: Set<String> = []
             func walk(remoteDir: String, relativeSegments: [String]) async -> FileOpError? {
@@ -9964,7 +9964,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         do {
                             try fm.createDirectory(at: localTarget, withIntermediateDirectories: true)
                         } catch {
-                            return FileOpError(message: error.localizedDescription)
+                            return UserFacingErrorMapper.fileOpError(from: error, action: "创建本地目录")
                         }
                         if let err = await walk(remoteDir: childRemotePath, relativeSegments: nextSegments) {
                             return err

@@ -2486,7 +2486,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 title: GotooL10n.text("prefs.remoteHosts.connectionModeTitle", defaultValue: "Connection Mode"),
                 subtitle: GotooL10n.text(
                     "prefs.remoteHosts.connectionModeSub",
-                    defaultValue: "Auto prefers built-in tsnet service and falls back to system Tailscale.app when disabled"),
+                    defaultValue: "Auto prefers the built-in Tailscale networking service and falls back to Tailscale.app when disabled"
+                ),
                 items: modes.map(\.localizedTitle),
                 selectedIndex: modeIdx
             ) { [weak self] idx, _ in
@@ -2561,7 +2562,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 "prefs.remoteHosts.embeddedReadySub",
                 defaultValue: "Embedded standalone Tailscale node connecting to Tailnet or Headscale with background login")
             : GotooL10n.text(
-                "prefs.remoteHosts.embeddedMissingSub", defaultValue: "Built-in gotoo-tsnet helper not found; rebuild and bundle the app with the build script")
+                "prefs.remoteHosts.embeddedMissingSub",
+                defaultValue: "Built-in remote networking component is unavailable in this build; use Tailscale.app or reinstall the complete app package"
+            )
 
         y = addSettingGroup(
             [
@@ -3615,9 +3618,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 theme: theme)
             let diagRows: [SettingRow] = diagnostics.map { diag in
                 let shortPath = (diag.path as NSString).abbreviatingWithTildeInPath
+                let displayMessage =
+                    UserFacingErrorCore.looksLikeRawSystemError(diag.message)
+                    ? UserFacingErrorMapper.map(PluginValidationError.ioError(diag.message)).inlineSummary
+                    : diag.message
                 return .info(
                     title: "[\(diag.source.displayTitle)] \(shortPath)",
-                    subtitle: diag.message,
+                    subtitle: displayMessage,
                     valueText: GotooL10n.text("prefs.plugins.validationFailed", defaultValue: "Validation Failed")
                 )
             }
@@ -4053,12 +4060,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         openPendingDirBtn.target = self
         openPendingDirBtn.action = #selector(openSupportSubdirClicked(_:))
 
-        let mcpExe = Bundle.main.executablePath ?? "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
-        let openAIBtn = GotooPillButton(
-            title: GotooL10n.text("prefs.serviceHub.openAI", defaultValue: "AI & Intelligence…"), symbol: "sparkles", style: .neutral)
-        openAIBtn.controlSize = .small
-        openAIBtn.target = self
-        openAIBtn.action = #selector(openAIPageFromHubClicked)
+        let copyMCPBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.btn.copyMcp", defaultValue: "Copy MCP Config"), symbol: "doc.on.doc", style: .neutral)
+        copyMCPBtn.controlSize = .small
+        copyMCPBtn.target = self
+        copyMCPBtn.action = #selector(copyMCPConfig)
 
         let exportDiagBtn = GotooPillButton(
             title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…"), symbol: "square.and.arrow.up", style: .neutral)
@@ -4074,16 +4080,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     buttons: [openPluginDataDirBtn, openPluginsDirBtn, openSupportBtn]
                 ),
                 .action(
-                    title: GotooL10n.text("prefs.developer.row.indexAndPending", defaultValue: "Semantic Index & Ghost-Diff Pending Queue"),
+                    title: GotooL10n.text("prefs.developer.row.indexAndPending", defaultValue: "Semantic Index & Pending Change Proposals"),
                     subtitle: GotooL10n.text(
                         "prefs.developer.row.indexAndPendingSub",
-                        defaultValue: "Inspect the SQLite index and pending JSON proposals from external agents directly in Finder"),
+                        defaultValue: "Open the local search index and pending change proposals from external AI tools in Finder"
+                    ),
                     buttons: [openPendingDirBtn, openIndexDirBtn]
                 ),
                 .action(
-                    title: GotooL10n.text("prefs.developer.row.mcpCmd", defaultValue: "Gotoo MCP stdio Diagnostic Command"),
-                    subtitle: "\(mcpExe) --mcp-stdio",
-                    buttons: [openAIBtn]
+                    title: GotooL10n.text("prefs.developer.row.mcpCmd", defaultValue: "Local AI Connector Command (MCP)"),
+                    subtitle: GotooL10n.text(
+                        "prefs.developer.row.mcpCmdSub",
+                        defaultValue: "Copy the ready-to-use local command configuration for external AI clients"
+                    ),
+                    buttons: [copyMCPBtn]
                 ),
                 .action(
                     title: GotooL10n.text("prefs.serviceHub.row.diagBundle", defaultValue: "System & Log Diagnostic Bundle"),
@@ -5088,7 +5098,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     severity: .success)
                 self.showPage(.plugins, preserveScroll: true)
             case .failure(let err):
-                AppState.shared.setStatus(err.localizedDescription, severity: .error)
+                let mapped = UserFacingErrorMapper.map(
+                    err,
+                    action: GotooL10n.text("prefs.plugins.action.install", defaultValue: "Install plugin")
+                )
+                AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
                 self.showPage(.plugins, preserveScroll: true)
             }
         }
@@ -5111,7 +5125,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 String(format: GotooL10n.text("prefs.status.pluginUninstalled", defaultValue: "Uninstalled plugin: %@"), pluginID), severity: .info)
             showPage(.plugins, preserveScroll: true)
         case .failure(let err):
-            AppState.shared.setStatus(err.localizedDescription, severity: .error)
+            let mapped = UserFacingErrorMapper.map(
+                err,
+                action: GotooL10n.text("prefs.plugins.action.uninstall", defaultValue: "Uninstall plugin")
+            )
+            AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
         }
     }
 
@@ -5222,11 +5240,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 DiagnosticsService.diagnosticsLogger.error(
                     "Preferences diagnostics export failed: \(error.localizedDescription, privacy: .public)"
                 )
-                AppState.shared.setStatus(
-                    String(
-                        format: GotooL10n.text("prefs.status.diagnosticsExportFailed", defaultValue: "Failed to export diagnostics: %@"),
-                        error.localizedDescription
-                    ), severity: .error)
+                let mapped = UserFacingErrorMapper.map(
+                    error,
+                    action: GotooL10n.text("diagnostics.action.export", defaultValue: "Export diagnostics")
+                )
+                AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
             }
         }
     }
