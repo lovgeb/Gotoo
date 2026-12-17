@@ -33,6 +33,25 @@ public enum AppearanceMode: String, CaseIterable, LegacyRawValueDecodable {
     }
 }
 
+/// 语义指示徽标/圆点色调令牌，供工具栏、状态栏与侧栏统一复用。
+public enum GotooIndicatorTone: String, Sendable, Equatable {
+    case none
+    case accent
+    case success
+    case warning
+    case danger
+    case neutral
+}
+
+/// 状态栏消息语义类别，用于区分普通操作、文件任务、远程连接、AI 自动化与插件提醒。
+public enum StatusCategory: String, Sendable, Equatable {
+    case general
+    case fileOp
+    case remoteServer
+    case aiAutomation
+    case plugin
+}
+
 /// 5 套内置三层语义设计令牌主题预设。
 public enum ThemePreset: String, CaseIterable, LegacyRawValueDecodable {
     case classic
@@ -461,6 +480,76 @@ public enum DesignTokens {
                 textPrefix: "错误：",
                 accessibilityLabel: "错误"
             )
+        }
+    }
+
+    public static func statusCue(for severity: StatusSeverity, category: StatusCategory) -> StatusSeverityCue {
+        switch category {
+        case .general, .fileOp:
+            return statusCue(for: severity)
+        case .remoteServer:
+            switch severity {
+            case .info:
+                return StatusSeverityCue(
+                    symbolName: "network",
+                    textPrefix: "远程：",
+                    accessibilityLabel: "远程连接信息"
+                )
+            case .success:
+                return StatusSeverityCue(
+                    symbolName: "bolt.horizontal.circle.fill",
+                    textPrefix: "远程成功：",
+                    accessibilityLabel: "远程连接成功"
+                )
+            case .error:
+                return StatusSeverityCue(
+                    symbolName: "wifi.exclamationmark",
+                    textPrefix: "远程错误：",
+                    accessibilityLabel: "远程连接错误"
+                )
+            }
+        case .aiAutomation:
+            switch severity {
+            case .info:
+                return StatusSeverityCue(
+                    symbolName: "sparkles",
+                    textPrefix: "AI：",
+                    accessibilityLabel: "AI 自动化信息"
+                )
+            case .success:
+                return StatusSeverityCue(
+                    symbolName: "sparkles",
+                    textPrefix: "AI 完成：",
+                    accessibilityLabel: "AI 自动化完成"
+                )
+            case .error:
+                return StatusSeverityCue(
+                    symbolName: "exclamationmark.triangle.fill",
+                    textPrefix: "AI 异常：",
+                    accessibilityLabel: "AI 自动化异常"
+                )
+            }
+        case .plugin:
+            switch severity {
+            case .info:
+                return StatusSeverityCue(
+                    symbolName: "puzzlepiece.extension",
+                    textPrefix: "插件：",
+                    accessibilityLabel: "插件提醒"
+                )
+            case .success:
+                return StatusSeverityCue(
+                    symbolName: "puzzlepiece.extension.fill",
+                    textPrefix: "插件：",
+                    accessibilityLabel: "插件提醒"
+                )
+            case .error:
+                return StatusSeverityCue(
+                    symbolName: "exclamationmark.triangle.fill",
+                    textPrefix: "插件错误：",
+                    accessibilityLabel: "插件错误"
+                )
+            }
         }
     }
 
@@ -974,6 +1063,27 @@ public struct ResolvedTheme: Sendable {
 
     public var appearance: NSAppearance {
         NSAppearance(named: isDark ? .darkAqua : .aqua) ?? NSAppearance.currentDrawing()
+    }
+
+    public func indicatorColor(for tone: GotooIndicatorTone) -> NSColor {
+        switch tone {
+        case .none: return .clear
+        case .accent: return accent
+        case .success: return success
+        case .warning: return warning
+        case .danger: return danger
+        case .neutral: return inkSecondary
+        }
+    }
+
+    public func indicatorForegroundColor(for tone: GotooIndicatorTone) -> NSColor {
+        switch tone {
+        case .none: return inkPrimary
+        case .accent: return accentForeground
+        case .danger: return dangerForeground
+        case .success, .warning: return isDark ? NSColor(hex: 0x081321) : .white
+        case .neutral: return surfaceRaised
+        }
     }
 
     public init(

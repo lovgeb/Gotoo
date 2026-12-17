@@ -1722,6 +1722,26 @@ public final class GotooPillButton: NSButton {
     public var visualHeight: CGFloat? = nil {
         didSet { needsDisplay = true }
     }
+    public var badgeCount: Int = 0 {
+        didSet {
+            if badgeCount != oldValue { needsDisplay = true }
+        }
+    }
+    public var badgeTone: GotooIndicatorTone = .accent {
+        didSet {
+            if badgeTone != oldValue { needsDisplay = true }
+        }
+    }
+    public var showsIndicatorDot: Bool = false {
+        didSet {
+            if showsIndicatorDot != oldValue { needsDisplay = true }
+        }
+    }
+    public var indicatorDotTone: GotooIndicatorTone = .success {
+        didSet {
+            if indicatorDotTone != oldValue { needsDisplay = true }
+        }
+    }
 
     public func applyTheme() {
         needsDisplay = true
@@ -2111,6 +2131,50 @@ public final class GotooPillButton: NSButton {
             isFlipped: true,
             backingScale: scale
         )
+
+        if badgeCount > 0 {
+            let badgeStr = badgeCount > 9 ? "9+" : "\(badgeCount)"
+            let badgeH: CGFloat = 11
+            let badgeW: CGFloat = badgeCount > 9 ? 15 : 11
+            let badgeRect = NSRect(
+                x: pillBounds.maxX - badgeW,
+                y: pillBounds.minY,
+                width: badgeW,
+                height: badgeH
+            )
+            let badgePath = NSBezierPath(roundedRect: badgeRect, xRadius: badgeH / 2, yRadius: badgeH / 2)
+            theme.statusBarBackground.withAlphaComponent(0.90).setStroke()
+            badgePath.lineWidth = 1.5
+            badgePath.stroke()
+            theme.indicatorColor(for: badgeTone).setFill()
+            badgePath.fill()
+            let badgeAttrs: [NSAttributedString.Key: Any] = [
+                .font: DesignTokens.fontMonoDigits(8.0, weight: .bold),
+                .foregroundColor: theme.indicatorForegroundColor(for: badgeTone),
+            ]
+            GotooTextMetrics.drawOpticallyCenteredText(
+                badgeStr,
+                attributes: badgeAttrs,
+                in: badgeRect,
+                alignment: .center,
+                isFlipped: true,
+                backingScale: scale
+            )
+        } else if showsIndicatorDot && indicatorDotTone != .none {
+            let dotSize: CGFloat = 5.5
+            let dotRect = NSRect(
+                x: pillBounds.maxX - dotSize - 1.5,
+                y: pillBounds.minY + 1.5,
+                width: dotSize,
+                height: dotSize
+            )
+            let dotPath = NSBezierPath(ovalIn: dotRect)
+            theme.statusBarBackground.withAlphaComponent(0.90).setStroke()
+            dotPath.lineWidth = 1.5
+            dotPath.stroke()
+            theme.indicatorColor(for: indicatorDotTone).setFill()
+            dotPath.fill()
+        }
 
         if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
             let focusPath = NSBezierPath(roundedRect: pillBounds.insetBy(dx: 1, dy: 1), xRadius: max(1, cornerRadius - 1), yRadius: max(1, cornerRadius - 1))

@@ -26,18 +26,90 @@ public struct PluginReminderDeliveryResult: Sendable, Equatable {
     }
 }
 
+/// 通知领域分类，用于在系统通知中心按线程与副标题区分文件任务、远程连接、AI 自动化与插件提醒。
+public enum NotificationCategory: String, Codable, Sendable, Equatable, CaseIterable {
+    case localFile
+    case remoteServer
+    case aiAutomation
+    case plugin
+
+    public var threadIdentifier: String {
+        "gotoo.\(rawValue)"
+    }
+
+    public var defaultSubtitle: String {
+        switch self {
+        case .localFile: return "文件任务"
+        case .remoteServer: return "远程连接与服务器"
+        case .aiAutomation: return "AI 自动化"
+        case .plugin: return "插件提醒"
+        }
+    }
+}
+
+/// 用户点击系统通知横幅后的精确应用内导航目标。
+public enum NotificationActivationAction: Sendable, Equatable {
+    case revealURL(URL)
+    case openTerminal
+    case openAIInbox
+    case openAITimeline
+    case openGhostDiff
+    case openTailscalePreferences
+    case openTasks
+}
+
+/// 通知路由决策结果，区分静默屏蔽、仅更新角标/符号、状态栏与角标提示、以及系统通知中心投递。
+public enum NotificationRoutingDecision: Sendable, Equatable {
+    case suppressed(reason: String)
+    case badgeOnly
+    case inAppStatusAndBadge
+    case systemNotification
+
+    public var deliversSystemNotification: Bool {
+        self == .systemNotification
+    }
+}
+
 /// 本地通知投递载荷（严格 Sendable，避免跨并发域传递非 Sendable 的 UNNotificationRequest）。
 public struct NotificationPayload: Sendable, Equatable {
     public let identifier: String
+    public let category: NotificationCategory
     public let title: String
+    public let subtitle: String?
     public let body: String
+    public let threadIdentifier: String?
+    public let silentSound: Bool
     public let revealURL: URL?
+    public let activationAction: NotificationActivationAction?
 
-    public init(identifier: String = UUID().uuidString, title: String, body: String, revealURL: URL? = nil) {
+    public var resolvedSubtitle: String {
+        subtitle ?? category.defaultSubtitle
+    }
+
+    public var resolvedThreadIdentifier: String {
+        threadIdentifier ?? category.threadIdentifier
+    }
+
+    public init(
+        identifier: String = UUID().uuidString,
+        category: NotificationCategory = .localFile,
+        title: String,
+        subtitle: String? = nil,
+        body: String,
+        threadIdentifier: String? = nil,
+        silentSound: Bool = false,
+        revealURL: URL? = nil,
+        activationAction: NotificationActivationAction? = nil
+    ) {
         self.identifier = identifier
+        self.category = category
         self.title = title
+        self.subtitle = subtitle
         self.body = body
+        self.threadIdentifier = threadIdentifier
+        self.silentSound = silentSound
         self.revealURL = revealURL
+        self.activationAction = activationAction
     }
 }
 
@@ -50,6 +122,7 @@ public protocol NotificationDelivering: Sendable {
 /// 基于 Apple UserNotifications 框架的默认系统通知投递实现。
 public struct SystemNotificationDelivery: NotificationDelivering, Sendable {
     public static let revealPathUserInfoKey = "gotoo.revealPath"
+    public static let activationKindUserInfoKey = "gotoo.activationKind"
 
     public init() {}
 
@@ -88,10 +161,37 @@ public struct SystemNotificationDelivery: NotificationDelivering, Sendable {
 
         let content = UNMutableNotificationContent()
         content.title = payload.title
+        content.subtitle = payload.resolvedSubtitle
         content.body = payload.body
-        content.sound = .default
-        if let revealURL = payload.revealURL, revealURL.isFileURL {
-            content.userInfo = [revealPathUserInfoKey: revealURL.standardizedFileURL.path]
+        content.threadIdentifier = payload.resolvedThreadIdentifier
+        content.sound = payload.silentSound ? nil : .default
+
+        var userInfo: [AnyHashable: Any] = [:]
+        if let action = payload.activationAction {
+            switch action {
+            case .revealURL(let url):
+                userInfo[activationKindUserInfoKey] = "revealURL"
+                if url.isFileURL {
+                    userInfo[revealPathUserInfoKey] = url.standardizedFileURL.path
+                }
+            case .openTerminal:
+                userInfo[activationKindUserInfoKey] = "openTerminal"
+            case .openAIInbox:
+                userInfo[activationKindUserInfoKey] = "openAIInbox"
+            case .openAITimeline:
+                userInfo[activationKindUserInfoKey] = "openAITimeline"
+            case .openGhostDiff:
+                userInfo[activationKindUserInfoKey] = "openGhostDiff"
+            case .openTailscalePreferences:
+                userInfo[activationKindUserInfoKey] = "openTailscalePreferences"
+            case .openTasks:
+                userInfo[activationKindUserInfoKey] = "openTasks"
+            }
+        } else if let revealURL = payload.revealURL, revealURL.isFileURL {
+            userInfo[revealPathUserInfoKey] = revealURL.standardizedFileURL.path
+        }
+        if !userInfo.isEmpty {
+            content.userInfo = userInfo
         }
 
         let request = UNNotificationRequest(
@@ -103,30 +203,36 @@ public struct SystemNotificationDelivery: NotificationDelivering, Sendable {
     }
 }
 
-/// 原生 macOS 通知服务：封装 UNUserNotificationCenter 代理、懒授权、免打扰时段评估与横幅投递。
+/// 原生 macOS 通知服务：封装 UNUserNotificationCenter 代理、懒授权、免打扰时段评估与分层低打扰投递路由。
 @MainActor
 public final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
     public static let shared = NotificationService()
+    public static let longLocalTaskDurationThreshold: TimeInterval = 15.0
 
     public var onActivateRevealURL: ((URL) -> Void)?
+    public var onActivateAction: ((NotificationActivationAction) -> Void)?
     public var onPluginInAppReminder: ((String, String, String, String, URL?) -> Void)?
+    public var onPluginBadgeReminder: ((String, String, String, String, URL?) -> Void)?
 
     private let delivery: any NotificationDelivering
     private let settingsProvider: @MainActor () -> NotificationSettings
     private let calendar: Calendar
     private let nowProvider: @MainActor () -> Date
+    private let isAppActiveProvider: @MainActor () -> Bool
 
     public init(
         delivery: any NotificationDelivering = SystemNotificationDelivery(),
         settingsProvider: @escaping @MainActor () -> NotificationSettings = { AppState.shared.settings.notifications },
         calendar: Calendar = .current,
-        nowProvider: @escaping @MainActor () -> Date = { Date() }
+        nowProvider: @escaping @MainActor () -> Date = { Date() },
+        isAppActiveProvider: @escaping @MainActor () -> Bool = { NSApp?.isActive ?? false }
     ) {
         self.delivery = delivery
         self.settingsProvider = settingsProvider
         self.calendar = calendar
         self.nowProvider = nowProvider
+        self.isAppActiveProvider = isAppActiveProvider
         super.init()
     }
 
@@ -176,22 +282,113 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
         return hour >= start || hour < end
     }
 
-    /// 路由任务队列完成或失败通知。返回是否已派发投递。
+    /// 路由任务队列完成或失败通知：
+    /// 1. 本地文件移动永远静默（不弹窗打扰）；
+    /// 2. 常规耗时短的本地复制/压缩/解压不弹系统横幅；
+    /// 3. 远程传输与长耗时后台任务按前景抑制、免打扰与远程开关分层投递。
     @discardableResult
-    public func notifyTaskFinished(
+    public func routeTaskFinished(
         kind: TaskQueue.Kind,
         title: String,
         destination: URL,
         errorMessage: String?,
         settings overrideSettings: NotificationSettings? = nil,
         at overrideDate: Date? = nil,
-        isUrgent: Bool = false
-    ) -> Bool {
+        isUrgent: Bool = false,
+        isRemoteTransfer: Bool = false,
+        isSilentAutoSaveBack: Bool = false,
+        durationSeconds: TimeInterval? = nil
+    ) -> NotificationRoutingDecision {
+        let isRemote = isRemoteTransfer || kind == .download || kind == .upload
+        if !isRemote && kind == .move {
+            return .suppressed(reason: "local_move_silent")
+        }
+
         let settings = overrideSettings ?? settingsProvider()
-        guard settings.notifyOnTaskCompletion else { return false }
         let now = overrideDate ?? nowProvider()
+        let isError = (errorMessage?.isEmpty == false)
+        let safeRevealURL = destination.isFileURL ? destination.standardizedFileURL : nil
+
+        if isSilentAutoSaveBack {
+            guard isError, let errorMessage else {
+                return .inAppStatusAndBadge
+            }
+            guard settings.notifyOnRemoteEvents else {
+                return .suppressed(reason: "disabled_by_user")
+            }
+            if !isUrgent && Self.isInQuietHours(settings: settings, at: now, calendar: calendar) {
+                return .suppressed(reason: "quiet_hours")
+            }
+            if !isUrgent && settings.suppressSystemNotificationsWhenActive && isAppActiveProvider() {
+                return .inAppStatusAndBadge
+            }
+            let payload = NotificationPayload(
+                category: .remoteServer,
+                title: "\(kind.rawValue)失败",
+                subtitle: "远程编辑回传",
+                body: "\(title)：\(errorMessage)",
+                silentSound: false,
+                revealURL: safeRevealURL,
+                activationAction: .openTasks
+            )
+            dispatchDelivery(payload)
+            return .systemNotification
+        }
+
+        if isRemote {
+            guard settings.notifyOnRemoteEvents && (isError || settings.notifyOnTaskCompletion) else {
+                return .suppressed(reason: "disabled_by_user")
+            }
+            if !isUrgent && Self.isInQuietHours(settings: settings, at: now, calendar: calendar) {
+                return .suppressed(reason: "quiet_hours")
+            }
+            if !isUrgent && settings.suppressSystemNotificationsWhenActive && isAppActiveProvider() {
+                return .inAppStatusAndBadge
+            }
+            let notificationTitle: String
+            let notificationBody: String
+            if let errorMessage, !errorMessage.isEmpty {
+                notificationTitle = "\(kind.rawValue)失败"
+                notificationBody = "\(title)：\(errorMessage)"
+            } else {
+                notificationTitle = "\(kind.rawValue)已完成"
+                let destName = destination.lastPathComponent
+                if !destName.isEmpty && !title.contains(destName) {
+                    notificationBody = "\(title) → \(destName)"
+                } else {
+                    notificationBody = title
+                }
+            }
+            let activation: NotificationActivationAction =
+                isError ? .openTasks : (safeRevealURL.map { .revealURL($0) } ?? .openTasks)
+            let payload = NotificationPayload(
+                category: .remoteServer,
+                title: notificationTitle,
+                subtitle: "远程传输",
+                body: notificationBody,
+                silentSound: !isError,
+                revealURL: safeRevealURL,
+                activationAction: activation
+            )
+            dispatchDelivery(payload)
+            return .systemNotification
+        }
+
+        guard settings.notifyOnTaskCompletion else {
+            return .suppressed(reason: "disabled_by_user")
+        }
+
+        if !isError {
+            guard (durationSeconds ?? 0) >= Self.longLocalTaskDurationThreshold else {
+                return .suppressed(reason: "routine_local_task_silent")
+            }
+        }
+
         if !isUrgent && Self.isInQuietHours(settings: settings, at: now, calendar: calendar) {
-            return false
+            return .suppressed(reason: "quiet_hours")
+        }
+        if !isUrgent && settings.suppressSystemNotificationsWhenActive && isAppActiveProvider() {
+            return .inAppStatusAndBadge
         }
 
         let notificationTitle: String
@@ -210,12 +407,122 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
         }
 
         let payload = NotificationPayload(
+            category: .localFile,
             title: notificationTitle,
+            subtitle: "文件任务",
             body: notificationBody,
-            revealURL: destination.isFileURL ? destination.standardizedFileURL : nil
+            silentSound: !isError,
+            revealURL: safeRevealURL,
+            activationAction: isError ? .openTasks : safeRevealURL.map { .revealURL($0) }
         )
         dispatchDelivery(payload)
-        return true
+        return .systemNotification
+    }
+
+    /// 路由任务队列完成或失败通知。返回是否已派发系统通知中心投递。
+    @discardableResult
+    public func notifyTaskFinished(
+        kind: TaskQueue.Kind,
+        title: String,
+        destination: URL,
+        errorMessage: String?,
+        settings overrideSettings: NotificationSettings? = nil,
+        at overrideDate: Date? = nil,
+        isUrgent: Bool = false,
+        isRemoteTransfer: Bool = false,
+        isSilentAutoSaveBack: Bool = false,
+        durationSeconds: TimeInterval? = nil
+    ) -> Bool {
+        routeTaskFinished(
+            kind: kind,
+            title: title,
+            destination: destination,
+            errorMessage: errorMessage,
+            settings: overrideSettings,
+            at: overrideDate,
+            isUrgent: isUrgent,
+            isRemoteTransfer: isRemoteTransfer,
+            isSilentAutoSaveBack: isSilentAutoSaveBack,
+            durationSeconds: durationSeconds
+        ).deliversSystemNotification
+    }
+
+    /// 路由远程连接、服务器、Tailscale 与 SSH 状态通知。
+    @discardableResult
+    public func notifyRemoteEvent(
+        eventTitle: String,
+        body: String,
+        subtitle: String = "远程服务器",
+        isError: Bool,
+        requiresUserAction: Bool = false,
+        activationAction: NotificationActivationAction? = nil,
+        settings overrideSettings: NotificationSettings? = nil,
+        at overrideDate: Date? = nil,
+        isUrgent: Bool = false
+    ) -> NotificationRoutingDecision {
+        let settings = overrideSettings ?? settingsProvider()
+        guard settings.notifyOnRemoteEvents else {
+            return .badgeOnly
+        }
+        let now = overrideDate ?? nowProvider()
+        if !isUrgent && Self.isInQuietHours(settings: settings, at: now, calendar: calendar) {
+            return .badgeOnly
+        }
+        if !isUrgent && settings.suppressSystemNotificationsWhenActive && isAppActiveProvider() {
+            return .inAppStatusAndBadge
+        }
+
+        let payload = NotificationPayload(
+            category: .remoteServer,
+            title: eventTitle,
+            subtitle: subtitle,
+            body: body,
+            silentSound: !(isError || requiresUserAction || isUrgent),
+            activationAction: activationAction
+        )
+        dispatchDelivery(payload)
+        return .systemNotification
+    }
+
+    /// 路由 AI 自动化动作（自动收件箱、外部 MCP 代理待审批计划等）通知。
+    /// 常规静默自动执行始终仅更新徽标/数字标识；仅在失败或需要人工确认时触发提醒。
+    @discardableResult
+    public func notifyAIAutomationEvent(
+        title: String,
+        body: String,
+        subtitle: String = "AI 自动化",
+        isError: Bool = false,
+        requiresUserAction: Bool = false,
+        activationAction: NotificationActivationAction? = nil,
+        settings overrideSettings: NotificationSettings? = nil,
+        at overrideDate: Date? = nil,
+        isUrgent: Bool = false
+    ) -> NotificationRoutingDecision {
+        guard isError || requiresUserAction || isUrgent else {
+            return .badgeOnly
+        }
+        let settings = overrideSettings ?? settingsProvider()
+        guard settings.notifyOnAIAutomation else {
+            return .badgeOnly
+        }
+        let now = overrideDate ?? nowProvider()
+        if !isUrgent && Self.isInQuietHours(settings: settings, at: now, calendar: calendar) {
+            return .badgeOnly
+        }
+        if !isUrgent && settings.suppressSystemNotificationsWhenActive && isAppActiveProvider() {
+            return .inAppStatusAndBadge
+        }
+
+        let payload = NotificationPayload(
+            category: .aiAutomation,
+            title: title,
+            subtitle: subtitle,
+            body: body,
+            silentSound: !(isError || requiresUserAction || isUrgent),
+            activationAction: activationAction
+        )
+        dispatchDelivery(payload)
+        return .systemNotification
     }
 
     /// 路由安装包自动安装结果通知。返回是否已派发投递。
@@ -238,6 +545,10 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
         let installedAppURLs = results.flatMap(\.installedAppURLs)
         let okCount = results.filter(\.succeeded).count
         let failCount = results.count - okCount
+
+        if failCount == 0 && !isUrgent && settings.suppressSystemNotificationsWhenActive && isAppActiveProvider() {
+            return false
+        }
 
         let notificationTitle: String
         let notificationBody: String
@@ -265,10 +576,15 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
             revealURL = installedAppURLs.first ?? AppInstallerService.defaultApplicationsDirectory
         }
 
+        let safeRevealURL = (revealURL?.isFileURL == true) ? revealURL?.standardizedFileURL : nil
         let payload = NotificationPayload(
+            category: .aiAutomation,
             title: notificationTitle,
+            subtitle: "自动安装",
             body: notificationBody,
-            revealURL: revealURL?.isFileURL == true ? revealURL?.standardizedFileURL : nil
+            silentSound: failCount == 0,
+            revealURL: safeRevealURL,
+            activationAction: safeRevealURL.map { .revealURL($0) }
         )
         dispatchDelivery(payload)
         return true
@@ -288,7 +604,7 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
         )
     }
 
-    /// 路由插件主动发起的提醒：遵循插件提醒开关、免打扰时段与投递样式。
+    /// 路由插件主动发起的提醒：遵循插件提醒开关、免打扰时段、前景抑制与投递样式。
     @discardableResult
     public func notifyPluginReminder(
         pluginID: String,
@@ -319,36 +635,88 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
         let safeRevealURL = (revealURL?.isFileURL == true) ? revealURL?.standardizedFileURL : nil
         let resolvedName = pluginName.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedTitle = cleanTitle.isEmpty ? (resolvedName.isEmpty ? pluginID : resolvedName) : cleanTitle
+        let pluginSubtitle = resolvedName.isEmpty ? "插件提醒" : "插件 · \(resolvedName)"
+        let suppressSystemBanner = !urgent && settings.suppressSystemNotificationsWhenActive && isAppActiveProvider()
 
         switch settings.reminderDeliveryStyle {
         case .bubbleAndSystem:
             onPluginInAppReminder?(pluginID, resolvedName, resolvedTitle, cleanBody, safeRevealURL)
-            let payload = NotificationPayload(
-                title: resolvedTitle,
-                body: cleanBody,
-                revealURL: safeRevealURL
-            )
-            dispatchDelivery(payload)
+            if suppressSystemBanner {
+                onPluginBadgeReminder?(pluginID, resolvedName, resolvedTitle, cleanBody, safeRevealURL)
+            } else {
+                let payload = NotificationPayload(
+                    category: .plugin,
+                    title: resolvedTitle,
+                    subtitle: pluginSubtitle,
+                    body: cleanBody,
+                    silentSound: !urgent,
+                    revealURL: safeRevealURL,
+                    activationAction: safeRevealURL.map { .revealURL($0) }
+                )
+                dispatchDelivery(payload)
+            }
             return PluginReminderDeliveryResult(delivered: true, reason: nil)
         case .systemOnly:
-            let payload = NotificationPayload(
-                title: resolvedTitle,
-                body: cleanBody,
-                revealURL: safeRevealURL
-            )
-            dispatchDelivery(payload)
+            if suppressSystemBanner {
+                onPluginBadgeReminder?(pluginID, resolvedName, resolvedTitle, cleanBody, safeRevealURL)
+            } else {
+                let payload = NotificationPayload(
+                    category: .plugin,
+                    title: resolvedTitle,
+                    subtitle: pluginSubtitle,
+                    body: cleanBody,
+                    silentSound: !urgent,
+                    revealURL: safeRevealURL,
+                    activationAction: safeRevealURL.map { .revealURL($0) }
+                )
+                dispatchDelivery(payload)
+            }
             return PluginReminderDeliveryResult(delivered: true, reason: nil)
-        case .bubbleOnly, .badgeOnly:
+        case .bubbleOnly:
             onPluginInAppReminder?(pluginID, resolvedName, resolvedTitle, cleanBody, safeRevealURL)
+            return PluginReminderDeliveryResult(delivered: true, reason: nil)
+        case .badgeOnly:
+            onPluginBadgeReminder?(pluginID, resolvedName, resolvedTitle, cleanBody, safeRevealURL)
             return PluginReminderDeliveryResult(delivered: true, reason: nil)
         }
     }
 
-    /// 处理通知横幅点击后的激活与目录/应用定位。
-    public func handleNotificationActivation(revealPath: String?) {
-        if let revealPath, !revealPath.isEmpty {
-            let targetURL = URL(fileURLWithPath: revealPath).standardizedFileURL
-            if let onActivateRevealURL {
+    /// 处理通知横幅点击后的激活与精确路由。
+    public func handleNotificationActivation(revealPath: String?, activationKind: String? = nil) {
+        let resolvedAction: NotificationActivationAction?
+        switch activationKind {
+        case "openTerminal":
+            resolvedAction = .openTerminal
+        case "openAIInbox":
+            resolvedAction = .openAIInbox
+        case "openAITimeline":
+            resolvedAction = .openAITimeline
+        case "openGhostDiff":
+            resolvedAction = .openGhostDiff
+        case "openTailscalePreferences":
+            resolvedAction = .openTailscalePreferences
+        case "openTasks":
+            resolvedAction = .openTasks
+        case "revealURL":
+            if let revealPath, !revealPath.isEmpty {
+                resolvedAction = .revealURL(URL(fileURLWithPath: revealPath).standardizedFileURL)
+            } else {
+                resolvedAction = nil
+            }
+        default:
+            if let revealPath, !revealPath.isEmpty {
+                resolvedAction = .revealURL(URL(fileURLWithPath: revealPath).standardizedFileURL)
+            } else {
+                resolvedAction = nil
+            }
+        }
+
+        if let resolvedAction {
+            if let onActivateAction {
+                onActivateAction(resolvedAction)
+                return
+            }
+            if case .revealURL(let targetURL) = resolvedAction, let onActivateRevealURL {
                 onActivateRevealURL(targetURL)
                 return
             }
@@ -378,14 +746,19 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        if notification.request.content.sound == nil {
+            return [.banner, .list]
+        }
+        return [.banner, .list, .sound]
     }
 
     nonisolated public func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let revealPath = response.notification.request.content.userInfo[SystemNotificationDelivery.revealPathUserInfoKey] as? String
-        await handleNotificationActivation(revealPath: revealPath)
+        let userInfo = response.notification.request.content.userInfo
+        let revealPath = userInfo[SystemNotificationDelivery.revealPathUserInfoKey] as? String
+        let activationKind = userInfo[SystemNotificationDelivery.activationKindUserInfoKey] as? String
+        await handleNotificationActivation(revealPath: revealPath, activationKind: activationKind)
     }
 }

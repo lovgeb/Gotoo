@@ -100,6 +100,9 @@ public enum ReminderDeliveryStyle: String, CaseIterable, LegacyRawValueDecodable
 public struct NotificationSettings: Codable, Sendable, Equatable {
     public var notifyOnTaskCompletion: Bool = true
     public var notifyOnAutoInstall: Bool = true
+    public var notifyOnRemoteEvents: Bool = true
+    public var notifyOnAIAutomation: Bool = true
+    public var suppressSystemNotificationsWhenActive: Bool = true
     public var allowPluginReminders: Bool = true
     public var reminderDeliveryStyle: ReminderDeliveryStyle = .bubbleAndSystem
     public var quietHoursEnabled: Bool = false
@@ -109,6 +112,9 @@ public struct NotificationSettings: Codable, Sendable, Equatable {
     public init(
         notifyOnTaskCompletion: Bool = true,
         notifyOnAutoInstall: Bool = true,
+        notifyOnRemoteEvents: Bool = true,
+        notifyOnAIAutomation: Bool = true,
+        suppressSystemNotificationsWhenActive: Bool = true,
         allowPluginReminders: Bool = true,
         reminderDeliveryStyle: ReminderDeliveryStyle = .bubbleAndSystem,
         quietHoursEnabled: Bool = false,
@@ -117,6 +123,9 @@ public struct NotificationSettings: Codable, Sendable, Equatable {
     ) {
         self.notifyOnTaskCompletion = notifyOnTaskCompletion
         self.notifyOnAutoInstall = notifyOnAutoInstall
+        self.notifyOnRemoteEvents = notifyOnRemoteEvents
+        self.notifyOnAIAutomation = notifyOnAIAutomation
+        self.suppressSystemNotificationsWhenActive = suppressSystemNotificationsWhenActive
         self.allowPluginReminders = allowPluginReminders
         self.reminderDeliveryStyle = reminderDeliveryStyle
         self.quietHoursEnabled = quietHoursEnabled
@@ -127,6 +136,9 @@ public struct NotificationSettings: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case notifyOnTaskCompletion
         case notifyOnAutoInstall
+        case notifyOnRemoteEvents
+        case notifyOnAIAutomation
+        case suppressSystemNotificationsWhenActive
         case allowPluginReminders
         case reminderDeliveryStyle
         case quietHoursEnabled
@@ -138,6 +150,9 @@ public struct NotificationSettings: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         notifyOnTaskCompletion = try c.decodeIfPresent(Bool.self, forKey: .notifyOnTaskCompletion) ?? true
         notifyOnAutoInstall = try c.decodeIfPresent(Bool.self, forKey: .notifyOnAutoInstall) ?? true
+        notifyOnRemoteEvents = try c.decodeIfPresent(Bool.self, forKey: .notifyOnRemoteEvents) ?? true
+        notifyOnAIAutomation = try c.decodeIfPresent(Bool.self, forKey: .notifyOnAIAutomation) ?? true
+        suppressSystemNotificationsWhenActive = try c.decodeIfPresent(Bool.self, forKey: .suppressSystemNotificationsWhenActive) ?? true
         allowPluginReminders = try c.decodeIfPresent(Bool.self, forKey: .allowPluginReminders) ?? true
         reminderDeliveryStyle = (try? c.decodeIfPresent(ReminderDeliveryStyle.self, forKey: .reminderDeliveryStyle)) ?? .bubbleAndSystem
         quietHoursEnabled = try c.decodeIfPresent(Bool.self, forKey: .quietHoursEnabled) ?? false

@@ -3361,6 +3361,69 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         NotificationService.shared.requestAuthorizationIfNeeded()
                     }
                 },
+                .toggle(
+                    title: GotooL10n.text(
+                        "prefs.notifications.suppressForegroundTitle",
+                        defaultValue: "Use In-App Badges Instead of Banners When Active"
+                    ),
+                    subtitle: GotooL10n.text(
+                        "prefs.notifications.suppressForegroundSub",
+                        defaultValue:
+                            "Suppress redundant macOS Notification Center banners while Gotoo is focused, showing badges and status bar cues instead"
+                    ),
+                    isOn: settings.notifications.suppressSystemNotificationsWhenActive
+                ) { isOn in
+                    AppState.shared.updateSettings { $0.notifications.suppressSystemNotificationsWhenActive = isOn }
+                },
+            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading(
+            GotooL10n.text(
+                "prefs.section.notifications.important",
+                defaultValue: "Remote Connections, Servers & AI Automation"
+            ),
+            to: doc,
+            x: cardX,
+            y: y,
+            width: cardW,
+            theme: theme
+        )
+        y = addSettingGroup(
+            [
+                .toggle(
+                    title: GotooL10n.text(
+                        "prefs.notifications.remoteEventsTitle",
+                        defaultValue: "Notify on Remote Server, SSH & Tailscale Events"
+                    ),
+                    subtitle: GotooL10n.text(
+                        "prefs.notifications.remoteEventsSub",
+                        defaultValue:
+                            "Send alerts when SSH sessions drop, servers fail, or Tailscale needs login (active sessions and online peers always update in-app badges)"
+                    ),
+                    isOn: settings.notifications.notifyOnRemoteEvents
+                ) { isOn in
+                    AppState.shared.updateSettings { $0.notifications.notifyOnRemoteEvents = isOn }
+                    if isOn {
+                        NotificationService.shared.requestAuthorizationIfNeeded()
+                    }
+                },
+                .toggle(
+                    title: GotooL10n.text(
+                        "prefs.notifications.aiAutomationTitle",
+                        defaultValue: "Notify on AI Automation Actions Needing Review or Failing"
+                    ),
+                    subtitle: GotooL10n.text(
+                        "prefs.notifications.aiAutomationSub",
+                        defaultValue:
+                            "Notify when an external AI plan requires approval or an Auto-Inbox rule fails (routine auto-execution stays silent with a timeline badge)"
+                    ),
+                    isOn: settings.notifications.notifyOnAIAutomation
+                ) { isOn in
+                    AppState.shared.updateSettings { $0.notifications.notifyOnAIAutomation = isOn }
+                    if isOn {
+                        NotificationService.shared.requestAuthorizationIfNeeded()
+                    }
+                },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading(

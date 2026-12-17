@@ -1840,6 +1840,8 @@ public final class EmbeddedTerminalPanelView: NSView {
     public var onRefreshTailscale: (() -> Void)?
     public var onFontSizeChanged: ((CGFloat) -> Void)?
     public var onCloseTabRequested: (() -> Void)?
+    public var onSSHSessionsChanged: (() -> Void)?
+    public var onSSHSessionUnexpectedExit: ((_ displayTitle: String, _ exitCode: Int32, _ isTailscaleSSH: Bool) -> Void)?
 
     private let shadowHost = ShadowCardHostView(frame: .zero)
     private let cardContainer = InnerRimCardView(frame: .zero)
@@ -1897,6 +1899,20 @@ public final class EmbeddedTerminalPanelView: NSView {
     }
 
     public var activeSessionCount: Int { sessions.count }
+
+    public var activeSSHSessionCount: Int {
+        sessions.filter { $0.sshSpec != nil && $0.isRunning && !$0.isExited }.count
+    }
+
+    public var activeSSHServerIDs: Set<UUID> {
+        var ids = Set<UUID>()
+        for session in sessions where session.isRunning && !session.isExited {
+            if let spec = session.sshSpec, case .savedServer(let cfg) = spec.target {
+                ids.insert(cfg.id)
+            }
+        }
+        return ids
+    }
 
     public var isSessionRunning: Bool {
         activeSession?.isRunning == true
@@ -2559,6 +2575,7 @@ public final class EmbeddedTerminalPanelView: NSView {
         } else {
             syncTabBar()
         }
+        onSSHSessionsChanged?()
     }
 
     public func closeSession(id: UUID) {
@@ -2579,6 +2596,7 @@ public final class EmbeddedTerminalPanelView: NSView {
         } else {
             syncTabBar()
         }
+        onSSHSessionsChanged?()
     }
 
     public func terminateSession() {
@@ -2592,6 +2610,7 @@ public final class EmbeddedTerminalPanelView: NSView {
         sessions.removeAll()
         activeSessionID = nil
         syncTabBar()
+        onSSHSessionsChanged?()
     }
 
     // MARK: - 内部会话生命周期
@@ -2791,9 +2810,11 @@ public final class EmbeddedTerminalPanelView: NSView {
                 exitedBanner.isHidden = false
                 canvasView.needsDisplay = true
             }
+            onSSHSessionUnexpectedExit?(spec.displayTitle, -1, spec.badgeText == "TS-SSH")
         }
         syncTabBar()
         refreshHeaderState()
+        onSSHSessionsChanged?()
         return started
     }
 
@@ -2828,6 +2849,10 @@ public final class EmbeddedTerminalPanelView: NSView {
                     self.refreshHeaderState()
                 }
                 self.syncTabBar()
+                self.onSSHSessionsChanged?()
+                if let spec = session.sshSpec, code != 0 {
+                    self.onSSHSessionUnexpectedExit?(spec.displayTitle, code, spec.badgeText == "TS-SSH")
+                }
             }
         }
     }

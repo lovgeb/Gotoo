@@ -4768,4 +4768,122 @@ struct ComprehensiveOptimizationTests {
             #expect(abs(tab0.iconMidY - tab1.iconMidY) <= 1.0)
         }
     }
+
+    @MainActor
+    @Test("2x pixel verification: GotooPillButton, IconToolButton, and SidebarCellView status indicator badges align cleanly")
+    func notificationIndicatorBadges2xPixelAlignment() throws {
+        let state = AppState.shared
+        let origPreset = state.settings.themePreset
+        let origAppearance = state.settings.appearanceMode
+        defer { state.applyTheme(preset: origPreset, appearance: origAppearance) }
+
+        func rasterize2x(_ view: NSView) throws -> NSBitmapImageRep {
+            let size = view.bounds.size
+            let pw = Int(ceil(size.width * 2))
+            let ph = Int(ceil(size.height * 2))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                )
+            )
+            rep.size = size
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return rep
+        }
+
+        func countInkPixels(
+            in rep: NSBitmapImageRep,
+            xRange: ClosedRange<Int>,
+            yRange: ClosedRange<Int>,
+            bgPt: (Int, Int),
+            threshold: Int = 45
+        ) throws -> (count: Int, minX: Int, maxX: Int, minY: Int, maxY: Int) {
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bgOff = bgPt.1 * bpr + bgPt.0 * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+            var count = 0
+            var loX = Int.max
+            var hiX = Int.min
+            var loY = Int.max
+            var hiY = Int.min
+            for x in max(0, xRange.lowerBound)...min(rep.pixelsWide - 1, xRange.upperBound) {
+                for y in max(0, yRange.lowerBound)...min(rep.pixelsHigh - 1, yRange.upperBound) {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > threshold && data[off + 3] > 60 {
+                        count += 1
+                        loX = min(loX, x)
+                        hiX = max(hiX, x)
+                        loY = min(loY, y)
+                        hiY = max(hiY, y)
+                    }
+                }
+            }
+            return (count, loX, hiX, loY, hiY)
+        }
+
+        for appearance: AppearanceMode in [.light, .dark] {
+            state.applyTheme(preset: .classic, appearance: appearance)
+
+            // 1. GotooPillButton (isFlipped == true): corner numeric badge at top-right (small y in rep)
+            let pillBtn = GotooPillButton(title: "", symbol: "tray.2.fill", style: .ghost, compactIconOnly: true)
+            pillBtn.frame = NSRect(x: 0, y: 0, width: 24, height: 20)
+            pillBtn.badgeCount = 3
+            pillBtn.badgeTone = .accent
+            let pillWin = NSWindow(contentRect: pillBtn.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            pillWin.appearance = state.resolvedTheme.appearance
+            pillWin.contentView = pillBtn
+            let pillRep = try rasterize2x(pillBtn)
+            let pillBadgeInk = try countInkPixels(in: pillRep, xRange: 24...47, yRange: 0...22, bgPt: (2, 2))
+            #expect(pillBadgeInk.count >= 40)
+
+            // 2. IconToolButton (isFlipped == false): top-right badge renders in upper-right quadrant (small y in rep)
+            let toolBtn = IconToolButton(symbol: "terminal", tooltip: "Terminal")
+            toolBtn.frame = NSRect(x: 0, y: 0, width: 26, height: 26)
+            toolBtn.badgeCount = 2
+            toolBtn.badgeTone = .success
+            let toolWin = NSWindow(contentRect: toolBtn.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            toolWin.appearance = state.resolvedTheme.appearance
+            toolWin.contentView = toolBtn
+            let toolRep = try rasterize2x(toolBtn)
+            let toolBadgeInk = try countInkPixels(in: toolRep, xRange: 22...51, yRange: 0...28, bgPt: (2, 48))
+            #expect(toolBadgeInk.count >= 40)
+
+            // 3. SidebarCellView section badge ("3", .success) aligns horizontally & optically with section header
+            let tsSec = SidebarNode(
+                id: "sec-tailscale",
+                kind: .section,
+                title: "Tailscale",
+                children: [SidebarNode(id: "ts-1", kind: .tailscaleNode, title: "studio")],
+                statusBadgeText: "3",
+                statusIndicatorTone: .success,
+                statusSymbolName: "circle.fill",
+                statusTooltip: "3 台设备在线"
+            )
+            let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 224, height: 24))
+            cell.configure(node: tsSec, selected: false, isFirstSection: false, isExpanded: true)
+            cell.layoutSubtreeIfNeeded()
+            let cellWin = NSWindow(contentRect: cell.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            cellWin.appearance = state.resolvedTheme.appearance
+            cellWin.contentView = cell
+            cell.layoutSubtreeIfNeeded()
+            let cellRep = try rasterize2x(cell)
+            let rightInk = try countInkPixels(in: cellRep, xRange: 280...440, yRange: 2...46, bgPt: (260, 24), threshold: 25)
+            #expect(rightInk.count >= 30)
+            #expect(cell.statusIndicatorHiddenForTesting == false)
+        }
+    }
 }

@@ -161,6 +161,7 @@ public final class AppState {
     public var stashEntries: [FileEntry] { stashItems.map(\.entry) }
     public private(set) var statusMessage: String = ""
     public private(set) var statusSeverity: StatusSeverity = .info
+    public private(set) var statusCategory: StatusCategory = .general
     public private(set) var statusAction: StatusAction? = nil
 
     public private(set) var clipboardService = ClipboardService()
@@ -183,6 +184,44 @@ public final class AppState {
             if cachedPendingInboxCount != oldValue { emit(.status) }
         }
     }
+    public var unreadAIAutoActionCount: Int = 0 {
+        didSet {
+            if unreadAIAutoActionCount != oldValue { emit(.status) }
+        }
+    }
+    public var unreadAIInboxErrorCount: Int = 0 {
+        didSet {
+            if unreadAIInboxErrorCount != oldValue { emit(.status) }
+        }
+    }
+    public var unreadRemoteTransferCompletedCount: Int = 0 {
+        didSet {
+            if unreadRemoteTransferCompletedCount != oldValue { emit(.status) }
+        }
+    }
+    public var unreadPluginReminderCount: Int = 0 {
+        didSet {
+            if unreadPluginReminderCount != oldValue { emit(.status) }
+        }
+    }
+    public var latestPluginReminderSummary: String? = nil
+    public var activeSSHSessionCount: Int = 0 {
+        didSet {
+            if activeSSHSessionCount != oldValue { emit(.status) }
+        }
+    }
+    public var unreadSSHAlertCount: Int = 0 {
+        didSet {
+            if unreadSSHAlertCount != oldValue { emit(.status) }
+        }
+    }
+    public var latestSSHAlertSummary: String? = nil
+    public var activeSSHServerIDs: Set<UUID> = []
+    public var remoteServerHealth: [UUID: RemoteConnectionHealth] = [:]
+    public var cloudAccountHealth: [UUID: RemoteConnectionHealth] = [:]
+    internal var notificationServiceForTesting: NotificationService?
+    private var hasObservedInitialTailscaleSnapshot = false
+    private var lastNotifiedTailscaleStateKey: String?
 
     public private(set) var cloudDriveService: CloudDriveService
     public var cachedVolumeInfos: [VolumeInfo] = []
@@ -480,6 +519,7 @@ public final class AppState {
             if topics.contains(.status), Self.activeWindowState === self {
                 self.statusMessage = parent.statusMessage
                 self.statusSeverity = parent.statusSeverity
+                self.statusCategory = parent.statusCategory
                 self.statusAction = parent.statusAction
                 self.emit(.status)
             }
@@ -525,6 +565,123 @@ public final class AppState {
         recentCustomTags = parent.recentCustomTags
         cachedFinderSmartFolders = parent.cachedFinderSmartFolders
         cachedPendingInboxCount = parent.cachedPendingInboxCount
+        unreadAIAutoActionCount = parent.unreadAIAutoActionCount
+        unreadAIInboxErrorCount = parent.unreadAIInboxErrorCount
+        unreadRemoteTransferCompletedCount = parent.unreadRemoteTransferCompletedCount
+        unreadPluginReminderCount = parent.unreadPluginReminderCount
+        latestPluginReminderSummary = parent.latestPluginReminderSummary
+        remoteServerHealth = parent.remoteServerHealth
+        cloudAccountHealth = parent.cloudAccountHealth
+    }
+
+    public func recordAIAutoExecution(succeededCount: Int) {
+        guard succeededCount > 0 else { return }
+        if let sharedParent {
+            sharedParent.recordAIAutoExecution(succeededCount: succeededCount)
+            return
+        }
+        unreadAIAutoActionCount += succeededCount
+    }
+
+    public func markAIAutoActionsSeen() {
+        if let sharedParent {
+            sharedParent.markAIAutoActionsSeen()
+            return
+        }
+        if unreadAIAutoActionCount != 0 {
+            unreadAIAutoActionCount = 0
+        }
+    }
+
+    public func recordAIInboxFailure(count: Int) {
+        guard count > 0 else { return }
+        if let sharedParent {
+            sharedParent.recordAIInboxFailure(count: count)
+            return
+        }
+        unreadAIInboxErrorCount += count
+    }
+
+    public func markAIInboxErrorsSeen() {
+        if let sharedParent {
+            sharedParent.markAIInboxErrorsSeen()
+            return
+        }
+        if unreadAIInboxErrorCount != 0 {
+            unreadAIInboxErrorCount = 0
+        }
+    }
+
+    public func recordRemoteTransferCompleted() {
+        if let sharedParent {
+            sharedParent.recordRemoteTransferCompleted()
+            return
+        }
+        unreadRemoteTransferCompletedCount += 1
+    }
+
+    public func markRemoteTransfersSeen() {
+        if let sharedParent {
+            sharedParent.markRemoteTransfersSeen()
+            return
+        }
+        if unreadRemoteTransferCompletedCount != 0 {
+            unreadRemoteTransferCompletedCount = 0
+        }
+    }
+
+    public func recordPluginReminder(summary: String) {
+        if let sharedParent {
+            sharedParent.recordPluginReminder(summary: summary)
+            return
+        }
+        latestPluginReminderSummary = summary
+        unreadPluginReminderCount += 1
+    }
+
+    public func markPluginRemindersSeen() {
+        if let sharedParent {
+            sharedParent.markPluginRemindersSeen()
+            return
+        }
+        latestPluginReminderSummary = nil
+        if unreadPluginReminderCount != 0 {
+            unreadPluginReminderCount = 0
+        }
+    }
+
+    public func recordSSHAlert(summary: String) {
+        latestSSHAlertSummary = summary
+        unreadSSHAlertCount += 1
+    }
+
+    public func markSSHAlertsSeen() {
+        latestSSHAlertSummary = nil
+        if unreadSSHAlertCount != 0 {
+            unreadSSHAlertCount = 0
+        }
+    }
+
+    public func setRemoteServerHealth(_ health: RemoteConnectionHealth, for serverID: UUID) {
+        if let sharedParent {
+            sharedParent.setRemoteServerHealth(health, for: serverID)
+            return
+        }
+        if remoteServerHealth[serverID] != health {
+            remoteServerHealth[serverID] = health
+            rebuildSidebarNodes()
+        }
+    }
+
+    public func setCloudAccountHealth(_ health: RemoteConnectionHealth, for accountID: UUID) {
+        if let sharedParent {
+            sharedParent.setCloudAccountHealth(health, for: accountID)
+            return
+        }
+        if cloudAccountHealth[accountID] != health {
+            cloudAccountHealth[accountID] = health
+            rebuildSidebarNodes()
+        }
     }
 
     public static func configureCloudSecretStoreForTesting(
@@ -1009,6 +1166,8 @@ public final class AppState {
     }
 
     private func applyTailscaleSnapshot(_ snapshot: TailscaleStatusSnapshot, sshHosts: [SSHConfigHostEntry]? = nil) {
+        let previousState = self.tailscaleStatus.state
+        let hadObservedInitial = self.hasObservedInitialTailscaleSnapshot
         let previousRoute = self.tailscaleStatus.activeDialRoute
         self.tailscaleStatus = snapshot
         if previousRoute != snapshot.activeDialRoute {
@@ -1023,6 +1182,85 @@ public final class AppState {
         self.emit(.sidebar)
         self.emit(.tailscale)
         self.syncTailscalePolling(for: snapshot)
+        if hadObservedInitial && previousState != snapshot.state {
+            handleTailscaleStateTransition(from: previousState, to: snapshot.state)
+        }
+        if snapshot != .empty {
+            self.hasObservedInitialTailscaleSnapshot = true
+        }
+    }
+
+    private func handleTailscaleStateTransition(from previous: TailscaleBackendState, to current: TailscaleBackendState) {
+        let notif = notificationServiceForTesting ?? .shared
+        switch current {
+        case .needsLogin:
+            let key = "needsAuth:login"
+            guard lastNotifiedTailscaleStateKey != key else { return }
+            lastNotifiedTailscaleStateKey = key
+            notif.notifyRemoteEvent(
+                eventTitle: "Tailscale 需要登录授权",
+                body: "点击前往远程主机设置完成设备认证",
+                subtitle: "Tailscale",
+                isError: false,
+                requiresUserAction: true,
+                activationAction: .openTailscalePreferences
+            )
+        case .needsApproval:
+            let key = "needsAuth:approval"
+            guard lastNotifiedTailscaleStateKey != key else { return }
+            lastNotifiedTailscaleStateKey = key
+            notif.notifyRemoteEvent(
+                eventTitle: "Tailscale 等待管理员批准",
+                body: "点击前往远程主机设置查看节点审批状态",
+                subtitle: "Tailscale",
+                isError: false,
+                requiresUserAction: true,
+                activationAction: .openTailscalePreferences
+            )
+        case .error(let msg):
+            let key = "error:\(msg)"
+            guard lastNotifiedTailscaleStateKey != key else { return }
+            lastNotifiedTailscaleStateKey = key
+            let clean = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+            notif.notifyRemoteEvent(
+                eventTitle: "Tailscale 连接异常",
+                body: clean.isEmpty ? "Tailscale 连接出现异常，请检查状态" : clean,
+                subtitle: "Tailscale",
+                isError: true,
+                activationAction: .openTailscalePreferences
+            )
+        case .stopped:
+            if previous.isRunning && settings.tailscaleEmbeddedEnabled {
+                let key = "unexpectedStop"
+                guard lastNotifiedTailscaleStateKey != key else { return }
+                lastNotifiedTailscaleStateKey = key
+                notif.notifyRemoteEvent(
+                    eventTitle: "Tailscale 连接已断开",
+                    body: "内置 Tailscale 服务已停止，可前往远程主机设置重新连接",
+                    subtitle: "Tailscale",
+                    isError: true,
+                    activationAction: .openTailscalePreferences
+                )
+            } else {
+                lastNotifiedTailscaleStateKey = nil
+            }
+        case .running:
+            if previous == .starting || previous == .needsLogin || previous == .needsApproval {
+                let key = "running"
+                guard lastNotifiedTailscaleStateKey != key else { return }
+                lastNotifiedTailscaleStateKey = key
+                notif.notifyRemoteEvent(
+                    eventTitle: "Tailscale 已连接",
+                    body: "可访问远程节点与 Tailscale SSH",
+                    subtitle: "Tailscale",
+                    isError: false,
+                    requiresUserAction: false,
+                    activationAction: .openTailscalePreferences
+                )
+            }
+        case .notInstalled, .starting:
+            break
+        }
     }
 
     private func syncTailscalePolling(for snapshot: TailscaleStatusSnapshot) {
@@ -1542,11 +1780,13 @@ public final class AppState {
     public func setStatus(
         _ message: String,
         severity: StatusSeverity = .info,
+        category: StatusCategory = .general,
         action: StatusAction? = nil,
         announce: Bool = true
     ) {
         statusMessage = message
         statusSeverity = severity
+        statusCategory = category
         statusAction = action
         emit(.status)
 
@@ -3188,6 +3428,8 @@ public final class AppState {
         }
 
         var cloudChildren: [SidebarNode] = []
+        var cloudIssueCount = 0
+        var cloudFailedCount = 0
         if settings.showCloudLocations {
             let orderedAccounts =
                 settings.cloudAccounts.filter { $0.provider == .googleDrive }
@@ -3214,6 +3456,26 @@ public final class AppState {
                 }
                 let sub = isHidden ? "已隐藏 · \(baseSub)" : baseSub
                 let rootURL = CloudLocationURL.make(provider: acc.provider, accountID: acc.id, remoteID: acc.rootFolderID)
+                var cloudTone: GotooIndicatorTone?
+                var cloudSymbol: String?
+                var cloudTip: String?
+                if let health = cloudAccountHealth[acc.id] {
+                    switch health {
+                    case .needsAttention(let msg):
+                        cloudIssueCount += 1
+                        cloudTone = .warning
+                        cloudSymbol = "key.fill"
+                        cloudTip = msg
+                    case .failed(let msg):
+                        cloudIssueCount += 1
+                        cloudFailedCount += 1
+                        cloudTone = .danger
+                        cloudSymbol = "exclamationmark.triangle.fill"
+                        cloudTip = msg
+                    case .idle, .connected:
+                        break
+                    }
+                }
                 cloudChildren.append(
                     SidebarNode(
                         id: "cloud-acc-\(acc.id.uuidString)",
@@ -3227,7 +3489,10 @@ public final class AppState {
                         locationColorHex: locationColorHex(forLocationKey: locKey),
                         usageFraction: quota?.usageFraction,
                         isUnavailable: !acc.isEnabled,
-                        isHiddenItem: isHidden
+                        isHiddenItem: isHidden,
+                        statusIndicatorTone: cloudTone,
+                        statusSymbolName: cloudSymbol,
+                        statusTooltip: cloudTip
                     ))
             }
 
@@ -3297,8 +3562,16 @@ public final class AppState {
         }
 
         let localIdentity = LocalHostIdentity.current(tailscale: tailscaleStatus)
+        let openConnectedServerIDs = Set(
+            tabs.flatMap(\.panes).compactMap { pane -> UUID? in
+                guard let sid = pane.activeServerID, pane.loadState == .idle else { return nil }
+                return sid
+            }
+        )
 
         var serverChildren: [SidebarNode] = []
+        var connectedServerCount = 0
+        var failedServerCount = 0
         if settings.showRemoteLocations {
             for srv in settings.savedServers where matches(srv.name) || matches(srv.host) {
                 let hideKey = SidebarNode.serverHideKey(id: srv.id)
@@ -3317,6 +3590,23 @@ public final class AppState {
                     ? "本机 · \(srv.kind.rawValue)\(hostSuffix)"
                     : "\(srv.kind.rawValue)\(hostSuffix)"
                 let subtitle = isHidden ? "已隐藏 · \(baseSub)" : baseSub
+                var srvTone: GotooIndicatorTone?
+                var srvSymbol: String?
+                var srvTip: String?
+                if case .failed(let msg) = remoteServerHealth[srv.id] {
+                    failedServerCount += 1
+                    srvTone = .danger
+                    srvSymbol = "exclamationmark.triangle.fill"
+                    srvTip = msg
+                } else if remoteServerHealth[srv.id] == .connected
+                    || activeSSHServerIDs.contains(srv.id)
+                    || openConnectedServerIDs.contains(srv.id)
+                {
+                    connectedServerCount += 1
+                    srvTone = .success
+                    srvSymbol = "circle.fill"
+                    srvTip = "已连接"
+                }
                 serverChildren.append(
                     SidebarNode(
                         id: "srv-\(srv.id.uuidString)",
@@ -3328,7 +3618,10 @@ public final class AppState {
                         locationKey: locKey,
                         locationColorHex: locationColorHex(forLocationKey: locKey),
                         isLocalMachine: isLocal,
-                        isHiddenItem: isHidden
+                        isHiddenItem: isHidden,
+                        statusIndicatorTone: srvTone,
+                        statusSymbolName: srvSymbol,
+                        statusTooltip: srvTip
                     ))
             }
             if settings.showSSHConfigHosts {
@@ -3522,16 +3815,110 @@ public final class AppState {
             sections.append(SidebarNode(id: "sec-ws", kind: .section, title: "工作区", children: wsChildren))
         }
         if settings.showCloudLocations && !cloudChildren.isEmpty {
-            sections.append(SidebarNode(id: "sec-cloud", kind: .section, title: "云端存储", children: cloudChildren))
+            let cloudBadge = cloudIssueCount > 0 ? "\(cloudIssueCount)" : nil
+            let cloudTone: GotooIndicatorTone? =
+                cloudFailedCount > 0 ? .danger : (cloudIssueCount > 0 ? .warning : nil)
+            let cloudSym: String? =
+                cloudFailedCount > 0 ? "exclamationmark.triangle.fill" : (cloudIssueCount > 0 ? "exclamationmark.circle.fill" : nil)
+            let cloudTip: String? = cloudIssueCount > 0 ? "\(cloudIssueCount) 个云盘需要重新授权或检查" : nil
+            sections.append(
+                SidebarNode(
+                    id: "sec-cloud",
+                    kind: .section,
+                    title: "云端存储",
+                    children: cloudChildren,
+                    statusBadgeText: cloudBadge,
+                    statusIndicatorTone: cloudTone,
+                    statusSymbolName: cloudSym,
+                    statusTooltip: cloudTip
+                ))
         }
         if settings.showVolumesSection && !volumeChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-vol", kind: .section, title: "磁盘卷", children: volumeChildren))
         }
         if settings.showRemoteLocations && !serverChildren.isEmpty {
-            sections.append(SidebarNode(id: "sec-srv", kind: .section, title: "远程服务器", children: serverChildren))
+            let srvBadge: String?
+            let srvTone: GotooIndicatorTone?
+            let srvSym: String?
+            let srvTip: String?
+            if failedServerCount > 0 {
+                srvBadge = "\(failedServerCount)"
+                srvTone = .danger
+                srvSym = "exclamationmark.triangle.fill"
+                srvTip = "\(failedServerCount) 个远程服务器连接异常"
+            } else if connectedServerCount > 0 {
+                srvBadge = "\(connectedServerCount)"
+                srvTone = .success
+                srvSym = "circle.fill"
+                srvTip = "\(connectedServerCount) 个远程服务器已连接"
+            } else {
+                srvBadge = nil
+                srvTone = nil
+                srvSym = nil
+                srvTip = nil
+            }
+            sections.append(
+                SidebarNode(
+                    id: "sec-srv",
+                    kind: .section,
+                    title: "远程服务器",
+                    children: serverChildren,
+                    statusBadgeText: srvBadge,
+                    statusIndicatorTone: srvTone,
+                    statusSymbolName: srvSym,
+                    statusTooltip: srvTip
+                ))
         }
         if settings.showTailscaleInSidebar && !tailscaleChildren.isEmpty {
-            sections.append(SidebarNode(id: "sec-tailscale", kind: .section, title: "Tailscale", children: tailscaleChildren))
+            let tsBadge: String?
+            let tsTone: GotooIndicatorTone?
+            let tsSym: String?
+            let tsTip: String?
+            if tailscaleStatus.state.isRunning {
+                let onlineRemoteCount = tailscaleStatus.peers.filter {
+                    $0.isOnline && !localIdentity.shouldExcludeFromRemoteDiscovery(tailscaleNode: $0)
+                }.count
+                if onlineRemoteCount > 0 {
+                    tsBadge = "\(onlineRemoteCount)"
+                    tsTone = .success
+                    tsSym = "circle.fill"
+                    tsTip = "\(onlineRemoteCount) 台 Tailscale 设备在线"
+                } else {
+                    tsBadge = nil
+                    tsTone = nil
+                    tsSym = nil
+                    tsTip = nil
+                }
+            } else {
+                switch tailscaleStatus.state {
+                case .needsLogin, .needsApproval:
+                    tsBadge = "!"
+                    tsTone = .warning
+                    tsSym = "exclamationmark.circle.fill"
+                    tsTip = tailscaleStatus.state.statusDescription
+                case .error(let msg):
+                    tsBadge = "!"
+                    tsTone = .danger
+                    tsSym = "exclamationmark.triangle.fill"
+                    tsTip = msg.isEmpty ? tailscaleStatus.state.statusDescription : msg
+                case .notInstalled, .stopped, .starting, .running:
+                    tsBadge = nil
+                    tsTone = nil
+                    tsSym = nil
+                    tsTip = nil
+                }
+            }
+            sections.append(
+                SidebarNode(
+                    id: "sec-tailscale",
+                    kind: .section,
+                    title: "Tailscale",
+                    children: tailscaleChildren,
+                    statusBadgeText: tsBadge,
+                    statusIndicatorTone: tsTone,
+                    statusSymbolName: tsSym,
+                    statusTooltip: tsTip
+                ))
         }
         if !tagChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-tag", kind: .section, title: "标签", children: tagChildren))

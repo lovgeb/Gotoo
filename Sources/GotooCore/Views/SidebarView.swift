@@ -3129,6 +3129,9 @@ public final class SidebarCellView: NSTableCellView {
     internal var usesStackedSubtitleLayoutForTesting: Bool { usesStackedSubtitleLayout }
     internal var actionButtonFrameForTesting: NSRect { actionBtn.frame }
     internal var ejectButtonFrameForTesting: NSRect { ejectBtn.frame }
+    internal var statusIndicatorHiddenForTesting: Bool { statusIndicatorView.isHidden }
+    internal var statusIndicatorTextForTesting: String { statusIndicatorView.badgeText }
+    internal var statusIndicatorToneForTesting: GotooIndicatorTone { statusIndicatorView.tone }
 
     private let iconView = SidebarNonInteractiveImageView()
     private let titleLabel = SidebarNonInteractiveTextField(labelWithString: "")
@@ -3136,6 +3139,7 @@ public final class SidebarCellView: NSTableCellView {
     private let actionBtn = GotooHoverButton(title: "", target: nil, action: nil)
     private let disclosureView = SidebarNonInteractiveImageView()
     private let ejectBtn = GotooHoverButton(frame: .zero)
+    private let statusIndicatorView = SidebarIndicatorBadgeView(frame: .zero)
     private let usageTrackView = NSView(frame: .zero)
     private let usageFillView = NSView(frame: .zero)
 
@@ -3206,7 +3210,7 @@ public final class SidebarCellView: NSTableCellView {
         usageFillView.layer?.cornerRadius = DesignTokens.radiusMicro / 2
         usageTrackView.addSubview(usageFillView)
 
-        for v: NSView in [iconView, titleLabel, subLabel, actionBtn, disclosureView, ejectBtn, usageTrackView] {
+        for v: NSView in [iconView, titleLabel, subLabel, actionBtn, disclosureView, ejectBtn, statusIndicatorView, usageTrackView] {
             addSubview(v)
         }
     }
@@ -3386,13 +3390,26 @@ public final class SidebarCellView: NSTableCellView {
                 let actY = max(0, min(max(0, h - target), round((titleMidY - target / 2) * 2) / 2))
                 actionBtn.frame = NSRect(x: ax, y: actY, width: target, height: target)
             }
-            let trailingLimit: CGFloat
+            let rightAnchorX: CGFloat
             if hasAction {
-                trailingLimit = actionBtn.frame.minX - 6
+                rightAnchorX = actionBtn.frame.minX - 6
             } else if hasDisclosure {
-                trailingLimit = disclosureView.frame.minX - 6
+                rightAnchorX = disclosureView.frame.minX - 6
             } else {
-                trailingLimit = w - rail
+                rightAnchorX = w - rail
+            }
+            let trailingLimit: CGFloat
+            if !statusIndicatorView.isHidden {
+                let indSize = statusIndicatorView.intrinsicContentSize
+                let indW = max(18, indSize.width)
+                let indH = max(14, indSize.height)
+                let indX = max(rail + 44, rightAnchorX - indW)
+                let indY = max(0, min(max(0, h - indH), round((titleMidY - indH / 2) * 2) / 2))
+                statusIndicatorView.frame = NSRect(x: indX, y: indY, width: indW, height: indH)
+                trailingLimit = indX - 5
+            } else {
+                statusIndicatorView.frame = .zero
+                trailingLimit = rightAnchorX
             }
             titleLabel.frame = NSRect(x: rail, y: titleY, width: max(40, trailingLimit - rail), height: titleH)
             return
@@ -3414,7 +3431,36 @@ public final class SidebarCellView: NSTableCellView {
             ejectBtn.frame = NSRect(x: ejectX, y: ejectY, width: ejectTarget, height: ejectTarget)
         }
 
-        let subAvailableRight = ejectBtn.isHidden ? rightEdge : (ejectX - 4)
+        let baseSubAvailableRight = ejectBtn.isHidden ? rightEdge : (ejectX - 4)
+        let subAvailableRight: CGFloat
+        if !statusIndicatorView.isHidden {
+            let indSize = statusIndicatorView.intrinsicContentSize
+            let indW = max(8, indSize.width)
+            let indH = max(8, indSize.height)
+            let indX = baseSubAvailableRight - indW
+            let indY: CGFloat
+            if usesUsageBarLayout {
+                let s = DesignTokens.activeTextScale
+                let titleH = max(15, ceil(15 * s))
+                let topY = max(14, h - titleH - 4)
+                indY = round((topY + titleH / 2 - indH / 2) * 2) / 2
+            } else if usesStackedSubtitleLayout && !subLabel.isHidden {
+                let s = DesignTokens.activeTextScale
+                let titleH: CGFloat = max(16, ceil(16 * s))
+                let subH: CGFloat = max(13, ceil(13 * s))
+                let blockH = titleH + 1 + subH
+                let blockBottom = round(((h - blockH) / 2) * 2) / 2
+                let titleMid = blockBottom + subH + 1 + titleH / 2
+                indY = round((titleMid - indH / 2) * 2) / 2
+            } else {
+                indY = round(((h - indH) / 2) * 2) / 2
+            }
+            statusIndicatorView.frame = NSRect(x: indX, y: indY, width: indW, height: indH)
+            subAvailableRight = indX - 5
+        } else {
+            statusIndicatorView.frame = .zero
+            subAvailableRight = baseSubAvailableRight
+        }
         let maxSubForTitle = max(0, subAvailableRight - textX - 72 - 4)
         let rawSubW = ceil(subLabel.intrinsicContentSize.width) + 6
         let subW: CGFloat = subLabel.isHidden ? 0 : min(min(110, max(40, rawSubW)), maxSubForTitle)
@@ -3482,6 +3528,7 @@ public final class SidebarCellView: NSTableCellView {
             toolTip = nil
             subLabel.isHidden = true
             ejectBtn.isHidden = true
+            statusIndicatorView.isHidden = true
             usageTrackView.isHidden = true
             actionBtn.isHidden = true
             disclosureView.isHidden = true
@@ -3612,6 +3659,13 @@ public final class SidebarCellView: NSTableCellView {
             if showDisclosure {
                 setExpanded(isExpanded)
             }
+            statusIndicatorView.configure(
+                text: node.statusBadgeText,
+                tone: node.statusIndicatorTone,
+                symbolName: node.statusSymbolName,
+                isSection: true,
+                tooltip: node.statusTooltip
+            )
         } else {
             iconView.isHidden = false
             actionBtn.isHidden = true
@@ -3659,6 +3713,13 @@ public final class SidebarCellView: NSTableCellView {
             let isEject = (node.kind == .volume && node.isEjectable)
             ejectBtn.isHidden = !isEject
             ejectBtn.contentTintColor = theme.inkSecondary
+            statusIndicatorView.configure(
+                text: node.statusBadgeText,
+                tone: node.statusIndicatorTone,
+                symbolName: node.statusSymbolName,
+                isSection: false,
+                tooltip: node.statusTooltip
+            )
 
             let isCapacityNode = (node.kind == .volume || node.kind == .cloudAccount)
             let spaceMode = state.settings.volumeSpaceDisplay
@@ -3748,6 +3809,111 @@ public final class SidebarCellView: NSTableCellView {
         guard let currentNode else { return }
         if let url = currentNode.volumeInfo?.url ?? currentNode.path.map({ URL(fileURLWithPath: $0) }) {
             onEjectVolume?(url)
+        }
+    }
+}
+
+@MainActor
+private final class SidebarIndicatorBadgeView: NSView {
+    private(set) var badgeText: String = ""
+    private(set) var tone: GotooIndicatorTone = .none
+    private(set) var symbolName: String?
+    private var showsPillBackground: Bool = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(text: String?, tone: GotooIndicatorTone?, symbolName: String?, isSection: Bool, tooltip: String?) {
+        let cleanText = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedTone = tone ?? .none
+        let hasVisual = resolvedTone != .none && (!cleanText.isEmpty || symbolName != nil)
+        self.badgeText = cleanText
+        self.tone = resolvedTone
+        self.symbolName = symbolName
+        self.showsPillBackground = isSection && !cleanText.isEmpty
+        self.isHidden = !hasVisual
+        self.toolTip = tooltip
+        setAccessibilityElement(hasVisual)
+        setAccessibilityLabel(tooltip ?? (cleanText.isEmpty ? nil : cleanText))
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        guard !isHidden else { return .zero }
+        if showsPillBackground {
+            let font = DesignTokens.fontMonoDigits(9.5, weight: .semibold)
+            let textW = ceil((badgeText as NSString).size(withAttributes: [.font: font]).width)
+            let leadW: CGFloat = (symbolName != nil) ? 12 : 0
+            let h: CGFloat = max(16, ceil(16 * DesignTokens.activeTextScale))
+            return NSSize(width: max(22, ceil(12 + leadW + textW)), height: h)
+        }
+        if let symbolName, symbolName != "circle.fill" {
+            return NSSize(width: 14, height: 14)
+        }
+        return NSSize(width: 8, height: 8)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !isHidden, tone != .none else { return }
+        let theme = AppState.shared.resolvedTheme
+        let tint = theme.indicatorColor(for: tone)
+        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+
+        if showsPillBackground {
+            let pillRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+            let path = NSBezierPath(roundedRect: pillRect, xRadius: pillRect.height / 2, yRadius: pillRect.height / 2)
+            let rawBg = tint.withAlphaComponent(theme.isDark ? 0.22 : 0.14)
+            rawBg.setFill()
+            path.fill()
+
+            let effectiveSurface = rawBg.composited(over: theme.sidebarBackground)
+            let fg = tint.blendedToEnsureContrast(over: effectiveSurface, minimumRatio: 4.5, target: theme.inkPrimary)
+            let font = DesignTokens.fontMonoDigits(9.5, weight: .semibold)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fg]
+            let resolvedSymbolSize: CGFloat = (symbolName == "circle.fill") ? 5.5 : 9.0
+            GotooTextMetrics.drawOpticallyCenteredIconAndText(
+                symbolName: symbolName,
+                symbolPointSize: resolvedSymbolSize,
+                symbolWeight: .semibold,
+                title: badgeText,
+                attributes: attrs,
+                tint: (symbolName == "circle.fill") ? tint : fg,
+                in: bounds,
+                horizontalInset: 4,
+                spacing: 3,
+                accessibilityDescription: toolTip,
+                isFlipped: false,
+                backingScale: scale
+            )
+            return
+        }
+
+        if let symbolName, symbolName != "circle.fill" {
+            GotooSymbolMetrics.drawCenteredSymbol(
+                symbolName,
+                pointSize: 10.5,
+                weight: .semibold,
+                tint: tint,
+                in: bounds,
+                accessibilityDescription: toolTip,
+                backingScale: scale,
+                isFlipped: false
+            )
+        } else {
+            let dotSize: CGFloat = 6.0
+            let dotRect = NSRect(
+                x: floor((bounds.width - dotSize) / 2),
+                y: floor((bounds.height - dotSize) / 2),
+                width: dotSize,
+                height: dotSize
+            )
+            tint.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
         }
     }
 }

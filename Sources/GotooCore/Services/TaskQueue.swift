@@ -264,6 +264,8 @@ public final class TaskQueue {
         public let title: String
         public let destination: URL
         public let sourceDirectories: [URL]
+        public let isRemoteTransfer: Bool
+        public let isSilentAutoSaveBack: Bool
         public var state: State = .waiting
         public var progress: Double = 0
         public var detailText: String = "等待队列"
@@ -369,11 +371,20 @@ public final class TaskQueue {
             }
         }
 
-        public init(kind: Kind, title: String, destination: URL, sourceDirectories: [URL] = []) {
+        public init(
+            kind: Kind,
+            title: String,
+            destination: URL,
+            sourceDirectories: [URL] = [],
+            isRemoteTransfer: Bool = false,
+            isSilentAutoSaveBack: Bool = false
+        ) {
             self.kind = kind
             self.title = title
             self.destination = destination
             self.sourceDirectories = sourceDirectories
+            self.isRemoteTransfer = isRemoteTransfer
+            self.isSilentAutoSaveBack = isSilentAutoSaveBack
         }
 
         /// 将 `URLSessionTask` 的暂停、继续与取消生命周期安全绑定到当前任务项。
@@ -514,6 +525,7 @@ public final class TaskQueue {
     public var onDestinationUpdated: ((URL) -> Void)?
     public var onTransferCompleted: ((Kind, [(from: URL, to: URL)]) -> Void)?
     public var onTaskFailed: ((TaskItem, String) -> Void)?
+    public var onRemoteTransferFinished: ((TaskItem, Bool) -> Void)?
 
     public init() {}
 
@@ -601,9 +613,16 @@ public final class TaskQueue {
         kind: Kind,
         title: String,
         destination: URL,
+        isSilentAutoSaveBack: Bool = false,
         work: @escaping @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) -> OpResult
     ) -> TaskItem {
-        let task = TaskItem(kind: kind, title: title, destination: destination)
+        let task = TaskItem(
+            kind: kind,
+            title: title,
+            destination: destination,
+            isRemoteTransfer: true,
+            isSilentAutoSaveBack: isSilentAutoSaveBack
+        )
         task.transferDescriptor = .remoteSync(work: work)
         prepareExecutionClosures(for: task, overrideLocalURLs: nil)
         tasks.append(task)
@@ -618,9 +637,16 @@ public final class TaskQueue {
         kind: Kind,
         title: String,
         destination: URL,
+        isSilentAutoSaveBack: Bool = false,
         work: @escaping @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult
     ) -> TaskItem {
-        let task = TaskItem(kind: kind, title: title, destination: destination)
+        let task = TaskItem(
+            kind: kind,
+            title: title,
+            destination: destination,
+            isRemoteTransfer: true,
+            isSilentAutoSaveBack: isSilentAutoSaveBack
+        )
         task.transferDescriptor = .remoteAsync(work: work)
         prepareExecutionClosures(for: task, overrideLocalURLs: nil)
         tasks.append(task)
@@ -1060,11 +1086,18 @@ public final class TaskQueue {
                     onTransferCompleted?(task.kind, pairs)
                 }
                 task.transferDescriptor = nil
+                let elapsed = task.activeDurationSeconds ?? task.startedAt.map { max(0, now.timeIntervalSince($0)) }
+                if task.isRemoteTransfer || task.kind == .download || task.kind == .upload {
+                    onRemoteTransferFinished?(task, true)
+                }
                 notificationService.notifyTaskFinished(
                     kind: task.kind,
                     title: task.title,
                     destination: task.destination,
-                    errorMessage: nil
+                    errorMessage: nil,
+                    isRemoteTransfer: task.isRemoteTransfer,
+                    isSilentAutoSaveBack: task.isSilentAutoSaveBack,
+                    durationSeconds: elapsed
                 )
             case .failure(let err):
                 let pairs = task.completedPairs
@@ -1082,11 +1115,18 @@ public final class TaskQueue {
                 task.state = .failed(err.message)
                 task.detailText = err.message
                 onTaskFailed?(task, err.message)
+                let elapsed = task.activeDurationSeconds ?? task.startedAt.map { max(0, now.timeIntervalSince($0)) }
+                if task.isRemoteTransfer || task.kind == .download || task.kind == .upload {
+                    onRemoteTransferFinished?(task, false)
+                }
                 notificationService.notifyTaskFinished(
                     kind: task.kind,
                     title: task.title,
                     destination: task.destination,
-                    errorMessage: err.message
+                    errorMessage: err.message,
+                    isRemoteTransfer: task.isRemoteTransfer,
+                    isSilentAutoSaveBack: task.isSilentAutoSaveBack,
+                    durationSeconds: elapsed
                 )
             }
         }

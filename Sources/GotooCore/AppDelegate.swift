@@ -89,11 +89,40 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             let targetController = self.ensurePrimaryController()
             targetController.openExternalURLs([url], preferCurrentPaneIfSingleLaunch: true)
         }
+        NotificationService.shared.onActivateAction = { [weak self] action in
+            guard let self else { return }
+            let targetController = self.ensurePrimaryController()
+            switch action {
+            case .revealURL(let url):
+                targetController.openExternalURLs([url], preferCurrentPaneIfSingleLaunch: true)
+            case .openTerminal:
+                targetController.openEmbeddedTerminal(in: nil, toggleIfAlreadyActive: false)
+            case .openAIInbox:
+                targetController.openBottomAIPanel(.inbox)
+            case .openAITimeline:
+                targetController.openBottomAIPanel(.timeline)
+            case .openGhostDiff:
+                targetController.bringGhostDiffToFrontIfNeeded()
+            case .openTailscalePreferences:
+                targetController.showPreferences(page: .remoteHosts)
+            case .openTasks:
+                targetController.showTaskList()
+            }
+        }
+        NotificationService.shared.onPluginBadgeReminder = { [weak self] _, pluginName, title, body, _ in
+            guard let self else { return }
+            let prefix = pluginName.isEmpty ? "Plugin" : pluginName
+            let summary = body.isEmpty ? title : "\(title) · \(body)"
+            self.activeState.recordPluginReminder(summary: "[\(prefix)] \(summary)")
+        }
         NotificationService.shared.onPluginInAppReminder = { [weak self] _, pluginName, title, body, revealURL in
             guard let self else { return }
             let prefix = pluginName.isEmpty ? "Plugin" : pluginName
             let summary = body.isEmpty ? title : "\(title) · \(body)"
             let message = "[\(prefix)] \(summary)"
+            if self.activeController?.isShowingRightPanelPlugin != true {
+                self.activeState.recordPluginReminder(summary: message)
+            }
             if let revealURL {
                 let actionTitle = GotooL10n.text(
                     "plugin.reminder.revealAction",
@@ -103,9 +132,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 let action = StatusAction(title: actionTitle) { [weak self] in
                     self?.ensurePrimaryController().revealFileInMiddlePane(at: revealURL)
                 }
-                self.activeState.setStatus(message, severity: .info, action: action)
+                self.activeState.setStatus(message, severity: .info, category: .plugin, action: action)
             } else {
-                self.activeState.setStatus(message, severity: .info)
+                self.activeState.setStatus(message, severity: .info, category: .plugin)
             }
         }
         PluginManager.shared.reloadAll()

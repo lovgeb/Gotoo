@@ -1798,6 +1798,14 @@ public enum SidebarItemKind: String, Codable, Sendable {
     case aiTimeline
 }
 
+/// 远程服务器或云端账号的连接健康状态，用于侧栏状态徽标与低打扰异常提示。
+public enum RemoteConnectionHealth: Sendable, Equatable {
+    case idle
+    case connected
+    case needsAttention(String)
+    case failed(String)
+}
+
 public final class SidebarNode: Identifiable {
     public let id: String
     public let kind: SidebarItemKind
@@ -1825,6 +1833,10 @@ public final class SidebarNode: Identifiable {
     public var supportsTailscaleSSH: Bool
     public var isLocalMachine: Bool
     public var isHiddenItem: Bool
+    public var statusBadgeText: String?
+    public var statusIndicatorTone: GotooIndicatorTone?
+    public var statusSymbolName: String?
+    public var statusTooltip: String?
 
     public init(
         id: String,
@@ -1852,7 +1864,11 @@ public final class SidebarNode: Identifiable {
         isOnline: Bool? = nil,
         supportsTailscaleSSH: Bool = false,
         isLocalMachine: Bool = false,
-        isHiddenItem: Bool = false
+        isHiddenItem: Bool = false,
+        statusBadgeText: String? = nil,
+        statusIndicatorTone: GotooIndicatorTone? = nil,
+        statusSymbolName: String? = nil,
+        statusTooltip: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -1880,6 +1896,10 @@ public final class SidebarNode: Identifiable {
         self.supportsTailscaleSSH = supportsTailscaleSSH
         self.isLocalMachine = isLocalMachine
         self.isHiddenItem = isHiddenItem
+        self.statusBadgeText = statusBadgeText
+        self.statusIndicatorTone = statusIndicatorTone
+        self.statusSymbolName = statusSymbolName
+        self.statusTooltip = statusTooltip
     }
 
     public var isSelectable: Bool { kind != .section }

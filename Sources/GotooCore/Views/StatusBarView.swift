@@ -32,6 +32,7 @@ public final class StatusBarView: NSView {
     public var onOpenAIInbox: (() -> Void)?
     public var onOpenAIDedupe: (() -> Void)?
     public var onOpenAITimeline: (() -> Void)?
+    public var onTasksInspected: (() -> Void)?
 
     private let summaryLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11))
     private let messageIconView = NSImageView(frame: .zero)
@@ -80,6 +81,9 @@ public final class StatusBarView: NSView {
     private var currentBrief: FolderBrief?
     private var canShowAIOrganize: Bool = false
     private var lastPendingInboxCount = 0
+    private var lastUnreadAIAutoActionCount = 0
+    private var lastUnreadAIInboxErrorCount = 0
+    private var lastUnreadRemoteTransferCompletedCount = 0
     private var lastCapacityPath: String = ""
     private var capacityGeneration: UInt64 = 0
     private var columnSplitMetrics: ColumnBarSplitMetrics?
@@ -151,6 +155,12 @@ public final class StatusBarView: NSView {
     public var visibleAIClusterFrame: NSRect { aiInboxBtn.frame.union(aiDedupeBtn.frame).union(aiTimelineBtn.frame) }
     public var failedTaskCountForTesting: Int { lastFailedTasks }
     public var taskButtonStyleForTesting: GotooPillButton.Style { taskButton.style }
+    public var aiInboxBadgeCountForTesting: Int { aiInboxBtn.badgeCount }
+    public var aiInboxBadgeToneForTesting: GotooIndicatorTone { aiInboxBtn.badgeTone }
+    public var aiTimelineBadgeCountForTesting: Int { aiTimelineBtn.badgeCount }
+    public var taskBadgeCountForTesting: Int { taskButton.badgeCount }
+    public var taskBadgeToneForTesting: GotooIndicatorTone { taskButton.badgeTone }
+    public var taskShowsIndicatorDotForTesting: Bool { taskButton.showsIndicatorDot }
 
     public func setFreeSpaceTextForTesting(_ text: String) {
         freeSpaceLabel.stringValue = text
@@ -229,6 +239,9 @@ public final class StatusBarView: NSView {
         taskButton.tracksHoverWhenInactive = true
         taskButton.onHoverChanged = { [weak self] hovered in
             guard let self, self.hoverMenusEnabled else { return }
+            if hovered {
+                self.onTasksInspected?()
+            }
             self.hoverCoordinator.handleTriggerHoverChanged(
                 trigger: .tasks,
                 anchor: self.taskButton,
@@ -308,10 +321,17 @@ public final class StatusBarView: NSView {
     private func updateMessageAppearance() {
         let theme = windowState.resolvedTheme
         let severity = windowState.statusSeverity
-        let cue = DesignTokens.statusCue(for: severity)
+        let category = windowState.statusCategory
+        let cue = DesignTokens.statusCue(for: severity, category: category)
         let tint: NSColor
         switch severity {
-        case .info: tint = theme.inkSecondary
+        case .info:
+            switch category {
+            case .remoteServer, .aiAutomation, .plugin:
+                tint = theme.accent
+            case .general, .fileOp:
+                tint = theme.inkSecondary
+            }
         case .success: tint = theme.success
         case .error: tint = theme.danger
         }
@@ -353,10 +373,46 @@ public final class StatusBarView: NSView {
             btn.horizontalPadding = 5
             btn.title = ""
         }
-        aiInboxBtn.style = (activeAIMode != .inbox && lastPendingInboxCount > 0) ? .neutral : .ghost
+        aiInboxBtn.style = (activeAIMode != .inbox && (lastPendingInboxCount > 0 || lastUnreadAIInboxErrorCount > 0)) ? .neutral : .ghost
         aiInboxBtn.isToggledOn = (activeAIMode == .inbox)
+        if lastUnreadAIInboxErrorCount > 0 {
+            aiInboxBtn.badgeCount = lastUnreadAIInboxErrorCount
+            aiInboxBtn.badgeTone = .danger
+            aiInboxBtn.showsIndicatorDot = false
+        } else if lastPendingInboxCount > 0 {
+            aiInboxBtn.badgeCount = lastPendingInboxCount
+            aiInboxBtn.badgeTone = .accent
+            aiInboxBtn.showsIndicatorDot = false
+        } else {
+            aiInboxBtn.badgeCount = 0
+            aiInboxBtn.showsIndicatorDot = false
+        }
+
         aiDedupeBtn.isToggledOn = (activeAIMode == .dedupe)
+        aiDedupeBtn.badgeCount = 0
+        aiDedupeBtn.showsIndicatorDot = false
+
         aiTimelineBtn.isToggledOn = (activeAIMode == .timeline)
+        aiTimelineBtn.badgeCount = lastUnreadAIAutoActionCount
+        aiTimelineBtn.badgeTone = .accent
+        aiTimelineBtn.showsIndicatorDot = false
+
+        if lastFailedTasks > 0 {
+            taskButton.badgeCount = lastFailedTasks
+            taskButton.badgeTone = .danger
+            taskButton.showsIndicatorDot = false
+        } else if lastActiveTasks > 0 {
+            taskButton.badgeCount = lastActiveTasks
+            taskButton.badgeTone = .accent
+            taskButton.showsIndicatorDot = false
+        } else if lastUnreadRemoteTransferCompletedCount > 0 {
+            taskButton.badgeCount = 0
+            taskButton.showsIndicatorDot = true
+            taskButton.indicatorDotTone = .success
+        } else {
+            taskButton.badgeCount = 0
+            taskButton.showsIndicatorDot = false
+        }
     }
 
     public static func compactBriefText(for brief: FolderBrief) -> String {
@@ -721,7 +777,10 @@ public final class StatusBarView: NSView {
 
         let previousActiveTasks = lastActiveTasks
         lastActiveTasks = activeTasks
-        lastPendingInboxCount = AppState.shared.cachedPendingInboxCount
+        lastPendingInboxCount = windowState.cachedPendingInboxCount
+        lastUnreadAIAutoActionCount = windowState.unreadAIAutoActionCount
+        lastUnreadAIInboxErrorCount = windowState.unreadAIInboxErrorCount
+        lastUnreadRemoteTransferCompletedCount = windowState.unreadRemoteTransferCompletedCount
         lastTotalTasks = totalTasks
         lastFailedTasks = TaskQueue.shared.failedCount
         lastPausedTasks = TaskQueue.shared.pausedCount
@@ -786,7 +845,14 @@ public final class StatusBarView: NSView {
         } else {
             taskButton.toolTip = GotooTooltipController.tooltipText("任务队列", action: .showTasks)
         }
-        let inboxBase = lastPendingInboxCount > 0 ? "AI 智能收件箱 (\(lastPendingInboxCount) 待审)" : "AI 智能收件箱"
+        let inboxBase: String
+        if lastUnreadAIInboxErrorCount > 0 {
+            inboxBase = "AI 智能收件箱（\(lastUnreadAIInboxErrorCount) 项执行异常）"
+        } else if lastPendingInboxCount > 0 {
+            inboxBase = "AI 智能收件箱 (\(lastPendingInboxCount) 待审)"
+        } else {
+            inboxBase = "AI 智能收件箱"
+        }
         aiInboxBtn.toolTip = GotooTooltipController.tooltipText(
             activeAIMode == .inbox ? "\(inboxBase) · 点击收起" : inboxBase,
             action: .aiAutoInbox
@@ -795,8 +861,9 @@ public final class StatusBarView: NSView {
             activeAIMode == .dedupe ? "视觉与字节去重 · 点击收起" : "视觉与字节去重",
             action: .aiDedupe
         )
+        let timelineBase = lastUnreadAIAutoActionCount > 0 ? "操作时间轴 · AI 自动执行 \(lastUnreadAIAutoActionCount) 项" : "操作时间轴"
         aiTimelineBtn.toolTip = GotooTooltipController.tooltipText(
-            activeAIMode == .timeline ? "操作时间轴 · 点击收起" : "操作时间轴",
+            activeAIMode == .timeline ? "\(timelineBase) · 点击收起" : timelineBase,
             action: .aiTimeline
         )
     }
@@ -818,6 +885,7 @@ public final class StatusBarView: NSView {
         action.handler()
     }
     @objc private func openTasks() {
+        onTasksInspected?()
         hoverCoordinator.handleDualModePrimaryClick { [weak self] in
             self?.onOpenTasks?()
         }

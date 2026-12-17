@@ -808,12 +808,33 @@ public enum PreferenceSearchIndex {
             itemTitle: GotooL10n.text("prefs.search.notifications.tasks.title", defaultValue: "Task Completion & Auto-Install Notifications"),
             subtitle: GotooL10n.text(
                 "prefs.search.notifications.tasks.subtitle",
-                defaultValue: "Control system notifications when batch transfers or auto-installs finish"
+                defaultValue: "Control notifications for long tasks, auto-installs, and foreground badge fallback (local moves stay silent)"
             ),
             keywords: splitKeywords(
                 GotooL10n.text(
                     "prefs.search.notifications.tasks.keywords",
                     defaultValue: "notification,alert,reminder"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .notifications,
+            sectionTitle: GotooL10n.text(
+                "prefs.section.notifications.important",
+                defaultValue: "Remote Connections, Servers & AI Automation"
+            ),
+            itemTitle: GotooL10n.text(
+                "prefs.search.notifications.important.title",
+                defaultValue: "Remote Connections, Servers & AI Automation Notifications"
+            ),
+            subtitle: GotooL10n.text(
+                "prefs.search.notifications.important.subtitle",
+                defaultValue: "Configure alerts vs silent numeric badges for SSH, Tailscale, remote servers, Auto-Inbox, and MCP plans"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.notifications.important.keywords",
+                    defaultValue: "remote,server,ssh,tailscale,ai,inbox,mcp,badge,silent"
                 )
             )
         ),

@@ -13352,6 +13352,38 @@
         }
       }
     },
+    "prefs.notifications.aiAutomationSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notify when an external AI plan requires approval or an Auto-Inbox rule fails (routine auto-execution stays silent with a timeline badge)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部代理待审批计划或自动收件箱执行失败时提醒；常规后台自动整理仅在时间轴按钮累加数字标识，不弹窗打扰"
+          }
+        }
+      }
+    },
+    "prefs.notifications.aiAutomationTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notify on AI Automation Actions Needing Review or Failing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 自动化失败或待审批时发送通知"
+          }
+        }
+      }
+    },
     "prefs.notifications.autoInstallSub": {
       "localizations": {
         "en": {
@@ -13389,13 +13421,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Show a notification when cross-volume copies, cloud transfers, or archive jobs finish"
+            "value": "Show a quiet banner only when long-running background copies, archives, or remote transfers finish (local moves stay silent)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "跨卷复制、云端传输与归档压缩队列完成后展示通知"
+            "value": "仅在长时间后台复制、归档或远程传输完成后静默通知（本地文件移动始终不通知）"
           }
         }
       }
@@ -13572,6 +13604,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "允许插件发送定时与智能提醒"
+          }
+        }
+      }
+    },
+    "prefs.notifications.remoteEventsSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send alerts when SSH sessions drop, servers fail, or Tailscale needs login (active sessions and online peers always update in-app badges)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH 意外断开、远程服务器连接异常或 Tailscale 需要授权时发送通知；正常连接与在线数量始终仅在侧栏与工具栏以符号和数字标识"
+          }
+        }
+      }
+    },
+    "prefs.notifications.remoteEventsTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notify on Remote Server, SSH & Tailscale Events"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程连接与服务器关键事件通知"
+          }
+        }
+      }
+    },
+    "prefs.notifications.suppressForegroundSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suppress redundant macOS Notification Center banners while Gotoo is focused, showing badges and status bar cues instead"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当 Gotoo 处于前台活跃状态时抑制系统通知横幅，改为通过状态栏、工具栏与侧栏角标无打扰指示"
+          }
+        }
+      }
+    },
+    "prefs.notifications.suppressForegroundTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use In-App Badges Instead of Banners When Active"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用在前台时改用角标与状态栏提示"
           }
         }
       }
@@ -16664,6 +16760,54 @@
         }
       }
     },
+    "prefs.search.notifications.important.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "remote,server,ssh,tailscale,ai,inbox,mcp,badge,silent"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "remote,server,ssh,tailscale,ai,inbox,mcp,远程,服务器,AI,角标,静默"
+          }
+        }
+      }
+    },
+    "prefs.search.notifications.important.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configure alerts vs silent numeric badges for SSH, Tailscale, remote servers, Auto-Inbox, and MCP plans"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置 SSH、Tailscale、远程服务器、自动收件箱与 MCP 计划的系统通知与静默标识策略"
+          }
+        }
+      }
+    },
+    "prefs.search.notifications.important.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Connections, Servers & AI Automation Notifications"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程连接、服务器与 AI 自动化通知"
+          }
+        }
+      }
+    },
     "prefs.search.notifications.pluginReminders.keywords": {
       "localizations": {
         "en": {
@@ -16781,13 +16925,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Control system notifications when batch transfers or auto-installs finish"
+            "value": "Control notifications for long tasks, auto-installs, and foreground badge fallback (local moves stay silent)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "控制批量传输完成与安装包自动安装结束后的系统通知提示"
+            "value": "控制长耗时任务、自动安装与前台角标替代策略（本地文件移动始终不弹窗）"
           }
         }
       }
@@ -18020,6 +18164,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "工作区、书签与历史"
+          }
+        }
+      }
+    },
+    "prefs.section.notifications.important": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Connections, Servers & AI Automation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程连接、服务器与 AI 自动化"
           }
         }
       }

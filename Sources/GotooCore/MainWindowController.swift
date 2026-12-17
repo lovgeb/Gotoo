@@ -1759,6 +1759,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         terminalPanel.canvasView.onPerformKeyEquivalent = { [weak self] event in
             self?.handleTerminalPerformKeyEquivalent(event) ?? false
         }
+        terminalPanel.onSSHSessionsChanged = { [weak self] in
+            guard let self else { return }
+            self.state.activeSSHSessionCount = self.terminalPanel.activeSSHSessionCount
+            self.state.activeSSHServerIDs = self.terminalPanel.activeSSHServerIDs
+            self.state.rebuildSidebarNodes()
+            self.syncToolbarAndStatus()
+        }
+        terminalPanel.onSSHSessionUnexpectedExit = { [weak self] displayTitle, code, isTailscaleSSH in
+            guard let self else { return }
+            let isViewingTerminal = self.previewVisible && self.rightPanelMode == .terminal && (NSApp?.isActive == true)
+            let summary = code < 0 ? "SSH 连接启动失败：\(displayTitle)" : "SSH 会话已断开：\(displayTitle)（退出码 \(code)）"
+            if !isViewingTerminal {
+                self.state.recordSSHAlert(summary: summary)
+            }
+            self.state.setStatus(summary, severity: .error, category: .remoteServer)
+            self.syncToolbarAndStatus()
+            NotificationService.shared.notifyRemoteEvent(
+                eventTitle: code < 0 ? "SSH 连接失败" : "SSH 会话已断开",
+                body: "\(displayTitle)（退出码 \(code)）",
+                subtitle: isTailscaleSSH ? "Tailscale SSH" : "SSH 远程终端",
+                isError: true,
+                activationAction: .openTerminal
+            )
+        }
 
         stashShelf.onCopyHere = { [weak self] in self?.transferStashHere(isMove: false) }
         stashShelf.onMoveHere = { [weak self] in self?.transferStashHere(isMove: true) }
@@ -1839,6 +1863,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         statusBar.onOrganizeFolder = { [weak self] in self?.promptAIOrganizeActiveFolder() }
         statusBar.onOpenTasks = { [weak self] in self?.showTaskList() }
         statusBar.onOpenTaskError = { [weak self] taskID in self?.showTaskList(selecting: taskID) }
+        statusBar.onTasksInspected = { [weak self] in self?.state.markRemoteTransfersSeen() }
 
         palette.onCommand = { [weak self] cmd in self?.executePaletteCommand(cmd) }
         palette.onStashFile = { [weak self] url in
@@ -1868,24 +1893,52 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         state.aiCoordinator.onAutoExecutionCompleted = { [weak self] summary in
             guard let self else { return }
+            if summary.succeededCount > 0 {
+                self.state.recordAIAutoExecution(succeededCount: summary.succeededCount)
+            }
             let message =
                 "自动收件箱已执行：成功 \(summary.succeededCount) 项 · 跳过 \(summary.skippedCount) 项 · 失败 \(summary.errors.count) 项"
             let severity: StatusSeverity = summary.errors.isEmpty ? (summary.succeededCount > 0 ? .success : .info) : .error
-            self.state.setStatus(message, severity: severity)
+            self.state.setStatus(message, severity: severity, category: .aiAutomation)
             self.timelineWindow?.reload()
+            NotificationService.shared.notifyAIAutomationEvent(
+                title: "AI 自动收件箱已执行",
+                body: message,
+                subtitle: "AI 自动收件箱",
+                isError: false,
+                requiresUserAction: false,
+                activationAction: .openAITimeline
+            )
         }
         state.aiCoordinator.onAutoInboxExecutionFailed = { [weak self] ruleName, report in
             guard let self else { return }
             let failedCount = max(report.failedOperations.count, report.errors.count)
+            self.state.recordAIInboxFailure(count: failedCount)
             let firstDetail = report.failedOperations.first.map { "\($0.fileName) — \($0.reason)" } ?? report.errors.first ?? "执行失败"
-            self.state.setStatus("收件箱规则「\(ruleName)」失败 \(failedCount) 项：\(firstDetail)", severity: .error)
+            let message = "收件箱规则「\(ruleName)」失败 \(failedCount) 项：\(firstDetail)"
+            self.state.setStatus(message, severity: .error, category: .aiAutomation)
+            NotificationService.shared.notifyAIAutomationEvent(
+                title: "自动收件箱规则执行失败",
+                body: "「\(ruleName)」失败 \(failedCount) 项：\(firstDetail)",
+                subtitle: "AI 自动收件箱",
+                isError: true,
+                activationAction: .openAIInbox
+            )
         }
         state.aiCoordinator.onStorageHealthChanged = { [weak self] health in
             self?.syncAIStorageHealthUI(health)
         }
 
         SystemIntegrationService.shared.onIncomingExternalPlan = { [weak self] plan in
-            self?.presentGhostDiff(for: plan)
+            guard let self else { return }
+            NotificationService.shared.notifyAIAutomationEvent(
+                title: "收到外部 AI 待审批计划",
+                body: "\(plan.summary)（共 \(plan.operations.count) 项变更）",
+                subtitle: "AI 外部代理 · 待审批",
+                requiresUserAction: true,
+                activationAction: .openGhostDiff
+            )
+            self.presentGhostDiff(for: plan)
         }
 
         contextMenuHelper.onAction = { [weak self] action in
@@ -1948,6 +2001,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             default:
                 break
             }
+        }
+        TaskQueue.shared.onRemoteTransferFinished = { [weak self] _, succeeded in
+            guard let self, succeeded else { return }
+            self.state.recordRemoteTransferCompleted()
         }
         TaskQueue.shared.onTaskFailed = { [weak self] _, message in
             self?.state.setStatus(message, severity: .error)
@@ -2627,6 +2684,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func syncStatusBarOnly() {
+        toolbarView.syncNotificationIndicators()
         statusBar.setActiveAIMode(bottomAIPanelVisible ? bottomAIPanel.mode : nil)
         bottomAIPanel.updatePendingInboxCount(state.cachedPendingInboxCount)
         statusBar.update(
@@ -4073,6 +4131,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         rightPanelMode = .plugin
+        state.markPluginRemindersSeen()
         if state.settings.pluginSystem.activeRightPanelPluginID != plugin.id {
             state.updateSettings { $0.pluginSystem.activeRightPanelPluginID = plugin.id }
         }
@@ -4196,6 +4255,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func writeClipboardText(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    public var isShowingRightPanelPlugin: Bool {
+        previewVisible && rightPanelMode == .plugin
     }
 
     public func notifyPluginReminder(
@@ -7444,7 +7507,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         activeSaveBackUploadPaths.insert(localPath)
-        state.setStatus("检测到本地保存，正在自动回传：\(session.displayName)…", severity: .info)
+        state.setStatus("检测到本地保存，正在自动回传：\(session.displayName)…", severity: .info, category: .remoteServer)
 
         let finishSaveBack: @MainActor @Sendable (OpResult, Bool) -> Void = { [weak self] result, isCancelled in
             guard let self else { return }
@@ -7452,12 +7515,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if !isCancelled {
                 switch result {
                 case .success:
-                    self.state.setStatus("已自动回传远程文件：\(session.displayName)", severity: .success)
+                    self.state.setStatus("已自动回传远程文件：\(session.displayName)", severity: .success, category: .remoteServer)
                     if self.state.tabs.flatMap(\.panes).contains(where: { $0.id == session.paneID }) {
                         self.reloadPane(session.paneID)
                     }
                 case .failure(let err):
-                    self.state.setStatus("自动回传失败（\(session.displayName)）：\(err.message)", severity: .error)
+                    self.state.setStatus("自动回传失败（\(session.displayName)）：\(err.message)", severity: .error, category: .remoteServer)
                 }
             }
             if let queued = self.pendingSaveBackSessionsByPath.removeValue(forKey: localPath) {
@@ -7471,7 +7534,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             _ = TaskQueue.shared.enqueueRemoteTransfer(
                 kind: .upload,
                 title: "自动回传 \(session.displayName)",
-                destination: destURL
+                destination: destURL,
+                isSilentAutoSaveBack: true
             ) { item, onProgress in
                 let res = NetworkService.uploadSFTP(
                     localURL: session.localURL,
@@ -7496,7 +7560,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             _ = TaskQueue.shared.enqueueRemoteTransfer(
                 kind: .upload,
                 title: "自动回传 \(session.displayName)",
-                destination: destURL
+                destination: destURL,
+                isSilentAutoSaveBack: true
             ) { item, onProgress in
                 let res = NetworkService.uploadWebDAVStreaming(
                     localURL: session.localURL,
@@ -7522,7 +7587,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                 kind: .upload,
                 title: "自动回传 \(session.displayName)",
-                destination: destURL
+                destination: destURL,
+                isSilentAutoSaveBack: true
             ) { item, onProgress in
                 let onTask: @Sendable (URLSessionTask) -> Void = { urlTask in
                     item.bindURLSessionTask(urlTask)
@@ -7809,9 +7875,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .smb:
             let res = NetworkService.openNativeMount(config: config)
             if case .failure(let err) = res {
-                state.setStatus(err.message, severity: .error)
+                state.setRemoteServerHealth(.failed(err.message), for: config.id)
+                state.setStatus(err.message, severity: .error, category: .remoteServer)
+                NotificationService.shared.notifyRemoteEvent(
+                    eventTitle: "SMB 挂载失败",
+                    body: "\(config.name)：\(err.message)",
+                    subtitle: "远程服务器",
+                    isError: true
+                )
             } else {
-                state.setStatus("已通过系统挂载：\(config.name)", severity: .info)
+                state.setRemoteServerHealth(.connected, for: config.id)
+                state.setStatus("已通过系统挂载：\(config.name)", severity: .info, category: .remoteServer)
             }
 
         case .ftp:
@@ -7896,11 +7970,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             p.entries = sorted
                             resultCount = sorted.count
                         }
+                        self.state.setRemoteServerHealth(.connected, for: config.id)
                         self.syncTabBar()
                         self.syncWorkspace()
                         self.syncToolbarAndStatus()
-                        self.state.setStatus("FTP 已连接 · \(resultCount) 项", severity: .success)
+                        self.state.setStatus("FTP 已连接 · \(resultCount) 项", severity: .success, category: .remoteServer)
                     case .failure(let err):
+                        self.state.setRemoteServerHealth(.failed(err.message), for: config.id)
                         self.state.updatePane(id: paneID) { p in
                             var actions: [PaneLoadAction] = [.retry, .editServer(serverID: config.id)]
                             if p.canGoBack {
@@ -7915,7 +7991,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         }
                         self.syncWorkspace()
                         self.syncToolbarAndStatus()
-                        self.state.setStatus(err.message, severity: .error)
+                        self.state.setStatus(err.message, severity: .error, category: .remoteServer)
+                        NotificationService.shared.notifyRemoteEvent(
+                            eventTitle: "FTP 连接失败",
+                            body: "\(config.name)：\(err.message)",
+                            subtitle: "远程服务器",
+                            isError: true
+                        )
                     }
                 }
             }
@@ -8000,11 +8082,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         p.entries = sorted
                         resultCount = sorted.count
                     }
+                    self.state.setRemoteServerHealth(.connected, for: config.id)
                     self.syncTabBar()
                     self.syncWorkspace()
                     self.syncToolbarAndStatus()
-                    self.state.setStatus("WebDAV 已连接 · \(resultCount) 项", severity: .success)
+                    self.state.setStatus("WebDAV 已连接 · \(resultCount) 项", severity: .success, category: .remoteServer)
                 case .failure(let err):
+                    self.state.setRemoteServerHealth(.failed(err.message), for: config.id)
                     self.state.updatePane(id: paneID) { p in
                         var actions: [PaneLoadAction] = [.retry, .editServer(serverID: config.id)]
                         if p.canGoBack {
@@ -8019,7 +8103,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     }
                     self.syncWorkspace()
                     self.syncToolbarAndStatus()
-                    self.state.setStatus(err.message, severity: .error)
+                    self.state.setStatus(err.message, severity: .error, category: .remoteServer)
+                    NotificationService.shared.notifyRemoteEvent(
+                        eventTitle: "WebDAV 连接失败",
+                        body: "\(config.name)：\(err.message)",
+                        subtitle: "远程服务器",
+                        isError: true
+                    )
                 }
             }
 
@@ -8105,11 +8195,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             p.entries = sorted
                             resultCount = sorted.count
                         }
+                        self.state.setRemoteServerHealth(.connected, for: config.id)
                         self.syncTabBar()
                         self.syncWorkspace()
                         self.syncToolbarAndStatus()
-                        self.state.setStatus("SFTP 已连接 · \(resultCount) 项", severity: .success)
+                        self.state.setStatus("SFTP 已连接 · \(resultCount) 项", severity: .success, category: .remoteServer)
                     case .failure(let err):
+                        self.state.setRemoteServerHealth(.failed(err.message), for: config.id)
                         self.state.updatePane(id: paneID) { p in
                             var actions: [PaneLoadAction] = [.retry, .editServer(serverID: config.id)]
                             if p.canGoBack {
@@ -8124,7 +8216,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         }
                         self.syncWorkspace()
                         self.syncToolbarAndStatus()
-                        self.state.setStatus(err.message, severity: .error)
+                        self.state.setStatus(err.message, severity: .error, category: .remoteServer)
+                        NotificationService.shared.notifyRemoteEvent(
+                            eventTitle: "SFTP 连接失败",
+                            body: "\(config.name)：\(err.message)",
+                            subtitle: "远程服务器",
+                            isError: true
+                        )
                     }
                 }
             }
@@ -9399,6 +9497,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         rightPanelAutoOpenedFromFileSelection = false
         rightPanelMode = mode
         if mode == .terminal {
+            state.markSSHAlertsSeen()
             let dir = activeLocalDirectoryForTerminal(override: nil) ?? FileManager.default.homeDirectoryForCurrentUser
             if !terminalPanel.isSessionRunning {
                 terminalPanel.activate(
@@ -9413,6 +9512,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             terminalPanel.focusTerminal()
         } else if mode == .plugin {
+            state.markPluginRemindersSeen()
             if let activeID = rightPanelContainer.activePluginID,
                 state.settings.pluginSystem.activeRightPanelPluginID != activeID
             {
@@ -9489,6 +9589,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         rightPanelAutoOpenedFromFileSelection = false
         rightPanelMode = .terminal
+        state.markSSHAlertsSeen()
         rightPanelContainer.setMode(.terminal, notify: false)
         setRightPanelVisible(true, preferredMinWidth: 340)
         terminalPanel.activate(
@@ -9520,6 +9621,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let dir = activeLocalDirectoryForTerminal(override: nil) ?? FileManager.default.homeDirectoryForCurrentUser
         rightPanelAutoOpenedFromFileSelection = false
         rightPanelMode = .terminal
+        state.markSSHAlertsSeen()
         rightPanelContainer.setMode(.terminal, notify: false)
         setRightPanelVisible(true, preferredMinWidth: 340)
         terminalPanel.applyFont(familyName: state.settings.terminalFontFamily, size: CGFloat(state.settings.embeddedTerminalFontSize))
@@ -9563,8 +9665,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         terminalPanel.applyFont(familyName: state.settings.terminalFontFamily, size: CGFloat(state.settings.embeddedTerminalFontSize))
         let started = terminalPanel.openSSHSession(target: target, initialRemotePath: initialRemotePath)
         if started {
+            state.markSSHAlertsSeen()
             terminalPanel.focusTerminal()
-            state.setStatus("已连接 SSH 会话：\(target.displayName)", severity: .info)
+            state.setStatus("已连接 SSH 会话：\(target.displayName)", severity: .info, category: .remoteServer)
         } else if !hadSessionsBefore && terminalPanel.activeSessionCount == 0 {
             rightPanelMode = previousRightMode
             rightPanelContainer.setMode(previousRightMode, notify: false)
@@ -10074,6 +10177,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func showTaskList(selecting taskID: UUID? = nil) {
+        state.markRemoteTransfersSeen()
         if taskListWindow == nil {
             taskListWindow = TaskListWindowController()
         }
@@ -10316,6 +10420,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         preferencesWindow?.window?.makeKeyAndOrderFront(nil)
     }
 
+    public func bringGhostDiffToFrontIfNeeded() {
+        ghostDiffWindow?.showWindow(nil)
+        ghostDiffWindow?.window?.makeKeyAndOrderFront(nil)
+    }
+
     public func presentGhostDiff(for plan: AIActionPlan, onAfterApprove: (@MainActor @Sendable (AIPlanExecutor.ExecutionReport) -> Void)? = nil) {
         let allowedRoots = PrivacyGuard.enforcedAllowedRoots(for: plan, settings: state.settings.ai)
         let validated = PrivacyGuard.validatePlan(plan, settings: state.settings.ai, allowedRoots: allowedRoots)
@@ -10530,6 +10639,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func presentBottomAIPanel(mode: BottomAIPanelMode, contextText: String = "") {
+        switch mode {
+        case .timeline:
+            state.markAIAutoActionsSeen()
+        case .inbox:
+            state.markAIInboxErrorsSeen()
+        case .dedupe:
+            break
+        }
         let wasVisible = bottomAIPanelVisible
         let wasAnimatingH = bottomAIAnimState != nil ? (liveBottomAIPanelHeight ?? 0) : 0
         cancelBottomAIPanelAnimation()
@@ -10875,10 +10992,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             ctrl.onAutoExecutionCompleted = { [weak self] summary in
                 guard let self else { return }
+                if summary.succeededCount > 0 {
+                    self.state.recordAIAutoExecution(succeededCount: summary.succeededCount)
+                }
                 let message =
                     "自动收件箱已执行：成功 \(summary.succeededCount) 项 · 跳过 \(summary.skippedCount) 项 · 失败 \(summary.errors.count) 项"
                 let severity: StatusSeverity = summary.errors.isEmpty ? (summary.succeededCount > 0 ? .success : .info) : .error
-                self.state.setStatus(message, severity: severity)
+                self.state.setStatus(message, severity: severity, category: .aiAutomation)
                 self.timelineWindow?.reload()
             }
             ctrl.onRequestClose = { [weak self] in
@@ -11442,7 +11562,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             syncTabBar()
             syncWorkspace()
             syncToolbarAndStatus()
-            state.setStatus("云盘账号不存在或已断开，请重新连接", severity: .error)
+            state.setCloudAccountHealth(.failed("云盘账号不存在或已断开，请重新连接"), for: accountID)
+            state.setStatus("云盘账号不存在或已断开，请重新连接", severity: .error, category: .remoteServer)
             return
         }
 
@@ -11483,7 +11604,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             syncTabBar()
             syncWorkspace()
             syncToolbarAndStatus()
-            state.setStatus("云盘账号「\(account.displayName)」已断开，请重新连接", severity: .error)
+            state.setCloudAccountHealth(.needsAttention("云盘账号「\(account.displayName)」已停用，请重新连接"), for: account.id)
+            state.setStatus("云盘账号「\(account.displayName)」已断开，请重新连接", severity: .error, category: .remoteServer)
             return
         }
 
@@ -11599,6 +11721,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
 
                 guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
+                self.state.setCloudAccountHealth(.connected, for: account.id)
                 if !receivedAnyPage {
                     self.state.updatePane(id: paneID) { p in
                         p.entries = []
@@ -11608,29 +11731,50 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.syncWorkspace()
                     self.syncToolbarAndStatus()
                 }
-                self.state.setStatus("\(accumulated.count) 个项目 · \(folderTitle)", severity: .info)
+                self.state.setStatus("\(accumulated.count) 个项目 · \(folderTitle)", severity: .info, category: .remoteServer)
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
                 let err = (error as? FileOpError) ?? FileOpError.from(error, action: "读取云盘目录")
-                self.state.updatePane(id: paneID) { p in
-                    var actions: [PaneLoadAction] = [.retry, .reconnectCloud(accountID: account.id)]
-                    if p.canGoBack {
-                        actions.append(.goBack)
-                    }
-                    p.loadState = .failed(
-                        source: source,
-                        title: "读取云端目录失败",
-                        message: err.message,
-                        actions: actions
-                    )
-                }
-                self.syncWorkspace()
-                self.syncToolbarAndStatus()
-                self.state.setStatus("读取云端目录失败：\(err.message)", severity: .error)
+                self.failCloudDirectoryLoad(paneID: paneID, account: account, source: source, error: err)
             }
         }
+    }
+
+    private func failCloudDirectoryLoad(
+        paneID: UUID,
+        account: CloudDriveAccount,
+        source: PaneLoadSource,
+        error err: FileOpError
+    ) {
+        let needsReauth = err.message.contains("重新授权") || err.message.contains("授权") || err.message.contains("过期")
+        state.setCloudAccountHealth(
+            needsReauth ? .needsAttention(err.message) : .failed(err.message),
+            for: account.id
+        )
+        state.updatePane(id: paneID) { p in
+            var actions: [PaneLoadAction] = [.retry, .reconnectCloud(accountID: account.id)]
+            if p.canGoBack {
+                actions.append(.goBack)
+            }
+            p.loadState = .failed(
+                source: source,
+                title: "读取云端目录失败",
+                message: err.message,
+                actions: actions
+            )
+        }
+        syncWorkspace()
+        syncToolbarAndStatus()
+        state.setStatus("读取云端目录失败：\(err.message)", severity: .error, category: .remoteServer)
+        NotificationService.shared.notifyRemoteEvent(
+            eventTitle: "云端目录访问失败",
+            body: "\(account.displayName)：\(err.message)",
+            subtitle: "云端存储",
+            isError: true,
+            requiresUserAction: needsReauth
+        )
     }
 
     private func openCloudEntry(_ entry: FileEntry, accountID: UUID, inPane paneID: UUID) {

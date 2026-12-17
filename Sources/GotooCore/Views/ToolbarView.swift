@@ -421,28 +421,65 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let primary =
             enabledRightPanelPlugins.first(where: { $0.id == activeRightPanelPluginID })
             ?? enabledRightPanelPlugins.first
+        let unreadCount = windowState.unreadPluginReminderCount
+        let summary = windowState.latestPluginReminderSummary
         if let primary {
             pluginBtn.symbolName = primary.resolvedSymbolName
-            pluginBtn.toolTip = GotooTooltipController.tooltipText(primary.manifest.name, action: .toggleRightPlugin)
+            let label =
+                unreadCount > 0
+                ? (summary.map { "\(primary.manifest.name) · \($0)" } ?? "\(primary.manifest.name)（\(unreadCount) 条未读提醒）")
+                : primary.manifest.name
+            pluginBtn.toolTip = GotooTooltipController.tooltipText(label, action: .toggleRightPlugin)
             pluginBtn.setAccessibilityLabel(primary.manifest.name)
         } else {
             pluginBtn.symbolName = PluginManifest.defaultSymbolName
-            pluginBtn.toolTip = GotooTooltipController.tooltipText("右栏插件", action: .toggleRightPlugin)
+            let label = unreadCount > 0 ? "右栏插件（\(unreadCount) 条未读提醒）" : "右栏插件"
+            pluginBtn.toolTip = GotooTooltipController.tooltipText(label, action: .toggleRightPlugin)
             pluginBtn.setAccessibilityLabel("右栏插件")
         }
     }
 
     private func updateTerminalTooltip() {
         let settings = AppState.shared.settings
+        let state = windowState
+        let baseLabel: String
         switch settings.terminalLaunchMode {
         case .embedded:
-            terminalBtn.toolTip = GotooTooltipController.tooltipText("内置终端", action: .openTerminal)
+            if state.unreadSSHAlertCount > 0, let alert = state.latestSSHAlertSummary, !alert.isEmpty {
+                baseLabel = "内置终端 · \(alert)"
+            } else if state.activeSSHSessionCount > 0 {
+                baseLabel = "内置终端（\(state.activeSSHSessionCount) 个 SSH 会话活跃）"
+            } else {
+                baseLabel = "内置终端"
+            }
         case .externalApp:
-            let appName = TerminalService.displayNameForApp(at: settings.customTerminalApp)
-            terminalBtn.toolTip = GotooTooltipController.tooltipText(appName, action: .openTerminal)
+            baseLabel = TerminalService.displayNameForApp(at: settings.customTerminalApp)
         case .customCommand:
-            terminalBtn.toolTip = GotooTooltipController.tooltipText("自定义终端", action: .openTerminal)
+            baseLabel = "自定义终端"
         }
+        terminalBtn.toolTip = GotooTooltipController.tooltipText(baseLabel, action: .openTerminal)
+    }
+
+    public func syncNotificationIndicators() {
+        let state = windowState
+        if state.unreadSSHAlertCount > 0 {
+            terminalBtn.badgeCount = state.unreadSSHAlertCount
+            terminalBtn.badgeTone = .danger
+            terminalBtn.showsIndicatorDot = false
+        } else if state.activeSSHSessionCount > 0 {
+            terminalBtn.badgeCount = state.activeSSHSessionCount
+            terminalBtn.badgeTone = .success
+            terminalBtn.showsIndicatorDot = false
+        } else {
+            terminalBtn.badgeCount = 0
+            terminalBtn.badgeTone = .accent
+            terminalBtn.showsIndicatorDot = false
+        }
+        pluginBtn.badgeCount = state.unreadPluginReminderCount
+        pluginBtn.badgeTone = .accent
+        pluginBtn.showsIndicatorDot = false
+        updatePluginButtonPresentation()
+        updateTerminalTooltip()
     }
 
     public func setSidebarVisible(_ visible: Bool) {
@@ -876,6 +913,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     internal var navGroupBgForTesting: BackgroundView { navGroupBg }
     internal var navButtonFramesForTesting: [NSRect] { [backBtn.frame, forwardBtn.frame, upBtn.frame] }
     internal var pluginButtonForTesting: IconToolButton { pluginBtn }
+    internal var terminalButtonForTesting: IconToolButton { terminalBtn }
 
     internal func triggerSearchExitForTesting() {
         exitSearchFromToolbar()
@@ -935,8 +973,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         pluginBtn.isToggledOn = previewVisible && (rightPanelMode == .plugin)
         pluginBtn.isHidden = !isPluginButtonVisible
         terminalBtn.isToggledOn = previewVisible && (rightPanelMode == .terminal)
-        updatePluginButtonPresentation()
-        updateTerminalTooltip()
+        syncNotificationIndicators()
         currentStashVisible = stashVisible
         currentStashCount = stashCount
         stashBtn.isToggledOn = stashVisible
@@ -1797,6 +1834,15 @@ public final class IconToolButton: GotooFocusableView {
     public var badgeCount: Int = 0 {
         didSet { needsDisplay = true }
     }
+    public var badgeTone: GotooIndicatorTone = .accent {
+        didSet { needsDisplay = true }
+    }
+    public var showsIndicatorDot: Bool = false {
+        didSet { needsDisplay = true }
+    }
+    public var indicatorDotTone: GotooIndicatorTone = .success {
+        didSet { needsDisplay = true }
+    }
     public var cornerRadius: CGFloat = DesignTokens.radiusControl {
         didSet { needsDisplay = true }
     }
@@ -2006,17 +2052,29 @@ public final class IconToolButton: GotooFocusableView {
         }
 
         if badgeCount > 0 {
-            let badgeText = "\(min(99, badgeCount))" as NSString
-            let bSize: CGFloat = 13
-            let bRect = NSRect(x: bounds.width - 14.5, y: bounds.height - 14.5, width: bSize, height: bSize)
-            theme.accent.setFill()
-            NSBezierPath(ovalIn: bRect).fill()
+            let badgeText = badgeCount > 99 ? "99+" : "\(badgeCount)"
+            let bH: CGFloat = 13
+            let bW: CGFloat = badgeCount > 9 ? 16 : 13
+            let bRect = NSRect(x: bounds.width - bW - 1.5, y: bounds.height - bH - 1.5, width: bW, height: bH)
+            theme.indicatorColor(for: badgeTone).setFill()
+            NSBezierPath(roundedRect: bRect, xRadius: bH / 2, yRadius: bH / 2).fill()
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: DesignTokens.fontMicro(9),
-                .foregroundColor: theme.accentForeground,
+                .foregroundColor: theme.indicatorForegroundColor(for: badgeTone),
             ]
-            let ts = badgeText.size(withAttributes: attrs)
-            badgeText.draw(at: NSPoint(x: bRect.midX - ts.width / 2, y: bRect.midY - ts.height / 2), withAttributes: attrs)
+            GotooTextMetrics.drawOpticallyCenteredText(
+                badgeText,
+                attributes: attrs,
+                in: bRect,
+                alignment: .center,
+                isFlipped: false,
+                backingScale: window?.backingScaleFactor ?? 2.0
+            )
+        } else if showsIndicatorDot && indicatorDotTone != .none {
+            let dotSize: CGFloat = 6
+            let dotRect = NSRect(x: bounds.width - 8, y: bounds.height - 8, width: dotSize, height: dotSize)
+            theme.indicatorColor(for: indicatorDotTone).setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
         }
 
         drawKeyboardFocusRingIfNeeded()
