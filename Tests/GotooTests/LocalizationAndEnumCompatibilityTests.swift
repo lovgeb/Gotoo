@@ -313,6 +313,116 @@ struct LocalizationAndEnumCompatibilityTests {
     }
 
     @MainActor
+    @Test("FileContextMenu renders localized titles for image transforms, group-by, and folder placement while dispatching rawValue")
+    func fileContextMenuLocalizedEnumTitlesAndDispatch() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-l10n-context-menu-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let imageURL = dir.appendingPathComponent("photo.png")
+        try Data("png".utf8).write(to: imageURL)
+        let imageEntry = FileService.makeEntry(for: imageURL)
+
+        let menuBuilder = FileContextMenu()
+        var triggeredActions: [FileContextMenu.ContextAction] = []
+        menuBuilder.onAction = { triggeredActions.append($0) }
+
+        let fileMenu = menuBuilder.buildMenu(for: [imageEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
+        let moreTitle = GotooL10n.text("contextMenu.moreActions", defaultValue: "More Actions")
+        let moreSub = try #require(fileMenu.items.first { $0.title == moreTitle }?.submenu)
+        let imgTitle = GotooL10n.text("contextMenu.imageProcessing", defaultValue: "Image Processing")
+        let imgSub = try #require(moreSub.items.first { $0.title == imgTitle }?.submenu)
+
+        for transform in ImageTransform.allCases {
+            let idx = try #require(imgSub.items.firstIndex { ($0.representedObject as? String) == transform.rawValue })
+            let item = imgSub.items[idx]
+            #expect(item.title == transform.localizedTitle)
+            #expect(item.title != transform.rawValue)
+            imgSub.performActionForItem(at: idx)
+            #expect(
+                triggeredActions.contains {
+                    if case .imageTransform(let received) = $0 { return received == transform }
+                    return false
+                }
+            )
+        }
+
+        let blankMenu = menuBuilder.buildMenu(for: [], directory: dir, hasClipboard: false, hasOtherPane: false)
+        let sortTitle = GotooL10n.text("contextMenu.sortBy", defaultValue: "Sort By")
+        let sortSub = try #require(blankMenu.items.first { $0.title == sortTitle }?.submenu)
+
+        let groupTitle = GotooL10n.text("contextMenu.groupBy", defaultValue: "Group By")
+        let groupSub = try #require(sortSub.items.first { $0.title == groupTitle }?.submenu)
+        for group in GroupByKey.allCases {
+            let idx = try #require(groupSub.items.firstIndex { ($0.representedObject as? String) == group.rawValue })
+            let item = groupSub.items[idx]
+            #expect(item.title == group.localizedTitle)
+            #expect(item.title != group.rawValue)
+            #expect(item.image?.accessibilityDescription == group.localizedTitle)
+            groupSub.performActionForItem(at: idx)
+            #expect(
+                triggeredActions.contains {
+                    if case .setGroupBy(let received) = $0 { return received == group }
+                    return false
+                }
+            )
+        }
+
+        let placeTitle = GotooL10n.text("contextMenu.folderPlacement", defaultValue: "Folder Placement")
+        let placeSub = try #require(sortSub.items.first { $0.title == placeTitle }?.submenu)
+        for placement in FolderPlacement.allCases {
+            let idx = try #require(placeSub.items.firstIndex { ($0.representedObject as? String) == placement.rawValue })
+            let item = placeSub.items[idx]
+            #expect(item.title == placement.localizedTitle)
+            #expect(item.title != placement.rawValue)
+            placeSub.performActionForItem(at: idx)
+            #expect(
+                triggeredActions.contains {
+                    if case .setFolderPlacement(let received) = $0 { return received == placement }
+                    return false
+                }
+            )
+        }
+    }
+
+    @MainActor
+    @Test("SearchFilterBarView tooltips interpolate localized SearchScope titles while keeping compact pill labels")
+    func searchFilterBarViewLocalizedScopeTooltips() {
+        _ = NSApplication.shared
+
+        let bar = SearchFilterBarView(frame: NSRect(x: 0, y: 0, width: 640, height: SearchFilterBarView.barHeight))
+        let localExpected: [(scope: SearchScope, shortTitle: String)] = [
+            (.currentFolder, "当前目录"),
+            (.spotlight, "本机"),
+            (.semantic, "语义"),
+        ]
+        let localPills = findSubviews(of: GotooPillButton.self, in: bar).filter(\.isToggleable)
+        #expect(localPills.count == localExpected.count)
+        for (pill, expected) in zip(localPills, localExpected) {
+            #expect(pill.title == expected.shortTitle)
+            #expect(pill.toolTip == "搜索范围：\(expected.scope.localizedTitle)")
+            #expect(pill.toolTip != "搜索范围：\(expected.scope.rawValue)")
+            #expect(pill.accessibilityLabel() == "搜索范围 \(expected.shortTitle)")
+        }
+
+        bar.update(queryText: "", scope: .remote, matchContent: false, isRemotePane: true)
+        let remoteExpected: [(scope: SearchScope, shortTitle: String)] = [
+            (.remote, "远程"),
+            (.currentFolder, "当前目录"),
+            (.spotlight, "本机"),
+        ]
+        let remotePills = findSubviews(of: GotooPillButton.self, in: bar).filter(\.isToggleable)
+        #expect(remotePills.count == remoteExpected.count)
+        for (pill, expected) in zip(remotePills, remoteExpected) {
+            #expect(pill.title == expected.shortTitle)
+            #expect(pill.toolTip == "搜索范围：\(expected.scope.localizedTitle)")
+            #expect(pill.toolTip != "搜索范围：\(expected.scope.rawValue)")
+            #expect(pill.accessibilityLabel() == "搜索范围 \(expected.shortTitle)")
+        }
+    }
+
+    @MainActor
     private func findSubviews<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
         var result: [T] = []
         for subview in root.subviews {
