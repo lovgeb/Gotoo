@@ -421,6 +421,7 @@ public enum DesignTokens {
 
     public static let sidebarDefaultWidth: CGFloat = 224
     public static let sidebarMinWidth: CGFloat = 180
+    public static let sidebarOptimalMinWidth: CGFloat = 208
     public static let sidebarMaxWidth: CGFloat = 320
     public static let sidebarCompactRailWidth: CGFloat = 62
     public static let sidebarCompactRailSwitchThreshold: CGFloat = 132

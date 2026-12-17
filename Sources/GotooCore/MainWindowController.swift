@@ -82,6 +82,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var isSnappingSidebarWidth = false
     private var sidebarSnapState: (startDate: Date, duration: TimeInterval, startW: CGFloat, targetW: CGFloat)?
     nonisolated(unsafe) private var sidebarSnapTimer: DispatchSourceTimer?
+    private var hasCustomSidebarWidthOverride = false
 
     private var batchRenameWindow: BatchRenameWindowController?
     private var taskListWindow: TaskListWindowController?
@@ -371,6 +372,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         previewPanel.setPanelActive(isPreviewPanelActive)
         toolbarView.setSidebarVisible(sidebarVisible)
 
+        sidebarView.setNodes(state.sidebarNodes)
         window.setContentSize(DesignTokens.defaultWindowSize)
         window.center()
         window.layoutIfNeeded()
@@ -386,13 +388,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.headerHeight = effectiveToolbarHeight
 
         let wantCompact = state.settings.sidebarCompactRail || isCompactWindowMode
+        isApplyingResponsiveLayout = true
+        mainSplitView.frame = root.bounds
         let sw =
             wantCompact
             ? DesignTokens.sidebarCompactRailWidth
-            : CGFloat(max(Double(DesignTokens.sidebarMinWidth), state.settings.sidebarWidth))
-
-        isApplyingResponsiveLayout = true
-        mainSplitView.frame = root.bounds
+            : preferredExpandedSidebarWidth()
         if sidebarVisible {
             sidebarView.isHidden = false
             let rightW = max(effectiveCenterMinWidth, root.bounds.width - sw - mainSplitView.dividerThickness)
@@ -770,12 +771,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         isApplyingResponsiveLayout = true
         defer { isApplyingResponsiveLayout = false }
         isCompactWindowMode = shouldBeCompact
+        if windowSize.width > 0, windowSize.height > 0, mainSplitView.frame.size != windowSize {
+            mainSplitView.frame = NSRect(origin: .zero, size: windowSize)
+        }
         let wantCompactRail = shouldBeCompact || state.settings.sidebarCompactRail
         if sidebarVisible {
             let targetSidebarW =
                 wantCompactRail
                 ? DesignTokens.sidebarCompactRailWidth
-                : CGFloat(max(Double(DesignTokens.sidebarMinWidth), state.settings.sidebarWidth))
+                : preferredExpandedSidebarWidth()
             mainSplitView.setPosition(targetSidebarW, ofDividerAt: 0)
             mainSplitView.layoutSubtreeIfNeeded()
         }
@@ -979,14 +983,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func stepSidebarSplit(delta: CGFloat) {
+        hasCustomSidebarWidthOverride = true
         mainSplitView.stepDivider(at: 0, delta: delta)
     }
 
     public func setSidebarSplitRatio(_ ratio: CGFloat) {
+        hasCustomSidebarWidthOverride = true
         mainSplitView.setDividerRatio(ratio, at: 0)
     }
 
     public func equalizeMainSplit() {
+        hasCustomSidebarWidthOverride = true
         mainSplitView.equalizeDividers()
     }
 
@@ -1034,7 +1041,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && resizedSplit === mainSplitView && sidebarVisible != state.settings.showSidebar)
             ? sidebarVisible : nil
         let newSidebarW: Double? =
-            (sidebarVisible && !isCompactWindowMode && !sidebarView.isCompactRail && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
+            (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && sidebarVisible && !isCompactWindowMode && !sidebarView.isCompactRail
+                && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
             ? Double(sidebarView.bounds.width) : nil
         let newCompactRail: Bool? =
             (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && sidebarVisible && !sidebarView.isHidden && sidebarView.bounds.width > 0
@@ -1069,6 +1077,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return min(maxAllowed, max(DesignTokens.sidebarCompactRailWidth, sidebarView.preferredFullWidth()))
     }
 
+    private func preferredExpandedSidebarWidth() -> CGFloat {
+        if hasCustomSidebarWidthOverride {
+            let maxAllowed = splitView(mainSplitView, constrainMaxCoordinate: DesignTokens.sidebarMaxWidth, ofSubviewAt: 0)
+            return min(maxAllowed, max(DesignTokens.sidebarMinWidth, CGFloat(state.settings.sidebarWidth)))
+        }
+        return max(DesignTokens.sidebarMinWidth, optimalSidebarFullWidth())
+    }
+
     private func cancelSidebarSnapAnimation() {
         sidebarSnapTimer?.cancel()
         sidebarSnapTimer = nil
@@ -1077,6 +1093,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func handleSidebarInteractiveDragDidEnd() {
+        hasCustomSidebarWidthOverride = false
         let didMove = sidebarDividerMovedDuringDrag
         isDraggingSidebarDivider = false
         sidebarDividerMovedDuringDrag = false
@@ -1115,6 +1132,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func setSidebarExpanded(_ expanded: Bool) {
+        hasCustomSidebarWidthOverride = false
         if expanded {
             let targetW = max(DesignTokens.sidebarMinWidth, optimalSidebarFullWidth())
             commitSidebarSnap(targetW: targetW)
@@ -1125,6 +1143,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func expandSidebarToOptimalWidth(animated: Bool) {
         cancelSidebarSnapAnimation()
+        hasCustomSidebarWidthOverride = false
         let idealFull = optimalSidebarFullWidth()
         let canExpandToFull = idealFull >= DesignTokens.sidebarCompactRailSwitchThreshold
         let targetW = canExpandToFull ? idealFull : DesignTokens.sidebarCompactRailWidth
@@ -1143,6 +1162,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func commitSidebarSnap(targetW: CGFloat) {
         cancelSidebarSnapAnimation()
+        hasCustomSidebarWidthOverride = false
         let targetCompact = targetW < DesignTokens.sidebarCompactRailSwitchThreshold
         isApplyingResponsiveLayout = true
         mainSplitView.setPosition(targetW, ofDividerAt: 0)
@@ -2063,6 +2083,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.observe(.sidebar, fireImmediately: true) { [weak self] in
                 guard let self else { return }
                 self.sidebarView.setNodes(self.state.sidebarNodes)
+                self.syncSidebarWidthToOptimalIfAuto()
             })
         observerIDs.append(
             state.observe([.tabs, .activeTab, .layout]) { [weak self] topics in
@@ -4016,7 +4037,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let targetW =
                 sidebarView.isCompactRail
                 ? DesignTokens.sidebarCompactRailWidth
-                : CGFloat(state.settings.sidebarWidth)
+                : preferredExpandedSidebarWidth()
             mainSplitView.setPosition(targetW, ofDividerAt: 0)
         }
         toolbarView.setSidebarVisible(sidebarVisible)
@@ -4030,8 +4051,51 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         rebuildKeyViewLoop()
     }
 
+    private func syncSidebarWidthToOptimalIfAuto() {
+        guard sidebarVisible,
+            !sidebarView.isHidden,
+            !mainSplitView.isSubviewCollapsed(sidebarView),
+            !sidebarView.isCompactRail,
+            !isCompactWindowMode,
+            !isDraggingSidebarDivider,
+            !isSnappingSidebarWidth,
+            !isApplyingResponsiveLayout,
+            !isApplyingWorkspaceLayout,
+            !hasCustomSidebarWidthOverride
+        else {
+            syncSidebarZoomButton()
+            return
+        }
+
+        let targetW = max(DesignTokens.sidebarMinWidth, optimalSidebarFullWidth())
+        guard targetW >= DesignTokens.sidebarCompactRailSwitchThreshold else {
+            syncSidebarZoomButton()
+            return
+        }
+
+        if abs(sidebarView.bounds.width - targetW) > 1.0 {
+            isApplyingResponsiveLayout = true
+            mainSplitView.setPosition(targetW, ofDividerAt: 0)
+            mainSplitView.layoutSubtreeIfNeeded()
+            sidebarView.setCompactRail(false)
+            sidebarView.layoutSubtreeIfNeeded()
+            isApplyingResponsiveLayout = false
+            layoutWorkspaceSwitcher()
+            toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+            layoutRightColumn()
+            syncBarColumnSplitMetrics()
+        } else {
+            syncSidebarZoomButton()
+        }
+
+        if !AppState.isRunningUnitTests && abs(state.settings.sidebarWidth - Double(targetW)) > 1.0 {
+            state.updateSettings { $0.sidebarWidth = Double(targetW) }
+        }
+    }
+
     public func toggleSidebarOptimalWidth() {
         cancelSidebarSnapAnimation()
+        hasCustomSidebarWidthOverride = false
         let idealFull = optimalSidebarFullWidth()
         let canExpandToFull = idealFull >= DesignTokens.sidebarCompactRailSwitchThreshold
 
@@ -11215,6 +11279,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.setCompactRail(finalCompact)
         sidebarView.layoutSubtreeIfNeeded()
         isApplyingResponsiveLayout = false
+        hasCustomSidebarWidthOverride = !layout.sidebarCompactRail && abs(CGFloat(targetSidebarW) - optimalSidebarFullWidth()) > 2
         layoutRightColumn()
         isApplyingRightPanelLayout = true
         if previewVisible {

@@ -1147,7 +1147,7 @@ struct TabDragAndFreeLayoutTests {
         #expect(terminateCount == 0)
     }
 
-    @Test("Pane close controls fix header hitTest, expose top quick actions & blank context menu options")
+    @Test("Pane close controls fix header hitTest, keep only top drag handle, and expose blank context menu options")
     func paneCloseControlsHitTestTopQuickActionsAndBlankContextMenu() throws {
         // 1. PaneHeaderBar hitTest accepts both splitLayoutBtn and closeBtn, and hides closeBtn in single-pane
         let barHostView = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: DesignTokens.paneHeaderHeight))
@@ -1197,7 +1197,7 @@ struct TabDragAndFreeLayoutTests {
         #expect(bar.closeButtonForTesting.isHidden)
         #expect(bar.closeButtonFrameForTesting == .zero)
 
-        // 2. PaneTopQuickActionsView hover visibility, click actions, and drag suppression
+        // 2. Multi-pane top hover reveals only centered drag handle; top-right passes through and bottom header handles max/close
         let pane = makePane(path: "/tmp")
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),
@@ -1226,8 +1226,8 @@ struct TabDragAndFreeLayoutTests {
             syncOn: false
         )
         paneView.layoutSubtreeIfNeeded()
-        #expect(paneView.topQuickActions.isHidden)
-        #expect(!paneView.topQuickActions.isVisibleForTesting)
+        #expect(paneView.topDragHandle.isHidden)
+        #expect(!paneView.topDragHandle.isPillVisibleForTesting)
 
         paneView.configure(
             pane: pane,
@@ -1238,59 +1238,19 @@ struct TabDragAndFreeLayoutTests {
             syncOn: false
         )
         paneView.layoutSubtreeIfNeeded()
-        #expect(!paneView.topQuickActions.isHidden)
-        #expect(!paneView.topQuickActions.isVisibleForTesting)
+        #expect(!paneView.topDragHandle.isHidden)
+        #expect(!paneView.topDragHandle.isPillVisibleForTesting)
 
-        paneView.topQuickActions.setPaneTopHoveredForTesting(true)
-        #expect(paneView.topQuickActions.isVisibleForTesting)
-        let qa = paneView.topQuickActions
-        #expect(qa.maximizeHitRect.width >= 24 && qa.maximizeHitRect.height >= 24)
-        #expect(qa.closeHitRect.width >= 24 && qa.closeHitRect.height >= 24)
+        paneView.topDragHandle.setPaneTopHoveredForTesting(true)
+        #expect(paneView.topDragHandle.isPillVisibleForTesting)
+        let topRightHit = paneView.hitTest(NSPoint(x: paneView.bounds.width - 16, y: paneView.bounds.height - 12))
+        #expect(topRightHit !== paneView.topDragHandle)
+        #expect(topRightHit?.isDescendant(of: paneView.browserView) == true || topRightHit === paneView.browserView)
 
-        let closePtInSuper = qa.convert(NSPoint(x: qa.closeHitRect.midX, y: qa.closeHitRect.midY), to: qa.superview)
-        let maxPtInSuper = qa.convert(NSPoint(x: qa.maximizeHitRect.midX, y: qa.maximizeHitRect.midY), to: qa.superview)
-        #expect(qa.hitTest(closePtInSuper) === qa)
-        #expect(qa.hitTest(maxPtInSuper) === qa)
-
-        func clickQuickAction(at localPt: NSPoint) throws {
-            let winPt = qa.convert(localPt, to: nil)
-            let down = try #require(
-                NSEvent.mouseEvent(
-                    with: .leftMouseDown,
-                    location: winPt,
-                    modifierFlags: [],
-                    timestamp: 0,
-                    windowNumber: window.windowNumber,
-                    context: nil,
-                    eventNumber: 10,
-                    clickCount: 1,
-                    pressure: 1
-                ))
-            let up = try #require(
-                NSEvent.mouseEvent(
-                    with: .leftMouseUp,
-                    location: winPt,
-                    modifierFlags: [],
-                    timestamp: 0.02,
-                    windowNumber: window.windowNumber,
-                    context: nil,
-                    eventNumber: 10,
-                    clickCount: 1,
-                    pressure: 1
-                ))
-            qa.mouseDown(with: down)
-            qa.mouseUp(with: up)
-        }
-
-        try clickQuickAction(at: NSPoint(x: qa.maximizeHitRect.midX, y: qa.maximizeHitRect.midY))
+        #expect(paneView.header.maxButtonForTesting.accessibilityPerformPress() == true)
         #expect(toggledMaxIDs == [pane.id])
-        try clickQuickAction(at: NSPoint(x: qa.closeHitRect.midX, y: qa.closeHitRect.midY))
+        #expect(paneView.header.closeButtonForTesting.accessibilityPerformPress() == true)
         #expect(closedPaneIDs == [pane.id])
-
-        paneView.setDragSourceDimmed(true)
-        #expect(!qa.isVisibleForTesting)
-        paneView.setDragSourceDimmed(false)
-        #expect(qa.isVisibleForTesting)
 
         // 3. WorkspaceGridView.splitLayoutMenu marks "关闭此窗格" with Cmd+W
         let grid = WorkspaceGridView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))

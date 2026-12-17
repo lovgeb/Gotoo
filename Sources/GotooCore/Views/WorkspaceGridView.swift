@@ -334,390 +334,6 @@ public final class PaneTopDragHandleView: NSView {
     }
 }
 
-/// 单个分栏窗格右上角轻量悬停操作组（最大化/还原 + 关闭当前窗格）。
-@MainActor
-public final class PaneTopQuickActionsView: NSView {
-    public enum HoveredButton: Equatable {
-        case none
-        case maximize
-        case close
-    }
-
-    public var onToggleMaximize: (() -> Void)?
-    public var onClosePane: (() -> Void)?
-
-    public private(set) var isEnabled: Bool = false
-    public private(set) var isMaximized: Bool = false
-    public private(set) var isPaneTopHovered: Bool = false
-    public private(set) var isSuppressedForDrag: Bool = false
-    public private(set) var hoveredButton: HoveredButton = .none
-    private var pressedButton: HoveredButton = .none
-    private var trackingAreaRef: NSTrackingArea?
-
-    public let maximizeHitRect = NSRect(x: 0, y: 0, width: 24, height: 24)
-    public let closeHitRect = NSRect(x: 26, y: 0, width: 24, height: 24)
-
-    public override var isFlipped: Bool { false }
-
-    public var isVisibleForTesting: Bool {
-        isEnabled && !isHidden && alphaValue > 0.01
-    }
-
-    private var shouldBeVisible: Bool {
-        isEnabled && !isSuppressedForDrag && (isPaneTopHovered || hoveredButton != .none)
-    }
-
-    public override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        isHidden = true
-        alphaValue = 0
-        setAccessibilityElement(false)
-    }
-
-    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    public override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil {
-            hoveredButton = .none
-            pressedButton = .none
-            GotooTooltipController.shared.hide(for: self)
-        }
-    }
-
-    public override func hitTest(_ point: NSPoint) -> NSView? {
-        guard shouldBeVisible, !isHidden, alphaValue > 0.01 else { return nil }
-        let local = superview != nil ? convert(point, from: superview) : point
-        return (maximizeHitRect.contains(local) || closeHitRect.contains(local)) ? self : nil
-    }
-
-    public override func layout() {
-        super.layout()
-        updateTrackingAreas()
-    }
-
-    public override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let existing = trackingAreaRef {
-            removeTrackingArea(existing)
-            trackingAreaRef = nil
-        }
-        guard isEnabled, !isHidden, bounds.width > 4, bounds.height > 4 else { return }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
-    }
-
-    public override func resetCursorRects() {
-        super.resetCursorRects()
-        guard shouldBeVisible else { return }
-        addCursorRect(bounds, cursor: .arrow)
-    }
-
-    public override func mouseEntered(with event: NSEvent) {
-        super.mouseEntered(with: event)
-        guard isEnabled else { return }
-        let local = convert(event.locationInWindow, from: nil)
-        updateHoveredButton(at: local)
-    }
-
-    public override func mouseMoved(with event: NSEvent) {
-        super.mouseMoved(with: event)
-        guard isEnabled else { return }
-        let local = convert(event.locationInWindow, from: nil)
-        updateHoveredButton(at: local)
-    }
-
-    public override func mouseExited(with event: NSEvent) {
-        super.mouseExited(with: event)
-        if hoveredButton != .none {
-            hoveredButton = .none
-            needsDisplay = true
-        }
-        GotooTooltipController.shared.scheduleHoverHide(for: self)
-        updateVisibility(animated: true)
-    }
-
-    public override func mouseDown(with event: NSEvent) {
-        guard shouldBeVisible else {
-            super.mouseDown(with: event)
-            return
-        }
-        GotooTooltipController.shared.hide(for: self)
-        let local = convert(event.locationInWindow, from: nil)
-        let hit = button(at: local)
-        guard hit != .none else { return }
-        pressedButton = hit
-        hoveredButton = hit
-        needsDisplay = true
-    }
-
-    public override func mouseDragged(with event: NSEvent) {
-        guard pressedButton != .none else {
-            super.mouseDragged(with: event)
-            return
-        }
-        let local = convert(event.locationInWindow, from: nil)
-        let currentHit = button(at: local)
-        let nextHover: HoveredButton = (currentHit == pressedButton) ? pressedButton : .none
-        if hoveredButton != nextHover {
-            hoveredButton = nextHover
-            needsDisplay = true
-        }
-    }
-
-    public override func mouseUp(with event: NSEvent) {
-        guard pressedButton != .none else {
-            super.mouseUp(with: event)
-            return
-        }
-        let activePressed = pressedButton
-        pressedButton = .none
-        let local = convert(event.locationInWindow, from: nil)
-        let releaseHit = button(at: local)
-        updateHoveredButton(at: local)
-        needsDisplay = true
-
-        guard releaseHit == activePressed else { return }
-        switch activePressed {
-        case .maximize:
-            onToggleMaximize?()
-        case .close:
-            onClosePane?()
-        case .none:
-            break
-        }
-    }
-
-    public func configure(isEnabled: Bool, isMaximized: Bool) {
-        let enabledChanged = (self.isEnabled != isEnabled)
-        self.isEnabled = isEnabled
-        self.isMaximized = isMaximized
-        self.isHidden = !isEnabled
-        if !isEnabled {
-            isPaneTopHovered = false
-            hoveredButton = .none
-            pressedButton = .none
-            GotooTooltipController.shared.hide(for: self)
-        }
-        if enabledChanged {
-            updateTrackingAreas()
-        }
-        updateVisibility(animated: false)
-        needsDisplay = true
-    }
-
-    public func setPaneTopHovered(_ hovered: Bool) {
-        let effective = hovered && isEnabled
-        guard isPaneTopHovered != effective else { return }
-        isPaneTopHovered = effective
-        if !effective && hoveredButton == .none {
-            GotooTooltipController.shared.scheduleHoverHide(for: self)
-        }
-        updateVisibility(animated: true)
-    }
-
-    public func setSuppressedForDrag(_ suppressed: Bool) {
-        guard isSuppressedForDrag != suppressed else { return }
-        isSuppressedForDrag = suppressed
-        if suppressed {
-            hoveredButton = .none
-            pressedButton = .none
-            GotooTooltipController.shared.hide(for: self)
-        }
-        updateVisibility(animated: false)
-    }
-
-    public func applyTheme() {
-        needsDisplay = true
-    }
-
-    public func refreshShortcutTooltips() {
-        guard hoveredButton != .none else { return }
-        scheduleTooltip(for: hoveredButton)
-    }
-
-    internal func setPaneTopHoveredForTesting(_ hovered: Bool) {
-        setPaneTopHovered(hovered)
-    }
-
-    private func button(at point: NSPoint) -> HoveredButton {
-        if closeHitRect.contains(point) { return .close }
-        if maximizeHitRect.contains(point) { return .maximize }
-        return .none
-    }
-
-    private func updateHoveredButton(at local: NSPoint) {
-        let next = button(at: local)
-        if next != hoveredButton {
-            hoveredButton = next
-            needsDisplay = true
-            if next == .none {
-                GotooTooltipController.shared.scheduleHoverHide(for: self)
-            } else {
-                scheduleTooltip(for: next)
-            }
-        }
-        updateVisibility(animated: true)
-    }
-
-    private func scheduleTooltip(for button: HoveredButton) {
-        switch button {
-        case .maximize:
-            GotooTooltipController.shared.schedule(
-                text: GotooTooltipController.tooltipText(isMaximized ? "还原窗格" : "最大化窗格", action: .maximizePane),
-                for: self,
-                anchorRect: maximizeHitRect
-            )
-        case .close:
-            GotooTooltipController.shared.schedule(
-                text: GotooTooltipController.tooltipText("关闭当前窗格", action: .closeTab),
-                for: self,
-                anchorRect: closeHitRect
-            )
-        case .none:
-            break
-        }
-    }
-
-    private func updateVisibility(animated: Bool) {
-        let visible = shouldBeVisible
-        let targetAlpha: CGFloat = visible ? 1 : 0
-        if !animated || AppState.isRunningUnitTests || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            alphaValue = targetAlpha
-        } else {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.14
-                animator().alphaValue = targetAlpha
-            }
-        }
-        window?.invalidateCursorRects(for: self)
-    }
-
-    public override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        guard isEnabled else { return }
-        let theme = AppState.shared.resolvedTheme
-        let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
-
-        let maxSymbol = isMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-        drawCircleButton(
-            in: maximizeHitRect,
-            symbol: maxSymbol,
-            pointSize: 8.5,
-            isHovered: hoveredButton == .maximize,
-            isPressed: pressedButton == .maximize,
-            isClose: false,
-            accessibilityLabel: isMaximized ? "还原窗格" : "最大化窗格",
-            theme: theme,
-            scale: scale
-        )
-        drawCircleButton(
-            in: closeHitRect,
-            symbol: "xmark",
-            pointSize: 8.5,
-            isHovered: hoveredButton == .close,
-            isPressed: pressedButton == .close,
-            isClose: true,
-            accessibilityLabel: "关闭当前窗格",
-            theme: theme,
-            scale: scale
-        )
-    }
-
-    private func drawCircleButton(
-        in hitRect: NSRect,
-        symbol: String,
-        pointSize: CGFloat,
-        isHovered: Bool,
-        isPressed: Bool,
-        isClose: Bool,
-        accessibilityLabel: String,
-        theme: ResolvedTheme,
-        scale: CGFloat
-    ) {
-        let visual = hitRect.insetBy(dx: 3, dy: 3)
-        let circlePath = NSBezierPath(ovalIn: visual)
-        let fillColor: NSColor
-        let iconTint: NSColor
-        let strokeColor: NSColor
-        if isClose && (isHovered || isPressed) {
-            fillColor = NSColor.systemRed.withAlphaComponent(isPressed ? 0.96 : 0.85)
-            iconTint = .white
-            strokeColor = NSColor.systemRed.withAlphaComponent(0.95)
-        } else if isPressed {
-            fillColor = theme.isDark ? NSColor.white.withAlphaComponent(0.28) : NSColor.black.withAlphaComponent(0.18)
-            iconTint = theme.inkPrimary
-            strokeColor = theme.strokeStrong
-        } else if isHovered {
-            fillColor = theme.isDark ? NSColor.white.withAlphaComponent(0.22) : NSColor.black.withAlphaComponent(0.13)
-            iconTint = theme.inkPrimary
-            strokeColor = theme.strokeStrong
-        } else {
-            fillColor = theme.isDark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.08)
-            iconTint = theme.inkSecondary
-            strokeColor = theme.hairline
-        }
-        fillColor.setFill()
-        circlePath.fill()
-        strokeColor.setStroke()
-        circlePath.lineWidth = 0.75
-        circlePath.stroke()
-
-        GotooSymbolMetrics.drawCenteredSymbol(
-            symbol,
-            pointSize: pointSize,
-            weight: .semibold,
-            tint: iconTint,
-            in: visual,
-            accessibilityDescription: accessibilityLabel,
-            backingScale: scale,
-            isFlipped: isFlipped
-        )
-    }
-
-    public override func isAccessibilityElement() -> Bool { false }
-    public override func accessibilityChildren() -> [Any]? {
-        guard isEnabled, !isHidden else { return [] }
-        return [
-            GotooAccessibilityProxyElement(
-                hostView: self,
-                role: .button,
-                localFrame: { [weak self] in self?.maximizeHitRect ?? .zero },
-                label: { [weak self] in (self?.isMaximized == true) ? "还原窗格" : "最大化窗格" },
-                help: { [weak self] in
-                    GotooTooltipController.tooltipText((self?.isMaximized == true) ? "还原窗格" : "最大化窗格", action: .maximizePane)
-                },
-                isEnabled: { [weak self] in self?.isEnabled == true },
-                onPress: { [weak self] in
-                    guard let self, self.isEnabled else { return false }
-                    self.onToggleMaximize?()
-                    return true
-                }
-            ),
-            GotooAccessibilityProxyElement(
-                hostView: self,
-                role: .button,
-                localFrame: { [weak self] in self?.closeHitRect ?? .zero },
-                label: { "关闭当前窗格" },
-                help: { GotooTooltipController.tooltipText("关闭当前窗格", action: .closeTab) },
-                isEnabled: { [weak self] in self?.isEnabled == true },
-                onPress: { [weak self] in
-                    guard let self, self.isEnabled else { return false }
-                    self.onClosePane?()
-                    return true
-                }
-            ),
-        ]
-    }
-}
-
 /// 单个文件浏览窗格：激活指示条 + 窗格微顶栏 + 全视图 FileBrowserView + 目录监听。
 @MainActor
 public final class PaneView: GotooFocusableView {
@@ -773,7 +389,6 @@ public final class PaneView: GotooFocusableView {
     public let header = PaneHeaderBar(frame: .zero)
     public let browserView = FileBrowserView(frame: .zero)
     public let topDragHandle = PaneTopDragHandleView(frame: .zero)
-    public let topQuickActions = PaneTopQuickActionsView(frame: .zero)
     private let shadowHost = NSView(frame: .zero)
     private let cardContainer = NSView(frame: .zero)
     private let inactiveOverlay = BackgroundView(frame: .zero)
@@ -810,7 +425,6 @@ public final class PaneView: GotooFocusableView {
             firstResponderObservation = nil
             topDragHandle.setPaneTopHovered(false)
             topDragHandle.resetDragState()
-            topQuickActions.setPaneTopHovered(false)
         }
     }
 
@@ -1036,23 +650,12 @@ public final class PaneView: GotooFocusableView {
             self?.onEndPaneDrag?(screenPt)
         }
 
-        topQuickActions.onToggleMaximize = { [weak self] in
-            guard let self else { return }
-            self.onActivated?(self.paneID)
-            self.onToggleMaximize?(self.paneID)
-        }
-        topQuickActions.onClosePane = { [weak self] in
-            guard let self else { return }
-            self.onClosePane?(self.paneID)
-        }
-
         addSubview(shadowHost)
         shadowHost.addSubview(cardContainer)
         cardContainer.addSubview(header)
         cardContainer.addSubview(browserView)
         cardContainer.addSubview(inactiveOverlay)
         cardContainer.addSubview(topDragHandle)
-        cardContainer.addSubview(topQuickActions)
 
         innerRimLayer.cornerRadius = max(0, DesignTokens.paneCornerRadius - 0.75)
         innerRimLayer.borderWidth = 0.75
@@ -1083,12 +686,6 @@ public final class PaneView: GotooFocusableView {
             width: handleW,
             height: handleH
         )
-        topQuickActions.frame = NSRect(
-            x: max(0, cardContainer.bounds.width - 56),
-            y: max(0, cardContainer.bounds.height - 25),
-            width: 50,
-            height: 24
-        )
         innerRimLayer.frame = cardContainer.bounds.insetBy(dx: 0.75, dy: 0.75)
         glowBorderLayer.frame = cardContainer.bounds.insetBy(dx: 1, dy: 1)
         let r = DesignTokens.paneCornerRadius
@@ -1110,7 +707,6 @@ public final class PaneView: GotooFocusableView {
 
     public func refreshShortcutTooltips() {
         header.refreshShortcutTooltips()
-        topQuickActions.refreshShortcutTooltips()
     }
 
     public func configure(
@@ -1185,7 +781,6 @@ public final class PaneView: GotooFocusableView {
         isMultiPaneLayout = isMultiPane
         isMaximizedPane = isMaximized
         topDragHandle.setEnabled(isMultiPane && !isMaximized)
-        topQuickActions.configure(isEnabled: isMultiPane, isMaximized: isMaximized)
         updateTrackingAreas()
         browserView.setActivePane(isActive)
         browserView.setMultiPane(isMultiPane)
@@ -1291,7 +886,6 @@ public final class PaneView: GotooFocusableView {
         browserView.applyTheme()
         header.applyTheme()
         topDragHandle.applyTheme()
-        topQuickActions.applyTheme()
         applyActiveAppearance(isMultiPane: isMultiPane)
         self.locationIndicationMode = AppState.shared.settings.locationIndicationMode
         applyLocationRingAppearance()
@@ -1324,20 +918,17 @@ public final class PaneView: GotooFocusableView {
     public func setDragSourceDimmed(_ dimmed: Bool) {
         isDragSourceDimmed = dimmed
         cardContainer.alphaValue = dimmed ? 0.55 : 1.0
-        topQuickActions.setSuppressedForDrag(dimmed)
     }
 
     public func resetTopDragHandleAfterDrag() {
         topDragHandle.resetDragState()
-        guard let window, isMultiPaneLayout else {
+        guard let window, isMultiPaneLayout, !isMaximizedPane else {
             topDragHandle.setPaneTopHovered(false)
-            topQuickActions.setPaneTopHovered(false)
             return
         }
         let localPt = convert(window.mouseLocationOutsideOfEventStream, from: nil)
         let inTop = topHoverZoneRect.contains(localPt)
-        topDragHandle.setPaneTopHovered(!isMaximizedPane && inTop)
-        topQuickActions.setPaneTopHovered(inTop)
+        topDragHandle.setPaneTopHovered(inTop)
     }
 
     private var topHoverZoneRect: NSRect {
@@ -1351,7 +942,7 @@ public final class PaneView: GotooFocusableView {
             removeTrackingArea(existing)
             topHoverTrackingArea = nil
         }
-        guard isMultiPaneLayout, bounds.width > 40, bounds.height > 44 else {
+        guard isMultiPaneLayout, !isMaximizedPane, bounds.width > 40, bounds.height > 44 else {
             return
         }
         let area = NSTrackingArea(
@@ -1368,7 +959,6 @@ public final class PaneView: GotooFocusableView {
         super.mouseEntered(with: event)
         if event.trackingArea === topHoverTrackingArea, isMultiPaneLayout {
             topDragHandle.setPaneTopHovered(!isMaximizedPane)
-            topQuickActions.setPaneTopHovered(true)
         }
     }
 
@@ -1379,7 +969,6 @@ public final class PaneView: GotooFocusableView {
         let inside = topHoverZoneRect.contains(localPt)
         if inside || !topDragHandle.isDragging {
             topDragHandle.setPaneTopHovered(!isMaximizedPane && inside)
-            topQuickActions.setPaneTopHovered(inside)
         }
     }
 
@@ -1387,7 +976,6 @@ public final class PaneView: GotooFocusableView {
         super.mouseExited(with: event)
         if event.trackingArea === topHoverTrackingArea, !topDragHandle.isDragging {
             topDragHandle.setPaneTopHovered(false)
-            topQuickActions.setPaneTopHovered(false)
         }
     }
 
@@ -1467,6 +1055,7 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
     public var shortcutHintText: String { shortcutHintLabel.stringValue }
     public var pathTextFieldForTesting: NSTextField { pathEditor }
     public var splitLayoutButtonForTesting: IconToolButton { splitLayoutBtn }
+    public var maxButtonForTesting: IconToolButton { maxBtn }
     public var closeButtonForTesting: IconToolButton { closeBtn }
     internal var copyOtherButtonFrameForTesting: NSRect { copyOtherBtn.frame }
     internal var moveOtherButtonFrameForTesting: NSRect { moveOtherBtn.frame }

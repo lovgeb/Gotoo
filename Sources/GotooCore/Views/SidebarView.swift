@@ -1401,7 +1401,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         guard !nodes.isEmpty else {
             return DesignTokens.sidebarDefaultWidth
         }
-        let state = AppState.shared
+        let state = windowState
         let spaceMode = state.settings.volumeSpaceDisplay
         let cacheKey = PreferredFullWidthCacheKey(
             typographyTier: typographyTier,
@@ -1416,7 +1416,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         let sectionFont = scale.sectionFont
         let bodyFont = scale.sidebarItemFont
         let subFont = scale.microMonoFont
-        var requiredWidth = DesignTokens.sidebarMinWidth
+        var requiredWidth = DesignTokens.sidebarOptimalMinWidth
 
         for section in nodes {
             let sectionTitleW = ceil((section.title as NSString).size(withAttributes: [.font: sectionFont]).width)
@@ -1426,7 +1426,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             requiredWidth = max(requiredWidth, rail * 2 + sectionTitleW + trailingControlsW)
 
             guard !collapsedSectionIDs.contains(section.id) else { continue }
+            guard section.id != "sec-recent" else { continue }
             for child in section.children {
+                guard child.kind != .recent else { continue }
                 let titleW = ceil((child.title as NSString).size(withAttributes: [.font: bodyFont]).width)
                 let iconAndGapW: CGFloat = 15 + 8
                 let ejectW: CGFloat = (child.kind == .volume && child.isEjectable) ? 20 : 0
@@ -1450,7 +1452,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             }
         }
 
-        let width = min(DesignTokens.sidebarMaxWidth, max(DesignTokens.sidebarMinWidth, ceil(requiredWidth)))
+        let width = min(DesignTokens.sidebarMaxWidth, max(DesignTokens.sidebarOptimalMinWidth, ceil(requiredWidth)))
         cachedPreferredFullWidth = (key: cacheKey, width: width)
         return width
     }
