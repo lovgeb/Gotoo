@@ -1314,10 +1314,17 @@ struct TabDragAndFreeLayoutTests {
             hasOtherPane: true,
             pane: pane
         )
+        let detachTabTitle = GotooL10n.text("contextMenu.detachPaneToTab", defaultValue: "Split into Standalone Tab")
+        let detachWindowTitle = GotooL10n.text("contextMenu.detachPaneToNewWindow", defaultValue: "Move to New Window")
+        let closePaneTitle = GotooL10n.text("contextMenu.closePane", defaultValue: "Close Current Pane")
+        #expect(GotooL10n.text("contextMenu.detachPaneToTab", localeIdentifier: "zh-Hans") == "拆分为独立标签页")
+        #expect(GotooL10n.text("contextMenu.detachPaneToNewWindow", localeIdentifier: "zh-Hans") == "移至新窗口")
+        #expect(GotooL10n.text("contextMenu.closePane", localeIdentifier: "zh-Hans") == "关闭当前窗格")
+
         let multiTitles = multiBlankMenu.items.map(\.title)
-        #expect(multiTitles.contains("拆分为独立标签页"))
-        #expect(multiTitles.contains("移至新窗口"))
-        let blankCloseItem = try #require(multiBlankMenu.items.first { $0.title == "关闭当前窗格" })
+        #expect(multiTitles.contains(detachTabTitle))
+        #expect(multiTitles.contains(detachWindowTitle))
+        let blankCloseItem = try #require(multiBlankMenu.items.first { $0.title == closePaneTitle })
         #expect(blankCloseItem.keyEquivalent == "w")
         #expect(blankCloseItem.keyEquivalentModifierMask == [.command])
 
@@ -1336,9 +1343,9 @@ struct TabDragAndFreeLayoutTests {
             pane: pane
         )
         let singleTitles = singleBlankMenu.items.map(\.title)
-        #expect(!singleTitles.contains("关闭当前窗格"))
-        #expect(!singleTitles.contains("拆分为独立标签页"))
-        #expect(!singleTitles.contains("移至新窗口"))
+        #expect(!singleTitles.contains(closePaneTitle))
+        #expect(!singleTitles.contains(detachTabTitle))
+        #expect(!singleTitles.contains(detachWindowTitle))
     }
 
     @Test("Cmd+W on last pane quits app directly, or prompts confirmation when terminal has running tasks")
