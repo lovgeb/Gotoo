@@ -54,6 +54,41 @@ public final class AIWorkspaceCoordinator {
         }
     }
 
+    public struct AIOrganizeReadinessStatus: Sendable, Equatable {
+        public let effectivePermission: AIPathPermission
+        public let matchedRulePath: String?
+        public let hasAppleIntelligence: Bool
+        public let hasLocalModel: Bool
+        public let hasCloudModel: Bool
+        public let isProbing: Bool
+        public let permissionBadgeText: String
+        public let bannerMessage: String
+
+        public var hasConfiguredAnyExternalModel: Bool {
+            hasAppleIntelligence || hasLocalModel || hasCloudModel
+        }
+
+        public init(
+            effectivePermission: AIPathPermission,
+            matchedRulePath: String?,
+            hasAppleIntelligence: Bool,
+            hasLocalModel: Bool,
+            hasCloudModel: Bool,
+            isProbing: Bool,
+            permissionBadgeText: String,
+            bannerMessage: String
+        ) {
+            self.effectivePermission = effectivePermission
+            self.matchedRulePath = matchedRulePath
+            self.hasAppleIntelligence = hasAppleIntelligence
+            self.hasLocalModel = hasLocalModel
+            self.hasCloudModel = hasCloudModel
+            self.isProbing = isProbing
+            self.permissionBadgeText = permissionBadgeText
+            self.bannerMessage = bannerMessage
+        }
+    }
+
     public var activeInboxWatcherCount: Int { inboxWatchersByPath.count }
     public var onIndexActivityChanged: ((Bool) -> Void)?
     public var onInboxUpdated: ((Int) -> Void)?
@@ -259,13 +294,141 @@ public final class AIWorkspaceCoordinator {
         }
     }
 
+    public static func quickOrganizeReadiness(
+        for directory: URL?,
+        settings: AISettings,
+        cloudAPIKey: String?
+    ) -> AIOrganizeReadinessStatus {
+        let resolution: PrivacyGuard.AIPathPermissionResolution
+        if let directory, directory.isFileURL {
+            resolution = PrivacyGuard.effectivePathPermissionDetail(for: directory, settings: settings)
+        } else {
+            let fallbackPerm: AIPathPermission = (settings.privacyMode == .hybridOptIn) ? .allowCloud : .localOnly
+            resolution = PrivacyGuard.AIPathPermissionResolution(permission: fallbackPerm, matchedRulePath: nil, isFromPathRule: false)
+        }
+        let permBadge = permissionSummaryText(for: resolution)
+        let trimmedKey = (cloudAPIKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasCloudCandidate =
+            (resolution.permission == .allowCloud) && !trimmedKey.isEmpty && !settings.cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasLocalCandidate =
+            !settings.ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (PrivacyGuard.isLoopbackEndpoint(settings.ollamaBaseURL) || resolution.permission == .allowCloud)
+
+        let msg: String
+        if !hasLocalCandidate && !hasCloudCandidate {
+            msg = "未检测到本地或云端模型 · \(permBadge) · 将使用内置规则引擎整理"
+        } else {
+            msg = "正在检测可用 AI 模型… · \(permBadge)"
+        }
+        return AIOrganizeReadinessStatus(
+            effectivePermission: resolution.permission,
+            matchedRulePath: resolution.matchedRulePath,
+            hasAppleIntelligence: false,
+            hasLocalModel: false,
+            hasCloudModel: false,
+            isProbing: true,
+            permissionBadgeText: permBadge,
+            bannerMessage: msg
+        )
+    }
+
+    public func probeOrganizeReadiness(
+        for directory: URL?,
+        settings: AISettings,
+        cloudAPIKey: String?
+    ) async -> AIOrganizeReadinessStatus {
+        let resolution: PrivacyGuard.AIPathPermissionResolution
+        if let directory, directory.isFileURL {
+            resolution = PrivacyGuard.effectivePathPermissionDetail(for: directory, settings: settings)
+        } else {
+            let fallbackPerm: AIPathPermission = (settings.privacyMode == .hybridOptIn) ? .allowCloud : .localOnly
+            resolution = PrivacyGuard.AIPathPermissionResolution(permission: fallbackPerm, matchedRulePath: nil, isFromPathRule: false)
+        }
+        let permBadge = Self.permissionSummaryText(for: resolution)
+
+        let appleAvail = await AppleFoundationProvider().availability()
+        let hasApple = appleAvail.isAvailable
+
+        var hasLocal = false
+        let isLocalHost = PrivacyGuard.isLoopbackEndpoint(settings.ollamaBaseURL)
+        if isLocalHost || resolution.permission == .allowCloud {
+            let localOpenAI = OpenAICompatibleProvider(
+                providerID: "local-openai",
+                displayName: "本地模型",
+                isCloud: !isLocalHost,
+                baseURL: settings.ollamaBaseURL,
+                modelName: settings.ollamaModel,
+                apiKey: nil
+            )
+            let localAvail = isLocalHost ? await localOpenAI.availability() : await localOpenAI.probeRemoteAvailability()
+            hasLocal = localAvail.isAvailable
+        }
+
+        var hasCloud = false
+        let trimmedKey = (cloudAPIKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if resolution.permission == .allowCloud, !trimmedKey.isEmpty {
+            let cloudOpenAI = OpenAICompatibleProvider(
+                providerID: "cloud-byok",
+                displayName: "云端模型",
+                isCloud: true,
+                baseURL: settings.cloudBaseURL,
+                modelName: settings.cloudModel,
+                apiKey: trimmedKey
+            )
+            let cloudAvail = await cloudOpenAI.probeRemoteAvailability()
+            hasCloud = cloudAvail.isAvailable
+        }
+
+        let bannerMessage: String
+        if !hasApple && !hasLocal && !hasCloud {
+            if resolution.permission == .localOnly {
+                bannerMessage = "未配置或未连接本地模型 · \(permBadge) · 将使用内置规则引擎整理"
+            } else {
+                bannerMessage = "尚未配置本地或云端模型 · \(permBadge) · 将使用内置规则引擎整理"
+            }
+        } else {
+            var readyNames: [String] = []
+            if hasApple {
+                readyNames.append("Apple 端侧智能")
+            }
+            if hasLocal {
+                readyNames.append("本地模型 (\(settings.ollamaModel))")
+            }
+            if hasCloud {
+                readyNames.append("云端模型 (\(settings.cloudModel))")
+            }
+            bannerMessage = "已就绪：\(readyNames.joined(separator: " / ")) · \(permBadge)"
+        }
+
+        return AIOrganizeReadinessStatus(
+            effectivePermission: resolution.permission,
+            matchedRulePath: resolution.matchedRulePath,
+            hasAppleIntelligence: hasApple,
+            hasLocalModel: hasLocal,
+            hasCloudModel: hasCloud,
+            isProbing: false,
+            permissionBadgeText: permBadge,
+            bannerMessage: bannerMessage
+        )
+    }
+
+    private static func permissionSummaryText(for resolution: PrivacyGuard.AIPathPermissionResolution) -> String {
+        let base = resolution.permission == .allowCloud ? "当前路径允许云端 AI" : "当前路径仅限本地 AI"
+        if resolution.isFromPathRule, let rulePath = resolution.matchedRulePath {
+            let shortPath = (rulePath as NSString).abbreviatingWithTildeInPath
+            return "\(base)（规则：\(shortPath)）"
+        }
+        return base
+    }
+
     public func probeEngineStatus(settings: AISettings, cloudAPIKey: String?) async -> String {
         let appleAvail = await AppleFoundationProvider().availability()
         let appleStatus = appleAvail.isAvailable ? "Apple 智能就绪" : "Apple 智能未开启"
 
+        let allowRemoteEndpoint = settings.privacyMode == .hybridOptIn || settings.hasAllowCloudPathRules
         let localStatus: String
         let isLocalHost = PrivacyGuard.isLoopbackEndpoint(settings.ollamaBaseURL)
-        if !isLocalHost && settings.privacyMode == .strictLocal {
+        if !isLocalHost && !allowRemoteEndpoint {
             localStatus = "本地模型已拦截（仅限本地模式不允许连接外部地址）"
         } else {
             let localOpenAI = OpenAICompatibleProvider(
@@ -291,7 +454,7 @@ public final class AIWorkspaceCoordinator {
         }
 
         var parts = [appleStatus, localStatus]
-        if settings.privacyMode == .hybridOptIn {
+        if allowRemoteEndpoint {
             let cloudOpenAI = OpenAICompatibleProvider(
                 providerID: "cloud-byok",
                 displayName: "云端模型",

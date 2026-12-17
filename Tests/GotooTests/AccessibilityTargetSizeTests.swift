@@ -121,14 +121,16 @@ struct AccessibilityTargetSizeTests {
         )
         bar.layoutSubtreeIfNeeded()
 
+        let orgF = bar.visibleAIOrganizeButtonFrame
         let copyF = bar.copyOtherButtonFrameForTesting
         let moveF = bar.moveOtherButtonFrameForTesting
         let maxF = bar.maxButtonFrameForTesting
 
-        for frame in [copyF, moveF, maxF] {
+        for frame in [orgF, copyF, moveF, maxF] {
             #expect(frame.width >= 24)
             #expect(frame.height >= 24)
         }
+        #expect(copyF.minX - orgF.maxX >= 2)
         #expect(moveF.minX - copyF.maxX >= 2)
         #expect(maxF.minX - moveF.maxX >= 2)
     }
@@ -161,20 +163,20 @@ struct AccessibilityTargetSizeTests {
         }
     }
 
-    @Test("SidebarView filter controls and SidebarCellView action/eject buttons meet 24x24pt")
+    @Test("SidebarView search controls and SidebarCellView action/eject buttons meet 24x24pt")
     func sidebarTargets() {
         _ = NSApplication.shared
         let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarMinWidth, height: 480))
         sidebar.layoutSubtreeIfNeeded()
 
-        let triggerFrame = sidebar.filterTriggerButtonForTesting.frame
+        let triggerFrame = sidebar.searchTriggerButtonForTesting.frame
         #expect(triggerFrame.width >= 24)
         #expect(triggerFrame.height >= 24)
 
-        sidebar.openFilterFromTriggerForTesting()
+        sidebar.openSearchFromTriggerForTesting()
         sidebar.layoutSubtreeIfNeeded()
-        #expect(sidebar.filterContainerForTesting.frame.height >= 24)
-        let clearFrame = sidebar.filterClearButtonForTesting.frame
+        #expect(sidebar.searchContainerForTesting.frame.height >= 24)
+        let clearFrame = sidebar.searchClearButtonForTesting.frame
         #expect(clearFrame.width >= 24)
         #expect(clearFrame.height >= 24)
 
@@ -200,13 +202,26 @@ struct AccessibilityTargetSizeTests {
         #expect(volCell.ejectButtonFrameForTesting.height >= 24)
     }
 
-    @Test("ToolbarView search controls and navigation buttons meet 24x24pt without overlap")
+    @Test("ToolbarView right-panel controls and navigation buttons meet 24x24pt without search box overlap")
     func toolbarTargets() {
         _ = NSApplication.shared
+        if PluginManager.shared.reloadGeneration == 0 {
+            PluginManager.shared.reloadAll()
+        }
+        let rightPlugins = PluginManager.shared.enabledRightPanelPlugins
         let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 980, height: DesignTokens.titleToolbarHeight))
-        var pane = PaneState(currentURL: FileManager.default.homeDirectoryForCurrentUser)
-        pane.searchQuery = "report"
-        toolbar.sync(pane: pane, tab: nil, sidebarVisible: true, previewVisible: false, stashVisible: false, stashCount: 0)
+        let pane = PaneState(currentURL: FileManager.default.homeDirectoryForCurrentUser)
+        toolbar.sync(
+            pane: pane,
+            tab: nil,
+            sidebarVisible: true,
+            previewVisible: false,
+            stashVisible: false,
+            stashCount: 0,
+            rightPanelMode: .preview,
+            rightPanelPlugins: rightPlugins,
+            activeRightPanelPluginID: rightPlugins.first?.id
+        )
         toolbar.layoutSubtreeIfNeeded()
 
         for navFrame in toolbar.navButtonFramesForTesting {
@@ -214,16 +229,20 @@ struct AccessibilityTargetSizeTests {
             #expect(navFrame.height >= 24)
         }
 
-        let clearF = toolbar.searchClearButtonFrameForTesting
-        let scopeF = toolbar.searchScopeButtonFrameForTesting
-        let fieldF = toolbar.searchFieldFrameForTesting
+        let searchFields: [NSTextField] = findViews(in: toolbar)
+        #expect(searchFields.isEmpty)
 
-        #expect(clearF.width >= 24)
-        #expect(clearF.height >= 24)
-        #expect(scopeF.width >= 34)
-        #expect(scopeF.height >= 24)
-        #expect(clearF.maxX <= scopeF.minX)
-        #expect(fieldF.maxX <= clearF.minX)
+        let previewF = toolbar.previewButtonForTesting.frame
+        let terminalF = toolbar.terminalButtonForTesting.frame
+        #expect(previewF.width >= 24 && previewF.height >= 24)
+        #expect(terminalF.width >= 24 && terminalF.height >= 24)
+        #expect(!terminalF.intersects(previewF))
+        if !rightPlugins.isEmpty {
+            let pluginF = toolbar.pluginButtonForTesting.frame
+            #expect(pluginF.width >= 24 && pluginF.height >= 24)
+            #expect(!pluginF.intersects(terminalF))
+            #expect(!pluginF.intersects(previewF))
+        }
     }
 
     @Test("PreviewPanelView Finder tag dots meet 24x24pt and fit within previewMinWidth (220pt)")

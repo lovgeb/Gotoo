@@ -293,8 +293,9 @@ struct DragAndDropTests {
         try await waitForTaskCompletion(copyTask)
         if case .finished = copyTask.state {} else { Issue.record("Expected copyTask finished, got \(copyTask.stateText)") }
 
-        let fileCopy = srcDir.appendingPathComponent("loose 副本.txt")
-        let folderCopy = srcDir.appendingPathComponent("BundleFolder 副本", isDirectory: true)
+        let copySuffix = GotooL10n.text("fileService.copySuffix", defaultValue: "copy")
+        let fileCopy = srcDir.appendingPathComponent("loose \(copySuffix).txt")
+        let folderCopy = srcDir.appendingPathComponent("BundleFolder \(copySuffix)", isDirectory: true)
         #expect(FileManager.default.fileExists(atPath: looseFile.path))
         #expect(FileManager.default.fileExists(atPath: fileCopy.path))
         #expect(FileManager.default.fileExists(atPath: folderCopy.appendingPathComponent("inside.txt").path))
@@ -314,8 +315,8 @@ struct DragAndDropTests {
 
         #expect(!FileManager.default.fileExists(atPath: fileCopy.path))
         #expect(!FileManager.default.fileExists(atPath: folderCopy.path))
-        #expect(FileManager.default.fileExists(atPath: dstDir.appendingPathComponent("loose 副本.txt").path))
-        #expect(FileManager.default.fileExists(atPath: dstDir.appendingPathComponent("BundleFolder 副本/inside.txt").path))
+        #expect(FileManager.default.fileExists(atPath: dstDir.appendingPathComponent("loose \(copySuffix).txt").path))
+        #expect(FileManager.default.fileExists(atPath: dstDir.appendingPathComponent("BundleFolder \(copySuffix)/inside.txt").path))
         #expect(updatedURLs.contains { $0.standardizedFileURL.path == dstDir.standardizedFileURL.path })
         #expect(updatedURLs.contains { $0.standardizedFileURL.path == srcDir.standardizedFileURL.path })
         #expect(completedEvents.last?.0 == .move)

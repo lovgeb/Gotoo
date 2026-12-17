@@ -19,24 +19,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build & Package (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-          # Optional Intel macOS expansion (uncomment to build and publish x86_64):
-          # - arch: x86_64
-          #   runner: macos-15-intel
+  validate:
+    name: Validate Release Tag
+    runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.validate.outputs.tag }}
       version: ${{ steps.validate.outputs.version }}
       prerelease: ${{ steps.validate.outputs.prerelease }}
-      signing_mode: ${{ steps.signing_config.outputs.signing_mode }}
-      notarized: ${{ steps.signing_config.outputs.notarized }}
 
     steps:
       - name: Validate release tag
@@ -73,13 +62,45 @@ jobs:
             echo "prerelease=$IS_PRERELEASE"
           } >> "$GITHUB_OUTPUT"
 
+  ci:
+    name: CI
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.validate.outputs.tag }}
+
+  lint:
+    name: Lint
+    needs: validate
+    uses: ./.github/workflows/lint.yml
+    with:
+      ref: ${{ needs.validate.outputs.tag }}
+
+  build:
+    name: Build & Package (${{ matrix.arch }})
+    needs: [validate, ci, lint]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          # Optional Intel macOS expansion (uncomment to build and publish x86_64):
+          # - arch: x86_64
+          #   runner: macos-15-intel
+    outputs:
+      signing_mode: ${{ steps.signing_config.outputs.signing_mode }}
+      notarized: ${{ steps.signing_config.outputs.notarized }}
+
+    steps:
       - name: Check out release tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ steps.validate.outputs.tag }}
+          ref: ${{ needs.validate.outputs.tag }}
 
       - name: Set up Go toolchain
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: Tools/gotoo-tsnet/go.mod
           cache-dependency-path: Tools/gotoo-tsnet/go.sum
@@ -160,9 +181,11 @@ jobs:
       - name: Build and sign Gotoo.app
         shell: bash
         env:
-          VERSION: ${{ steps.validate.outputs.version }}
+          VERSION: ${{ needs.validate.outputs.version }}
           SIGNING_MODE: ${{ steps.signing_config.outputs.signing_mode }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          GOTOO_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOTOO_GOOGLE_OAUTH_CLIENT_ID }}
+          GOTOO_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOTOO_GOOGLE_OAUTH_CLIENT_SECRET }}
           GOPROXY: https://proxy.golang.org,direct
         run: |
           set -euo pipefail
@@ -199,7 +222,7 @@ jobs:
       - name: Package Gotoo.app archive
         shell: bash
         env:
-          VERSION: ${{ steps.validate.outputs.version }}
+          VERSION: ${{ needs.validate.outputs.version }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
@@ -215,7 +238,7 @@ jobs:
         if: steps.signing_config.outputs.notarized == 'true'
         shell: bash
         env:
-          VERSION: ${{ steps.validate.outputs.version }}
+          VERSION: ${{ needs.validate.outputs.version }}
           ARCH: ${{ matrix.arch }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
@@ -265,16 +288,16 @@ jobs:
           rm -rf "$RUNNER_TEMP/gotoo-signing"
 
       - name: Upload packaged release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: gotoo-macos-${{ matrix.arch }}-${{ steps.validate.outputs.version }}
-          path: release-artifacts/Gotoo-${{ steps.validate.outputs.version }}-macos-${{ matrix.arch }}.zip
+          name: gotoo-macos-${{ matrix.arch }}-${{ needs.validate.outputs.version }}
+          path: release-artifacts/Gotoo-${{ needs.validate.outputs.version }}-macos-${{ matrix.arch }}.zip
           if-no-files-found: error
           retention-days: 5
 
   publish:
     name: Attest & Publish GitHub Release
-    needs: build
+    needs: [validate, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -283,7 +306,7 @@ jobs:
 
     steps:
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: gotoo-macos-*
           path: release-artifacts
@@ -292,8 +315,8 @@ jobs:
       - name: Generate and verify SHA-256 checksums
         shell: bash
         env:
-          TAG: ${{ needs.build.outputs.tag }}
-          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
 
@@ -316,7 +339,7 @@ jobs:
           shasum -a 256 -c SHA256SUMS.txt
 
       - name: Generate SLSA build provenance attestations
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: |
             release-artifacts/Gotoo-*.zip
@@ -327,9 +350,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          TAG: ${{ needs.build.outputs.tag }}
-          VERSION: ${{ needs.build.outputs.version }}
-          IS_PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          IS_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
           SIGNING_MODE: ${{ needs.build.outputs.signing_mode }}
           NOTARIZED: ${{ needs.build.outputs.notarized }}
         run: |

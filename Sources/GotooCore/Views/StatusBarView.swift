@@ -5,12 +5,584 @@ public enum StatusBarHoverTrigger: Equatable, Hashable, Sendable {
     case tasks
 }
 
-/// 底部状态栏（26pt 高，融入画布底色）：项目统计、选中大小、隐藏文件开关、任务队列状态、磁盘可用空间。
+/// 窗格当前位置在底栏路径条中展示与编辑所需的解析结果。
+@MainActor
+public struct PanePathDisplayInfo: Equatable {
+    public let url: URL
+    public let displayPath: String
+    public let editablePath: String
+    public let locationSymbol: String
+    public let locationColorHex: String?
+    public let isExternalOrRemote: Bool
+    public let isReadOnlyArchive: Bool
+    public let activeServerID: UUID?
+
+    public init(
+        url: URL,
+        displayPath: String,
+        editablePath: String,
+        locationSymbol: String,
+        locationColorHex: String? = nil,
+        isExternalOrRemote: Bool = false,
+        isReadOnlyArchive: Bool = false,
+        activeServerID: UUID? = nil
+    ) {
+        self.url = url
+        self.displayPath = displayPath
+        self.editablePath = editablePath
+        self.locationSymbol = locationSymbol
+        self.locationColorHex = locationColorHex
+        self.isExternalOrRemote = isExternalOrRemote
+        self.isReadOnlyArchive = isReadOnlyArchive
+        self.activeServerID = activeServerID
+    }
+
+    public static func resolve(for pane: PaneState, state: AppState = .shared) -> PanePathDisplayInfo {
+        let cloudProvider = pane.activeCloudAccountID.flatMap { state.cloudAccount(id: $0)?.provider }
+        let locationSymbol: String
+        let displayPath: String
+        let editablePath: String
+        if pane.activeCloudAccountID != nil {
+            locationSymbol = cloudProvider?.symbolName ?? "icloud.fill"
+            let crumbs = pane.cloudBreadcrumbs.map(\.name)
+            displayPath = crumbs.isEmpty ? pane.currentURL.absoluteString : crumbs.joined(separator: " / ")
+            editablePath = pane.currentURL.absoluteString
+        } else if let sid = pane.activeServerID {
+            locationSymbol = "server.rack"
+            let server = state.settings.savedServers.first(where: { $0.id == sid })
+            let serverTitle = (server?.name.isEmpty == false ? server!.name : nil)
+            let remotePath = pane.remotePath ?? "/"
+            displayPath = serverTitle.map { "\($0):\(remotePath)" } ?? remotePath
+            editablePath = remotePath
+        } else if let archiveURL = pane.activeArchiveURL {
+            locationSymbol = "doc.zipper"
+            let archiveName = archiveURL.lastPathComponent
+            displayPath = pane.archiveInternalPath.isEmpty ? archiveName : "\(archiveName) / \(pane.archiveInternalPath)"
+            editablePath = pane.currentURL.absoluteString
+        } else {
+            locationSymbol = "folder"
+            displayPath =
+                pane.currentURL.isFileURL
+                ? pane.currentURL.standardizedFileURL.path
+                : pane.currentURL.absoluteString
+            editablePath = displayPath
+        }
+
+        let locKey = state.locationKey(forPane: pane)
+        let colorHex = locKey.flatMap { state.locationColorHex(forLocationKey: $0) }
+        return PanePathDisplayInfo(
+            url: pane.currentURL,
+            displayPath: displayPath,
+            editablePath: editablePath,
+            locationSymbol: locationSymbol,
+            locationColorHex: colorHex,
+            isExternalOrRemote: locKey != nil,
+            isReadOnlyArchive: pane.isBrowsingArchive,
+            activeServerID: pane.activeServerID
+        )
+    }
+}
+
+/// 窗口底栏左侧实时路径状态栏（支持点击或 ⌘L 原地编辑路径、Tab 补全、拖拽目录直达）。
+@MainActor
+public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
+
+    public var onNavigate: ((URL) -> Void)?
+    public var onPathEditingEnded: (() -> Void)?
+    public var onEditingStateChanged: ((Bool) -> Void)?
+
+    private let locationIconView = GotooCenteredSymbolView(
+        symbol: "folder",
+        pointSize: 11.0,
+        weight: .medium,
+        accessibilityLabel: "当前路径"
+    )
+    private let pathLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontSmall(11.5),
+        lineBreakMode: .byTruncatingMiddle
+    )
+    private let pathEditor = NSTextField(frame: .zero)
+
+    private var currentURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    private var editablePathString: String = FileManager.default.homeDirectoryForCurrentUser.path
+    private var activeServerID: UUID?
+    private var typographyTier: TypographyTier = .standard
+    private var pathTooltipText: String = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
+    private var isPathHovered = false
+    private var isDropHighlighted = false
+    private var isReadOnlyArchive = false
+    private var isStartingPathEdit = false
+    public private(set) var isEditingPath = false
+    public private(set) var locationColorHex: String?
+    public private(set) var isExternalOrRemoteLocation: Bool = false
+
+    public var currentDisplayPath: String { pathLabel.stringValue }
+    public var pathEditorText: String { pathEditor.stringValue }
+    public var pathTooltipTextForTesting: String { pathTooltipText }
+    public var pathTextFieldForTesting: NSTextField { pathEditor }
+    public var hasConfiguredPath: Bool { !pathLabel.stringValue.isEmpty || isEditingPath }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setup() {
+        wantsLayer = true
+        clipsToBounds = true
+        registerForDraggedTypes([.fileURL])
+
+        pathLabel.lineBreakMode = .byTruncatingMiddle
+        pathLabel.setAccessibilityLabel("当前工作路径")
+
+        pathEditor.cell = VerticallyCenteredTextFieldCell(textCell: "")
+        pathEditor.isEditable = true
+        pathEditor.isSelectable = true
+        pathEditor.isBordered = false
+        pathEditor.drawsBackground = false
+        pathEditor.focusRingType = .none
+        pathEditor.cell?.lineBreakMode = .byTruncatingHead
+        pathEditor.font = DesignTokens.fontSmall(11.5)
+        pathEditor.isHidden = true
+        pathEditor.delegate = self
+        pathEditor.setAccessibilityLabel("工作路径输入框")
+
+        for v: NSView in [locationIconView, pathLabel, pathEditor] {
+            addSubview(v)
+        }
+        refreshShortcutTooltips()
+    }
+
+    public override var isKeyboardFocusable: Bool { !isEditingPath }
+    public override var focusRingCornerRadius: CGFloat { DesignTokens.radiusControl }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        guard !isEditingPath else { return false }
+        beginPathEditing()
+        return true
+    }
+
+    public func refreshShortcutTooltips() {
+        pathTooltipText = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func applyTheme() {
+        let textFont = DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
+        pathLabel.font = textFont
+        pathEditor.font = textFont
+        locationIconView.pointSize = (typographyTier == .standard) ? 11.0 : 10.0
+        if isEditingPath {
+            pathEditor.textColor = AppState.shared.resolvedTheme.inkPrimary
+        }
+        locationIconView.needsDisplay = true
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        applyTheme()
+    }
+
+    public func configure(with info: PanePathDisplayInfo) {
+        currentURL = info.url
+        editablePathString = info.editablePath
+        activeServerID = info.activeServerID
+        locationColorHex = info.locationColorHex
+        isExternalOrRemoteLocation = info.isExternalOrRemote
+        isReadOnlyArchive = info.isReadOnlyArchive
+
+        pathLabel.stringValue = info.displayPath
+        locationIconView.symbolName = info.locationSymbol
+        pathTooltipText = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
+
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func clearPath() {
+        guard !isEditingPath else { return }
+        if !pathLabel.stringValue.isEmpty {
+            pathLabel.stringValue = ""
+            needsLayout = true
+            needsDisplay = true
+        }
+    }
+
+    public func idealDisplayWidth(maxWidth: CGFloat) -> CGFloat {
+        let clampedMax = max(0, floor(maxWidth))
+        guard clampedMax > 0 else { return 0 }
+        let leftPad: CGFloat = 6
+        let iconW: CGFloat = 14
+        let iconGap: CGFloat = 5
+        let rightPad: CGFloat = 6
+        let pathFont = pathLabel.font ?? DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
+        let measuredTextW = ceil((pathLabel.stringValue as NSString).size(withAttributes: [.font: pathFont]).width) + 4
+        let textW = max(24, max(measuredTextW, ceil(pathLabel.intrinsicContentSize.width)))
+
+        let desired = leftPad + iconW + iconGap + textW + rightPad
+        return min(clampedMax, max(min(clampedMax, 68), desired))
+    }
+
+    public func beginPathEditing() {
+        isStartingPathEdit = true
+        defer { isStartingPathEdit = false }
+        GotooTooltipController.shared.hide(for: self)
+        isEditingPath = true
+        isPathHovered = false
+        pathLabel.isHidden = true
+        pathEditor.isHidden = false
+        pathEditor.stringValue = editablePathString
+        let textFont = DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
+        pathEditor.font = textFont
+        pathEditor.textColor = AppState.shared.resolvedTheme.inkPrimary
+        onEditingStateChanged?(true)
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+        if let window {
+            window.makeFirstResponder(pathEditor)
+            if let editor = pathEditor.currentEditor() {
+                editor.selectAll(nil)
+            } else {
+                pathEditor.selectText(nil)
+            }
+        }
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    public func endPathEditing(restoreBrowserFocus: Bool = false) {
+        isEditingPath = false
+        pathEditor.isHidden = true
+        pathLabel.isHidden = false
+        onEditingStateChanged?(false)
+        needsLayout = true
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+        if restoreBrowserFocus {
+            onPathEditingEnded?()
+        }
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    // MARK: - NSAccessibility
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    public override func accessibilityLabel() -> String? { "路径栏" }
+
+    public override func accessibilityPerformPress() -> Bool {
+        guard !isEditingPath else { return false }
+        beginPathEditing()
+        return true
+    }
+
+    public override func accessibilityChildren() -> [Any]? {
+        var children = super.accessibilityChildren() ?? []
+        if !isEditingPath {
+            let editTrigger = GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .button,
+                localFrame: { [weak self] in
+                    guard let self else { return .zero }
+                    return self.bounds
+                },
+                label: { [weak self] in
+                    guard let self else { return "编辑路径" }
+                    let path = self.currentDisplayPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return path.isEmpty ? "编辑路径" : "编辑路径：\(path)"
+                },
+                help: { [weak self] in self?.pathTooltipText },
+                onPress: { [weak self] in
+                    guard let self, !self.isEditingPath else { return false }
+                    self.beginPathEditing()
+                    return true
+                }
+            )
+            children.append(editTrigger)
+        }
+        return children
+    }
+
+    public func submitEditedPath(_ rawInput: String) {
+        let raw = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        endPathEditing(restoreBrowserFocus: true)
+        guard !raw.isEmpty else { return }
+
+        if raw.hasPrefix("\(CloudLocationURL.scheme)://"), let cloudURL = URL(string: raw) {
+            onNavigate?(cloudURL)
+        } else if raw.hasPrefix("\(RemoteLocationURL.scheme)://"), let remoteURL = URL(string: raw) {
+            onNavigate?(remoteURL)
+        } else if raw.hasPrefix("\(ArchiveLocationURL.scheme)://"), let archiveURL = URL(string: raw) {
+            onNavigate?(archiveURL)
+        } else if let serverID = activeServerID, raw.hasPrefix("/") {
+            onNavigate?(RemoteLocationURL.make(serverID: serverID, remotePath: raw))
+        } else {
+            let expanded = (raw as NSString).expandingTildeInPath
+            guard !expanded.isEmpty else { return }
+            let targetURL: URL
+            if expanded.hasPrefix("/") {
+                targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
+            } else if currentURL.isFileURL {
+                targetURL = currentURL.appendingPathComponent(expanded).standardizedFileURL
+            } else {
+                targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
+            }
+            onNavigate?(targetURL)
+        }
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === pathEditor else { return false }
+        if commandSelector == #selector(NSResponder.insertTab(_:)) {
+            if let completed = PathBarView.completePathPrefix(pathEditor.stringValue) {
+                pathEditor.stringValue = completed
+                if let editor = window?.fieldEditor(false, for: pathEditor) {
+                    editor.selectedRange = NSRange(location: (completed as NSString).length, length: 0)
+                }
+            }
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            submitEditedPath(pathEditor.stringValue)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            endPathEditing(restoreBrowserFocus: true)
+            return true
+        }
+        return false
+    }
+
+    public func controlTextDidEndEditing(_ obj: Notification) {
+        if (obj.object as? NSTextField) === pathEditor, isEditingPath, !isStartingPathEdit {
+            endPathEditing(restoreBrowserFocus: false)
+        }
+    }
+
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, let superview else { return nil }
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
+        if isEditingPath {
+            return super.hitTest(point)
+        }
+        return self
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
+        GotooTooltipController.shared.hide(for: self)
+        if !isEditingPath {
+            beginPathEditing()
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
+    }
+
+    public override func resetCursorRects() {
+        super.resetCursorRects()
+        if !isEditingPath && bounds.width > 0 && bounds.height > 0 {
+            addCursorRect(bounds, cursor: .iBeam)
+        }
+    }
+
+    public override func mouseEntered(with event: NSEvent) {
+        updateHoverState(for: convert(event.locationInWindow, from: nil))
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        updateHoverState(for: convert(event.locationInWindow, from: nil))
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        if isPathHovered {
+            isPathHovered = false
+            needsDisplay = true
+        }
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
+    }
+
+    private func updateHoverState(for point: NSPoint) {
+        let nextHover = !isEditingPath && bounds.contains(point)
+        if isPathHovered != nextHover {
+            isPathHovered = nextHover
+            needsDisplay = true
+            if nextHover {
+                GotooTooltipController.shared.schedule(text: pathTooltipText, for: self, anchorRect: bounds)
+            } else {
+                GotooTooltipController.shared.scheduleHoverHide(for: self)
+            }
+        }
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            isPathHovered = false
+            GotooTooltipController.shared.hide(for: self)
+        }
+    }
+
+    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        validateFolderDrop(sender)
+    }
+
+    public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        validateFolderDrop(sender)
+    }
+
+    public override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    public override func draggingEnded(_ sender: any NSDraggingInfo) {
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    public override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        isDropHighlighted = false
+        needsDisplay = true
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+            urls.count == 1,
+            let dir = urls.first
+        else {
+            return false
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
+            return false
+        }
+        onNavigate?(dir)
+        return true
+    }
+
+    private func validateFolderDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+            urls.count == 1,
+            let first = urls.first
+        else {
+            isDropHighlighted = false
+            needsDisplay = true
+            return []
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: first.path, isDirectory: &isDir), isDir.boolValue else {
+            isDropHighlighted = false
+            needsDisplay = true
+            return []
+        }
+        if !isDropHighlighted {
+            isDropHighlighted = true
+            needsDisplay = true
+        }
+        return .link
+    }
+
+    public override func layout() {
+        super.layout()
+        let h = bounds.height
+        let leftPad: CGFloat = 6
+        let rightPad: CGFloat = 6
+        let iconW: CGFloat = 14
+        let iconGap: CGFloat = 5
+        locationIconView.frame = NSRect(x: leftPad, y: 0, width: iconW, height: h)
+        let textX = leftPad + iconW + iconGap
+
+        if isEditingPath {
+            pathLabel.isHidden = true
+            pathEditor.isHidden = false
+            pathEditor.frame = NSRect(x: textX, y: 0, width: max(40, bounds.width - textX - rightPad), height: h)
+        } else {
+            pathEditor.isHidden = true
+            pathLabel.isHidden = false
+            pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, bounds.width - textX - rightPad), height: h)
+        }
+        window?.invalidateCursorRects(for: self)
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        if bounds.width > 2 && bounds.height > 2 {
+            let capsule = NSBezierPath(
+                roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+                xRadius: DesignTokens.radiusControl,
+                yRadius: DesignTokens.radiusControl
+            )
+            if isEditingPath {
+                theme.surfaceRaised.setFill()
+                capsule.fill()
+                theme.accent.setStroke()
+                capsule.lineWidth = 1.2
+                capsule.stroke()
+            } else if isDropHighlighted {
+                theme.accent.withAlphaComponent(0.16).setFill()
+                capsule.fill()
+                theme.accent.setStroke()
+                capsule.lineWidth = 1.2
+                capsule.stroke()
+            } else if isPathHovered {
+                theme.controlHover.setFill()
+                capsule.fill()
+            }
+        }
+
+        pathLabel.textColor = theme.inkPrimary
+
+        let baseAccent =
+            locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
+            ?? theme.accent.withAlphaComponent(0.85)
+        if isEditingPath {
+            locationIconView.tintColor = theme.accent
+        } else if isReadOnlyArchive {
+            locationIconView.tintColor = theme.warning.withAlphaComponent(0.95)
+        } else if isExternalOrRemoteLocation {
+            locationIconView.tintColor = baseAccent.withAlphaComponent(0.95)
+        } else {
+            locationIconView.tintColor = theme.inkSecondary
+        }
+
+        if !isEditingPath {
+            drawKeyboardFocusRingIfNeeded()
+        }
+    }
+}
+
+/// 底部状态栏（26pt 高，融入画布底色）：左侧交互路径栏、中间瞬态消息与操作胶囊、右侧 AI 三按钮、右栏任务队列与磁盘可用空间。
 @MainActor
 public final class StatusBarView: NSView {
 
     public static let taskHoverOpenDelay: TimeInterval = 0.18
     public static let taskMilestoneInterval: TimeInterval = 10.0
+
+    public weak var stateOverride: AppState?
+    private var windowState: AppState { stateOverride ?? AppState.activeWindowState }
 
     public var announcementService: AccessibilityAnnouncementService = .shared
     public let hoverCoordinator = HoverMenuCoordinator<StatusBarHoverTrigger>(preferAbove: true)
@@ -23,32 +595,93 @@ public final class StatusBarView: NSView {
         }
     }
 
-    public var onOrganizeFolder: (() -> Void)?
+    public var onNavigate: ((URL) -> Void)? {
+        didSet { pathBarView.onNavigate = onNavigate }
+    }
+    public var onPathEditingEnded: (() -> Void)? {
+        didSet { pathBarView.onPathEditingEnded = onPathEditingEnded }
+    }
     public var onOpenTasks: (() -> Void)?
     public var onOpenTaskError: ((UUID) -> Void)?
     public var onOpenAIInbox: (() -> Void)?
     public var onOpenAIDedupe: (() -> Void)?
     public var onOpenAITimeline: (() -> Void)?
+    public var onTasksInspected: (() -> Void)?
+    public var onSearch: ((String, SearchScope) -> Void)?
+    public var onExitSearch: (() -> Void)?
+    public var onSearchFocusChanged: ((Bool) -> Void)?
+    public var onSearchScopeChanged: ((SearchScope) -> Void)?
+    public var onSearchMatchContentChanged: ((Bool) -> Void)?
 
+    private let searchTriggerBtn = GotooPillButton(
+        title: "",
+        symbol: "magnifyingglass",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "搜索文件",
+        isToggleable: true
+    )
+    private let searchClearBtn = SidebarSearchClearButton(
+        symbol: "xmark.circle.fill",
+        pointSize: 10.5,
+        weight: .medium,
+        tooltip: "清除搜索"
+    )
+    private var compactSearchPopover: CompactSearchPopoverController?
+    private var isSidebarVisible: Bool = true
+    private var currentSearchQuery: String = ""
+    private var currentSearchScope: SearchScope = .currentFolder
+    private var currentIsSearching: Bool = false
+    private var currentSearchMatchContent: Bool = false
+    private var currentHasActiveSmartFolder: Bool = false
+    private var currentIsRemotePane: Bool = false
     private let summaryLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11))
+    private let pathBarView = StatusBarPathView(frame: .zero)
     private let messageIconView = NSImageView(frame: .zero)
     private let messageLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .center)
     private let messageActionButton = GotooPillButton(title: "", style: .neutral)
     private var inlineActionTitle: String?
     private var inlineActionTooltip: String?
     private var inlineActionHandler: (() -> Void)?
-    private let aiBriefLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .right)
-    private let aiOrganizeBtn = GotooPillButton(title: "AI 整理", symbol: "sparkles", style: .ghost, compactIconOnly: false, tooltip: "AI 整理当前目录 (⌥⌘O)")
     private let taskProgress = NSProgressIndicator(frame: .zero)
-    private let taskButton = GotooPillButton(title: "", symbol: "checklist", style: .ghost, compactIconOnly: true, tooltip: "任务队列 (⇧⌘L)")
+    private let taskButton = GotooPillButton(
+        title: "",
+        symbol: "checklist",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "任务队列 (⇧⌘L)",
+        isToggleable: true
+    )
     private let freeSpaceLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .right)
-    private let aiInboxBtn = GotooPillButton(title: "", symbol: "tray.2.fill", style: .ghost, compactIconOnly: true, tooltip: "AI 智能收件箱 (⌥⌘I)")
-    private let aiDedupeBtn = GotooPillButton(title: "", symbol: "square.on.square.dashed", style: .ghost, compactIconOnly: true, tooltip: "视觉与字节去重 (⌥⌘U)")
-    private let aiTimelineBtn = GotooPillButton(title: "", symbol: "clock.arrow.2.circlepath", style: .ghost, compactIconOnly: true, tooltip: "操作时间轴 (⌥⌘T)")
+    private let aiInboxBtn = GotooPillButton(
+        title: "",
+        symbol: "tray.2.fill",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "AI 智能收件箱 (⌥⌘I)",
+        isToggleable: true
+    )
+    private let aiDedupeBtn = GotooPillButton(
+        title: "",
+        symbol: "square.on.square.dashed",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "视觉与字节去重 (⌥⌘U)",
+        isToggleable: true
+    )
+    private let aiTimelineBtn = GotooPillButton(
+        title: "",
+        symbol: "clock.arrow.2.circlepath",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "操作时间轴 (⌥⌘T)",
+        isToggleable: true
+    )
     private let aiClusterSep = HairlineView(frame: .zero)
-    private var currentBrief: FolderBrief?
-    private var canShowAIOrganize: Bool = false
     private var lastPendingInboxCount = 0
+    private var lastUnreadAIAutoActionCount = 0
+    private var lastUnreadAIInboxErrorCount = 0
+    private var lastUnreadRemoteTransferCompletedCount = 0
     private var lastCapacityPath: String = ""
     private var capacityGeneration: UInt64 = 0
     private var columnSplitMetrics: ColumnBarSplitMetrics?
@@ -76,20 +709,20 @@ public final class StatusBarView: NSView {
         let tier = typographyTier
         let scale = DesignTokens.typography(for: tier)
         let labelFont = DesignTokens.fontMonoDigits(tier == .standard ? 11.0 : 10.0)
-        for l in [summaryLabel, messageLabel, aiBriefLabel, freeSpaceLabel] {
+        for l in [summaryLabel, messageLabel, freeSpaceLabel] {
             l.font = labelFont
             l.needsDisplay = true
         }
         let btnFont = (tier == .standard) ? DesignTokens.fontMicro(10.5) : scale.microFont
         let taskFont = DesignTokens.fontMonoDigits(tier == .standard ? 10.5 : scale.microSize, weight: .medium)
-        aiOrganizeBtn.font = btnFont
         messageActionButton.font = btnFont
         taskButton.font = taskFont
-        for btn in [aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
+        for btn in [searchTriggerBtn, aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
             btn.font = btnFont
             btn.needsDisplay = true
         }
-        aiOrganizeBtn.needsDisplay = true
+        compactSearchPopover?.setTypographyTier(tier)
+        pathBarView.setTypographyTier(tier)
         messageActionButton.needsDisplay = true
         taskButton.needsDisplay = true
         updateMessageAppearance()
@@ -98,6 +731,11 @@ public final class StatusBarView: NSView {
     }
 
     public var visibleSummaryFrame: NSRect { .zero }
+    public var pathBarViewForTesting: StatusBarPathView { pathBarView }
+    public var visiblePathBarFrame: NSRect { pathBarView.isHidden ? .zero : pathBarView.frame }
+    public var currentDisplayPath: String { pathBarView.currentDisplayPath }
+    public var pathTooltipTextForTesting: String { pathBarView.pathTooltipTextForTesting }
+    public var isEditingPath: Bool { pathBarView.isEditingPath }
     public var visibleMessageIconFrame: NSRect { messageIconView.isHidden ? .zero : messageIconView.frame }
     public var visibleMessageFrame: NSRect { messageLabel.isHidden ? .zero : messageLabel.frame }
     public var statusActionButtonForTesting: GotooPillButton { messageActionButton }
@@ -109,17 +747,32 @@ public final class StatusBarView: NSView {
     public var visibleMessageIconSymbolNameForTesting: String { messageIconView.isHidden ? "" : currentMessageSymbolName }
     public var visibleMessageIconAccessibilityLabelForTesting: String? { messageIconView.accessibilityLabel() }
     public var visibleMessageTextForTesting: String { messageLabel.stringValue }
-    public var visibleAIBriefLabelFrame: NSRect { aiBriefLabel.isHidden ? .zero : aiBriefLabel.frame }
-    public var visibleAIOrganizeButtonFrame: NSRect { aiOrganizeBtn.isHidden ? .zero : aiOrganizeBtn.frame }
-    public var visibleAIBriefTextForTesting: String { aiBriefLabel.stringValue }
     public var visibleTaskButtonFrame: NSRect { taskButton.frame }
     public var visibleFreeSpaceFrame: NSRect { freeSpaceLabel.isHidden ? .zero : freeSpaceLabel.frame }
+    public var visibleSearchTriggerFrame: NSRect { searchTriggerBtn.isHidden ? .zero : searchTriggerBtn.frame }
+    public var searchTriggerButtonForTesting: GotooPillButton { searchTriggerBtn }
+    public var searchClearButtonForTesting: NSView { searchClearBtn }
+    internal var compactSearchPopoverForTesting: CompactSearchPopoverController? { compactSearchPopover }
+    public var isCompactSearchPopoverShownForTesting: Bool { compactSearchPopover?.isShown == true }
+    public var isSearchFocused: Bool { compactSearchPopover?.isShown == true }
+    private var hasActiveSearch: Bool {
+        !currentSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || currentIsSearching
+            || currentSearchMatchContent
+            || currentHasActiveSmartFolder
+    }
     public var visibleAIInboxButtonFrame: NSRect { aiInboxBtn.isHidden ? .zero : aiInboxBtn.frame }
     public var visibleAIDedupeButtonFrame: NSRect { aiDedupeBtn.isHidden ? .zero : aiDedupeBtn.frame }
     public var visibleAITimelineButtonFrame: NSRect { aiTimelineBtn.isHidden ? .zero : aiTimelineBtn.frame }
     public var visibleAIClusterFrame: NSRect { aiInboxBtn.frame.union(aiDedupeBtn.frame).union(aiTimelineBtn.frame) }
     public var failedTaskCountForTesting: Int { lastFailedTasks }
     public var taskButtonStyleForTesting: GotooPillButton.Style { taskButton.style }
+    public var aiInboxBadgeCountForTesting: Int { aiInboxBtn.badgeCount }
+    public var aiInboxBadgeToneForTesting: GotooIndicatorTone { aiInboxBtn.badgeTone }
+    public var aiTimelineBadgeCountForTesting: Int { aiTimelineBtn.badgeCount }
+    public var taskBadgeCountForTesting: Int { taskButton.badgeCount }
+    public var taskBadgeToneForTesting: GotooIndicatorTone { taskButton.badgeTone }
+    public var taskShowsIndicatorDotForTesting: Bool { taskButton.showsIndicatorDot }
 
     public func setFreeSpaceTextForTesting(_ text: String) {
         freeSpaceLabel.stringValue = text
@@ -132,12 +785,6 @@ public final class StatusBarView: NSView {
         needsLayout = true
     }
 
-    private static let sizeFormatter: ByteCountFormatter = {
-        let f = ByteCountFormatter()
-        f.countStyle = .file
-        return f
-    }()
-
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setup()
@@ -149,12 +796,24 @@ public final class StatusBarView: NSView {
         wantsLayer = true
         clipsToBounds = true
 
-        for l in [summaryLabel, messageLabel, aiBriefLabel, freeSpaceLabel] {
+        for l in [summaryLabel, messageLabel, freeSpaceLabel] {
             l.font = DesignTokens.fontMonoDigits(11)
             l.lineBreakMode = .byTruncatingMiddle
         }
         summaryLabel.isHidden = true
         summaryLabel.setAccessibilityLabel("目录项目统计")
+        pathBarView.isHidden = true
+        pathBarView.onNavigate = { [weak self] url in
+            self?.onNavigate?(url)
+        }
+        pathBarView.onPathEditingEnded = { [weak self] in
+            self?.onPathEditingEnded?()
+        }
+        pathBarView.onEditingStateChanged = { [weak self] _ in
+            guard let self else { return }
+            self.needsLayout = true
+            self.layoutSubtreeIfNeeded()
+        }
         messageIconView.imageScaling = .scaleProportionallyDown
         messageIconView.isHidden = true
         messageIconView.setAccessibilityElement(true)
@@ -170,21 +829,8 @@ public final class StatusBarView: NSView {
         messageActionButton.isHidden = true
         messageActionButton.target = self
         messageActionButton.action = #selector(triggerStatusAction)
-        aiBriefLabel.alignment = .right
-        aiBriefLabel.lineBreakMode = .byTruncatingTail
-        aiBriefLabel.isHidden = true
         freeSpaceLabel.alignment = .right
         freeSpaceLabel.setAccessibilityLabel("磁盘可用空间")
-
-        aiOrganizeBtn.font = DesignTokens.fontMicro(10.5)
-        aiOrganizeBtn.cornerRadius = DesignTokens.radiusControl
-        aiOrganizeBtn.compactIconOnly = false
-        aiOrganizeBtn.horizontalPadding = 6
-        aiOrganizeBtn.verticalPadding = 2
-        aiOrganizeBtn.symbolPointSize = 10
-        aiOrganizeBtn.isHidden = true
-        aiOrganizeBtn.target = self
-        aiOrganizeBtn.action = #selector(organizeFolder)
 
         taskProgress.style = .bar
         taskProgress.controlSize = .small
@@ -204,6 +850,9 @@ public final class StatusBarView: NSView {
         taskButton.tracksHoverWhenInactive = true
         taskButton.onHoverChanged = { [weak self] hovered in
             guard let self, self.hoverMenusEnabled else { return }
+            if hovered {
+                self.onTasksInspected?()
+            }
             self.hoverCoordinator.handleTriggerHoverChanged(
                 trigger: .tasks,
                 anchor: self.taskButton,
@@ -245,9 +894,26 @@ public final class StatusBarView: NSView {
             btn.target = self
             btn.action = sel
         }
+        searchTriggerBtn.font = DesignTokens.fontMicro(10.5)
+        searchTriggerBtn.cornerRadius = DesignTokens.radiusControl
+        searchTriggerBtn.compactIconOnly = true
+        searchTriggerBtn.horizontalPadding = 5
+        searchTriggerBtn.verticalPadding = 2
+        searchTriggerBtn.symbolPointSize = 10.5
+        searchTriggerBtn.setAccessibilityLabel("搜索文件")
+        searchTriggerBtn.isHidden = true
+        searchTriggerBtn.target = self
+        searchTriggerBtn.action = #selector(searchTriggerClicked)
+
+        searchClearBtn.isHidden = true
+        searchClearBtn.onClick = { [weak self] in
+            self?.exitSearchFromStatusBar()
+        }
+
         aiClusterSep.isHidden = true
         for v: NSView in [
-            summaryLabel, messageIconView, messageLabel, messageActionButton, aiBriefLabel, aiOrganizeBtn, aiInboxBtn, aiDedupeBtn, aiTimelineBtn,
+            searchTriggerBtn, searchClearBtn,
+            summaryLabel, pathBarView, messageIconView, messageLabel, messageActionButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn,
             aiClusterSep, taskProgress, taskButton, freeSpaceLabel,
         ] {
             addSubview(v)
@@ -256,15 +922,185 @@ public final class StatusBarView: NSView {
         refreshShortcutTooltips()
     }
 
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            compactSearchPopover?.closePopover()
+        }
+    }
+
+    public override func viewDidHide() {
+        super.viewDidHide()
+        compactSearchPopover?.closePopover()
+    }
+
+    public func setSidebarVisible(_ visible: Bool) {
+        if visible, compactSearchPopover?.isShown == true {
+            compactSearchPopover?.closePopover(reason: .hostWindowEvent)
+        }
+        guard isSidebarVisible != visible else { return }
+        isSidebarVisible = visible
+        needsLayout = true
+    }
+
+    public func syncSearchState(
+        query: String,
+        scope: SearchScope,
+        isSearching: Bool,
+        matchContent: Bool,
+        hasActiveSmartFolder: Bool,
+        isRemotePane: Bool
+    ) {
+        currentSearchQuery = query
+        currentSearchScope = scope
+        currentIsSearching = isSearching
+        currentSearchMatchContent = matchContent
+        currentHasActiveSmartFolder = hasActiveSmartFolder
+        currentIsRemotePane = isRemotePane
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.updateState(
+                query: query,
+                scope: scope,
+                matchContent: matchContent,
+                isRemotePane: isRemotePane
+            )
+        }
+        applyCompactButtonAppearance()
+        refreshShortcutTooltips()
+        needsLayout = true
+    }
+
+    public func setSearchQueryText(_ text: String, scope: SearchScope? = nil) {
+        currentSearchQuery = text
+        if let scope {
+            currentSearchScope = scope
+        }
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.updateState(
+                query: text,
+                scope: currentSearchScope,
+                matchContent: currentSearchMatchContent,
+                isRemotePane: currentIsRemotePane
+            )
+        }
+        applyCompactButtonAppearance()
+        refreshShortcutTooltips()
+        needsLayout = true
+    }
+
+    public func focusSearch() {
+        guard !isSidebarVisible else { return }
+        openSearchPopover()
+    }
+
+    public func resignSearchFocusIfNeeded() {
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.closePopover(reason: .hostWindowEvent)
+        }
+    }
+
+    @objc private func searchTriggerClicked() {
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.closePopover(reason: .userKeyboard)
+            return
+        }
+        if compactSearchPopover?.recentlyDismissed == true {
+            return
+        }
+        openSearchPopover()
+    }
+
+    private func ensureCompactSearchPopover() -> CompactSearchPopoverController {
+        if let existing = compactSearchPopover {
+            return existing
+        }
+        let pop = CompactSearchPopoverController()
+        pop.setTypographyTier(typographyTier)
+        pop.onQueryChanged = { [weak self] q, scope in
+            guard let self else { return }
+            self.setSearchQueryText(q, scope: scope)
+            self.onSearch?(q, scope)
+        }
+        pop.onSubmitSearch = { [weak self] q, scope in
+            guard let self else { return }
+            self.setSearchQueryText(q, scope: scope)
+            self.onSearch?(q, scope)
+        }
+        pop.onExitSearch = { [weak self] in
+            self?.exitSearchFromStatusBar()
+        }
+        pop.onScopeChanged = { [weak self] scope in
+            guard let self else { return }
+            self.currentSearchScope = scope
+            self.onSearchScopeChanged?(scope)
+        }
+        pop.onMatchContentChanged = { [weak self] matchContent in
+            guard let self else { return }
+            self.currentSearchMatchContent = matchContent
+            self.onSearchMatchContentChanged?(matchContent)
+        }
+        pop.onFocusChanged = { [weak self] focused in
+            guard let self, !self.isSidebarVisible else { return }
+            self.onSearchFocusChanged?(focused)
+        }
+        pop.onPopoverClosed = { [weak self] in
+            guard let self else { return }
+            self.applyCompactButtonAppearance()
+            self.needsLayout = true
+        }
+        compactSearchPopover = pop
+        return pop
+    }
+
+    private func openSearchPopover() {
+        let pop = ensureCompactSearchPopover()
+        pop.setTypographyTier(typographyTier)
+        pop.present(
+            from: searchTriggerBtn,
+            placement: .above,
+            query: currentSearchQuery,
+            scope: currentSearchScope,
+            matchContent: currentSearchMatchContent,
+            isRemotePane: currentIsRemotePane
+        )
+        applyCompactButtonAppearance()
+        needsLayout = true
+    }
+
+    private func exitSearchFromStatusBar() {
+        currentSearchQuery = ""
+        currentIsSearching = false
+        currentSearchMatchContent = false
+        currentHasActiveSmartFolder = false
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.closePopover(reason: .userKeyboard)
+        }
+        applyCompactButtonAppearance()
+        refreshShortcutTooltips()
+        needsLayout = true
+        if let onExitSearch {
+            onExitSearch()
+        } else {
+            onSearch?("", currentSearchScope)
+        }
+    }
+
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
         refreshFontsForCurrentTier()
         summaryLabel.textColor = theme.inkSecondary
-        aiBriefLabel.textColor = theme.inkSecondary
         freeSpaceLabel.textColor = theme.inkSecondary
         aiClusterSep.lineColor = theme.hairline
-        aiOrganizeBtn.needsDisplay = true
+        pathBarView.applyTheme()
+        if let pop = compactSearchPopover {
+            pop.applyTheme()
+            if let popView = pop.viewIfLoaded {
+                DesignTokens.refreshFonts(in: popView)
+            }
+        }
+        searchTriggerBtn.needsDisplay = true
+        searchClearBtn.needsDisplay = true
         messageActionButton.needsDisplay = true
         aiInboxBtn.needsDisplay = true
         aiDedupeBtn.needsDisplay = true
@@ -276,17 +1112,35 @@ public final class StatusBarView: NSView {
         needsDisplay = true
     }
 
+    public func beginPathEditing() {
+        pathBarView.isHidden = false
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        pathBarView.beginPathEditing()
+    }
+
+    public func endPathEditing(restoreBrowserFocus: Bool = false) {
+        pathBarView.endPathEditing(restoreBrowserFocus: restoreBrowserFocus)
+    }
+
     public func dismissHoverMenus() {
         hoverCoordinator.dismiss()
     }
 
     private func updateMessageAppearance() {
-        let theme = AppState.shared.resolvedTheme
-        let severity = AppState.shared.statusSeverity
-        let cue = DesignTokens.statusCue(for: severity)
+        let theme = windowState.resolvedTheme
+        let severity = windowState.statusSeverity
+        let category = windowState.statusCategory
+        let cue = DesignTokens.statusCue(for: severity, category: category)
         let tint: NSColor
         switch severity {
-        case .info: tint = theme.inkSecondary
+        case .info:
+            switch category {
+            case .remoteServer, .aiAutomation, .plugin:
+                tint = theme.accent
+            case .general, .fileOp:
+                tint = theme.inkSecondary
+            }
         case .success: tint = theme.success
         case .error: tint = theme.danger
         }
@@ -323,15 +1177,54 @@ public final class StatusBarView: NSView {
     }
 
     private func applyCompactButtonAppearance() {
-        for btn in [taskButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
+        for btn in [searchTriggerBtn, taskButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
             btn.compactIconOnly = true
             btn.horizontalPadding = 5
             btn.title = ""
         }
-        aiInboxBtn.style = (activeAIMode != .inbox && lastPendingInboxCount > 0) ? .neutral : .ghost
+        searchTriggerBtn.isToggledOn = hasActiveSearch || (compactSearchPopover?.isShown == true)
+        searchClearBtn.isHidden = isSidebarVisible || !hasActiveSearch
+        searchClearBtn.needsDisplay = true
+        aiInboxBtn.style = (activeAIMode != .inbox && (lastPendingInboxCount > 0 || lastUnreadAIInboxErrorCount > 0)) ? .neutral : .ghost
         aiInboxBtn.isToggledOn = (activeAIMode == .inbox)
+        if lastUnreadAIInboxErrorCount > 0 {
+            aiInboxBtn.badgeCount = lastUnreadAIInboxErrorCount
+            aiInboxBtn.badgeTone = .danger
+            aiInboxBtn.showsIndicatorDot = false
+        } else if lastPendingInboxCount > 0 {
+            aiInboxBtn.badgeCount = lastPendingInboxCount
+            aiInboxBtn.badgeTone = .accent
+            aiInboxBtn.showsIndicatorDot = false
+        } else {
+            aiInboxBtn.badgeCount = 0
+            aiInboxBtn.showsIndicatorDot = false
+        }
+
         aiDedupeBtn.isToggledOn = (activeAIMode == .dedupe)
+        aiDedupeBtn.badgeCount = 0
+        aiDedupeBtn.showsIndicatorDot = false
+
         aiTimelineBtn.isToggledOn = (activeAIMode == .timeline)
+        aiTimelineBtn.badgeCount = lastUnreadAIAutoActionCount
+        aiTimelineBtn.badgeTone = .accent
+        aiTimelineBtn.showsIndicatorDot = false
+
+        if lastFailedTasks > 0 {
+            taskButton.badgeCount = lastFailedTasks
+            taskButton.badgeTone = .danger
+            taskButton.showsIndicatorDot = false
+        } else if lastActiveTasks > 0 {
+            taskButton.badgeCount = lastActiveTasks
+            taskButton.badgeTone = .accent
+            taskButton.showsIndicatorDot = false
+        } else if lastUnreadRemoteTransferCompletedCount > 0 {
+            taskButton.badgeCount = 0
+            taskButton.showsIndicatorDot = true
+            taskButton.indicatorDotTone = .success
+        } else {
+            taskButton.badgeCount = 0
+            taskButton.showsIndicatorDot = false
+        }
     }
 
     public static func compactBriefText(for brief: FolderBrief) -> String {
@@ -345,21 +1238,6 @@ public final class StatusBarView: NSView {
             return "\(brief.totalCount) 项 · \(top.count) \(top.label)"
         }
         return "\(brief.totalCount) 项"
-    }
-
-    public func updateFolderBrief(_ brief: FolderBrief?) {
-        if let brief, brief.totalCount > 0 {
-            currentBrief = brief
-            aiBriefLabel.stringValue = Self.compactBriefText(for: brief)
-            aiBriefLabel.toolTip = brief.summaryText
-        } else {
-            currentBrief = nil
-            aiBriefLabel.stringValue = ""
-            aiBriefLabel.toolTip = nil
-        }
-        refreshShortcutTooltips()
-        needsLayout = true
-        needsDisplay = true
     }
 
     private func syncUnifiedActionButton() {
@@ -424,48 +1302,11 @@ public final class StatusBarView: NSView {
         let scaledBaseH = max(20, ceil(20 * DesignTokens.activeTextScale))
         let itemH = min(max(20, h - 2), max(scaledBaseH, fontLineH + 4))
         let btnY = floor((h - itemH) / 2)
+        let pathExtraPad = min(1, btnY)
+        let pathY = btnY - pathExtraPad
+        let pathH = itemH + pathExtraPad * 2
         let iconBtnW: CGFloat = max(24, ceil(24 * DesignTokens.activeTextScale))
         let aiGap: CGFloat = 4
-
-        func layoutAIBriefCluster(minX: CGFloat, rightEdge: CGFloat, btnY: CGFloat) -> CGFloat {
-            let avail = rightEdge - minX
-            let shouldShowOrganize = canShowAIOrganize || currentBrief != nil
-            guard shouldShowOrganize, avail >= iconBtnW else {
-                aiOrganizeBtn.isHidden = true
-                aiOrganizeBtn.frame = .zero
-                aiBriefLabel.isHidden = true
-                aiBriefLabel.frame = .zero
-                return rightEdge
-            }
-
-            aiOrganizeBtn.compactIconOnly = false
-            aiOrganizeBtn.horizontalPadding = 6
-            aiOrganizeBtn.title = "AI 整理"
-            let fullBtnW = max(62, ceil(aiOrganizeBtn.intrinsicContentSize.width))
-            if avail >= fullBtnW {
-                aiOrganizeBtn.isHidden = false
-                aiOrganizeBtn.frame = NSRect(x: rightEdge - fullBtnW, y: btnY, width: fullBtnW, height: itemH)
-            } else {
-                aiOrganizeBtn.compactIconOnly = true
-                aiOrganizeBtn.horizontalPadding = 5
-                aiOrganizeBtn.title = ""
-                aiOrganizeBtn.isHidden = false
-                aiOrganizeBtn.frame = NSRect(x: rightEdge - iconBtnW, y: btnY, width: iconBtnW, height: itemH)
-            }
-
-            let maxBriefW = aiOrganizeBtn.frame.minX - 6 - minX
-            if !aiBriefLabel.stringValue.isEmpty && maxBriefW >= 54 {
-                let desiredBriefW = min(max(180, ceil(180 * DesignTokens.activeTextScale)), ceil(aiBriefLabel.intrinsicContentSize.width) + 2)
-                let briefW = min(maxBriefW, desiredBriefW)
-                aiBriefLabel.isHidden = false
-                aiBriefLabel.frame = NSRect(x: aiOrganizeBtn.frame.minX - 6 - briefW, y: btnY, width: briefW, height: itemH)
-                return aiBriefLabel.frame.minX
-            } else {
-                aiBriefLabel.isHidden = true
-                aiBriefLabel.frame = .zero
-                return aiOrganizeBtn.frame.minX
-            }
-        }
 
         func layoutStatusMessage(msgX: CGFloat, msgMaxW: CGFloat, btnY: CGFloat) {
             let hasInlineAction = (inlineActionHandler != nil) && !(inlineActionTitle?.isEmpty ?? true)
@@ -520,6 +1361,112 @@ public final class StatusBarView: NSView {
             }
         }
 
+        func hideStatusMessage() {
+            messageIconView.isHidden = true
+            messageIconView.frame = .zero
+            messageLabel.isHidden = true
+            messageLabel.frame = .zero
+            messageActionButton.isHidden = true
+            messageActionButton.frame = .zero
+        }
+
+        func layoutCenterContent(leftEdge: CGFloat, rightEdge: CGFloat) {
+            // AI 三纯图标按钮右对齐至中栏右端，从左到右保持 收件箱 → 去重 → 时间轴
+            aiTimelineBtn.frame = NSRect(x: rightEdge - iconBtnW, y: btnY, width: iconBtnW, height: itemH)
+            aiDedupeBtn.frame = NSRect(x: aiTimelineBtn.frame.minX - aiGap - iconBtnW, y: btnY, width: iconBtnW, height: itemH)
+            aiInboxBtn.frame = NSRect(x: aiDedupeBtn.frame.minX - aiGap - iconBtnW, y: btnY, width: iconBtnW, height: itemH)
+
+            let contentMaxX = aiInboxBtn.frame.minX - 8
+            let availW = max(0, contentMaxX - leftEdge)
+
+            if pathBarView.isEditingPath {
+                hideStatusMessage()
+                pathBarView.isHidden = false
+                pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: max(80, availW), height: pathH)
+                return
+            }
+
+            let hasInlineAction = (inlineActionHandler != nil) && !(inlineActionTitle?.isEmpty ?? true)
+            let hasStatusAction = !rawStatusText.isEmpty && (currentStatusAction != nil) && !(currentStatusAction?.title.isEmpty ?? true)
+            let hasAction = (hasInlineAction || hasStatusAction) && !messageActionButton.title.isEmpty
+            let actionW: CGFloat = hasAction ? max(40, ceil(messageActionButton.intrinsicContentSize.width)) : 0
+            let actionGap: CGFloat = hasAction ? 6 : 0
+            let hasText = !messageLabel.stringValue.isEmpty
+            let hasMsgContent = hasText || hasInlineAction
+
+            if !pathBarView.hasConfiguredPath {
+                pathBarView.isHidden = true
+                pathBarView.frame = .zero
+                layoutStatusMessage(msgX: leftEdge, msgMaxW: availW, btnY: btnY)
+                return
+            }
+
+            if !hasMsgContent {
+                hideStatusMessage()
+                let pathW = pathBarView.idealDisplayWidth(maxWidth: availW)
+                if availW >= 40 && pathW > 0 {
+                    pathBarView.isHidden = false
+                    pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: pathW, height: pathH)
+                } else {
+                    pathBarView.isHidden = true
+                    pathBarView.frame = .zero
+                }
+                return
+            }
+
+            let desiredMsgW: CGFloat
+            let minMsgW: CGFloat
+            if hasText {
+                let iconW: CGFloat = 14
+                let iconGap: CGFloat = 3
+                let reservedActionW = hasAction ? (actionGap + actionW) : 0
+                desiredMsgW = iconW + iconGap + ceil(messageLabel.intrinsicContentSize.width) + 8 + reservedActionW
+                minMsgW = max(56, hasAction ? (iconW + iconGap + 36 + actionGap + actionW) : 56)
+            } else {
+                desiredMsgW = actionW
+                minMsgW = actionW
+            }
+
+            let idealPathW = pathBarView.idealDisplayWidth(maxWidth: availW)
+            if idealPathW + 8 + desiredMsgW <= availW {
+                pathBarView.isHidden = false
+                pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: idealPathW, height: pathH)
+                let msgX = pathBarView.frame.maxX + 8
+                layoutStatusMessage(msgX: msgX, msgMaxW: contentMaxX - msgX, btnY: btnY)
+            } else if availW >= 96 + 8 + minMsgW {
+                let msgAllocW = min(desiredMsgW, max(minMsgW, floor((availW - 8) * 0.48)))
+                let pathAllocW = pathBarView.idealDisplayWidth(maxWidth: availW - 8 - msgAllocW)
+                pathBarView.isHidden = false
+                pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: pathAllocW, height: pathH)
+                let msgX = pathBarView.frame.maxX + 8
+                layoutStatusMessage(msgX: msgX, msgMaxW: contentMaxX - msgX, btnY: btnY)
+            } else {
+                pathBarView.isHidden = true
+                pathBarView.frame = .zero
+                layoutStatusMessage(msgX: leftEdge, msgMaxW: availW, btnY: btnY)
+            }
+        }
+
+        func layoutBottomLeftSearch(at baseLeftEdge: CGFloat) -> CGFloat {
+            guard !isSidebarVisible else {
+                searchTriggerBtn.isHidden = true
+                searchTriggerBtn.frame = .zero
+                searchClearBtn.isHidden = true
+                searchClearBtn.frame = .zero
+                return baseLeftEdge
+            }
+            searchTriggerBtn.isHidden = false
+            searchTriggerBtn.frame = NSRect(x: baseLeftEdge, y: btnY, width: iconBtnW, height: itemH)
+            if hasActiveSearch {
+                searchClearBtn.isHidden = false
+                searchClearBtn.frame = NSRect(x: searchTriggerBtn.frame.maxX + 2, y: btnY, width: iconBtnW, height: itemH)
+                return searchClearBtn.frame.maxX + 6
+            }
+            searchClearBtn.isHidden = true
+            searchClearBtn.frame = .zero
+            return searchTriggerBtn.frame.maxX + 6
+        }
+
         if let m = columnSplitMetrics, m.hasRightColumn, let rightMinX = m.rightMinX, let rightMaxX = m.rightMaxX {
             let centerMinX = floor(m.centerMinX)
             let centerMaxX = floor(m.centerMaxX)
@@ -533,16 +1480,8 @@ public final class StatusBarView: NSView {
 
             super.layout()
 
-            // 中栏：AI 三纯图标按钮左顶格对齐，右侧放置简化目录简报与「AI 整理」，中间留给状态消息
-            aiInboxBtn.frame = NSRect(x: centerMinX, y: btnY, width: iconBtnW, height: itemH)
-            aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
-            aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
-
-            let msgX = aiTimelineBtn.frame.maxX + 8
-            let msgReserved: CGFloat = messageLabel.stringValue.isEmpty ? 0 : 72
-            let clusterLeftX = layoutAIBriefCluster(minX: msgX + msgReserved, rightEdge: centerMaxX, btnY: btnY)
-            let msgMaxW = clusterLeftX - 8 - msgX
-            layoutStatusMessage(msgX: msgX, msgMaxW: msgMaxW, btnY: btnY)
+            let effectiveLeftEdge = layoutBottomLeftSearch(at: centerMinX)
+            layoutCenterContent(leftEdge: effectiveLeftEdge, rightEdge: centerMaxX)
 
             // 右栏：左端对齐任务队列纯图标按钮，右端对齐磁盘可用空间
             taskButton.frame = NSRect(x: rMinX, y: btnY, width: min(rightW, iconBtnW), height: itemH)
@@ -566,15 +1505,11 @@ public final class StatusBarView: NSView {
             return
         }
 
-        // 双栏或独立模式：AI 三纯图标按钮依然左顶格对齐，简化 AI 简报 + 整理按钮右对齐于任务按钮左侧
+        // 双栏或独立模式：右侧保留任务队列与可用空间，AI 三纯图标按钮右对齐于任务按钮左侧，路径栏左顶格对齐
         let leftEdge = floor(columnSplitMetrics?.centerMinX ?? 4)
         let rightEdge = floor(columnSplitMetrics?.centerMaxX ?? (w - DesignTokens.windowEdgeMargin))
         let compactBar = w > 0 && w < 680
         super.layout()
-
-        aiInboxBtn.frame = NSRect(x: leftEdge, y: btnY, width: iconBtnW, height: itemH)
-        aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
-        aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
 
         let showFreeSpace = w >= 420 && !freeSpaceLabel.stringValue.isEmpty
         freeSpaceLabel.isHidden = !showFreeSpace
@@ -596,13 +1531,9 @@ public final class StatusBarView: NSView {
             taskProgress.frame = NSRect(x: taskX - 52, y: floor((h - 10) / 2), width: 46, height: 10)
         }
 
-        let clusterRightEdge = taskX - 6 - (progW > 0 ? progW + 4 : 0)
-        let msgX = aiTimelineBtn.frame.maxX + 8
-        let msgReserved: CGFloat = messageLabel.stringValue.isEmpty ? 0 : 72
-        let clusterLeftX = layoutAIBriefCluster(minX: msgX + msgReserved, rightEdge: clusterRightEdge, btnY: btnY)
-
-        let msgMaxW = clusterLeftX - 8 - msgX
-        layoutStatusMessage(msgX: msgX, msgMaxW: msgMaxW, btnY: btnY)
+        let clusterRightEdge = taskX - 10 - (progW > 0 ? progW + 4 : 0)
+        let effectiveLeftEdge = layoutBottomLeftSearch(at: leftEdge)
+        layoutCenterContent(leftEdge: effectiveLeftEdge, rightEdge: clusterRightEdge)
     }
 
     public func update(
@@ -614,11 +1545,7 @@ public final class StatusBarView: NSView {
         statusAction: StatusAction? = nil
     ) {
         if let pane {
-            canShowAIOrganize =
-                !pane.isSearching
-                && pane.activeServerID == nil
-                && pane.activeCloudAccountID == nil
-                && pane.currentURL.isFileURL
+            pathBarView.configure(with: PanePathDisplayInfo.resolve(for: pane, state: windowState))
             if let readError = pane.localLoadError {
                 lastPaneSummaryText = readError.shortReason
             } else {
@@ -631,9 +1558,9 @@ public final class StatusBarView: NSView {
                 let state = AppState.shared
                 let quota = state.cloudQuotas[accountID] ?? state.cloudAccount(id: accountID)?.lastQuota
                 if let quota {
-                    let usedStr = Self.sizeFormatter.string(fromByteCount: quota.usedBytes)
+                    let usedStr = FileSizeFormatter.formatSystem(quota.usedBytes)
                     if let total = quota.totalBytes, total > 0 {
-                        let totalStr = Self.sizeFormatter.string(fromByteCount: total)
+                        let totalStr = FileSizeFormatter.formatSystem(total)
                         freeSpaceLabel.stringValue = "云端已用 \(usedStr) / \(totalStr)"
                     } else {
                         freeSpaceLabel.stringValue = "云端已用 \(usedStr)"
@@ -646,7 +1573,7 @@ public final class StatusBarView: NSView {
                 lastCapacityPath = pane.currentURL.absoluteString
                 let totalBytes = pane.entries.reduce(Int64(0)) { $0 + max(0, $1.fileSize ?? 0) }
                 if totalBytes > 0 {
-                    freeSpaceLabel.stringValue = "只读归档 · \(Self.sizeFormatter.string(fromByteCount: totalBytes))"
+                    freeSpaceLabel.stringValue = "只读归档 · \(FileSizeFormatter.formatSystem(totalBytes))"
                 } else {
                     freeSpaceLabel.stringValue = "只读归档"
                 }
@@ -666,7 +1593,7 @@ public final class StatusBarView: NSView {
                         DispatchQueue.main.async {
                             guard let self, self.capacityGeneration == gen else { return }
                             if let cap {
-                                self.freeSpaceLabel.stringValue = "可用 \(Self.sizeFormatter.string(fromByteCount: cap.available))"
+                                self.freeSpaceLabel.stringValue = "可用 \(FileSizeFormatter.formatSystem(cap.available))"
                             } else {
                                 self.freeSpaceLabel.stringValue = ""
                             }
@@ -676,11 +1603,11 @@ public final class StatusBarView: NSView {
                 }
             }
         } else {
-            canShowAIOrganize = false
+            pathBarView.clearPath()
         }
         let isRedundantSummary = AccessibilityAnnouncementService.isRedundantItemCountSummary(
             statusText,
-            severity: AppState.shared.statusSeverity,
+            severity: windowState.statusSeverity,
             paneSummaryText: lastPaneSummaryText
         )
         rawStatusText = isRedundantSummary ? "" : statusText
@@ -696,7 +1623,10 @@ public final class StatusBarView: NSView {
 
         let previousActiveTasks = lastActiveTasks
         lastActiveTasks = activeTasks
-        lastPendingInboxCount = AppState.shared.cachedPendingInboxCount
+        lastPendingInboxCount = windowState.cachedPendingInboxCount
+        lastUnreadAIAutoActionCount = windowState.unreadAIAutoActionCount
+        lastUnreadAIInboxErrorCount = windowState.unreadAIInboxErrorCount
+        lastUnreadRemoteTransferCompletedCount = windowState.unreadRemoteTransferCompletedCount
         lastTotalTasks = totalTasks
         lastFailedTasks = TaskQueue.shared.failedCount
         lastPausedTasks = TaskQueue.shared.pausedCount
@@ -749,7 +1679,14 @@ public final class StatusBarView: NSView {
     }
 
     public func refreshShortcutTooltips() {
-        aiOrganizeBtn.toolTip = GotooTooltipController.tooltipText("AI 整理当前目录", action: .aiOrganize)
+        pathBarView.refreshShortcutTooltips()
+        let trimmedQuery = currentSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedQuery.isEmpty {
+            searchTriggerBtn.toolTip = "搜索中：「\(trimmedQuery)」· 点击编辑"
+        } else {
+            searchTriggerBtn.toolTip = GotooTooltipController.tooltipText("搜索文件", action: .focusSearch)
+        }
+        searchClearBtn.toolTip = "清除搜索 (Esc)"
         if lastActiveTasks > 0 {
             let base = lastActiveTaskTooltipSummary ?? "进行中任务 (\(lastActiveTasks))"
             let text = lastFailedTasks > 0 ? "\(base) · \(lastFailedTasks) 项失败" : base
@@ -761,7 +1698,14 @@ public final class StatusBarView: NSView {
         } else {
             taskButton.toolTip = GotooTooltipController.tooltipText("任务队列", action: .showTasks)
         }
-        let inboxBase = lastPendingInboxCount > 0 ? "AI 智能收件箱 (\(lastPendingInboxCount) 待审)" : "AI 智能收件箱"
+        let inboxBase: String
+        if lastUnreadAIInboxErrorCount > 0 {
+            inboxBase = "AI 智能收件箱（\(lastUnreadAIInboxErrorCount) 项执行异常）"
+        } else if lastPendingInboxCount > 0 {
+            inboxBase = "AI 智能收件箱 (\(lastPendingInboxCount) 待审)"
+        } else {
+            inboxBase = "AI 智能收件箱"
+        }
         aiInboxBtn.toolTip = GotooTooltipController.tooltipText(
             activeAIMode == .inbox ? "\(inboxBase) · 点击收起" : inboxBase,
             action: .aiAutoInbox
@@ -770,13 +1714,13 @@ public final class StatusBarView: NSView {
             activeAIMode == .dedupe ? "视觉与字节去重 · 点击收起" : "视觉与字节去重",
             action: .aiDedupe
         )
+        let timelineBase = lastUnreadAIAutoActionCount > 0 ? "操作时间轴 · AI 自动执行 \(lastUnreadAIAutoActionCount) 项" : "操作时间轴"
         aiTimelineBtn.toolTip = GotooTooltipController.tooltipText(
-            activeAIMode == .timeline ? "操作时间轴 · 点击收起" : "操作时间轴",
+            activeAIMode == .timeline ? "\(timelineBase) · 点击收起" : timelineBase,
             action: .aiTimeline
         )
     }
 
-    @objc private func organizeFolder() { onOrganizeFolder?() }
     @objc private func openAIInbox() { onOpenAIInbox?() }
     @objc private func openAIDedupe() { onOpenAIDedupe?() }
     @objc private func openAITimeline() { onOpenAITimeline?() }
@@ -793,6 +1737,7 @@ public final class StatusBarView: NSView {
         action.handler()
     }
     @objc private func openTasks() {
+        onTasksInspected?()
         hoverCoordinator.handleDualModePrimaryClick { [weak self] in
             self?.onOpenTasks?()
         }
@@ -1130,7 +2075,6 @@ public final class StatusBarView: NSView {
 
     public func simulateNonHoverButtonHoverForTesting(_ id: String) {
         switch id {
-        case "aiOrganize": aiOrganizeBtn.onHoverChanged?(true)
         case "aiInbox": aiInboxBtn.onHoverChanged?(true)
         case "aiDedupe": aiDedupeBtn.onHoverChanged?(true)
         case "aiTimeline": aiTimelineBtn.onHoverChanged?(true)

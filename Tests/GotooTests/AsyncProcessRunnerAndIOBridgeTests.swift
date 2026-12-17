@@ -74,7 +74,7 @@ struct AsyncProcessRunnerAndIOBridgeTests {
         let script = """
             dd if=/dev/zero bs=1024 count=256 2>/dev/null &
             p1=$!
-            dd if=/dev/zero bs=1024 count=256 2>/dev/null >&2 &
+            dd if=/dev/zero bs=1024 count=256 >&2 2>/dev/null &
             p2=$!
             wait $p1
             wait $p2
@@ -230,7 +230,7 @@ struct AsyncProcessRunnerAndIOBridgeTests {
         )
 
         let snapshot = await TailscaleService.fetchStatus(
-            customCLIPath: fakeCLI.path,
+            cliPath: fakeCLI.path,
             timeoutSeconds: 1.0
         )
 

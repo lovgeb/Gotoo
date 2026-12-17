@@ -1218,7 +1218,7 @@ private final class EllipsisSegmentButton: GotooFocusableView {
             let urls = FileDragDrop.fileURLs(from: sender)
             let isCopy = FileDragDrop.isCopyForced(info: sender)
             dragHoverTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 350_000_000)
+                try? await Task.sleep(for: .milliseconds(350))
                 guard let self, !Task.isCancelled, self.isDropHighlighted else { return }
                 self.onDragHoverTriggered?(urls, isCopy, self)
             }

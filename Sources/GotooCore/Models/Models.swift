@@ -339,6 +339,273 @@ public enum PaneLayout: String, CaseIterable, LegacyRawValueDecodable {
     }
 }
 
+public enum PaneSplitAxis: String, Codable, Sendable, Hashable {
+    /// Arranges children side-by-side (left to right, vertical divider in NSSplitView).
+    case horizontal
+    /// Arranges children stacked (top to bottom, horizontal divider in NSSplitView).
+    case vertical
+}
+
+public enum PaneDropEdge: String, Codable, Sendable, Hashable, CaseIterable {
+    case left
+    case right
+    case top
+    case bottom
+
+    public var axis: PaneSplitAxis {
+        switch self {
+        case .left, .right:
+            return .horizontal
+        case .top, .bottom:
+            return .vertical
+        }
+    }
+
+    public var placesNewPaneFirst: Bool {
+        switch self {
+        case .left, .top:
+            return true
+        case .right, .bottom:
+            return false
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .left:
+            return "左侧分屏"
+        case .right:
+            return "右侧分屏"
+        case .top:
+            return "上方分屏"
+        case .bottom:
+            return "下方分屏"
+        }
+    }
+
+    public var outerDisplayName: String {
+        switch self {
+        case .left:
+            return "左侧整栏分屏"
+        case .right:
+            return "右侧整栏分屏"
+        case .top:
+            return "顶部整栏分屏"
+        case .bottom:
+            return "底部整栏分屏"
+        }
+    }
+}
+
+public indirect enum PaneSplitNode: Codable, Equatable, Hashable, Sendable {
+    case leaf(UUID)
+    case split(axis: PaneSplitAxis, ratio: Double, first: PaneSplitNode, second: PaneSplitNode)
+
+    public static func clampedRatio(_ ratio: Double) -> Double {
+        guard ratio.isFinite else { return 0.5 }
+        return min(max(ratio, 0.15), 0.85)
+    }
+
+    public static func fromPreset(_ layout: PaneLayout, paneIDs: [UUID]) -> PaneSplitNode? {
+        guard let firstID = paneIDs.first else { return nil }
+        guard paneIDs.count > 1 else { return .leaf(firstID) }
+
+        switch layout {
+        case .single:
+            return .leaf(firstID)
+        case .vertical:
+            return .split(axis: .horizontal, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1]))
+        case .horizontal:
+            return .split(axis: .vertical, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1]))
+        case .leftOneRightTwo:
+            if paneIDs.count >= 3 {
+                return .split(
+                    axis: .horizontal,
+                    ratio: 0.5,
+                    first: .leaf(firstID),
+                    second: .split(axis: .vertical, ratio: 0.5, first: .leaf(paneIDs[1]), second: .leaf(paneIDs[2]))
+                )
+            }
+            return .split(axis: .horizontal, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1]))
+        case .leftTwoRightOne:
+            if paneIDs.count >= 3 {
+                return .split(
+                    axis: .horizontal,
+                    ratio: 0.5,
+                    first: .split(axis: .vertical, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1])),
+                    second: .leaf(paneIDs[2])
+                )
+            }
+            return .split(axis: .horizontal, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1]))
+        case .topOneBottomTwo:
+            if paneIDs.count >= 3 {
+                return .split(
+                    axis: .vertical,
+                    ratio: 0.5,
+                    first: .leaf(firstID),
+                    second: .split(axis: .horizontal, ratio: 0.5, first: .leaf(paneIDs[1]), second: .leaf(paneIDs[2]))
+                )
+            }
+            return .split(axis: .vertical, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1]))
+        case .topTwoBottomOne:
+            if paneIDs.count >= 3 {
+                return .split(
+                    axis: .vertical,
+                    ratio: 0.5,
+                    first: .split(axis: .horizontal, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1])),
+                    second: .leaf(paneIDs[2])
+                )
+            }
+            return .split(axis: .vertical, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1]))
+        case .quartered:
+            if paneIDs.count >= 4 {
+                return .split(
+                    axis: .vertical,
+                    ratio: 0.5,
+                    first: .split(axis: .horizontal, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1])),
+                    second: .split(axis: .horizontal, ratio: 0.5, first: .leaf(paneIDs[2]), second: .leaf(paneIDs[3]))
+                )
+            }
+            if paneIDs.count >= 3 {
+                return .split(
+                    axis: .horizontal,
+                    ratio: 0.5,
+                    first: .leaf(firstID),
+                    second: .split(axis: .vertical, ratio: 0.5, first: .leaf(paneIDs[1]), second: .leaf(paneIDs[2]))
+                )
+            }
+            return .split(axis: .horizontal, ratio: 0.5, first: .leaf(firstID), second: .leaf(paneIDs[1]))
+        }
+    }
+
+    public var leafPaneIDs: [UUID] {
+        switch self {
+        case .leaf(let id):
+            return [id]
+        case .split(_, _, let first, let second):
+            return first.leafPaneIDs + second.leafPaneIDs
+        }
+    }
+
+    public var leafCount: Int {
+        switch self {
+        case .leaf:
+            return 1
+        case .split(_, _, let first, let second):
+            return first.leafCount + second.leafCount
+        }
+    }
+
+    public var signature: String {
+        switch self {
+        case .leaf(let id):
+            return "L:\(id.uuidString)"
+        case .split(let axis, let ratio, let first, let second):
+            let tag = axis == .horizontal ? "H" : "V"
+            let ratioTag = Int((Self.clampedRatio(ratio) * 100).rounded())
+            return "\(tag):\(ratioTag)(\(first.signature)|\(second.signature))"
+        }
+    }
+
+    public func contains(paneID: UUID) -> Bool {
+        switch self {
+        case .leaf(let id):
+            return id == paneID
+        case .split(_, _, let first, let second):
+            return first.contains(paneID: paneID) || second.contains(paneID: paneID)
+        }
+    }
+
+    public func inserting(
+        subtree: PaneSplitNode,
+        relativeTo targetPaneID: UUID,
+        edge: PaneDropEdge,
+        ratio: Double = 0.5
+    ) -> PaneSplitNode? {
+        let clamped = Self.clampedRatio(ratio)
+        switch self {
+        case .leaf(let id):
+            guard id == targetPaneID else { return nil }
+            return edge.placesNewPaneFirst
+                ? .split(axis: edge.axis, ratio: clamped, first: subtree, second: .leaf(id))
+                : .split(axis: edge.axis, ratio: clamped, first: .leaf(id), second: subtree)
+        case .split(let axis, let existingRatio, let first, let second):
+            if let updatedFirst = first.inserting(subtree: subtree, relativeTo: targetPaneID, edge: edge, ratio: clamped) {
+                return .split(axis: axis, ratio: existingRatio, first: updatedFirst, second: second)
+            }
+            if let updatedSecond = second.inserting(subtree: subtree, relativeTo: targetPaneID, edge: edge, ratio: clamped) {
+                return .split(axis: axis, ratio: existingRatio, first: first, second: updatedSecond)
+            }
+            return nil
+        }
+    }
+
+    public func wrappingRoot(with subtree: PaneSplitNode, edge: PaneDropEdge, ratio: Double = 0.5) -> PaneSplitNode {
+        let clamped = Self.clampedRatio(ratio)
+        return edge.placesNewPaneFirst
+            ? .split(axis: edge.axis, ratio: clamped, first: subtree, second: self)
+            : .split(axis: edge.axis, ratio: clamped, first: self, second: subtree)
+    }
+
+    public func removing(paneID: UUID) -> PaneSplitNode? {
+        switch self {
+        case .leaf(let id):
+            return id == paneID ? nil : self
+        case .split(let axis, let ratio, let first, let second):
+            let nextFirst = first.removing(paneID: paneID)
+            let nextSecond = second.removing(paneID: paneID)
+            switch (nextFirst, nextSecond) {
+            case (nil, nil):
+                return nil
+            case (nil, let right?):
+                return right
+            case (let left?, nil):
+                return left
+            case (let left?, let right?):
+                return .split(axis: axis, ratio: ratio, first: left, second: right)
+            }
+        }
+    }
+
+    public func matchingPresetLayout() -> PaneLayout? {
+        switch self {
+        case .leaf:
+            return .single
+        case .split(.horizontal, _, .leaf, .leaf):
+            return .vertical
+        case .split(.vertical, _, .leaf, .leaf):
+            return .horizontal
+        case .split(.horizontal, _, .leaf, .split(.vertical, _, .leaf, .leaf)):
+            return .leftOneRightTwo
+        case .split(.horizontal, _, .split(.vertical, _, .leaf, .leaf), .leaf):
+            return .leftTwoRightOne
+        case .split(.vertical, _, .leaf, .split(.horizontal, _, .leaf, .leaf)):
+            return .topOneBottomTwo
+        case .split(.vertical, _, .split(.horizontal, _, .leaf, .leaf), .leaf):
+            return .topTwoBottomOne
+        case .split(.vertical, _, .split(.horizontal, _, .leaf, .leaf), .split(.horizontal, _, .leaf, .leaf)),
+            .split(.horizontal, _, .split(.vertical, _, .leaf, .leaf), .split(.vertical, _, .leaf, .leaf)):
+            return .quartered
+        default:
+            return nil
+        }
+    }
+
+    public func remappingPaneIDs(_ mapping: [UUID: UUID]) -> PaneSplitNode {
+        switch self {
+        case .leaf(let id):
+            return .leaf(mapping[id] ?? id)
+        case .split(let axis, let ratio, let first, let second):
+            return .split(
+                axis: axis,
+                ratio: ratio,
+                first: first.remappingPaneIDs(mapping),
+                second: second.remappingPaneIDs(mapping)
+            )
+        }
+    }
+}
+
 public enum SearchScope: String, CaseIterable, LegacyRawValueDecodable {
     case currentFolder
     case semantic
@@ -825,6 +1092,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public let isExecutable: Bool
     public let isRemote: Bool
     public let remoteID: String?
+    public let remoteParentIDs: [String]?
     public let mimeType: String?
     public let cloudSyncState: CloudSyncState?
     public let sizeOnDisk: Int64?
@@ -845,6 +1113,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         isExecutable: Bool = false,
         isRemote: Bool = false,
         remoteID: String? = nil,
+        remoteParentIDs: [String]? = nil,
         mimeType: String? = nil,
         cloudSyncState: CloudSyncState? = nil,
         sizeOnDisk: Int64? = nil
@@ -872,6 +1141,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         self.isExecutable = isExecutable
         self.isRemote = isRemote
         self.remoteID = remoteID
+        self.remoteParentIDs = remoteParentIDs
         self.mimeType = mimeType
         self.cloudSyncState = cloudSyncState
         self.sizeOnDisk = sizeOnDisk
@@ -925,7 +1195,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         if isDirectory && !isPackage { return "—" }
         if let sizeOnDisk {
             if sizeOnDisk <= 0 { return "0 字节" }
-            return ByteCountFormatter.string(fromByteCount: sizeOnDisk, countStyle: .file)
+            return FileSizeFormatter.formatSystem(sizeOnDisk)
         }
         if case .cloudOnly = cloudSyncState { return "0 字节" }
         if isRemote { return "0 字节" }
@@ -964,8 +1234,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public var formattedSize: String {
         if isDirectory && !isPackage { return "—" }
         guard let fileSize else { return "—" }
-        if fileSize < 1000 { return "\(fileSize) B" }
-        return ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file)
+        return FileSizeFormatter.formatCompact(fileSize)
     }
 
     public var formattedDate: String {
@@ -1006,16 +1275,6 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
             return "~" + String(parentPath.dropFirst(homePath.count))
         }
         return parentPath.isEmpty ? "/" : parentPath
-    }
-
-    public var secondaryText: String {
-        if isDirectory && !isPackage {
-            return modificationDate != nil ? "文件夹 · \(formattedDate)" : "文件夹"
-        }
-        if modificationDate != nil {
-            return "\(formattedSize) · \(formattedDate)"
-        }
-        return formattedSize
     }
 
     public func hasSameDisplayMetadata(as other: FileEntry) -> Bool {
@@ -1473,7 +1732,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         case .smb:
             return "smb://\(host)\(basePath)"
         case .ftp:
-            return "ftp://\(host):\(port)\(basePath)"
+            let scheme = useTLS ? "ftps" : "ftp"
+            return "\(scheme)://\(host):\(port)\(basePath)"
         }
     }
 }
@@ -1538,6 +1798,14 @@ public enum SidebarItemKind: String, Codable, Sendable {
     case aiTimeline
 }
 
+/// 远程服务器或云端账号的连接健康状态，用于侧栏状态徽标与低打扰异常提示。
+public enum RemoteConnectionHealth: Sendable, Equatable {
+    case idle
+    case connected
+    case needsAttention(String)
+    case failed(String)
+}
+
 public final class SidebarNode: Identifiable {
     public let id: String
     public let kind: SidebarItemKind
@@ -1565,6 +1833,10 @@ public final class SidebarNode: Identifiable {
     public var supportsTailscaleSSH: Bool
     public var isLocalMachine: Bool
     public var isHiddenItem: Bool
+    public var statusBadgeText: String?
+    public var statusIndicatorTone: GotooIndicatorTone?
+    public var statusSymbolName: String?
+    public var statusTooltip: String?
 
     public init(
         id: String,
@@ -1592,7 +1864,11 @@ public final class SidebarNode: Identifiable {
         isOnline: Bool? = nil,
         supportsTailscaleSSH: Bool = false,
         isLocalMachine: Bool = false,
-        isHiddenItem: Bool = false
+        isHiddenItem: Bool = false,
+        statusBadgeText: String? = nil,
+        statusIndicatorTone: GotooIndicatorTone? = nil,
+        statusSymbolName: String? = nil,
+        statusTooltip: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -1620,6 +1896,10 @@ public final class SidebarNode: Identifiable {
         self.supportsTailscaleSSH = supportsTailscaleSSH
         self.isLocalMachine = isLocalMachine
         self.isHiddenItem = isHiddenItem
+        self.statusBadgeText = statusBadgeText
+        self.statusIndicatorTone = statusIndicatorTone
+        self.statusSymbolName = statusSymbolName
+        self.statusTooltip = statusTooltip
     }
 
     public var isSelectable: Bool { kind != .section }
@@ -1671,10 +1951,12 @@ public final class SidebarNode: Identifiable {
 // MARK: - 窗格与标签页状态
 
 public enum PaneLoadSource: Equatable, Sendable {
+    case localDirectory(DirectoryLoadError)
     case cloudDirectory(accountID: UUID, folderID: String)
     case cloudSearch(accountID: UUID, query: String)
     case webdav(serverID: UUID, path: String)
     case sftp(serverID: UUID, path: String)
+    case ftp(serverID: UUID, path: String)
 }
 
 public enum PaneLoadAction: Equatable, Sendable {
@@ -1683,6 +1965,8 @@ public enum PaneLoadAction: Equatable, Sendable {
     case reconnectCloud(accountID: UUID)
     case editServer(serverID: UUID)
     case goBack
+    case openSystemSettings
+    case goUp
 
     public var defaultTitle: String {
         switch self {
@@ -1696,6 +1980,10 @@ public enum PaneLoadAction: Equatable, Sendable {
             return "编辑服务器连接"
         case .goBack:
             return "返回上一页"
+        case .openSystemSettings:
+            return "打开系统设置"
+        case .goUp:
+            return "返回上一级"
         }
     }
 
@@ -1711,6 +1999,36 @@ public enum PaneLoadAction: Equatable, Sendable {
             return "server.rack"
         case .goBack:
             return "chevron.left"
+        case .openSystemSettings:
+            return "gearshape.fill"
+        case .goUp:
+            return "arrow.up"
+        }
+    }
+
+    public var defaultTooltip: String {
+        switch self {
+        case .retry:
+            return "重新读取此文件夹 (⌘R)"
+        case .openSystemSettings:
+            return "打开 macOS 隐私与安全性中的完全磁盘访问权限"
+        case .goUp:
+            return "返回上一级文件夹 (⌘↑)"
+        case .clearSearch, .reconnectCloud, .editServer, .goBack:
+            return defaultTitle
+        }
+    }
+
+    public var accessibilityLabel: String {
+        switch self {
+        case .retry:
+            return "重试读取此文件夹"
+        case .openSystemSettings:
+            return "打开系统设置中的隐私与安全性"
+        case .goUp:
+            return "返回上一级文件夹"
+        case .clearSearch, .reconnectCloud, .editServer, .goBack:
+            return defaultTitle
         }
     }
 }
@@ -1767,24 +2085,75 @@ public struct PaneState: Identifiable, Sendable {
     public var activeCloudAccountID: UUID? = nil
     public var cloudFolderID: String? = nil
     public var cloudBreadcrumbs: [CloudBreadcrumb] = []
-    public var localLoadError: DirectoryLoadError? = nil
     public var activeArchiveURL: URL? = nil
     public var archiveInternalPath: String = ""
     public var archiveAllEntries: [ArchiveEntry] = []
     public var archiveErrorMessage: String? = nil
     public var loadState: PaneLoadState = .idle
 
+    public static func makeLocalLoadErrorState(error: DirectoryLoadError, canGoUp: Bool) -> PaneLoadState {
+        var actions: [PaneLoadAction] = []
+        if error.showsPrivacySettingsAction {
+            actions.append(.openSystemSettings)
+        }
+        actions.append(.retry)
+        if canGoUp {
+            actions.append(.goUp)
+        }
+        return .failed(
+            source: .localDirectory(error),
+            title: error.title,
+            message: error.detailMessage,
+            actions: actions
+        )
+    }
+
     public var isBrowsingArchive: Bool {
         activeArchiveURL != nil || ArchiveLocationURL.isArchiveURL(currentURL)
+    }
+
+    public var localLoadError: DirectoryLoadError? {
+        get {
+            guard case .failed(let source, _, _, _) = loadState,
+                case .localDirectory(let error) = source
+            else { return nil }
+            return error
+        }
+        set {
+            if let error = newValue {
+                let canGoUp = currentURL.isFileURL && currentURL.deletingLastPathComponent().path != currentURL.path
+                loadState = Self.makeLocalLoadErrorState(error: error, canGoUp: canGoUp)
+            } else if case .failed(let source, _, _, _) = loadState,
+                case .localDirectory = source
+            {
+                loadState = .idle
+            }
+        }
+    }
+
+    public mutating func resetSearchState(preserveScope: Bool = true) {
+        isSearching = false
+        searchQuery = ""
+        searchMatchContent = false
+        isSearchFilterBarVisible = false
+        activeSmartFolderID = nil
+        activeSmartFolderName = nil
+        activeRawSpotlightPredicate = nil
+        activeRawSpotlightScopes = nil
+        if !preserveScope {
+            searchScope = .currentFolder
+        }
     }
 
     public var cloudErrorMessage: String? {
         get {
             guard case .failed(let source, _, let message, _) = loadState else { return nil }
             switch source {
+            case .localDirectory:
+                return nil
             case .cloudDirectory, .cloudSearch:
                 return message
-            case .webdav, .sftp:
+            case .webdav, .sftp, .ftp:
                 return activeCloudAccountID != nil ? message : nil
             }
         }
@@ -1808,9 +2177,9 @@ public struct PaneState: Identifiable, Sendable {
         get {
             guard case .failed(let source, _, let message, _) = loadState else { return nil }
             switch source {
-            case .webdav, .sftp:
+            case .webdav, .sftp, .ftp:
                 return message
-            case .cloudDirectory, .cloudSearch:
+            case .localDirectory, .cloudDirectory, .cloudSearch:
                 return nil
             }
         }
@@ -1825,7 +2194,13 @@ public struct PaneState: Identifiable, Sendable {
                     actions: [.retry, .editServer(serverID: serverID)]
                 )
             } else if case .failed(let source, _, _, _) = loadState {
-                if case .webdav = source { loadState = .idle } else if case .sftp = source { loadState = .idle }
+                if case .webdav = source {
+                    loadState = .idle
+                } else if case .sftp = source {
+                    loadState = .idle
+                } else if case .ftp = source {
+                    loadState = .idle
+                }
             }
         }
     }
@@ -1862,13 +2237,15 @@ public struct PaneState: Identifiable, Sendable {
         self.activeCloudAccountID = activeCloudAccountID
         self.cloudFolderID = cloudFolderID
         self.cloudBreadcrumbs = cloudBreadcrumbs
-        self.localLoadError = localLoadError
         self.activeArchiveURL = activeArchiveURL
         self.archiveInternalPath = archiveInternalPath
         self.archiveAllEntries = archiveAllEntries
         self.archiveErrorMessage = archiveErrorMessage
         if loadState != .idle {
             self.loadState = loadState
+        } else if let localLoadError {
+            let canGoUp = currentURL.isFileURL && currentURL.deletingLastPathComponent().path != currentURL.path
+            self.loadState = Self.makeLocalLoadErrorState(error: localLoadError, canGoUp: canGoUp)
         } else if let cloudErrorMessage, !cloudErrorMessage.isEmpty {
             let accID = activeCloudAccountID ?? UUID()
             self.loadState = .failed(
@@ -1904,6 +2281,8 @@ public struct PaneState: Identifiable, Sendable {
 }
 
 public struct WindowTab: Identifiable, Sendable {
+    public static let maxFreeLayoutPaneCount = 6
+
     public let id: UUID
     public var customTitle: String?
     public var isPinned: Bool = false
@@ -1911,6 +2290,7 @@ public struct WindowTab: Identifiable, Sendable {
     public var panes: [PaneState]
     public var activePaneID: UUID
     public var syncBrowsing: Bool = false
+    public var customSplitTree: PaneSplitNode? = nil
 
     public init(
         id: UUID = UUID(),
@@ -1919,7 +2299,8 @@ public struct WindowTab: Identifiable, Sendable {
         layout: PaneLayout = .single,
         panes: [PaneState],
         activePaneID: UUID? = nil,
-        syncBrowsing: Bool = false
+        syncBrowsing: Bool = false,
+        customSplitTree: PaneSplitNode? = nil
     ) {
         self.id = id
         self.customTitle = customTitle
@@ -1928,6 +2309,39 @@ public struct WindowTab: Identifiable, Sendable {
         self.panes = panes
         self.activePaneID = activePaneID ?? panes.first?.id ?? UUID()
         self.syncBrowsing = syncBrowsing
+        self.customSplitTree = customSplitTree
+    }
+
+    public var effectiveSplitTree: PaneSplitNode {
+        let existingIDs = Set(panes.map(\.id))
+        if let customSplitTree {
+            let leafIDs = customSplitTree.leafPaneIDs
+            if !leafIDs.isEmpty, leafIDs.allSatisfy({ existingIDs.contains($0) }) {
+                return customSplitTree
+            }
+        }
+        let presetIDs = Array(panes.prefix(layout.paneCount).map(\.id))
+        return PaneSplitNode.fromPreset(layout, paneIDs: presetIDs)
+            ?? .leaf(panes.first?.id ?? activePaneID)
+    }
+
+    public var visiblePanes: [PaneState] {
+        if customSplitTree != nil {
+            let paneByID = Dictionary(uniqueKeysWithValues: panes.map { ($0.id, $0) })
+            let ordered = effectiveSplitTree.leafPaneIDs.compactMap { paneByID[$0] }
+            if !ordered.isEmpty {
+                return ordered
+            }
+        }
+        return Array(panes.prefix(layout.paneCount))
+    }
+
+    public var visiblePaneCount: Int {
+        visiblePanes.count
+    }
+
+    public var isMultiPane: Bool {
+        visiblePaneCount > 1
     }
 
     public var activePane: PaneState? {

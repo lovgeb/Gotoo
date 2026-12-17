@@ -60,8 +60,8 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
 
     private static let cloudSession = URLSession(
         configuration: .ephemeral,
-        delegate: HTTPRedirectPolicyDelegate { sourceURL, _, request in
-            isAllowedRedirect(from: sourceURL, to: request.url, isCloud: true) ? request : nil
+        delegate: HTTPRedirectPolicyDelegate { sourceURL, responseURL, request in
+            validatedCloudRedirectRequest(sourceURL: sourceURL, responseURL: responseURL, request: request)
         },
         delegateQueue: nil
     )
@@ -71,12 +71,32 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
         return isCloud ? Self.cloudSession : Self.localSession
     }
 
+    internal static func validatedCloudRedirectRequest(
+        sourceURL: URL?,
+        responseURL: URL?,
+        request: URLRequest
+    ) -> URLRequest? {
+        guard isAllowedRedirect(from: sourceURL, to: request.url, isCloud: true) else {
+            return nil
+        }
+        let isSameOriginAsSource = HTTPRedirectPolicy.isSameOrigin(sourceURL, request.url)
+        let isSameOriginAsResponse = responseURL.map { HTTPRedirectPolicy.isSameOrigin($0, request.url) } ?? true
+        if !(isSameOriginAsSource && isSameOriginAsResponse),
+            request.httpMethod?.uppercased() == "POST"
+        {
+            return nil
+        }
+        return request
+    }
+
     public static func isAllowedRedirect(from originalURL: URL?, to targetURL: URL?, isCloud: Bool) -> Bool {
         guard let targetURL else { return false }
         if isCloud {
             guard targetURL.scheme?.lowercased() == "https",
                 let host = targetURL.host,
-                !host.isEmpty
+                !host.isEmpty,
+                !OutboundHostPolicy.isForbiddenHost(host),
+                !OutboundHostPolicy.resolvesToForbiddenIP(host)
             else {
                 return false
             }
@@ -113,6 +133,13 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
                     isAvailable: false,
                     displayName: displayName,
                     reason: "云端模型接口仅允许使用 HTTPS 加密连接"
+                )
+            }
+            guard !OutboundHostPolicy.isForbiddenHost(host) else {
+                return AIProviderAvailability(
+                    isAvailable: false,
+                    displayName: displayName,
+                    reason: "云端模型接口禁止访问本机回环、内网或保留地址"
                 )
             }
             if providerID == "cloud-byok" {
@@ -202,6 +229,15 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
                 isAvailable: false,
                 displayName: displayName,
                 reason: "云端模型接口仅允许使用 HTTPS 加密连接"
+            )
+        }
+        guard !OutboundHostPolicy.isForbiddenHost(host),
+            !OutboundHostPolicy.resolvesToForbiddenIP(host)
+        else {
+            return AIProviderAvailability(
+                isAvailable: false,
+                displayName: displayName,
+                reason: "云端模型接口禁止访问本机回环、内网或保留地址"
             )
         }
         let trimmedKey = (apiKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -369,6 +405,11 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
         if isCloud {
             guard url.scheme?.lowercased() == "https" else {
                 throw NSError(domain: "GotooAI", code: 400, userInfo: [NSLocalizedDescriptionKey: "云端模型接口仅允许通过 HTTPS 加密传输"])
+            }
+            guard !OutboundHostPolicy.isForbiddenHost(host),
+                !OutboundHostPolicy.resolvesToForbiddenIP(host)
+            else {
+                throw NSError(domain: "GotooAI", code: 403, userInfo: [NSLocalizedDescriptionKey: "云端模型接口禁止访问本机回环、内网或保留地址"])
             }
         } else {
             guard PrivacyGuard.isLoopbackEndpoint(baseURL) else {

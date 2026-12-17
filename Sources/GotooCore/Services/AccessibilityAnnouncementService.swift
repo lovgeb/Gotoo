@@ -84,10 +84,9 @@ public final class TaskAccessibilityScheduler: AccessibilityAnnouncementScheduli
         action: @escaping @MainActor @Sendable () -> Void
     ) -> AccessibilityScheduledWork {
         let clampedDelay = max(0, delay)
-        let nanos = UInt64(clampedDelay * 1_000_000_000)
         let task = Task { @MainActor in
-            if nanos > 0 {
-                try? await Task.sleep(nanoseconds: nanos)
+            if clampedDelay > 0 {
+                try? await Task.sleep(for: .seconds(clampedDelay))
             }
             guard !Task.isCancelled else { return }
             action()
@@ -104,6 +103,15 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
     case folderBrief
     case ghostDiff
     case aiActivity
+    case dedupeStudio
+    case folderSync
+    case fileTools
+    case transactionTimeline
+    case batchRename
+    case autoInbox
+    case cloudDrive
+    case quickFilter
+    case bottomAIPanel
 
     /// 各通道默认防抖时间间隔（秒）。
     public var defaultDebounceInterval: TimeInterval {
@@ -114,6 +122,15 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
         case .folderBrief: return 0.20
         case .ghostDiff: return 0.20
         case .aiActivity: return 0
+        case .dedupeStudio: return 0.20
+        case .folderSync: return 0.20
+        case .fileTools: return 0.25
+        case .transactionTimeline: return 0.15
+        case .batchRename: return 0.25
+        case .autoInbox: return 0.30
+        case .cloudDrive: return 0.15
+        case .quickFilter: return 0.25
+        case .bottomAIPanel: return 0.15
         }
     }
 }
@@ -315,5 +332,31 @@ public final class AccessibilityAnnouncementService {
             timestamp: currentTime
         )
         poster.postAnnouncement(message, priority: priority, element: element)
+    }
+}
+
+@MainActor
+public extension NSTextField {
+    /// 同步更新状态标签文案与 VoiceOver 无障碍播报，确保视觉文本与语音提示不漂移。
+    func setAccessibleStatus(
+        _ message: String,
+        priority: NSAccessibilityPriorityLevel,
+        channel: AccessibilityAnnouncementChannel,
+        service: AccessibilityAnnouncementService = .shared,
+        debounceInterval: TimeInterval? = nil,
+        element: Any? = nil,
+        announcementMessage: String? = nil,
+        announce: Bool = true
+    ) {
+        stringValue = message
+        guard announce else { return }
+        let spoken = announcementMessage ?? message
+        service.announce(
+            spoken,
+            priority: priority,
+            channel: channel,
+            debounceInterval: debounceInterval,
+            element: element ?? window ?? self
+        )
     }
 }

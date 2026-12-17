@@ -104,6 +104,7 @@ public final class HTTPRedirectPolicyDelegate: NSObject, URLSessionTaskDelegate,
 
     private let preserveOriginalAuthorizationOnSameOrigin: Bool
     private let additionalValidator: (@Sendable (URL?, URL?, URLRequest) -> URLRequest?)?
+    private let asyncAdditionalValidator: (@Sendable (URL?, URL?, URLRequest) async -> URLRequest?)?
 
     public init(
         preserveOriginalAuthorizationOnSameOrigin: Bool = false,
@@ -111,7 +112,28 @@ public final class HTTPRedirectPolicyDelegate: NSObject, URLSessionTaskDelegate,
     ) {
         self.preserveOriginalAuthorizationOnSameOrigin = preserveOriginalAuthorizationOnSameOrigin
         self.additionalValidator = additionalValidator
+        self.asyncAdditionalValidator = nil
         super.init()
+    }
+
+    private init(
+        preserveOriginalAuthorizationOnSameOrigin: Bool,
+        asyncValidator: @escaping @Sendable (URL?, URL?, URLRequest) async -> URLRequest?
+    ) {
+        self.preserveOriginalAuthorizationOnSameOrigin = preserveOriginalAuthorizationOnSameOrigin
+        self.additionalValidator = nil
+        self.asyncAdditionalValidator = asyncValidator
+        super.init()
+    }
+
+    public static func makeAsync(
+        preserveOriginalAuthorizationOnSameOrigin: Bool = false,
+        validator: @escaping @Sendable (URL?, URL?, URLRequest) async -> URLRequest?
+    ) -> HTTPRedirectPolicyDelegate {
+        HTTPRedirectPolicyDelegate(
+            preserveOriginalAuthorizationOnSameOrigin: preserveOriginalAuthorizationOnSameOrigin,
+            asyncValidator: validator
+        )
     }
 
     public func urlSession(
@@ -130,6 +152,18 @@ public final class HTTPRedirectPolicyDelegate: NSObject, URLSessionTaskDelegate,
             )
         else {
             completionHandler(nil)
+            return
+        }
+        if let asyncAdditionalValidator {
+            let sourceURL = task.originalRequest?.url ?? task.currentRequest?.url ?? response.url
+            let responseURL = response.url
+            Task {
+                let validated = await asyncAdditionalValidator(sourceURL, responseURL, sanitized)
+                if validated == nil {
+                    task.cancel()
+                }
+                completionHandler(validated)
+            }
             return
         }
         if let additionalValidator {

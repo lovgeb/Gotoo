@@ -157,6 +157,17 @@ public enum ArchiveBrowseService {
         return comps
     }
 
+    private static func normalizedFilesystemComponent(_ component: String) -> String {
+        component
+            .decomposedStringWithCanonicalMapping
+            .folding(options: .caseInsensitive, locale: nil)
+            .decomposedStringWithCanonicalMapping
+    }
+
+    private static func normalizedFilesystemPathKey(_ components: [String]) -> String {
+        components.map(normalizedFilesystemComponent).joined(separator: "/")
+    }
+
     /// 按 POSIX 路径语义在虚拟目录根内逐段解析相对路径并展开多跳符号链接。
     /// 若越界至目标根目录之外、指向绝对路径或触发符号链接循环，则返回 nil。
     private static func resolveVirtualComponents(
@@ -184,7 +195,7 @@ public enum ArchiveBrowseService {
             resolved.append(comp)
             let isFinal = pending.isEmpty
             if !isFinal || followFinalSymlink {
-                let key = resolved.joined(separator: "/")
+                let key = normalizedFilesystemPathKey(resolved)
                 if let target = symlinkMap[key] {
                     hops += 1
                     if hops > maxHops {
@@ -205,6 +216,130 @@ public enum ArchiveBrowseService {
             }
         }
         return resolved
+    }
+
+    private static func validateParsedArchiveEntries(
+        _ parsedEntries: [ParsedTarEntry],
+        destination: URL,
+        archiveLabel: String
+    ) -> Result<Void, FileOpError> {
+        let destStd = destination.resolvingSymlinksInPath().standardizedFileURL
+        let destPath = destStd.path
+        let destPrefix = destPath.hasSuffix("/") ? destPath : destPath + "/"
+
+        func isContainedLexically(_ components: [String]) -> Bool {
+            if components.isEmpty { return true }
+            let candidate = destStd.appendingPathComponent(components.joined(separator: "/")).standardizedFileURL.path
+            return candidate == destPath || candidate.hasPrefix(destPrefix)
+        }
+
+        var symlinkMap: [String: String] = [:]
+        var seenNormalizedPaths: [String: (entryIndex: Int, isSymlink: Bool)] = [:]
+
+        for (entryIndex, entry) in parsedEntries.enumerated() {
+            guard !entry.memberComponents.isEmpty else { continue }
+            let normalizedKey = normalizedFilesystemPathKey(entry.memberComponents)
+            let isSymlink = entry.symlinkTarget != nil
+            if let existing = seenNormalizedPaths[normalizedKey] {
+                if existing.isSymlink || isSymlink {
+                    return .failure(
+                        FileOpError(message: "拒绝解压：\(archiveLabel)归档包含大小写或 Unicode 规范化冲突的符号链接条目「\(entry.rawEntry)」")
+                    )
+                }
+            } else {
+                seenNormalizedPaths[normalizedKey] = (entryIndex: entryIndex, isSymlink: isSymlink)
+            }
+            if let linkTarget = entry.symlinkTarget {
+                symlinkMap[normalizedKey] = linkTarget
+            }
+        }
+
+        // 第二遍：将通过符号链接父路径落盘的符号链接规范化加入 symlinkMap，并检测规范化路径冲突
+        let maxCanonicalPasses = max(1, parsedEntries.count + 1)
+        for _ in 0..<maxCanonicalPasses {
+            var addedCanonicalSymlink = false
+            for (entryIndex, entry) in parsedEntries.enumerated() {
+                guard let linkTarget = entry.symlinkTarget,
+                    let leafName = entry.memberComponents.last
+                else { continue }
+                let parentComps = Array(entry.memberComponents.dropLast())
+                guard
+                    let resolvedParent = resolveVirtualComponents(
+                        base: [],
+                        relative: parentComps,
+                        symlinkMap: symlinkMap,
+                        followFinalSymlink: true
+                    ), isContainedLexically(resolvedParent)
+                else {
+                    return .failure(FileOpError(message: "拒绝解压：\(archiveLabel)归档条目父路径通过符号链接逃逸「\(entry.rawEntry)」"))
+                }
+
+                let originalKey = normalizedFilesystemPathKey(entry.memberComponents)
+                let canonicalKey = normalizedFilesystemPathKey(resolvedParent + [leafName])
+                if canonicalKey != originalKey {
+                    if let existing = seenNormalizedPaths[canonicalKey] {
+                        if existing.entryIndex != entryIndex {
+                            return .failure(
+                                FileOpError(message: "拒绝解压：\(archiveLabel)归档包含规范化路径冲突的符号链接条目「\(entry.rawEntry)」")
+                            )
+                        }
+                    } else {
+                        seenNormalizedPaths[canonicalKey] = (entryIndex: entryIndex, isSymlink: true)
+                        symlinkMap[canonicalKey] = linkTarget
+                        addedCanonicalSymlink = true
+                    }
+                }
+            }
+            if !addedCanonicalSymlink {
+                break
+            }
+        }
+
+        // 第三遍：结合完整规范化虚拟符号链接映射校验所有父目录、多跳目标路径与非链接条目
+        for entry in parsedEntries {
+            guard !entry.memberComponents.isEmpty else { continue }
+            let parentComps = Array(entry.memberComponents.dropLast())
+            guard
+                let resolvedParent = resolveVirtualComponents(
+                    base: [],
+                    relative: parentComps,
+                    symlinkMap: symlinkMap,
+                    followFinalSymlink: true
+                ), isContainedLexically(resolvedParent)
+            else {
+                return .failure(FileOpError(message: "拒绝解压：\(archiveLabel)归档条目父路径通过符号链接逃逸「\(entry.rawEntry)」"))
+            }
+
+            if let linkTarget = entry.symlinkTarget {
+                let targetComps =
+                    linkTarget
+                    .split(separator: "/", omittingEmptySubsequences: false)
+                    .map(String.init)
+                guard
+                    let resolvedTarget = resolveVirtualComponents(
+                        base: resolvedParent,
+                        relative: targetComps,
+                        symlinkMap: symlinkMap,
+                        followFinalSymlink: true
+                    ), isContainedLexically(resolvedTarget)
+                else {
+                    return .failure(FileOpError(message: "拒绝解压：\(archiveLabel)符号链接目标逃逸出解压目录「\(entry.rawEntry)」"))
+                }
+            } else {
+                guard
+                    let resolvedFull = resolveVirtualComponents(
+                        base: [],
+                        relative: entry.memberComponents,
+                        symlinkMap: symlinkMap,
+                        followFinalSymlink: true
+                    ), isContainedLexically(resolvedFull)
+                else {
+                    return .failure(FileOpError(message: "拒绝解压：\(archiveLabel)归档条目通过符号链接逃逸出解压目录「\(entry.rawEntry)」"))
+                }
+            }
+        }
+
+        return .success(())
     }
 
     /// 解压前严格（fail-closed）校验归档全部条目，拦截绝对路径、`..` 越界（Zip-Slip）、全部硬链接以及单跳/多跳逃逸符号链接。
@@ -284,7 +419,6 @@ public enum ArchiveBrowseService {
         }
 
         var parsedEntries: [ParsedTarEntry] = []
-        var symlinkMap: [String: String] = [:]
 
         for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
             let lineStr = String(rawLine).trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
@@ -320,8 +454,6 @@ public enum ArchiveBrowseService {
                 else {
                     return .failure(FileOpError(message: "拒绝解压：归档包含越界符号链接「\(rawEntry)」"))
                 }
-                let key = memberComps.joined(separator: "/")
-                symlinkMap[key] = linkTarget
                 parsedEntries.append(
                     ParsedTarEntry(
                         mode: mode,
@@ -345,55 +477,7 @@ public enum ArchiveBrowseService {
             }
         }
 
-        // 第二遍：结合完整虚拟符号链接映射校验所有父目录与多跳目标路径
-        for entry in parsedEntries {
-            guard let leafName = entry.memberComponents.last else { continue }
-            let parentComps = Array(entry.memberComponents.dropLast())
-            guard
-                let resolvedParent = resolveVirtualComponents(
-                    base: [],
-                    relative: parentComps,
-                    symlinkMap: symlinkMap,
-                    followFinalSymlink: true
-                ), isContainedLexically(resolvedParent)
-            else {
-                return .failure(FileOpError(message: "拒绝解压：归档条目父路径通过符号链接逃逸「\(entry.rawEntry)」"))
-            }
-
-            if let linkTarget = entry.symlinkTarget {
-                let canonicalKey = (resolvedParent + [leafName]).joined(separator: "/")
-                if symlinkMap[canonicalKey] == nil {
-                    symlinkMap[canonicalKey] = linkTarget
-                }
-                let targetComps =
-                    linkTarget
-                    .split(separator: "/", omittingEmptySubsequences: false)
-                    .map(String.init)
-                guard
-                    let resolvedTarget = resolveVirtualComponents(
-                        base: resolvedParent,
-                        relative: targetComps,
-                        symlinkMap: symlinkMap,
-                        followFinalSymlink: true
-                    ), isContainedLexically(resolvedTarget)
-                else {
-                    return .failure(FileOpError(message: "拒绝解压：符号链接目标逃逸出解压目录「\(entry.rawEntry)」"))
-                }
-            } else {
-                guard
-                    let resolvedFull = resolveVirtualComponents(
-                        base: [],
-                        relative: entry.memberComponents,
-                        symlinkMap: symlinkMap,
-                        followFinalSymlink: true
-                    ), isContainedLexically(resolvedFull)
-                else {
-                    return .failure(FileOpError(message: "拒绝解压：归档条目通过符号链接逃逸出解压目录「\(entry.rawEntry)」"))
-                }
-            }
-        }
-
-        return .success(())
+        return validateParsedArchiveEntries(parsedEntries, destination: destination, archiveLabel: "")
     }
 
     /// 在目标所在卷上创建全新的临时暂存目录，供先解压、后校验再移动至最终目标。
@@ -562,6 +646,9 @@ public enum ArchiveBrowseService {
         if lower.hasSuffix(".zip") && safePaths.contains(where: { $0.hasPrefix("-") }) {
             return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
         }
+        if lower.hasSuffix(".rar") && safePaths.contains(where: { $0.hasPrefix("-") }) {
+            return .failure(FileOpError(message: "不支持以 '-' 开头的 RAR 条目路径"))
+        }
 
         if case .failure(let safetyErr) = validateSafeExtraction(of: archiveURL, to: destination) {
             return .failure(safetyErr)
@@ -607,6 +694,10 @@ public enum ArchiveBrowseService {
             return .failure(containmentErr)
         }
 
+        if case .failure(let quarantineErr) = FileQuarantine.propagate(from: archiveURL, to: stagingDir) {
+            return .failure(quarantineErr)
+        }
+
         do {
             try moveVerifiedContents(from: stagingDir, to: destination)
         } catch {
@@ -632,6 +723,9 @@ public enum ArchiveBrowseService {
         let lower = archiveURL.lastPathComponent.lowercased()
         if lower.hasSuffix(".zip") && safePaths.contains(where: { $0.hasPrefix("-") }) {
             return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
+        }
+        if lower.hasSuffix(".rar") && safePaths.contains(where: { $0.hasPrefix("-") }) {
+            return .failure(FileOpError(message: "不支持以 '-' 开头的 RAR 条目路径"))
         }
 
         if case .failure(let safetyErr) = await validateSafeExtractionAsync(of: archiveURL, to: destination) {
@@ -693,6 +787,9 @@ public enum ArchiveBrowseService {
             if case .failure(let containmentErr) = verifyExtractedContainment(in: stagingDir) {
                 return .failure(containmentErr)
             }
+            if case .failure(let quarantineErr) = FileQuarantine.propagate(from: archiveURL, to: stagingDir) {
+                return .failure(quarantineErr)
+            }
             do {
                 try moveVerifiedContents(from: stagingDir, to: destination)
             } catch {
@@ -736,7 +833,7 @@ public enum ArchiveBrowseService {
                 return .success(
                     ExtractCommandSpec(
                         executableURL: URL(fileURLWithPath: unarPath),
-                        arguments: ["-f", "-D", "-o", stagingDir.path, archiveURL.path] + safePaths,
+                        arguments: ["-f", "-D", "-o", stagingDir.path, archiveURL.standardizedFileURL.path] + safePaths,
                         environment: env
                     )
                 )
@@ -1168,7 +1265,7 @@ public enum ArchiveBrowseService {
         switch rarTool {
         case .unar(let lsarPath, _):
             process.executableURL = URL(fileURLWithPath: lsarPath)
-            process.arguments = ["-j", url.path]
+            process.arguments = ["-j", url.standardizedFileURL.path]
             let res = runAndCapture(process)
             guard res.status == 0 else {
                 let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1203,7 +1300,7 @@ public enum ArchiveBrowseService {
         case .unar(let lsarPath, _):
             let res = await AsyncProcessRunner.run(
                 executableURL: URL(fileURLWithPath: lsarPath),
-                arguments: ["-j", url.path],
+                arguments: ["-j", url.standardizedFileURL.path],
                 environment: env
             )
             if res.cancelled || Task.isCancelled {
@@ -1375,7 +1472,6 @@ public enum ArchiveBrowseService {
         }
 
         var parsedEntries: [ParsedTarEntry] = []
-        var symlinkMap: [String: String] = [:]
 
         for item in rawEntries {
             if item.isHardlink {
@@ -1395,7 +1491,6 @@ public enum ArchiveBrowseService {
                 else {
                     return .failure(FileOpError(message: "拒绝解压：RAR 归档包含越界符号链接「\(item.rawPath)」"))
                 }
-                symlinkMap[memberComps.joined(separator: "/")] = target
                 parsedEntries.append(
                     ParsedTarEntry(mode: "l", rawEntry: item.rawPath, memberComponents: memberComps, symlinkTarget: target))
             } else {
@@ -1404,49 +1499,7 @@ public enum ArchiveBrowseService {
             }
         }
 
-        for entry in parsedEntries {
-            guard let leafName = entry.memberComponents.last else { continue }
-            let parentComps = Array(entry.memberComponents.dropLast())
-            guard
-                let resolvedParent = resolveVirtualComponents(
-                    base: [],
-                    relative: parentComps,
-                    symlinkMap: symlinkMap,
-                    followFinalSymlink: true
-                ), isContainedLexically(resolvedParent)
-            else {
-                return .failure(FileOpError(message: "拒绝解压：RAR 归档条目父路径通过符号链接逃逸「\(entry.rawEntry)」"))
-            }
-            if let linkTarget = entry.symlinkTarget {
-                let canonicalKey = (resolvedParent + [leafName]).joined(separator: "/")
-                if symlinkMap[canonicalKey] == nil {
-                    symlinkMap[canonicalKey] = linkTarget
-                }
-                let targetComps = linkTarget.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-                guard
-                    let resolvedTarget = resolveVirtualComponents(
-                        base: resolvedParent,
-                        relative: targetComps,
-                        symlinkMap: symlinkMap,
-                        followFinalSymlink: true
-                    ), isContainedLexically(resolvedTarget)
-                else {
-                    return .failure(FileOpError(message: "拒绝解压：RAR 符号链接目标逃逸出解压目录「\(entry.rawEntry)」"))
-                }
-            } else {
-                guard
-                    let resolvedFull = resolveVirtualComponents(
-                        base: [],
-                        relative: entry.memberComponents,
-                        symlinkMap: symlinkMap,
-                        followFinalSymlink: true
-                    ), isContainedLexically(resolvedFull)
-                else {
-                    return .failure(FileOpError(message: "拒绝解压：RAR 归档条目通过符号链接逃逸出解压目录「\(entry.rawEntry)」"))
-                }
-            }
-        }
-        return .success(())
+        return validateParsedArchiveEntries(parsedEntries, destination: destination, archiveLabel: "RAR ")
     }
 
     private static func listRarEntries(in url: URL) -> Result<[ArchiveEntry], FileOpError> {
@@ -1535,57 +1588,10 @@ public enum ArchiveBrowseService {
     }
 
     private static func runAndCapture(_ process: Process) -> (status: Int32, stdout: Data, stderr: Data) {
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-
-        let outBox = LockedDataBuffer()
-        let errBox = LockedDataBuffer()
-        let outHandle = outPipe.fileHandleForReading
-        let errHandle = errPipe.fileHandleForReading
-        let drainGroup = DispatchGroup()
-
-        drainGroup.enter()
-        outHandle.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-                if outBox.finishOnce() {
-                    drainGroup.leave()
-                }
-            } else {
-                outBox.append(chunk)
-            }
-        }
-
-        drainGroup.enter()
-        errHandle.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-                if errBox.finishOnce() {
-                    drainGroup.leave()
-                }
-            } else {
-                errBox.append(chunk)
-            }
-        }
-
         do {
-            try process.run()
-            process.waitUntilExit()
-            _ = drainGroup.wait(timeout: .now() + 2.0)
-            outHandle.readabilityHandler = nil
-            errHandle.readabilityHandler = nil
-            if outBox.finishOnce() { drainGroup.leave() }
-            if errBox.finishOnce() { drainGroup.leave() }
-            return (process.terminationStatus, outBox.snapshot(), errBox.snapshot())
+            let result = try SubprocessRunner.run(process)
+            return (result.terminationStatus, result.stdout, result.stderr)
         } catch {
-            outHandle.readabilityHandler = nil
-            errHandle.readabilityHandler = nil
-            if outBox.finishOnce() { drainGroup.leave() }
-            if errBox.finishOnce() { drainGroup.leave() }
             return (-1, Data(), Data(error.localizedDescription.utf8))
         }
     }
@@ -1664,6 +1670,14 @@ public final class ArchivePreviewCache: @unchecked Sendable {
             return .failure(FileOpError(message: "拒绝提取：无效的归档条目路径"))
         }
         if let existing = cachedFileURL(entryPath: safe, in: archiveURL) {
+            if FileQuarantine.hasQuarantineAttribute(at: archiveURL) {
+                if case .failure(let quarantineErr) = FileQuarantine.propagate(from: archiveURL, to: existing) {
+                    return .failure(quarantineErr)
+                }
+                guard FileQuarantine.hasQuarantineAttribute(at: existing) else {
+                    return .failure(FileOpError(message: "未能验证缓存归档文件的安全隔离属性"))
+                }
+            }
             return .success(existing)
         }
         let fp = Self.archiveFingerprint(for: archiveURL)

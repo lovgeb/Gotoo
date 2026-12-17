@@ -13,10 +13,13 @@ public enum ToolbarHoverTrigger: Equatable, Hashable, Sendable {
 /// 顶部统一标题工具栏（40pt 高，对齐 macOS unifiedCompact 交通灯轴线；侧栏隐藏时左侧动态避让交通灯）。
 /// 集合三档响应式分组控件、全圆角搜索框与低 alpha 胶囊视觉。
 @MainActor
-public final class ToolbarView: NSView, NSTextFieldDelegate {
+public final class ToolbarView: NSView {
 
     public static let pureMenuOpenDelay: TimeInterval = 0.09
     public static let dualModeOpenDelay: TimeInterval = 0.18
+
+    public weak var stateOverride: AppState?
+    private var windowState: AppState { stateOverride ?? AppState.activeWindowState }
 
     public let hoverCoordinator = HoverMenuCoordinator<ToolbarHoverTrigger>(preferAbove: false)
 
@@ -38,6 +41,12 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     public var onSaveCurrentSortAsDefault: (() -> Void)?
     public var onResetFolderSortToDefault: (() -> Void)?
     public var onLayoutSelected: ((PaneLayout) -> Void)?
+    public var onStepSidebarWidth: ((CGFloat) -> Void)?
+    public var onSetSidebarRatio: ((CGFloat) -> Void)?
+    public var onEqualizeMainSplit: (() -> Void)?
+    public var onStepInspectorWidth: ((CGFloat) -> Void)?
+    public var onSetInspectorRatio: ((CGFloat) -> Void)?
+    public var onEqualizeContentSplit: (() -> Void)?
     public var onToggleSyncBrowsing: (() -> Void)?
     public var onToggleStash: (() -> Void)?
     public var onTogglePreview: (() -> Void)?
@@ -59,8 +68,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     public var onToggleDarkMode: (() -> Void)?
     public var onSelectAppearance: ((AppearanceMode) -> Void)?
     public var onSelectThemePreset: ((ThemePreset) -> Void)?
-    public var onSearch: ((String, SearchScope) -> Void)?
-    public var onSearchFocusChanged: ((Bool) -> Void)?
 
     private let navGroupBg = BackgroundView(frame: .zero)
     private let backBtn = IconToolButton(symbol: "chevron.left", tooltip: "后退 (⌘[)")
@@ -80,18 +87,11 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     private let appearanceBtn = IconToolButton(symbol: "moon", tooltip: "深色模式")
     private let overflowBtn = IconToolButton(symbol: "ellipsis", tooltip: "更多工具")
     private let groupSep2 = HairlineView(frame: .zero)
-    private let groupSep3 = HairlineView(frame: .zero)
     private let pluginBtn = IconToolButton(symbol: "puzzlepiece.extension", tooltip: "右栏插件 (⌥⌘P)")
     private let terminalBtn = IconToolButton(symbol: "terminal", tooltip: "内置终端 (⌃`)")
     private let previewBtn = IconToolButton(symbol: "sidebar.right", tooltip: "检查器 (⇧⌘P)")
 
-    private let searchContainer = BackgroundView(frame: .zero)
-    private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 10.5, weight: .medium, accessibilityLabel: "搜索")
-    private let searchScopeBtn = GotooPillButton(title: "当前", style: .neutral, tooltip: "搜索范围：当前")
-    private let searchField = NSTextField(frame: .zero)
-    private let searchClearBtn = IconToolButton(symbol: "xmark.circle.fill", tooltip: "清除")
     private let neuralPulse = NeuralHairlinePulseView(frame: .zero)
-    private var currentScope: SearchScope = .currentFolder
     private var currentViewMode: ViewMode = .list
     private var currentLayoutTier: Int = 1
     private var isSidebarVisible: Bool = true
@@ -107,18 +107,11 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     private var lastSortSummary: String = "名称 ↑"
     private var customLeadingInset: CGFloat?
     private var columnSplitMetrics: ColumnBarSplitMetrics?
-    private var isSearchFocused: Bool = false
-    private var searchDebounceWorkItem: DispatchWorkItem?
-    private var isUpdatingSearchFieldProgrammatically: Bool = false
     public private(set) var typographyTier: TypographyTier = .standard
 
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
-        let scale = DesignTokens.typography(for: tier)
-        searchField.font = scale.controlFont
-        searchScopeBtn.font = scale.microFont
-        searchScopeBtn.needsDisplay = true
         applyTheme()
         needsLayout = true
     }
@@ -349,52 +342,10 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         }
         syncHoverMenuMode()
 
-        // 全圆角搜索框 + 低 alpha 胶囊范围标签
-        searchContainer.cornerRadius = 13
-        searchContainer.borderWidth = 0.5
-
-        searchScopeBtn.font = DesignTokens.fontMicro(10)
-        searchScopeBtn.cornerRadius = DesignTokens.radiusPanel
-        searchScopeBtn.visualHeight = 18
-        searchScopeBtn.horizontalPadding = 6
-        searchScopeBtn.verticalPadding = 2
-        searchScopeBtn.target = self
-        searchScopeBtn.action = #selector(toggleSearchScope)
-        searchScopeBtn.setAccessibilityLabel("切换搜索范围")
-
-        searchField.cell = VerticallyCenteredTextFieldCell(textCell: "")
-        searchField.isEditable = true
-        searchField.isSelectable = true
-        searchField.isBordered = false
-        searchField.drawsBackground = false
-        searchField.focusRingType = .none
-        searchField.cell?.lineBreakMode = .byTruncatingTail
-        searchField.font = DesignTokens.fontSmall(12)
-        searchField.placeholderString = "搜索…"
-        searchField.toolTip = "支持 ext: kind: -排除"
-        searchField.delegate = self
-        searchField.setAccessibilityLabel("搜索文件")
-
-        searchClearBtn.isHidden = true
-        searchClearBtn.onClick = { [weak self] in
-            guard let self else { return }
-            self.searchDebounceWorkItem?.cancel()
-            self.searchDebounceWorkItem = nil
-            self.searchField.stringValue = ""
-            self.searchClearBtn.isHidden = true
-            self.needsLayout = true
-            self.onSearch?("", self.currentScope)
-        }
-
-        for v: NSView in [searchIcon, searchScopeBtn, searchField, searchClearBtn] {
-            searchContainer.addSubview(v)
-        }
-
         for v: NSView in [
             navGroupBg, backBtn, navSep1, forwardBtn, navSep2, upBtn,
             viewModeSeg, viewModeCompactBtn, sortBtn, groupSep1,
             layoutBtn, syncBtn, stashBtn, appearanceBtn, overflowBtn, groupSep2,
-            searchContainer, groupSep3,
             pluginBtn, terminalBtn, previewBtn,
             neuralPulse,
         ] {
@@ -419,9 +370,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         syncBtn.toolTip = GotooTooltipController.tooltipText("同步浏览", action: .toggleSyncBrowsing)
         stashBtn.toolTip = GotooTooltipController.tooltipText("暂存架", action: .toggleStash)
         previewBtn.toolTip = GotooTooltipController.tooltipText("检查器", action: .togglePreview)
-        let focusSC = AppState.shared.binding(for: .focusSearch).displayString
-        searchField.toolTip = focusSC.isEmpty ? "支持 ext: kind: -排除" : "支持 ext: kind: -排除 (\(focusSC))"
-        searchClearBtn.toolTip = "清除搜索 (Esc)"
         updateAppearanceButton()
         updatePluginButtonPresentation()
         updateTerminalTooltip()
@@ -431,28 +379,65 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let primary =
             enabledRightPanelPlugins.first(where: { $0.id == activeRightPanelPluginID })
             ?? enabledRightPanelPlugins.first
+        let unreadCount = windowState.unreadPluginReminderCount
+        let summary = windowState.latestPluginReminderSummary
         if let primary {
             pluginBtn.symbolName = primary.resolvedSymbolName
-            pluginBtn.toolTip = GotooTooltipController.tooltipText(primary.manifest.name, action: .toggleRightPlugin)
+            let label =
+                unreadCount > 0
+                ? (summary.map { "\(primary.manifest.name) · \($0)" } ?? "\(primary.manifest.name)（\(unreadCount) 条未读提醒）")
+                : primary.manifest.name
+            pluginBtn.toolTip = GotooTooltipController.tooltipText(label, action: .toggleRightPlugin)
             pluginBtn.setAccessibilityLabel(primary.manifest.name)
         } else {
             pluginBtn.symbolName = PluginManifest.defaultSymbolName
-            pluginBtn.toolTip = GotooTooltipController.tooltipText("右栏插件", action: .toggleRightPlugin)
+            let label = unreadCount > 0 ? "右栏插件（\(unreadCount) 条未读提醒）" : "右栏插件"
+            pluginBtn.toolTip = GotooTooltipController.tooltipText(label, action: .toggleRightPlugin)
             pluginBtn.setAccessibilityLabel("右栏插件")
         }
     }
 
     private func updateTerminalTooltip() {
         let settings = AppState.shared.settings
+        let state = windowState
+        let baseLabel: String
         switch settings.terminalLaunchMode {
         case .embedded:
-            terminalBtn.toolTip = GotooTooltipController.tooltipText("内置终端", action: .openTerminal)
+            if state.unreadSSHAlertCount > 0, let alert = state.latestSSHAlertSummary, !alert.isEmpty {
+                baseLabel = "内置终端 · \(alert)"
+            } else if state.activeSSHSessionCount > 0 {
+                baseLabel = "内置终端（\(state.activeSSHSessionCount) 个 SSH 会话活跃）"
+            } else {
+                baseLabel = "内置终端"
+            }
         case .externalApp:
-            let appName = TerminalService.displayNameForApp(at: settings.customTerminalApp)
-            terminalBtn.toolTip = GotooTooltipController.tooltipText(appName, action: .openTerminal)
+            baseLabel = TerminalService.displayNameForApp(at: settings.customTerminalApp)
         case .customCommand:
-            terminalBtn.toolTip = GotooTooltipController.tooltipText("自定义终端", action: .openTerminal)
+            baseLabel = "自定义终端"
         }
+        terminalBtn.toolTip = GotooTooltipController.tooltipText(baseLabel, action: .openTerminal)
+    }
+
+    public func syncNotificationIndicators() {
+        let state = windowState
+        if state.unreadSSHAlertCount > 0 {
+            terminalBtn.badgeCount = state.unreadSSHAlertCount
+            terminalBtn.badgeTone = .danger
+            terminalBtn.showsIndicatorDot = false
+        } else if state.activeSSHSessionCount > 0 {
+            terminalBtn.badgeCount = state.activeSSHSessionCount
+            terminalBtn.badgeTone = .success
+            terminalBtn.showsIndicatorDot = false
+        } else {
+            terminalBtn.badgeCount = 0
+            terminalBtn.badgeTone = .accent
+            terminalBtn.showsIndicatorDot = false
+        }
+        pluginBtn.badgeCount = state.unreadPluginReminderCount
+        pluginBtn.badgeTone = .accent
+        pluginBtn.showsIndicatorDot = false
+        updatePluginButtonPresentation()
+        updateTerminalTooltip()
     }
 
     public func setSidebarVisible(_ visible: Bool) {
@@ -490,27 +475,14 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let navSepColor = theme.hairline.scalingAlpha(by: 0.75)
         navSep1.lineColor = navSepColor
         navSep2.lineColor = navSepColor
-        for sep in [groupSep1, groupSep2, groupSep3] {
+        for sep in [groupSep1, groupSep2] {
             sep.lineColor = theme.hairline
         }
-        updateSearchContainerAppearance(theme: theme)
-        searchIcon.tintColor = theme.inkTertiary
-        let searchFont = DesignTokens.typography(for: typographyTier).controlFont
-        searchField.font = searchFont
-        searchField.textColor = theme.inkPrimary
-        searchField.placeholderAttributedString = NSAttributedString(
-            string: "搜索…",
-            attributes: [
-                .font: searchFont,
-                .foregroundColor: theme.inkTertiary,
-            ]
-        )
-        searchScopeBtn.needsDisplay = true
         viewModeSeg.needsDisplay = true
         updateAppearanceButton()
         for b in [
             backBtn, forwardBtn, upBtn, viewModeCompactBtn, sortBtn, layoutBtn, syncBtn, stashBtn, appearanceBtn, overflowBtn, pluginBtn, terminalBtn,
-            previewBtn, searchClearBtn,
+            previewBtn,
         ] {
             b.needsDisplay = true
         }
@@ -626,18 +598,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         }
     }
 
-    private func updateSearchContainerAppearance(theme: ResolvedTheme = AppState.shared.resolvedTheme) {
-        if isSearchFocused {
-            searchContainer.backgroundColor = theme.surfaceRaised
-            searchContainer.borderColor = theme.accent.withAlphaComponent(0.85)
-            searchContainer.borderWidth = 1.5
-        } else {
-            searchContainer.backgroundColor = theme.controlBg
-            searchContainer.borderColor = theme.hairline
-            searchContainer.borderWidth = theme.isIncreasedContrast ? 1.0 : 0.5
-        }
-    }
-
     public override func layout() {
         super.layout()
         let h = bounds.height
@@ -649,8 +609,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let fullGroupBCount = isSyncButtonVisible ? 4 : 3
         let fullGroupBWidth = CGFloat(fullGroupBCount) * 26 + CGFloat(fullGroupBCount - 1) * 3
 
-        if let m = columnSplitMetrics, m.hasRightColumn, let rightMinX = m.rightMinX, let rightMaxX = m.rightMaxX {
-            // 三栏严格分区模式：中栏只排布导航/路径/视图/排序/工作区，右栏只排布搜索/终端/检查器
+        if let m = columnSplitMetrics, m.hasRightColumn, let rightMaxX = m.rightMaxX {
+            // 三栏严格分区模式：中栏排布导航/视图/排序/工作区，右栏仅排布右对齐的右侧栏功能按钮，预留顶部按钮空间避免拥挤重叠
             let centerStartX = floor(max(m.centerMinX, customLeadingInset ?? m.centerMinX))
             let centerEndX = floor(m.centerMaxX)
 
@@ -726,39 +686,22 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
                 viewModeCompactBtn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
             }
 
-            // 右栏区域：搜索框左端对齐右栏，终端/检查器右端对齐右栏
-            let rightStartX = floor(rightMinX)
+            // 右栏区域：仅右对齐放置插件 / 终端 / 检查器按钮
             let rightEndX = floor(rightMaxX)
-            let rightW = max(80, rightEndX - rightStartX)
-
             previewBtn.frame = NSRect(x: rightEndX - 26, y: midY, width: 26, height: 26)
             terminalBtn.frame = NSRect(x: previewBtn.frame.minX - 3 - 26, y: midY, width: 26, height: 26)
-            let rightGroupLeadingX: CGFloat
             if isPluginButtonVisible {
                 pluginBtn.isHidden = false
                 pluginBtn.frame = NSRect(x: terminalBtn.frame.minX - 3 - 26, y: midY, width: 26, height: 26)
-                rightGroupLeadingX = pluginBtn.frame.minX
             } else {
                 pluginBtn.isHidden = true
                 pluginBtn.frame = .zero
-                rightGroupLeadingX = terminalBtn.frame.minX
             }
-
-            groupSep3.isHidden = false
-            let sepMargin: CGFloat = rightW >= 200 ? 6 : 4
-            let sepX = rightGroupLeadingX - sepMargin - 1
-            groupSep3.frame = NSRect(x: sepX, y: midY + 6, width: 1, height: 14)
-
-            let searchW = max(72, (sepX - sepMargin) - rightStartX)
-            searchContainer.frame = NSRect(x: rightStartX, y: midY, width: searchW, height: 26)
-            searchScopeBtn.isHidden = (searchW < 132)
-            layoutSearchContainerSubviews(searchW: searchW)
             return
         }
 
-        // 双栏或独立模式：完整保留四档响应式布局
+        // 双栏或独立模式：完整保留四档响应式布局（无顶部搜索框，右上角留出右栏按钮空间）
         groupSep2.isHidden = false
-        groupSep3.isHidden = false
 
         let startX = floor(customLeadingInset ?? (isSidebarVisible ? 4 : DesignTokens.trafficLightsClearance))
 
@@ -774,30 +717,20 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let rightEdge = floor(columnSplitMetrics?.centerMaxX ?? (bounds.width - DesignTokens.windowEdgeMargin))
         let groupCWidth: CGFloat = isPluginButtonVisible ? 84 : 55  // [pluginBtn(26) + 3 +] terminalBtn(26) + 3 + previewBtn(26)
 
-        let searchW1: CGFloat = min(210, max(148, floor(bounds.width * 0.19)))
-        let searchW2: CGFloat = min(168, max(128, floor(bounds.width * 0.18)))
-        let searchW3: CGFloat = min(136, max(106, floor(bounds.width * 0.18)))
-        let searchW4: CGFloat = 84
-
-        let tier1Trailing = groupCWidth + sepWidth + searchW1 + sepWidth + fullGroupBWidth + sepWidth + (segW + 4 + 26)
-        let tier2Trailing = groupCWidth + sepWidth + searchW2 + sepWidth + fullGroupBWidth + sepWidth + (26 + 4 + 26)
-        let tier3Trailing = groupCWidth + sepWidth + searchW3 + sepWidth + (26 + 3 + 26) + sepWidth + (26 + 4 + 26)
+        let tier1Trailing = groupCWidth + sepWidth + fullGroupBWidth + sepWidth + (segW + 4 + 26)
+        let tier2Trailing = groupCWidth + sepWidth + fullGroupBWidth + sepWidth + (26 + 4 + 26)
+        let tier3Trailing = groupCWidth + sepWidth + (26 + 3 + 26) + sepWidth + (26 + 4 + 26)
 
         let avail = rightEdge - trailingStartMinX
         let tier: Int
-        let searchW: CGFloat
         if avail >= tier1Trailing {
             tier = 1
-            searchW = searchW1
         } else if avail >= tier2Trailing {
             tier = 2
-            searchW = searchW2
         } else if avail >= tier3Trailing {
             tier = 3
-            searchW = searchW3
         } else {
             tier = 4
-            searchW = searchW4
         }
         currentLayoutTier = tier
 
@@ -809,7 +742,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         stashBtn.isHidden = !showFullGroupB
         appearanceBtn.isHidden = !showFullGroupB
         overflowBtn.isHidden = showFullGroupB
-        searchScopeBtn.isHidden = (tier == 4)
 
         var rx = rightEdge
 
@@ -826,16 +758,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             pluginBtn.isHidden = true
             pluginBtn.frame = .zero
         }
-
-        // groupSep3
-        rx -= 6 + 1
-        groupSep3.frame = NSRect(x: rx, y: midY + 6, width: 1, height: 14)
-        rx -= 6
-
-        // 搜索框
-        rx -= searchW
-        searchContainer.frame = NSRect(x: rx, y: midY, width: searchW, height: 26)
-        layoutSearchContainerSubviews(searchW: searchW)
 
         // groupSep2
         rx -= 6 + 1
@@ -879,27 +801,11 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         }
     }
 
-    internal var searchClearButtonFrameForTesting: NSRect { searchClearBtn.frame }
-    internal var searchScopeButtonFrameForTesting: NSRect { searchScopeBtn.frame }
-    internal var searchFieldFrameForTesting: NSRect { searchField.frame }
+    internal var navGroupBgForTesting: BackgroundView { navGroupBg }
     internal var navButtonFramesForTesting: [NSRect] { [backBtn.frame, forwardBtn.frame, upBtn.frame] }
     internal var pluginButtonForTesting: IconToolButton { pluginBtn }
-
-    private func layoutSearchContainerSubviews(searchW: CGFloat) {
-        let target = DesignTokens.minPointerTarget
-        searchIcon.frame = NSRect(x: 9, y: 0, width: 14, height: 26)
-        if searchScopeBtn.isHidden {
-            searchClearBtn.frame = NSRect(x: searchW - target - 2, y: 1, width: target, height: target)
-            let fieldEnd = searchClearBtn.isHidden ? (searchW - 8) : (searchClearBtn.frame.minX - 2)
-            searchField.frame = NSRect(x: 26, y: 0, width: max(16, fieldEnd - 26), height: 26)
-        } else {
-            let scopeW: CGFloat = 34
-            searchScopeBtn.frame = NSRect(x: searchW - scopeW - 2, y: 1, width: scopeW, height: target)
-            searchClearBtn.frame = NSRect(x: searchScopeBtn.frame.minX - 2 - target, y: 1, width: target, height: target)
-            let fieldEnd = searchClearBtn.isHidden ? (searchScopeBtn.frame.minX - 4) : (searchClearBtn.frame.minX - 2)
-            searchField.frame = NSRect(x: 27, y: 0, width: max(16, fieldEnd - 27), height: 26)
-        }
-    }
+    internal var terminalButtonForTesting: IconToolButton { terminalBtn }
+    internal var previewButtonForTesting: IconToolButton { previewBtn }
 
     // MARK: - 状态同步
 
@@ -927,13 +833,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             } else {
                 upBtn.isEnabled = pane.currentURL.path != "/"
             }
-            if searchField.stringValue != pane.searchQuery && window?.firstResponder != searchField.currentEditor() {
-                searchField.stringValue = pane.searchQuery
-            }
-            searchClearBtn.isHidden = pane.searchQuery.isEmpty
-            currentScope = pane.searchScope
-            searchScopeBtn.title = currentScope.shortLabel
-            searchScopeBtn.toolTip = "搜索范围：\(currentScope.shortLabel)"
             let dirArrow = pane.sortAscending ? "↑" : "↓"
             let grpHint = pane.groupBy == .none ? "" : " · \(pane.groupBy.localizedTitle)"
             lastSortSummary = "\(pane.sortKey.localizedTitle) \(dirArrow)\(grpHint)"
@@ -949,8 +848,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         pluginBtn.isToggledOn = previewVisible && (rightPanelMode == .plugin)
         pluginBtn.isHidden = !isPluginButtonVisible
         terminalBtn.isToggledOn = previewVisible && (rightPanelMode == .terminal)
-        updatePluginButtonPresentation()
-        updateTerminalTooltip()
+        syncNotificationIndicators()
         currentStashVisible = stashVisible
         currentStashCount = stashCount
         stashBtn.isToggledOn = stashVisible
@@ -971,103 +869,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         needsLayout = true
     }
 
-    public func focusSearch() {
-        window?.makeFirstResponder(searchField)
-        searchField.selectText(nil)
-    }
-
-    public func setSearchQueryText(_ text: String, scope: SearchScope? = nil) {
-        searchDebounceWorkItem?.cancel()
-        searchDebounceWorkItem = nil
-        isUpdatingSearchFieldProgrammatically = true
-        if searchField.stringValue != text {
-            searchField.stringValue = text
-        }
-        let shouldHide = text.isEmpty
-        if searchClearBtn.isHidden != shouldHide {
-            searchClearBtn.isHidden = shouldHide
-            needsLayout = true
-        }
-        if let scope {
-            currentScope = scope
-            searchScopeBtn.title = scope.shortLabel
-            searchScopeBtn.toolTip = "搜索范围：\(scope.shortLabel)"
-        }
-        isUpdatingSearchFieldProgrammatically = false
-    }
-
-    // MARK: - 事件
-
-    @objc private func toggleSearchScope() {
-        let all: [SearchScope] = [.currentFolder, .spotlight, .semantic]
-        let nextIdx = ((all.firstIndex(of: currentScope) ?? -1) + 1) % all.count
-        currentScope = all[nextIdx]
-        searchScopeBtn.title = currentScope.shortLabel
-        searchScopeBtn.toolTip = "搜索范围：\(currentScope.shortLabel)"
-        if !searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            onSearch?(searchField.stringValue, currentScope)
-        }
-    }
-
-    public func controlTextDidBeginEditing(_ obj: Notification) {
-        if obj.object as? NSTextField === searchField {
-            isSearchFocused = true
-            updateSearchContainerAppearance()
-            onSearchFocusChanged?(true)
-        }
-    }
-
-    public func controlTextDidEndEditing(_ obj: Notification) {
-        if obj.object as? NSTextField === searchField {
-            isSearchFocused = false
-            updateSearchContainerAppearance()
-            onSearchFocusChanged?(false)
-        }
-    }
-
-    public func controlTextDidChange(_ obj: Notification) {
-        guard !isUpdatingSearchFieldProgrammatically else { return }
-        let txt = searchField.stringValue
-        let shouldHide = txt.isEmpty
-        if searchClearBtn.isHidden != shouldHide {
-            searchClearBtn.isHidden = shouldHide
-            needsLayout = true
-        }
-        searchDebounceWorkItem?.cancel()
-        searchDebounceWorkItem = nil
-        if txt.isEmpty {
-            onSearch?("", currentScope)
-            return
-        }
-        let scope = currentScope
-        let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.searchDebounceWorkItem = nil
-            self.onSearch?(txt, scope)
-        }
-        searchDebounceWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250), execute: item)
-    }
-
-    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            searchDebounceWorkItem?.cancel()
-            searchDebounceWorkItem = nil
-            onSearch?(searchField.stringValue, currentScope)
-            return true
-        }
-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-            searchDebounceWorkItem?.cancel()
-            searchDebounceWorkItem = nil
-            searchField.stringValue = ""
-            searchClearBtn.isHidden = true
-            needsLayout = true
-            onSearch?("", currentScope)
-            window?.makeFirstResponder(nil)
-            return true
-        }
-        return false
-    }
+    // MARK: - 菜单与事件
 
     private func makeSortMenuController() -> HoverActionMenuController {
         let state = AppState.shared
@@ -1192,7 +994,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     }
 
     private func makeLayoutMenuController() -> HoverActionMenuController {
-        let current = AppState.shared.activeTab?.layout
+        let activeTab = windowState.activeTab
+        let current = activeTab?.customSplitTree == nil ? activeTab?.layout : nil
         let primaryLayouts = PaneLayout.allCases.prefix(while: { $0 != .leftOneRightTwo }).map { layout in
             HoverMenuActionItem(
                 id: "layout-\(layout.rawValue)",
@@ -1225,11 +1028,98 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
                 self?.layoutCycleClicked()
             }
         ]
+        let ratioPresets: [(String, String, CGFloat)] = [
+            ("25", "25% / 75%", 0.25),
+            ("33", "33% / 67%", 1.0 / 3.0),
+            ("50", "50% / 50%", 0.5),
+            ("67", "67% / 33%", 2.0 / 3.0),
+            ("75", "75% / 25%", 0.75),
+        ]
+        var sidebarWidthItems: [HoverMenuActionItem] = [
+            HoverMenuActionItem(
+                id: "sidebar-width-narrow",
+                title: "收窄侧栏 (-40pt)",
+                symbol: "sidebar.left"
+            ) { [weak self] in
+                self?.onStepSidebarWidth?(-40)
+            },
+            HoverMenuActionItem(
+                id: "sidebar-width-widen",
+                title: "加宽侧栏 (+40pt)",
+                symbol: "sidebar.left"
+            ) { [weak self] in
+                self?.onStepSidebarWidth?(40)
+            },
+        ]
+        for (code, label, ratio) in ratioPresets {
+            sidebarWidthItems.append(
+                HoverMenuActionItem(
+                    id: "sidebar-ratio-\(code)",
+                    title: "侧栏比例 \(label)",
+                    symbol: ""
+                ) { [weak self] in
+                    self?.onSetSidebarRatio?(ratio)
+                }
+            )
+        }
+        sidebarWidthItems.append(
+            HoverMenuActionItem(
+                id: "sidebar-equalize",
+                title: "重置主分栏均分",
+                symbol: "rectangle.split.2x1"
+            ) { [weak self] in
+                self?.onEqualizeMainSplit?()
+            }
+        )
+
+        var inspectorWidthItems: [HoverMenuActionItem] = [
+            HoverMenuActionItem(
+                id: "inspector-width-narrow",
+                title: "收窄右栏 (-40pt)",
+                symbol: "sidebar.right",
+                isEnabled: currentPreviewVisible
+            ) { [weak self] in
+                self?.onStepInspectorWidth?(-40)
+            },
+            HoverMenuActionItem(
+                id: "inspector-width-widen",
+                title: "加宽右栏 (+40pt)",
+                symbol: "sidebar.right",
+                isEnabled: currentPreviewVisible
+            ) { [weak self] in
+                self?.onStepInspectorWidth?(40)
+            },
+        ]
+        for (code, label, ratio) in ratioPresets {
+            inspectorWidthItems.append(
+                HoverMenuActionItem(
+                    id: "inspector-ratio-\(code)",
+                    title: "右栏比例 \(label)",
+                    symbol: "",
+                    isEnabled: currentPreviewVisible
+                ) { [weak self] in
+                    self?.onSetInspectorRatio?(ratio)
+                }
+            )
+        }
+        inspectorWidthItems.append(
+            HoverMenuActionItem(
+                id: "inspector-equalize",
+                title: "重置右栏均分",
+                symbol: "rectangle.split.2x1",
+                isEnabled: currentPreviewVisible
+            ) { [weak self] in
+                self?.onEqualizeContentSplit?()
+            }
+        )
+
         return HoverActionMenuController(
             sections: [
                 HoverMenuActionSection(title: "窗格布局", items: primaryLayouts),
                 HoverMenuActionSection(items: asymmetricLayouts),
                 HoverMenuActionSection(items: cycleSection),
+                HoverMenuActionSection(title: "侧栏宽度", items: sidebarWidthItems),
+                HoverMenuActionSection(title: "右栏宽度", items: inspectorWidthItems),
             ],
             width: 256,
             onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }
@@ -1238,7 +1128,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
     @objc private func layoutCycleClicked() {
         let all = PaneLayout.allCases
-        let current = AppState.shared.activeTab?.layout ?? .single
+        let current = windowState.activeTab?.layout ?? .single
         let next = all[((all.firstIndex(of: current) ?? 0) + 1) % all.count]
         onLayoutSelected?(next)
     }
@@ -1540,7 +1430,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         var sections: [HoverMenuActionSection] = []
 
         if currentLayoutTier == 4 {
-            let currentLayout = AppState.shared.activeTab?.layout
+            let activeTab = windowState.activeTab
+            let currentLayout = activeTab?.customSplitTree == nil ? activeTab?.layout : nil
             var layoutItems = PaneLayout.allCases.map { layout in
                 HoverMenuActionItem(
                     id: "overflow-layout-\(layout.rawValue)",
@@ -1686,6 +1577,15 @@ public final class IconToolButton: GotooFocusableView {
         }
     }
     public var badgeCount: Int = 0 {
+        didSet { needsDisplay = true }
+    }
+    public var badgeTone: GotooIndicatorTone = .accent {
+        didSet { needsDisplay = true }
+    }
+    public var showsIndicatorDot: Bool = false {
+        didSet { needsDisplay = true }
+    }
+    public var indicatorDotTone: GotooIndicatorTone = .success {
         didSet { needsDisplay = true }
     }
     public var cornerRadius: CGFloat = DesignTokens.radiusControl {
@@ -1897,17 +1797,29 @@ public final class IconToolButton: GotooFocusableView {
         }
 
         if badgeCount > 0 {
-            let badgeText = "\(min(99, badgeCount))" as NSString
-            let bSize: CGFloat = 13
-            let bRect = NSRect(x: bounds.width - 14.5, y: bounds.height - 14.5, width: bSize, height: bSize)
-            theme.accent.setFill()
-            NSBezierPath(ovalIn: bRect).fill()
+            let badgeText = badgeCount > 99 ? "99+" : "\(badgeCount)"
+            let bH: CGFloat = 13
+            let bW: CGFloat = badgeCount > 9 ? 16 : 13
+            let bRect = NSRect(x: bounds.width - bW - 1.5, y: bounds.height - bH - 1.5, width: bW, height: bH)
+            theme.indicatorColor(for: badgeTone).setFill()
+            NSBezierPath(roundedRect: bRect, xRadius: bH / 2, yRadius: bH / 2).fill()
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: DesignTokens.fontMicro(9),
-                .foregroundColor: theme.accentForeground,
+                .foregroundColor: theme.indicatorForegroundColor(for: badgeTone),
             ]
-            let ts = badgeText.size(withAttributes: attrs)
-            badgeText.draw(at: NSPoint(x: bRect.midX - ts.width / 2, y: bRect.midY - ts.height / 2), withAttributes: attrs)
+            GotooTextMetrics.drawOpticallyCenteredText(
+                badgeText,
+                attributes: attrs,
+                in: bRect,
+                alignment: .center,
+                isFlipped: false,
+                backingScale: window?.backingScaleFactor ?? 2.0
+            )
+        } else if showsIndicatorDot && indicatorDotTone != .none {
+            let dotSize: CGFloat = 6
+            let dotRect = NSRect(x: bounds.width - 8, y: bounds.height - 8, width: dotSize, height: dotSize)
+            theme.indicatorColor(for: indicatorDotTone).setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
         }
 
         drawKeyboardFocusRingIfNeeded()

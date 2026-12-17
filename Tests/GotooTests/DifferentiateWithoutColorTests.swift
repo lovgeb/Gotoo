@@ -72,11 +72,18 @@ struct DifferentiateWithoutColorTests {
         #expect(Set([infoCue.textPrefix, successCue.textPrefix, errorCue.textPrefix]).count == 3)
         #expect(Set([infoCue.accessibilityLabel, successCue.accessibilityLabel, errorCue.accessibilityLabel]).count == 3)
 
-        let runningCue = DesignTokens.terminalStateCue(isRunning: true, isRemote: false)
+        let localRunningCue = DesignTokens.terminalStateCue(isRunning: true, isRemote: false)
+        let remoteRunningCue = DesignTokens.terminalStateCue(isRunning: true, isRemote: true)
         let exitedCue = DesignTokens.terminalStateCue(isRunning: false, isRemote: false)
-        #expect(runningCue.symbolName != exitedCue.symbolName)
-        #expect(runningCue.shortLabel != exitedCue.shortLabel)
-        #expect(runningCue.accessibilityLabel != exitedCue.accessibilityLabel)
+        #expect(localRunningCue.symbolName == "play.circle.fill")
+        #expect(remoteRunningCue.symbolName == "network")
+        #expect(exitedCue.symbolName == "stop.circle.fill")
+        #expect(localRunningCue.shortLabel == "运行中")
+        #expect(remoteRunningCue.shortLabel == "远程运行中")
+        #expect(exitedCue.shortLabel == "已结束")
+        #expect(Set([localRunningCue.symbolName, remoteRunningCue.symbolName, exitedCue.symbolName]).count == 3)
+        #expect(Set([localRunningCue.shortLabel, remoteRunningCue.shortLabel, exitedCue.shortLabel]).count == 3)
+        #expect(Set([localRunningCue.accessibilityLabel, remoteRunningCue.accessibilityLabel, exitedCue.accessibilityLabel]).count == 3)
     }
 
     @MainActor
@@ -131,11 +138,26 @@ struct DifferentiateWithoutColorTests {
         #expect(statusBar.visibleMessageTextForTesting == "成功：已复制文件")
         #expect(statusBar.visibleMessageIconFrame.width > 0)
 
-        // 2. EmbeddedTerminalPanelView (restored minimal status dot with accessibility label)
+        // 2. EmbeddedTerminalPanelView
         state.setResolvedThemeForTesting(baseTheme)
         let terminal = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 520, height: 320))
         terminal.applyTheme()
+        #expect(terminal.statusSymbolNameForTesting == "stop.circle.fill")
         #expect(terminal.statusIndicatorAccessibilityLabelForTesting == "终端会话已结束")
+        #expect(terminal.isStatusStateLabelVisibleForTesting == false)
+        #expect(terminal.isStatusStateLabelAccessibilityElementForTesting == false)
+
+        state.setResolvedThemeForTesting(a11yTheme)
+        terminal.applyTheme()
+        #expect(terminal.statusSymbolNameForTesting == "stop.circle.fill")
+        #expect(terminal.isStatusStateLabelVisibleForTesting == true)
+        #expect(terminal.statusStateLabelTextForTesting == "已结束")
+        #expect(terminal.statusIndicatorAccessibilityLabelForTesting == "终端会话已结束")
+        #expect(terminal.isStatusStateLabelAccessibilityElementForTesting == false)
+
+        state.setResolvedThemeForTesting(baseTheme)
+        terminal.applyTheme()
+        #expect(terminal.isStatusStateLabelVisibleForTesting == false)
 
         // 3. PreviewPanelView
         state.setResolvedThemeForTesting(baseTheme)

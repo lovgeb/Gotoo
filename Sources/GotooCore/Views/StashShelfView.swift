@@ -46,9 +46,9 @@ public final class StashShelfView: NSView {
         font: DesignTokens.fontSmall(11)
     )
 
-    private let smartClassifyBtn = GotooPillButton(title: "智能归类", symbol: "wand.and.stars", style: .neutral)
-    private let putHereBtn = GotooPillButton(title: "放入此处", symbol: "tray.and.arrow.up", style: .neutral)
-    private let moreBtn = GotooPillButton(title: "更多", symbol: "ellipsis.circle", style: .neutral)
+    private let smartClassifyBtn = GotooPillButton(title: "智能归类", symbol: "wand.and.stars", style: .neutral, isToggleable: true)
+    private let putHereBtn = GotooPillButton(title: "放入此处", symbol: "tray.and.arrow.up", style: .neutral, isToggleable: true)
+    private let moreBtn = GotooPillButton(title: "更多", symbol: "ellipsis.circle", style: .neutral, isToggleable: true)
 
     private var items: [StashItem] = []
     private var isDropHighlighted = false
@@ -472,7 +472,7 @@ public final class StashShelfView: NSView {
         countdownTask?.cancel()
         countdownTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 100_000_000)
+                try? await Task.sleep(for: .milliseconds(100))
                 guard !Task.isCancelled, let self else { break }
                 guard case .running(let remaining, let total) = self.countdownState else { break }
                 let next = remaining - 0.1
