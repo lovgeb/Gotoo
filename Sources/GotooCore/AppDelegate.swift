@@ -53,7 +53,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var pendingExternalOpenURLs: [URL] = []
     private var pendingExternalRevealURLs: [URL] = []
     private var hasFinishedLaunching = false
+    private var isConfirmingTermination = false
     internal var firstResponderOverrideForTesting: NSResponder?
+    internal var replyToApplicationShouldTerminateOverrideForTesting: ((Bool) -> Void)?
+    internal var pendingTerminationTaskForTesting: Task<Void, Never>?
 
     internal func setMainControllerForTesting(_ controller: MainWindowController?) {
         mainController = controller
@@ -188,6 +191,42 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        var controllers = GotooWindowManager.shared.allControllers
+        if let mainController, !controllers.contains(where: { $0 === mainController }) {
+            controllers.append(mainController)
+        }
+        let dirtyControllers = controllers.filter(\.hasDirtyPluginEdits)
+        guard !dirtyControllers.isEmpty else {
+            return .terminateNow
+        }
+        guard !isConfirmingTermination else {
+            return .terminateLater
+        }
+        isConfirmingTermination = true
+        pendingTerminationTaskForTesting = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var shouldTerminate = true
+            for controller in dirtyControllers {
+                controller.showWindow(nil)
+                controller.window?.makeKeyAndOrderFront(nil)
+                let resolved = await controller.resolveDirtyPluginEditsBeforeCloseOrQuit(terminatingApp: true)
+                if !resolved {
+                    shouldTerminate = false
+                    break
+                }
+            }
+            self.isConfirmingTermination = false
+            self.pendingTerminationTaskForTesting = nil
+            if let override = self.replyToApplicationShouldTerminateOverrideForTesting {
+                override(shouldTerminate)
+            } else {
+                sender.reply(toApplicationShouldTerminate: shouldTerminate)
+            }
+        }
+        return .terminateLater
     }
 
     public func applicationWillTerminate(_ notification: Notification) {

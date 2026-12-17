@@ -89,6 +89,15 @@
       </div>
     </header>
 
+    <div id="status-banner" class="status-banner" hidden role="alert" aria-live="assertive">
+      <div class="status-banner-header">
+        <span id="status-banner-title" class="status-banner-title"></span>
+        <button id="status-banner-close" type="button" class="toast-close" title="关闭横幅" aria-label="关闭横幅">×</button>
+      </div>
+      <div id="status-banner-detail" class="status-banner-detail"></div>
+      <div id="status-banner-actions" class="status-banner-actions"></div>
+    </div>
+
     <div id="toast-bar" class="toast-bar" hidden role="status" aria-live="polite">
       <span id="toast-message" class="toast-message"></span>
       <button id="toast-action" type="button" class="toast-action" hidden></button>
@@ -176,6 +185,11 @@
         <span class="menu-check" aria-hidden="true"></span>
         <span class="menu-label">另存为新文件…</span>
         <span class="menu-shortcut">⇧⌘S</span>
+      </button>
+      <button id="menu-item-revert-saved" type="button" class="menu-item is-danger" role="menuitem" data-action="revert-to-saved" hidden>
+        <span class="menu-check" aria-hidden="true"></span>
+        <span class="menu-label">恢复已保存版本</span>
+        <span class="menu-shortcut"></span>
       </button>
       <button id="menu-item-restore-draft" type="button" class="menu-item" role="menuitem" data-action="restore-draft" hidden>
         <span class="menu-check" aria-hidden="true"></span>

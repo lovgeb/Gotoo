@@ -29,6 +29,30 @@ public struct PluginShortcutPayload: Equatable, Sendable {
     }
 }
 
+/// 宿主请求插件保存脏缓冲的结果。
+public enum PluginDirtySaveResult: Equatable, Sendable {
+    case saved
+    case conflict
+    case failed(String)
+    case timedOut
+}
+
+/// 保证 `CheckedContinuation` 在 `@MainActor` 下至多恢复一次，避免 Swift 6 并发捕获警告。
+@MainActor
+private final class OneShotContinuation<Value: Sendable> {
+    private var continuation: CheckedContinuation<Value, Never>?
+
+    init(_ continuation: CheckedContinuation<Value, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(returning value: Value) {
+        guard let cont = continuation else { return }
+        continuation = nil
+        cont.resume(returning: value)
+    }
+}
+
 /// 弱引用桥接代理，避免 `WKUserContentController` 强持有导致 `PluginWebViewHost` 内存泄漏。
 @MainActor
 private final class WeakScriptMessageHandlerProxy: NSObject, WKScriptMessageHandlerWithReply {
@@ -62,6 +86,10 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     public let plugin: LoadedPlugin
     public let webView: WKWebView
     public let bridgeHandler: PluginBridgeHandler
+    public var onDirtyStateChanged: ((PluginDirtyState) -> Void)?
+
+    public var dirtyState: PluginDirtyState { bridgeHandler.dirtyState }
+    public var hasUnsavedBoundFileEdits: Bool { bridgeHandler.dirtyState.isDirty }
 
     private let schemeHandler: PluginSchemeHandler
     private let userContentController: WKUserContentController
@@ -76,6 +104,9 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
 
     internal var onDispatchedShortcutForTesting: ((PluginShortcutPayload) -> Void)?
     internal var hasPendingOpenedFileForTesting: Bool { pendingOpenedFilePayload != nil }
+    internal var flushDirtyOverrideForTesting: (() async -> Void)?
+    internal var saveDirtyOverrideForTesting: (() async -> PluginDirtySaveResult)?
+    internal var discardDirtyOverrideForTesting: (() async -> Void)?
 
     public init(
         plugin: LoadedPlugin,
@@ -126,6 +157,10 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
 
         self.webView = WKWebView(frame: .zero, configuration: config)
         super.init(frame: frame)
+
+        bridgeHandler.onDirtyStateChanged = { [weak self] nextState in
+            self?.onDirtyStateChanged?(nextState)
+        }
 
         setupLayoutAndWebView()
         applyTheme(resolvedTheme, settings: resolvedSettings)
@@ -182,6 +217,145 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     public func reload() {
         refreshBootstrapUserScript()
         loadPluginEntry()
+    }
+
+    /// 请求插件在有界超时内将未保存草稿立即刷盘到 `bridge.storage`，避免无响应 WebContent 阻塞关闭/退出。
+    public func flushDirtyDrafts(timeoutSeconds: TimeInterval = 1.5) async {
+        if let override = flushDirtyOverrideForTesting {
+            await override()
+            return
+        }
+        guard hasFinishedInitialLoad else { return }
+        let script = """
+            if (window.__gotooHostDispatch && typeof window.__gotooHostDispatch.flushDirty === "function") {
+              return await window.__gotooHostDispatch.flushDirty();
+            }
+            return { ok: true };
+            """
+        _ = await evaluateAsyncJSWithTimeout(script, timeoutSeconds: timeoutSeconds)
+    }
+
+    /// 请求插件在有界超时内保存当前所有脏绑定文件，返回保存结果供宿主决定是否继续关闭或重载。
+    public func saveDirtyBoundFiles(timeoutSeconds: TimeInterval = 3.0) async -> PluginDirtySaveResult {
+        if let override = saveDirtyOverrideForTesting {
+            return await override()
+        }
+        guard hasUnsavedBoundFileEdits else { return .saved }
+        guard hasFinishedInitialLoad else { return .failed("插件页面尚未就绪，无法保存") }
+        let script = """
+            if (window.__gotooHostDispatch && typeof window.__gotooHostDispatch.saveDirty === "function") {
+              return await window.__gotooHostDispatch.saveDirty();
+            }
+            return { saved: true, conflict: false };
+            """
+        switch await evaluateAsyncJSWithTimeout(script, timeoutSeconds: timeoutSeconds) {
+        case .dictionary(let dict):
+            if dict["conflict"] == "true" {
+                return .conflict
+            }
+            if dict["saved"] == "true" {
+                return .saved
+            }
+            return .failed(dict["error"] ?? "保存未完成")
+        case .completed:
+            return hasUnsavedBoundFileEdits ? .failed("保存未完成") : .saved
+        case .timedOut:
+            return .timedOut
+        case .failed(let message):
+            return .failed(message)
+        }
+    }
+
+    /// 请求插件在有界超时内放弃当前所有脏绑定文件并清理本地影子草稿。
+    public func discardDirtyBoundFiles(timeoutSeconds: TimeInterval = 1.5) async {
+        if let override = discardDirtyOverrideForTesting {
+            await override()
+            bridgeHandler.updateDirtyState(PluginDirtyState())
+            return
+        }
+        if hasFinishedInitialLoad {
+            let script = """
+                if (window.__gotooHostDispatch && typeof window.__gotooHostDispatch.discardDirty === "function") {
+                  return await window.__gotooHostDispatch.discardDirty();
+                }
+                return { ok: true };
+                """
+            _ = await evaluateAsyncJSWithTimeout(script, timeoutSeconds: timeoutSeconds)
+        }
+        bridgeHandler.updateDirtyState(PluginDirtyState())
+    }
+
+    private enum BoundedJSResult: Sendable {
+        case dictionary([String: String])
+        case completed
+        case timedOut
+        case failed(String)
+    }
+
+    private func evaluateAsyncJSWithTimeout(
+        _ script: String,
+        timeoutSeconds: TimeInterval
+    ) async -> BoundedJSResult {
+        await withCheckedContinuation { continuation in
+            let oneShot = OneShotContinuation(continuation)
+            let timeoutTask = Task { @MainActor in
+                let clampedSeconds = max(0.05, timeoutSeconds)
+                try? await Task.sleep(nanoseconds: UInt64(clampedSeconds * 1_000_000_000))
+                oneShot.resume(returning: .timedOut)
+            }
+
+            Task { @MainActor [weak self] in
+                guard let self else {
+                    timeoutTask.cancel()
+                    oneShot.resume(returning: .failed("WebView host released"))
+                    return
+                }
+                do {
+                    let raw = try await self.webView.callAsyncJavaScript(
+                        script,
+                        arguments: [:],
+                        in: nil,
+                        contentWorld: .page
+                    )
+                    timeoutTask.cancel()
+                    if let dict = raw as? [String: Any] {
+                        var stringified: [String: String] = [:]
+                        for (key, value) in dict {
+                            if let str = value as? String {
+                                stringified[key] = str
+                            } else if let bool = value as? Bool {
+                                stringified[key] = bool ? "true" : "false"
+                            } else if let num = value as? NSNumber {
+                                stringified[key] = num.stringValue
+                            }
+                        }
+                        oneShot.resume(returning: .dictionary(stringified))
+                    } else {
+                        oneShot.resume(returning: .completed)
+                    }
+                } catch {
+                    timeoutTask.cancel()
+                    oneShot.resume(returning: .failed(error.localizedDescription))
+                }
+            }
+        }
+    }
+
+    public func updatePlugin(_ updatedPlugin: LoadedPlugin) {
+        let shouldReload =
+            updatedPlugin.revision != plugin.revision
+            || updatedPlugin.rootURL != plugin.rootURL
+            || updatedPlugin.manifest != plugin.manifest
+        plugin = updatedPlugin
+        schemeHandler.updatePlugin(updatedPlugin)
+        bridgeHandler.updatePlugin(updatedPlugin)
+        if shouldReload {
+            reload()
+        }
+    }
+
+    public func applyTheme() {
+        applyTheme(AppState.shared.resolvedTheme, settings: AppState.shared.settings)
     }
 
     public func applyTheme(_ theme: ResolvedTheme, settings: UserSettings) {
@@ -403,6 +577,10 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
             "WebContent process terminated for plugin \(plugin.id); reloading.",
             settings: currentSettings.pluginSystem
         )
+        hasFinishedInitialLoad = false
+        if let refreshedPayload = bridgeHandler.refreshOpenedFilePayloadFromDisk() {
+            pendingOpenedFilePayload = refreshedPayload
+        }
         loadPluginEntry()
     }
 }

@@ -1749,4 +1749,307 @@ struct PluginSystemTests {
         #expect(unauthorizedMessage?.contains("overwrite_not_authorized") == true, "Got: \(String(describing: unauthorizedMessage))")
         #expect(try String(contentsOf: unopenedFile, encoding: .utf8) == "DO NOT OVERWRITE\n")
     }
+
+    // MARK: - 12. 乐观冲突检测、内容哈希、脏态通道与关闭/退出/重载守卫
+
+    @MainActor
+    @Test("PluginBridgeHandler reports contentHash, enforces optimistic file_conflict checks, refreshes opened file, and tracks dirty state")
+    func bridgeContentHashConflictDetectionRefreshAndDirtyState() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-conflict-bridge-test")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let pluginDir = workspace.appendingPathComponent("calc-plugin", isDirectory: true)
+        try Self.writePluginFixture(
+            at: pluginDir,
+            id: "com.gotoo.calculator",
+            permissions: ["theme.read", "storage.local", "workspace.read", "workspace.saveFile"]
+        )
+        let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let loaded = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .builtIn, isEnabled: true)
+
+        let docsDir = workspace.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        let calcFile = docsDir.appendingPathComponent("budget.calc.md")
+        let siblingFile = docsDir.appendingPathComponent("unopened.calc.md")
+        let initialContent = "# budget\n\n<!-- gotoo-calculator-raw\n100 + 200\n-->\n"
+        try Data(initialContent.utf8).write(to: calcFile)
+        try Data("KEEP ME\n".utf8).write(to: siblingFile)
+
+        let hostContext = MockPluginHostContext()
+        hostContext.activeDir = docsDir
+        let bridge = PluginBridgeHandler(
+            plugin: loaded,
+            hostContext: hostContext,
+            pluginDataDirectory: workspace.appendingPathComponent("data", isDirectory: true)
+        )
+
+        // 1) makeOpenedFileEntry 返回 SHA-256 contentHash 与 modifiedAt
+        let openedEntry = try #require(PluginBridgeHandler.makeOpenedFileEntry(for: calcFile))
+        let expectedInitialHash = PluginBridgeHandler.sha256Hex(of: Data(initialContent.utf8))
+        let initialHash = try #require(openedEntry["contentHash"] as? String)
+        let initialModifiedAt = try #require(openedEntry["modifiedAt"] as? String)
+        #expect(initialHash == expectedInitialHash)
+        #expect(!initialModifiedAt.isEmpty)
+
+        bridge.setOpenedFile(openedEntry, canonicalURL: calcFile.standardizedFileURL.resolvingSymlinksInPath())
+
+        // 2) 匹配 expectedContentHash + expectedModifiedAt 的覆写成功并返回新哈希与修改时间
+        let v2Content = "# budget\n\n<!-- gotoo-calculator-raw\n100 + 250\n-->\n"
+        let saveV2 = try await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": docsDir.path,
+                "suggestedFileName": "budget.calc.md",
+                "content": v2Content,
+                "conflictPolicy": "overwrite",
+                "expectedModifiedAt": initialModifiedAt,
+                "expectedContentHash": initialHash,
+                "revealInMiddlePane": false,
+            ]
+        ).get()
+        let v2Hash = try #require(saveV2["contentHash"] as? String)
+        let v2ModifiedAt = try #require(saveV2["modifiedAt"] as? String)
+        #expect(v2Hash == PluginBridgeHandler.sha256Hex(of: Data(v2Content.utf8)))
+        #expect(v2Hash != initialHash)
+        #expect(!v2ModifiedAt.isEmpty)
+
+        // 3) 外部进程修改磁盘文件后，携带旧 expectedContentHash/expectedModifiedAt 的覆写必须返回 file_conflict 且不破坏磁盘
+        let externalContent = "# budget\n\n<!-- gotoo-calculator-raw\n999 + 1\n-->\n"
+        try Data(externalContent.utf8).write(to: calcFile)
+        let conflictResult = await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": docsDir.path,
+                "suggestedFileName": "budget.calc.md",
+                "content": "LOCAL STALE OVERWRITE",
+                "conflictPolicy": "overwrite",
+                "expectedModifiedAt": v2ModifiedAt,
+                "expectedContentHash": v2Hash,
+                "revealInMiddlePane": false,
+            ]
+        )
+        if case .failure(let err) = conflictResult {
+            #expect(err.code == "file_conflict")
+        } else {
+            Issue.record("Expected file_conflict when disk content diverged from expectedContentHash")
+        }
+        #expect(try String(contentsOf: calcFile, encoding: .utf8) == externalContent)
+
+        // 4) workspace.getOpenedFile(refresh: true) 重新读取磁盘最新内容与哈希
+        let refreshedPayload = try await bridge.handleRequest(
+            method: "workspace.getOpenedFile",
+            params: ["refresh": true]
+        ).get()
+        let refreshedFile = try #require(refreshedPayload["file"] as? [String: Any])
+        #expect((refreshedFile["content"] as? String) == externalContent)
+        #expect((refreshedFile["contentHash"] as? String) == PluginBridgeHandler.sha256Hex(of: Data(externalContent.utf8)))
+
+        // 5) 未授权的同目录兄弟文件即使在显式覆写模式下仍被 overwrite_not_authorized 拦截
+        let unauthorized = await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": docsDir.path,
+                "suggestedFileName": "unopened.calc.md",
+                "content": "BAD",
+                "conflictPolicy": "overwrite",
+                "revealInMiddlePane": false,
+            ]
+        )
+        if case .failure(let err) = unauthorized {
+            #expect(err.code == "overwrite_not_authorized")
+        } else {
+            Issue.record("Expected overwrite_not_authorized for unopened sibling file")
+        }
+        #expect(try String(contentsOf: siblingFile, encoding: .utf8) == "KEEP ME\n")
+
+        // 6) workspace.setDirtyState 更新 bridge.dirtyState 并回调 onDirtyStateChanged
+        var observedStates: [PluginDirtyState] = []
+        bridge.onDirtyStateChanged = { observedStates.append($0) }
+
+        _ = try await bridge.handleRequest(
+            method: "workspace.setDirtyState",
+            params: [
+                "isDirty": true,
+                "dirtyFiles": [calcFile.path],
+                "activeFilePath": calcFile.path,
+                "activeFileName": "budget.calc.md",
+            ]
+        ).get()
+        #expect(bridge.dirtyState.isDirty)
+        #expect(bridge.dirtyState.dirtyFiles == [calcFile.path])
+        #expect(bridge.dirtyState.activeFileName == "budget.calc.md")
+        #expect(observedStates.last == bridge.dirtyState)
+
+        _ = try await bridge.handleRequest(
+            method: "workspace.setDirtyState",
+            params: [
+                "isDirty": false,
+                "dirtyFiles": [],
+                "activeFilePath": calcFile.path,
+                "activeFileName": "budget.calc.md",
+            ]
+        ).get()
+        #expect(!bridge.dirtyState.isDirty)
+        #expect(observedStates.count == 2)
+    }
+
+    @MainActor
+    @Test("RightPanelContainerView guards dirty plugin teardown on syncPlugins and reloadActivePluginIfNeeded")
+    func rightPanelDirtyGuardsForSyncAndReload() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-rightpanel-dirty-guard")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let pluginDir = workspace.appendingPathComponent("calc", isDirectory: true)
+        try Self.writePluginFixture(at: pluginDir, id: "com.gotoo.calculator", name: "灵算", permissions: ["theme.read"])
+        let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let loaded = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .builtIn, isEnabled: true)
+
+        let previewPanel = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
+        let terminalPanel = TerminalPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
+        let container = RightPanelContainerView(
+            previewPanel: previewPanel,
+            terminalPanel: terminalPanel,
+            frame: NSRect(x: 0, y: 0, width: 300, height: 480)
+        )
+        defer {
+            WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = nil
+            container.teardownAllPluginHosts()
+        }
+
+        let settings = PluginSystemSettings()
+        container.syncPlugins([loaded], pluginSystemSettings: settings, notifyOnFallback: false)
+        #expect(container.showPlugin(id: loaded.id, notify: false))
+        let host = try #require(container.activePluginWebViewHost)
+
+        // 标记插件存在未保存绑定文件改动
+        host.bridgeHandler.updateDirtyState(
+            PluginDirtyState(
+                isDirty: true,
+                dirtyFiles: ["/tmp/budget.calc.md"],
+                activeFilePath: "/tmp/budget.calc.md",
+                activeFileName: "budget.calc.md"
+            )
+        )
+        #expect(container.hasDirtyPluginHosts)
+        #expect(container.dirtyPluginFileNames == ["budget.calc.md"])
+
+        // 1) syncPlugins 停用插件时选择 Cancel -> 保留脏宿主不被销毁
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, _, _, _, _ in .cancel }
+        container.syncPlugins([], pluginSystemSettings: settings, notifyOnFallback: false)
+        await container.pendingDirtyPluginGuardTaskForTesting?.value
+        #expect(container.cachedPluginHostCountForTesting == 1)
+        #expect(container.hasDirtyPluginHosts)
+
+        // 2) reloadActivePluginIfNeeded 选择 Cancel -> 不重载、保持脏态
+        var discardCalled = false
+        host.discardDirtyOverrideForTesting = {
+            discardCalled = true
+            host.bridgeHandler.updateDirtyState(PluginDirtyState())
+        }
+        container.reloadActivePluginIfNeeded()
+        await container.pendingDirtyPluginGuardTaskForTesting?.value
+        #expect(!discardCalled)
+        #expect(container.hasDirtyPluginHosts)
+
+        // 3) syncPlugins 选择 Save -> 调用 saveDirtyBoundFiles 并在成功后销毁宿主
+        var saveCalled = false
+        host.saveDirtyOverrideForTesting = {
+            saveCalled = true
+            host.bridgeHandler.updateDirtyState(PluginDirtyState())
+            return .saved
+        }
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, _, _, _, _ in .save }
+        container.syncPlugins([], pluginSystemSettings: settings, notifyOnFallback: false)
+        await container.pendingDirtyPluginGuardTaskForTesting?.value
+        #expect(saveCalled)
+        #expect(container.cachedPluginHostCountForTesting == 0)
+        #expect(!container.hasDirtyPluginHosts)
+    }
+
+    @MainActor
+    @Test("MainWindowController protects dirty auto-opened calculator, opens .calc.md into hidden right panel, and guards close/quit")
+    func mainWindowDirtyGuardsAutoOpenOpenEntryAndAppTerminate() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-mwc-dirty-guard")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let calcFile = workspace.appendingPathComponent("travel.calc.md")
+        let otherFile = workspace.appendingPathComponent("notes.txt")
+        try Data("# travel\n\n<!-- gotoo-calculator-raw\n50 + 25\n-->\n".utf8).write(to: calcFile)
+        try Data("plain text\n".utf8).write(to: otherFile)
+
+        let controller = MainWindowController()
+        let appDelegate = AppDelegate()
+        appDelegate.setMainControllerForTesting(controller)
+        defer {
+            WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = nil
+            appDelegate.replyToApplicationShouldTerminateOverrideForTesting = nil
+            appDelegate.setMainControllerForTesting(nil)
+            controller.rightPanelContainer.teardownAllPluginHosts()
+            controller.close()
+        }
+
+        // 1) 右栏隐藏时通过 openEntry 打开 .calc.md -> 自动展开右栏并切到灵算插件
+        controller.setRightPanelVisible(false)
+        #expect(!controller.isRightPanelVisible)
+        let activePaneID = controller.state.activePaneID
+        controller.openEntry(FileEntry(url: calcFile, isDirectory: false), inPane: activePaneID)
+        #expect(controller.isRightPanelVisible)
+        let host = try #require(controller.rightPanelContainer.activePluginWebViewHost)
+
+        // 2) 自动展开后一旦插件变脏，清空 rightPanelAutoOpenedFromFileSelection，点击其他文件不再自动隐藏右栏
+        controller.setRightPanelVisible(false)
+        controller.handleSelectionChangedForTesting(
+            paneID: activePaneID,
+            entries: [FileEntry(url: calcFile, isDirectory: false)]
+        )
+        #expect(controller.isRightPanelVisible)
+        #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting)
+
+        let autoHost = try #require(controller.rightPanelContainer.activePluginWebViewHost)
+        autoHost.bridgeHandler.updateDirtyState(
+            PluginDirtyState(
+                isDirty: true,
+                dirtyFiles: [calcFile.path],
+                activeFilePath: calcFile.path,
+                activeFileName: "travel.calc.md"
+            )
+        )
+        #expect(!controller.rightPanelAutoOpenedFromFileSelectionForTesting)
+
+        controller.handleSelectionChangedForTesting(
+            paneID: activePaneID,
+            entries: [FileEntry(url: otherFile, isDirectory: false)]
+        )
+        #expect(controller.isRightPanelVisible, "Dirty calculator must stay visible when another file is selected")
+        _ = host
+
+        // 3) windowShouldClose 在存在未保存改动时拦截关闭并尊重 Cancel
+        let window = try #require(controller.window)
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, _, _, _, _ in .cancel }
+        let immediateClose = controller.windowShouldClose(window)
+        #expect(!immediateClose)
+        await controller.pendingCloseConfirmationTaskForTesting?.value
+        #expect(controller.hasDirtyPluginEdits)
+
+        // 4) AppDelegate.applicationShouldTerminate 在存在未保存改动时返回 .terminateLater 并执行保存确认
+        var terminateReplies: [Bool] = []
+        appDelegate.replyToApplicationShouldTerminateOverrideForTesting = { terminateReplies.append($0) }
+        var saveInvokedOnQuit = false
+        autoHost.saveDirtyOverrideForTesting = {
+            saveInvokedOnQuit = true
+            autoHost.bridgeHandler.updateDirtyState(PluginDirtyState())
+            return .saved
+        }
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, _, _, _, _ in .save }
+
+        let reply = appDelegate.applicationShouldTerminate(NSApp)
+        #expect(reply == .terminateLater)
+        await appDelegate.pendingTerminationTaskForTesting?.value
+        #expect(saveInvokedOnQuit)
+        #expect(terminateReplies == [true])
+
+        // 5) 清理干净后再次退出立即返回 .terminateNow
+        #expect(!controller.hasDirtyPluginEdits)
+        #expect(appDelegate.applicationShouldTerminate(NSApp) == .terminateNow)
+    }
 }
