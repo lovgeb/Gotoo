@@ -76,7 +76,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         "/cores",
     ]
 
-    public private(set) var plugin: LoadedPlugin
+    public let plugin: LoadedPlugin
     public weak var hostContext: (any PluginHostContext)?
     public let pluginDataDirectory: URL
 
@@ -84,7 +84,6 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     private var currentTheme: ResolvedTheme
     private var currentSettings: UserSettings
     private let reduceMotionProvider: @MainActor () -> Bool
-    private var authorizedDirectories: Set<String> = []
     private var authorizedEditableFilePaths: Set<String> = []
     private var openedFilePayload: [String: Any]?
 
@@ -107,10 +106,6 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         self.fileManager = fileManager
         self.reduceMotionProvider = reduceMotionProvider
         super.init()
-    }
-
-    public func updatePlugin(_ updated: LoadedPlugin) {
-        plugin = updated
     }
 
     public func updateTheme(_ theme: ResolvedTheme, settings: UserSettings) {
@@ -970,7 +965,6 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             return .failure(PluginBridgeError(code: "unsafe_path", message: "不允许选择系统或敏感目录作为保存路径"))
         }
 
-        authorizedDirectories.insert(canonical.path)
         return .success([
             "path": canonical.path,
             "cancelled": false,

@@ -59,7 +59,7 @@ private final class WeakScriptMessageHandlerProxy: NSObject, WKScriptMessageHand
 @MainActor
 public final class PluginWebViewHost: NSView, WKNavigationDelegate {
 
-    public private(set) var plugin: LoadedPlugin
+    public let plugin: LoadedPlugin
     public let webView: WKWebView
     public let bridgeHandler: PluginBridgeHandler
 
@@ -194,23 +194,6 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         loadPluginEntry()
     }
 
-    public func updatePlugin(_ updatedPlugin: LoadedPlugin) {
-        let shouldReload =
-            updatedPlugin.revision != plugin.revision
-            || updatedPlugin.rootURL != plugin.rootURL
-            || updatedPlugin.manifest != plugin.manifest
-        plugin = updatedPlugin
-        schemeHandler.updatePlugin(updatedPlugin)
-        bridgeHandler.updatePlugin(updatedPlugin)
-        if shouldReload {
-            reload()
-        }
-    }
-
-    public func applyTheme() {
-        applyTheme(AppState.shared.resolvedTheme, settings: AppState.shared.settings)
-    }
-
     public func applyTheme(_ theme: ResolvedTheme, settings: UserSettings) {
         currentTheme = theme
         currentSettings = settings
@@ -257,13 +240,6 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         guard let json = PluginBridgeHandler.jsonObjectLiteral(payload) else { return }
         let js = "window.__gotooHostDispatch && window.__gotooHostDispatch.selection(\(json));"
         webView.evaluateJavaScript(js, completionHandler: nil)
-    }
-
-    public func notifyWorkspaceSelectionChanged() {
-        notifyWorkspaceSelectionChanged(
-            activeDirectory: bridgeHandler.hostContext?.activeLocalDirectory(),
-            selectedEntries: bridgeHandler.hostContext?.activeSelectedEntries() ?? []
-        )
     }
 
     /// 受控推送单个关联文件到插件页面；若页面尚未完成首次加载则缓存并在 `didFinish` 时零竞态补发。
