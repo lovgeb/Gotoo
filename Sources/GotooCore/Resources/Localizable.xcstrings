@@ -1013,6 +1013,86 @@
         }
       }
     },
+    "contextMenu.aiPathPermission": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Path AI Permission"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此目录 AI 权限"
+          }
+        }
+      }
+    },
+    "contextMenu.aiPathPermission.allowCloud": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow Cloud AI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许云端 AI"
+          }
+        }
+      }
+    },
+    "contextMenu.aiPathPermission.followGlobal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follow Global Policy (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随全局默认策略（%@）"
+          }
+        }
+      }
+    },
+    "contextMenu.aiPathPermission.localOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local AI Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅限本地 AI"
+          }
+        }
+      }
+    },
+    "contextMenu.aiPathPermission.manage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage All Path AI Rules…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理所有路径 AI 权限规则…"
+          }
+        }
+      }
+    },
     "contextMenu.aiSemanticRename": {
       "localizations": {
         "en": {
@@ -10456,6 +10536,150 @@
         }
       }
     },
+    "prefs.ai.pathPerm.addCloudBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Cloud Allowed…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加允许云端目录…"
+          }
+        }
+      }
+    },
+    "prefs.ai.pathPerm.addLocalBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Local Only…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加仅限本地目录…"
+          }
+        }
+      }
+    },
+    "prefs.ai.pathPerm.allowCloudShort": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud AI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许云端"
+          }
+        }
+      }
+    },
+    "prefs.ai.pathPerm.countSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld path rules configured (most specific parent path wins; sensitive files always blocked)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已配置 %lld 条路径规则（按最长前缀就近生效，敏感文件始终严格拦截）"
+          }
+        }
+      }
+    },
+    "prefs.ai.pathPerm.localOnlyShort": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅限本地"
+          }
+        }
+      }
+    },
+    "prefs.ai.pathPerm.removeBtnTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Path AI Permission Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除该路径 AI 权限规则"
+          }
+        }
+      }
+    },
+    "prefs.ai.pathPerm.rulePickerA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI Permission for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "路径 %@ 的 AI 权限"
+          }
+        }
+      }
+    },
+    "prefs.ai.pathPerm.rulesTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-Path AI Permission Rules"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分路径 AI 权限规则"
+          }
+        }
+      }
+    },
+    "prefs.ai.pathPerm.summarySub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Override the global privacy boundary per folder: allow cloud AI for specific workspaces, or lock sensitive folders to local AI only."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按目录覆盖全局隐私边界：可单独允许特定工作目录使用云端 AI，或锁定敏感目录仅限使用本地 AI。"
+          }
+        }
+      }
+    },
     "prefs.ai.privacyAuthorizedCloud": {
       "localizations": {
         "en": {
@@ -14056,6 +14280,38 @@
         }
       }
     },
+    "prefs.panel.addAIPathRuleAllowCloudTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Folder Allowed for Cloud AI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择允许使用云端 AI 的目录"
+          }
+        }
+      }
+    },
+    "prefs.panel.addAIPathRuleLocalOnlyTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Folder Restricted to Local AI Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择仅限使用本地 AI 的目录"
+          }
+        }
+      }
+    },
     "prefs.panel.addAutoStashDirTitle": {
       "localizations": {
         "en": {
@@ -15636,6 +15892,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地模型服务地址与模型名称"
+          }
+        }
+      }
+    },
+    "prefs.search.ai.pathPermissions.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ai,path,folder,permission,cloud,local only,privacy,exception"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ai,path,folder,permission,路径,目录,权限,云端,仅限本地,隐私,例外"
+          }
+        }
+      }
+    },
+    "prefs.search.ai.pathPermissions.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Specify which folders may use cloud AI endpoints and which are restricted to local AI only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定哪些目录可使用云端 AI 接口，哪些目录仅限使用本地 AI"
+          }
+        }
+      }
+    },
+    "prefs.search.ai.pathPermissions.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-Path AI Permissions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分路径 AI 权限"
           }
         }
       }
@@ -17828,6 +18132,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地模型服务 (Ollama / MLX)"
+          }
+        }
+      }
+    },
+    "prefs.section.ai.pathPermissions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-Path AI Permissions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分路径 AI 权限"
           }
         }
       }

@@ -1920,6 +1920,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return [] }
             return await self.state.aiCoordinator.searchSemantic(query: query, scopeDirectory: nil, limit: 8)
         }
+        palette.onProbeAIStatus = { [weak self] dir in
+            guard let self else {
+                return AIWorkspaceCoordinator.quickOrganizeReadiness(for: dir, settings: AppState.shared.settings.ai, cloudAPIKey: nil)
+            }
+            let cloudKey = KeychainHelper.loadPassword(account: "gotoo-ai-cloud-key")
+            return await self.state.aiCoordinator.probeOrganizeReadiness(
+                for: dir,
+                settings: self.state.settings.ai,
+                cloudAPIKey: cloudKey
+            )
+        }
 
         indexActivityObserverID = state.aiCoordinator.addIndexActivityObserver { [weak self] active in
             self?.toolbarView.setAIActivity(active)
@@ -9549,6 +9560,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.aiCoordinator.scheduleBackgroundIndex(for: dir, settings: state.settings.ai, force: true)
                 state.setStatus("正在后台更新 \(dir.lastPathComponent) 多模态语义索引…", severity: .info)
             }
+        case .setAIPathPermission(let folderURL, let permission):
+            let normalizedPath = AISettings.normalizedPermissionPath(folderURL.path)
+            state.updateSettings { s in
+                if let permission {
+                    s.ai.setPathPermission(permission, forPath: normalizedPath)
+                } else {
+                    s.ai.removePathPermission(forPath: normalizedPath)
+                }
+                s.ai.providerPreference = PreferencesWindowController.sanitizedAIProviderPreference(
+                    s.ai.providerPreference,
+                    for: s.ai.privacyMode,
+                    hasCloudPathRules: s.ai.hasAllowCloudPathRules
+                )
+            }
+            let permDesc = permission?.localizedTitle ?? "跟随全局默认策略"
+            state.setStatus("已将「\(folderURL.lastPathComponent)」的 AI 权限设为：\(permDesc)", severity: .info)
+        case .openAIPathPermissionPrefs:
+            showPreferences(
+                page: .ai,
+                scrollToSection: GotooL10n.text("prefs.section.ai.pathPermissions", defaultValue: "Per-Path AI Permissions")
+            )
         case .remoteDownload: downloadRemoteEntry(entries: sel)
         case .remoteUpload: uploadToRemoteDirectory()
         case .remoteNewFolder: newFolder()
@@ -10135,7 +10167,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     // MARK: - 工具窗口与弹层
 
     public func openPalette() {
-        palette.open(relativeTo: window, activeEntries: state.activePane?.entries ?? [])
+        palette.open(
+            relativeTo: window,
+            activeEntries: state.activePane?.entries ?? [],
+            activeDirectory: state.activePane?.currentURL
+        )
     }
 
     private func executePaletteCommand(_ cmd: CommandPaletteView.Command) {
@@ -10965,7 +11001,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pane.activeCloudAccountID == nil,
             pane.currentURL.isFileURL
         else { return }
-        palette.open(relativeTo: window, activeEntries: pane.entries, initialQuery: "> ")
+        palette.open(
+            relativeTo: window,
+            activeEntries: pane.entries,
+            initialQuery: "> ",
+            activeDirectory: pane.currentURL
+        )
     }
 
     public func cancelActiveAIIntent() {

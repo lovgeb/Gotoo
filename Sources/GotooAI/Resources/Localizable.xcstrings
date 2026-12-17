@@ -1,6 +1,38 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "enum.aiPathPermission.allowCloud": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow Cloud AI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许云端 AI"
+          }
+        }
+      }
+    },
+    "enum.aiPathPermission.localOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local AI Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅限本地 AI"
+          }
+        }
+      }
+    },
     "enum.aiPrivacyMode.hybridOptIn": {
       "localizations": {
         "en": {

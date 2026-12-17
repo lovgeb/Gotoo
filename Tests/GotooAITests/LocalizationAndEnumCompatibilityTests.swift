@@ -47,11 +47,12 @@ struct GotooAIL10nEnumCompatibilityTests {
         }
     }
 
-    @Test("All 3 GotooAI persisted Codable enums decode legacy Chinese and canonical ASCII raw values")
+    @Test("All 4 GotooAI persisted Codable enums decode legacy Chinese and canonical ASCII raw values")
     func allGotooAIEnumsBackwardCompatible() throws {
         try verifyEnumCompatibility(AIPrivacyMode.self, localizedTitle: \.localizedTitle)
         try verifyEnumCompatibility(AIProviderPreference.self, localizedTitle: \.localizedTitle)
         try verifyEnumCompatibility(RuleExecutionMode.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(AIPathPermission.self, localizedTitle: \.localizedTitle)
     }
 
     @Test("AISettings decodes legacy Chinese privacyMode and providerPreference payloads")
@@ -66,11 +67,31 @@ struct GotooAIL10nEnumCompatibilityTests {
         let decoded = try JSONDecoder().decode(AISettings.self, from: Data(legacyJSON.utf8))
         #expect(decoded.privacyMode == .hybridOptIn)
         #expect(decoded.providerPreference == .localOpenAICompatible)
+        #expect(decoded.pathPermissionRules.isEmpty)
 
         let reencoded = try JSONEncoder().encode(decoded)
         let reencodedString = try #require(String(data: reencoded, encoding: .utf8))
         #expect(reencodedString.contains("\"hybridOptIn\""))
         #expect(reencodedString.contains("\"localOpenAICompatible\""))
+
+        let rulesJSON = """
+            {
+                "privacyMode": "strictLocal",
+                "pathPermissionRules": [
+                    {"id": "11111111-1111-1111-1111-111111111111", "path": "/tmp/local-work", "permission": "仅限本地 AI"},
+                    {"id": "22222222-2222-2222-2222-222222222222", "path": "/tmp/cloud-work", "permission": "允许云端 AI"}
+                ]
+            }
+            """
+        let decodedRules = try JSONDecoder().decode(AISettings.self, from: Data(rulesJSON.utf8))
+        #expect(decodedRules.pathPermissionRules.count == 2)
+        #expect(decodedRules.pathPermissionRules[0].permission == .localOnly)
+        #expect(decodedRules.pathPermissionRules[1].permission == .allowCloud)
+
+        let reencodedRules = try JSONEncoder().encode(decodedRules)
+        let reencodedRulesString = try #require(String(data: reencodedRules, encoding: .utf8))
+        #expect(reencodedRulesString.contains("\"localOnly\""))
+        #expect(reencodedRulesString.contains("\"allowCloud\""))
     }
 
     @Test("AutoInboxEngine reads legacy Chinese execution_mode rows from SQLite")
@@ -129,6 +150,11 @@ struct GotooAIL10nEnumCompatibilityTests {
         let zhValue = GotooAIL10n.text("enum.aiPrivacyMode.strictLocal", localeIdentifier: "zh-Hans")
         #expect(enValue == "Local Only (Strict Privacy)")
         #expect(zhValue == "仅本地（严格隐私）")
+
+        #expect(GotooAIL10n.text("enum.aiPathPermission.allowCloud", localeIdentifier: "en") == "Allow Cloud AI")
+        #expect(GotooAIL10n.text("enum.aiPathPermission.allowCloud", localeIdentifier: "zh-Hans") == "允许云端 AI")
+        #expect(GotooAIL10n.text("enum.aiPathPermission.localOnly", localeIdentifier: "en") == "Local AI Only")
+        #expect(GotooAIL10n.text("enum.aiPathPermission.localOnly", localeIdentifier: "zh-Hans") == "仅限本地 AI")
 
         for kind in [DuplicateGroup.GroupKind.exactByte, .visualSimilar] {
             #expect(!kind.localizedTitle.isEmpty)

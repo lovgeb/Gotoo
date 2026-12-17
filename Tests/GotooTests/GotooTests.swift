@@ -1770,12 +1770,25 @@ struct GotooTests {
             #expect(!containsLegacyControl(in: prefsWin.window?.contentView))
         }
 
-        // Strict local hides BYOK API key field; hybridOptIn reveals it
-        AppState.shared.updateSettings { $0.ai.privacyMode = .strictLocal }
+        // Strict local hides BYOK API key field; per-path .allowCloud or hybridOptIn reveals it
+        AppState.shared.updateSettings {
+            $0.ai.privacyMode = .strictLocal
+            $0.ai.pathPermissionRules = []
+        }
         prefsWin.showPage(.ai)
         #expect(countSecureFields(in: prefsWin.window?.contentView) == 0)
 
-        AppState.shared.updateSettings { $0.ai.privacyMode = .hybridOptIn }
+        AppState.shared.updateSettings {
+            $0.ai.privacyMode = .strictLocal
+            $0.ai.setPathPermission(.allowCloud, forPath: "/tmp/gotoo-cloud-allowed-test")
+        }
+        prefsWin.showPage(.ai)
+        #expect(countSecureFields(in: prefsWin.window?.contentView) == 1)
+
+        AppState.shared.updateSettings {
+            $0.ai.pathPermissionRules = []
+            $0.ai.privacyMode = .hybridOptIn
+        }
         prefsWin.showPage(.ai)
         #expect(countSecureFields(in: prefsWin.window?.contentView) == 1)
 
@@ -6689,6 +6702,27 @@ struct GotooTests {
         #expect(bgAITitles.contains(aiOrganizeTitle))
         #expect(bgAITitles.contains(aiDedupeTitle))
         #expect(bgAITitles.contains(aiIndexTitle))
+
+        let aiPermSubTitle = GotooL10n.text("contextMenu.aiPathPermission", defaultValue: "Path AI Permission")
+        let allowCloudPermTitle = GotooL10n.text("contextMenu.aiPathPermission.allowCloud", defaultValue: "Allow Cloud AI")
+        let localOnlyPermTitle = GotooL10n.text("contextMenu.aiPathPermission.localOnly", defaultValue: "Local AI Only")
+        let managePermTitle = GotooL10n.text("contextMenu.aiPathPermission.manage", defaultValue: "Manage All Path AI Rules…")
+
+        let bgPermSub = try #require(bgAISub.items.first { $0.title == aiPermSubTitle }?.submenu)
+        let bgPermTitles = bgPermSub.items.map(\.title)
+        #expect(bgPermTitles.contains(allowCloudPermTitle))
+        #expect(bgPermTitles.contains(localOnlyPermTitle))
+        #expect(bgPermTitles.contains(managePermTitle))
+
+        let origPathRules = AppState.shared.settings.ai.pathPermissionRules
+        defer { AppState.shared.updateSettings { $0.ai.pathPermissionRules = origPathRules } }
+        AppState.shared.updateSettings { $0.ai.setPathPermission(.allowCloud, forPath: dir.path) }
+        let updatedBgMenu = menuBuilder.buildMenu(for: [], directory: dir, hasClipboard: false, hasOtherPane: false)
+        let updatedAISub = try #require(
+            updatedBgMenu.items.first { $0.title == GotooL10n.text("contextMenu.aiSmart", defaultValue: "AI Intelligence") }?.submenu)
+        let updatedPermSub = try #require(updatedAISub.items.first { $0.title == aiPermSubTitle }?.submenu)
+        let checkedAllowCloud = try #require(updatedPermSub.items.first { $0.title == allowCloudPermTitle })
+        #expect(checkedAllowCloud.state == .on)
 
         let sortSub = try #require(bgMenu.items.first { $0.title == GotooL10n.text("contextMenu.sortBy", defaultValue: "Sort By") }?.submenu)
         let primarySortTitles = sortSub.items.prefix(4).map(\.title)

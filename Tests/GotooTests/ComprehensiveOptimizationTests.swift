@@ -4322,7 +4322,7 @@ struct ComprehensiveOptimizationTests {
         statusBar.update(pane: pane, statusText: "", activeTasks: 0, totalTasks: 0)
         statusBar.layoutSubtreeIfNeeded()
         #expect(statusBar.currentDisplayPath == dir.standardizedFileURL.path)
-        #expect(statusBar.shortcutHintText == "⌘L")
+        #expect(statusBar.pathTooltipTextForTesting.contains("⌘L"))
         #expect(abs(statusBar.visiblePathBarFrame.minX - 4) <= 1.0)
         #expect(statusBar.visiblePathBarFrame.maxX < statusBar.visibleAIInboxButtonFrame.minX)
         #expect(abs(statusBar.visibleAITimelineButtonFrame.maxX - 680) <= 1.0)
@@ -4425,7 +4425,7 @@ struct ComprehensiveOptimizationTests {
         #expect(controller.statusBar.isEditingPath == true)
 
         AppState.shared.setShortcut(KeyBinding(key: "p", modifiers: [.command, .option]), for: .focusPath)
-        #expect(controller.statusBar.shortcutHintText == "⌥⌘P")
+        #expect(controller.statusBar.pathTooltipTextForTesting.contains("⌥⌘P"))
     }
 
     @MainActor
@@ -4548,9 +4548,7 @@ struct ComprehensiveOptimizationTests {
             let textX = iconLeft + 14 + 5
             let iconSpan = try verticalSpan2x(in: rep, xMinPt: iconLeft - 1, xMaxPt: iconLeft + 15, yPadPt: 3, bgPt: NSPoint(x: 2, y: 11))
             let pathSpan = try verticalSpan2x(in: rep, xMinPt: textX, xMaxPt: 350, yPadPt: 3, bgPt: NSPoint(x: 2, y: 11))
-            let hintSpan = try verticalSpan2x(in: rep, xMinPt: 375, xMaxPt: 414, yPadPt: 3, bgPt: NSPoint(x: 2, y: 11))
             #expect(abs(iconSpan.midY - pathSpan.midY) <= 1.0)
-            #expect(abs(hintSpan.midY - pathSpan.midY) <= 1.0)
         }
 
         // Unfocused & focused inline edit mode alignment
@@ -4640,10 +4638,31 @@ struct ComprehensiveOptimizationTests {
         #expect(state.settings.bottomAIPanelMode == .timeline)
         controller.hideBottomAIPanel()
 
-        // 2. promptAIOrganizeActiveFolder opens CommandPaletteView prefilled with "> "
+        // 2. promptAIOrganizeActiveFolder opens CommandPaletteView prefilled with "> ", status banner, and starter presets (never blank)
+        state.updateSettings { s in
+            s.ai.privacyMode = .strictLocal
+            s.ai.pathPermissionRules = []
+            s.ai.ollamaBaseURL = ""
+        }
         controller.promptAIOrganizeActiveFolder()
-        #expect(controller.paletteForTesting.searchFieldForTesting.stringValue == "> ")
-        controller.paletteForTesting.dismiss(restoreFocus: false)
+        let palette = controller.paletteForTesting
+        #expect(palette.searchFieldForTesting.stringValue == "> ")
+        #expect(palette.isAIStatusBannerVisibleForTesting == true)
+        #expect(!palette.aiStatusBannerTextForTesting.isEmpty)
+        #expect(palette.filteredCount > 0)
+        #expect(palette.filteredTitlesForTesting.contains("配置本地 / 云端模型与路径 AI 权限…"))
+        #expect(palette.aiStatusConfigureButtonForTesting.title == "配置模型…")
+
+        let localReadiness = AIWorkspaceCoordinator.quickOrganizeReadiness(for: dir, settings: state.settings.ai, cloudAPIKey: nil)
+        #expect(localReadiness.effectivePermission == .localOnly)
+        #expect(localReadiness.bannerMessage.contains("仅限本地 AI"))
+
+        var cloudPathSettings = state.settings.ai
+        cloudPathSettings.setPathPermission(.allowCloud, forPath: dir.path)
+        let cloudReadiness = AIWorkspaceCoordinator.quickOrganizeReadiness(for: dir, settings: cloudPathSettings, cloudAPIKey: nil)
+        #expect(cloudReadiness.effectivePermission == .allowCloud)
+        #expect(cloudReadiness.bannerMessage.contains("允许云端 AI"))
+        palette.dismiss(restoreFocus: false)
 
         // 3. findSimilarForSelection routes local non-image files into SpatialCanvasView .relationMap without overwriting search state
         let activePaneID = try #require(state.activePane?.id)

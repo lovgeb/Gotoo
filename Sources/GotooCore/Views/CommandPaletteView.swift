@@ -38,10 +38,12 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     public var onConnectCloudDrive: (() -> Void)?
     public var onSelectCloudAccount: ((UUID) -> Void)?
     public var onEjectActiveVolume: (() -> Void)?
+    public var onProbeAIStatus: ((URL?) async -> AIWorkspaceCoordinator.AIOrganizeReadinessStatus)?
     public var announcementService: AccessibilityAnnouncementService = .shared
     public static let filterAnnouncementDebounce: TimeInterval = 0.25
 
     private static let defaultFooterHint = "↑↓ 选择  ·  ↵ 执行  ·  > AI 整理  ·  Esc 关闭"
+    private static let aiOrganizeFooterHint = "输入整理需求或选择预设  ·  ↵ 生成预览方案  ·  Esc 关闭"
     private static let fileFooterHint = "↑↓ 选择  ·  ↵ 打开  ·  ⇧↵ 暂存架  ·  ⌘I 快速预览  ·  Esc 关闭"
 
     private var allCommands: [Command] = []
@@ -51,6 +53,11 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     private var searchGeneration: UInt64 = 0
     private var isSemanticSearching: Bool = false
     private var isPaletteOpen: Bool = false
+    private var activeDirectory: URL?
+    private var aiStatusTask: Task<Void, Never>?
+    private var aiStatusGeneration: UInt64 = 0
+    private var lastProbedAIDirectoryPath: String?
+    private var currentAIReadiness: AIWorkspaceCoordinator.AIOrganizeReadinessStatus?
 
     private let container = FloatingSurfaceView(frame: .zero)
     let searchContainer = BackgroundView(frame: .zero)
@@ -59,6 +66,11 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     private let semanticSpinner = NSProgressIndicator(frame: .zero)
     private var isSearchFocused = false
     private let divider = HairlineView(frame: .zero)
+    private let aiStatusBanner = BackgroundView(frame: .zero)
+    private let aiStatusIcon = GotooCenteredSymbolView(symbol: "sparkles", pointSize: 12, weight: .medium, accessibilityLabel: "AI 引擎状态")
+    private let aiStatusLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), lineBreakMode: .byTruncatingTail)
+    private let aiStatusActionBtn = GotooPillButton(
+        title: "配置模型…", symbol: "gearshape", style: .neutral, tooltip: "打开 AI 模型与路径权限设置")
     private let scrollView = GotooScrollView(frame: .zero)
     private let bottomFade = BottomFadeScrimView(frame: .zero)
     private let table = NSTableView(frame: .zero)
@@ -83,6 +95,8 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     deinit {
         semanticTask?.cancel()
         semanticTask = nil
+        aiStatusTask?.cancel()
+        aiStatusTask = nil
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -163,7 +177,23 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         searchContainer.addSubview(searchField)
         searchContainer.addSubview(semanticSpinner)
 
-        for v: NSView in [searchContainer, divider, scrollView, bottomFade, emptyLabel, footerDivider, footerHintLabel] {
+        aiStatusBanner.cornerRadius = DesignTokens.radiusControl
+        aiStatusBanner.borderWidth = DesignTokens.strokeHairline
+        aiStatusBanner.isHidden = true
+        aiStatusLabel.setAccessibilityLabel("AI 整理模型与权限状态")
+        aiStatusActionBtn.font = DesignTokens.fontMicro(10.5)
+        aiStatusActionBtn.cornerRadius = DesignTokens.radiusControl
+        aiStatusActionBtn.horizontalPadding = 8
+        aiStatusActionBtn.verticalPadding = 2
+        aiStatusActionBtn.symbolPointSize = 10
+        aiStatusActionBtn.setAccessibilityLabel("配置 AI 模型与路径权限")
+        aiStatusActionBtn.target = self
+        aiStatusActionBtn.action = #selector(openAIPrefsFromBannerClicked)
+        aiStatusBanner.addSubview(aiStatusIcon)
+        aiStatusBanner.addSubview(aiStatusLabel)
+        aiStatusBanner.addSubview(aiStatusActionBtn)
+
+        for v: NSView in [searchContainer, divider, aiStatusBanner, scrollView, bottomFade, emptyLabel, footerDivider, footerHintLabel] {
             container.innerContentView.addSubview(v)
         }
         contentView = container
@@ -192,7 +222,27 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         let footerH = DesignTokens.scaledDimension(29)
         let footerDividerY = footerH - 1
         let scrollBottom = footerH + 1
-        let scrollH = max(40, dividerY - scrollBottom)
+
+        let listTop: CGFloat
+        if !aiStatusBanner.isHidden {
+            let bannerH = DesignTokens.scaledDimension(32)
+            let bannerY = dividerY - 6 - bannerH
+            aiStatusBanner.frame = NSRect(x: 10, y: bannerY, width: max(120, w - 20), height: bannerH)
+            let bw = aiStatusBanner.bounds.width
+            let bh = aiStatusBanner.bounds.height
+            let btnW = max(76, ceil(aiStatusActionBtn.intrinsicContentSize.width))
+            let btnH = min(bh - 6, DesignTokens.scaledDimension(22))
+            aiStatusIcon.frame = NSRect(x: 8, y: 0, width: 16, height: bh)
+            aiStatusActionBtn.frame = NSRect(x: max(32, bw - 8 - btnW), y: floor((bh - btnH) / 2), width: btnW, height: btnH)
+            let labelX: CGFloat = 28
+            aiStatusLabel.frame = NSRect(x: labelX, y: 0, width: max(40, aiStatusActionBtn.frame.minX - 8 - labelX), height: bh)
+            listTop = bannerY - 4
+        } else {
+            aiStatusBanner.frame = .zero
+            listTop = dividerY
+        }
+
+        let scrollH = max(40, listTop - scrollBottom)
         scrollView.frame = NSRect(x: 0, y: scrollBottom, width: w, height: scrollH)
         bottomFade.frame = NSRect(x: 1, y: scrollBottom, width: max(0, w - 2), height: 18)
         let contentW = scrollView.contentSize.width > 0 ? scrollView.contentSize.width : w
@@ -221,6 +271,8 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         searchField.font = DesignTokens.fontBody(15)
         emptyLabel.font = DesignTokens.fontBody(13)
         footerHintLabel.font = DesignTokens.fontMicro(10.5)
+        aiStatusLabel.font = DesignTokens.fontSmall(11)
+        aiStatusActionBtn.font = DesignTokens.fontMicro(10.5)
         table.rowHeight = DesignTokens.scaledRowHeight(36)
         if table.numberOfRows > 0 {
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
@@ -242,13 +294,22 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         footerHintLabel.textColor = theme.inkTertiary
         emptyLabel.textColor = theme.inkTertiary
         bottomFade.baseColor = theme.surfaceRaised
+        updateAIStatusBannerAppearance(theme: theme)
         scrollView.applyThemeToScrollers()
         applyTextScale()
         bottomFade.refreshVisibility()
     }
 
-    public func open(relativeTo parentWindow: NSWindow?, activeEntries: [FileEntry], initialQuery: String? = nil) {
+    public func open(
+        relativeTo parentWindow: NSWindow?,
+        activeEntries: [FileEntry],
+        initialQuery: String? = nil,
+        activeDirectory: URL? = nil
+    ) {
         captureHostFocus(from: parentWindow)
+        self.activeDirectory = activeDirectory
+        self.lastProbedAIDirectoryPath = nil
+        self.currentAIReadiness = nil
         applyTheme()
         buildCommands(activeEntries: activeEntries)
         let query = initialQuery ?? ""
@@ -276,8 +337,11 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     public func dismiss(restoreFocus: Bool = true) {
         isPaletteOpen = false
         searchGeneration &+= 1
+        aiStatusGeneration &+= 1
         semanticTask?.cancel()
         semanticTask = nil
+        aiStatusTask?.cancel()
+        aiStatusTask = nil
         setSemanticLoading(false)
         announcementService.cancelPending(for: .commandPalette)
         isSearchFocused = false
@@ -682,9 +746,30 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         let generation = searchGeneration
         semanticCommands = []
 
+        let isAIMode = q.hasPrefix(">")
+        updateAIStatusBannerVisibility(isAIMode: isAIMode)
+
         if q.isEmpty {
             setSemanticLoading(false)
             filtered = allCommands
+        } else if isAIMode {
+            setSemanticLoading(false)
+            let stripped = String(q.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            let starters = buildAIOrganizeStarterCommands()
+            if stripped.isEmpty {
+                filtered = starters
+            } else {
+                var results: [Command] = []
+                if let intentCmd = buildIntentCommandIfApplicable(for: q) {
+                    results.append(intentCmd)
+                }
+                let matchedStarters = starters.compactMap { cmd -> (Command, Int)? in
+                    let score = fuzzyScore(query: stripped, title: cmd.title, subtitle: cmd.subtitle)
+                    return score > 0 ? (cmd, score) : nil
+                }.sorted { $0.1 > $1.1 }.map(\.0)
+                results.append(contentsOf: matchedStarters)
+                filtered = results
+            }
         } else {
             var base =
                 allCommands
@@ -733,9 +818,162 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
             table.scrollRowToVisible(0)
         }
-        updateFooterHint()
+        updateFooterHint(isAIMode: isAIMode)
         bottomFade.refreshVisibility()
         announceFilterResults(isSemanticUpdate: false)
+    }
+
+    private func updateAIStatusBannerVisibility(isAIMode: Bool) {
+        let wasHidden = aiStatusBanner.isHidden
+        aiStatusBanner.isHidden = !isAIMode
+        if wasHidden != aiStatusBanner.isHidden {
+            layoutSubtree()
+        }
+        guard isAIMode else {
+            aiStatusGeneration &+= 1
+            aiStatusTask?.cancel()
+            aiStatusTask = nil
+            return
+        }
+
+        let dirKey = activeDirectory?.standardizedFileURL.path ?? ""
+        if currentAIReadiness == nil || lastProbedAIDirectoryPath != dirKey {
+            lastProbedAIDirectoryPath = dirKey
+            let aiSettings = AppState.shared.settings.ai
+            let quick = AIWorkspaceCoordinator.quickOrganizeReadiness(
+                for: activeDirectory,
+                settings: aiSettings,
+                cloudAPIKey: KeychainHelper.loadPassword(account: "gotoo-ai-cloud-key")
+            )
+            currentAIReadiness = quick
+            updateAIStatusBannerAppearance()
+
+            aiStatusTask?.cancel()
+            aiStatusGeneration &+= 1
+            let gen = aiStatusGeneration
+            if let onProbeAIStatus {
+                let targetDir = activeDirectory
+                aiStatusTask = Task { [weak self] in
+                    let status = await onProbeAIStatus(targetDir)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run { [weak self] in
+                        guard let self, self.aiStatusGeneration == gen, !self.aiStatusBanner.isHidden else { return }
+                        self.currentAIReadiness = status
+                        self.updateAIStatusBannerAppearance()
+                        let curQ = self.searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if curQ.hasPrefix(">") && String(curQ.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            self.filtered = self.buildAIOrganizeStarterCommands()
+                            self.table.reloadData()
+                            if !self.filtered.isEmpty && self.table.selectedRow < 0 {
+                                self.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            updateAIStatusBannerAppearance()
+        }
+    }
+
+    private func updateAIStatusBannerAppearance(theme: ResolvedTheme = AppState.shared.resolvedTheme) {
+        let status = currentAIReadiness
+        aiStatusLabel.stringValue = status?.bannerMessage ?? "正在检测 AI 模型配置与当前路径权限…"
+        let isMissingModels = (status != nil && !status!.isProbing && !status!.hasConfiguredAnyExternalModel)
+        if isMissingModels {
+            aiStatusBanner.backgroundColor = theme.warning.withAlphaComponent(theme.isDark ? 0.14 : 0.10)
+            aiStatusBanner.borderColor = theme.warning.withAlphaComponent(theme.isDark ? 0.36 : 0.28)
+            aiStatusIcon.symbolName = "exclamationmark.triangle.fill"
+            aiStatusIcon.tintColor = theme.warning
+            aiStatusLabel.textColor = theme.inkPrimary
+            aiStatusActionBtn.style = .neutral
+        } else {
+            aiStatusBanner.backgroundColor = container.isUsingLiquidGlass ? .clear : theme.controlBg
+            aiStatusBanner.borderColor = theme.hairline.scalingAlpha(by: 0.65)
+            aiStatusIcon.symbolName = "sparkles"
+            aiStatusIcon.tintColor = theme.accent
+            aiStatusLabel.textColor = theme.inkSecondary
+            aiStatusActionBtn.style = .ghost
+        }
+        aiStatusBanner.needsDisplay = true
+        aiStatusIcon.needsDisplay = true
+        aiStatusActionBtn.needsDisplay = true
+    }
+
+    private func buildAIOrganizeStarterCommands() -> [Command] {
+        let permSubtitle: String
+        if let status = currentAIReadiness {
+            if status.isProbing {
+                permSubtitle = "\(status.permissionBadgeText) · 点击打开 AI 模型与分路径权限设置"
+            } else if status.hasConfiguredAnyExternalModel {
+                permSubtitle = "\(status.permissionBadgeText) · 已就绪模型可直接生成规划"
+            } else {
+                permSubtitle = "尚未配置或连接本地/云端模型（\(status.permissionBadgeText)），点击前往配置"
+            }
+        } else {
+            permSubtitle = "配置本地 Ollama / 云端模型与分路径 AI 权限"
+        }
+
+        return [
+            Command(
+                title: "按文件类型智能分类整理",
+                subtitle: "将当前目录文件按文档、图片、压缩包等自动归类预览",
+                icon: "wand.and.stars",
+                shortcut: "AI 预设",
+                payload: .aiIntent("按文件类型智能分类整理")
+            ),
+            Command(
+                title: "归档 30 天以上未修改的旧文件",
+                subtitle: "将长期未修改的文件整理移入 _Archive 归档目录",
+                icon: "archivebox",
+                shortcut: "AI 预设",
+                payload: .aiIntent("归档 30 天以上未修改的旧文件")
+            ),
+            Command(
+                title: "按修改年月整理为时间目录",
+                subtitle: "按 YYYY/YYYY-MM 结构汇总整理当前目录文件",
+                icon: "calendar",
+                shortcut: "AI 预设",
+                payload: .aiIntent("按年份和月份整理文件")
+            ),
+            Command(
+                title: "整理并规范命名发票与财务文档",
+                subtitle: "识别发票、收据与账单并按年份归档或规范命名",
+                icon: "doc.text.magnifyingglass",
+                shortcut: "AI 预设",
+                payload: .aiIntent("整理并重命名发票和财务文档")
+            ),
+            Command(
+                title: "AI 语义重命名当前文件",
+                subtitle: "按「日期_类型_主题」生成可读文件名预览方案",
+                icon: "textformat.abc",
+                shortcut: "AI 预设",
+                payload: .aiIntent("按语义重命名当前目录文件")
+            ),
+            Command(
+                title: "配置本地 / 云端模型与路径 AI 权限…",
+                subtitle: permSubtitle,
+                icon: "gearshape",
+                shortcut: "设置",
+                payload: .action("openAIPrefs")
+            ),
+        ]
+    }
+
+    @objc private func openAIPrefsFromBannerClicked() {
+        let focusSnapshot = takeSavedHostFocusSnapshot()
+        dismiss(restoreFocus: false)
+        let cmd = Command(
+            title: "打开 AI 与本地模型设置…",
+            subtitle: "",
+            icon: "gearshape",
+            shortcut: "",
+            payload: .action("openAIPrefs")
+        )
+        onCommand?(cmd)
+        if !didCommandMoveFocus(from: focusSnapshot) {
+            restoreHostFocus(from: focusSnapshot)
+        }
     }
 
     private func mergeFilteredWithSemantic(query q: String) {
@@ -822,6 +1060,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     }
 
     public var filteredCount: Int { filtered.count }
+    public var filteredTitlesForTesting: [String] { filtered.map(\.title) }
+    public var isAIStatusBannerVisibleForTesting: Bool { !aiStatusBanner.isHidden }
+    public var aiStatusBannerTextForTesting: String { aiStatusLabel.stringValue }
+    public var aiStatusConfigureButtonForTesting: GotooPillButton { aiStatusActionBtn }
     public var tableForTesting: NSTableView { table }
     public var searchFieldForTesting: NSTextField { searchField }
     public var isSemanticSearchingForTesting: Bool { isSemanticSearching }
@@ -841,8 +1083,13 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         return nil
     }
 
-    private func updateFooterHint() {
-        footerHintLabel.stringValue = selectedFileURL() != nil ? Self.fileFooterHint : Self.defaultFooterHint
+    private func updateFooterHint(isAIMode: Bool? = nil) {
+        let inAIMode = isAIMode ?? searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">")
+        if inAIMode {
+            footerHintLabel.stringValue = Self.aiOrganizeFooterHint
+        } else {
+            footerHintLabel.stringValue = selectedFileURL() != nil ? Self.fileFooterHint : Self.defaultFooterHint
+        }
     }
 
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {

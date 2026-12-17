@@ -11,8 +11,11 @@ public final class AIProviderRouter: Sendable {
 
     public init() {}
 
-    public func buildProviders(settings: AISettings, cloudAPIKey: String?) -> [any AIPlanningProvider] {
+    public func buildProviders(settings: AISettings, cloudAPIKey: String?, targetURLs: [URL] = []) -> [any AIPlanningProvider] {
         let isLocalHost = PrivacyGuard.isLoopbackEndpoint(settings.ollamaBaseURL)
+        let cloudPolicyPermitted =
+            (settings.privacyMode == .hybridOptIn)
+            || (!targetURLs.isEmpty && PrivacyGuard.hasAllowCloudPathRule(matching: targetURLs, settings: settings))
         let localOpenAI: OpenAICompatibleProvider?
         if isLocalHost {
             localOpenAI = OpenAICompatibleProvider(
@@ -23,7 +26,7 @@ public final class AIProviderRouter: Sendable {
                 modelName: settings.ollamaModel,
                 apiKey: nil
             )
-        } else if settings.privacyMode == .hybridOptIn {
+        } else if cloudPolicyPermitted {
             localOpenAI = OpenAICompatibleProvider(
                 providerID: "local-openai",
                 displayName: "本地模型",
@@ -54,7 +57,7 @@ public final class AIProviderRouter: Sendable {
             }
             return [deterministic]
         case .cloudBYOK:
-            if settings.privacyMode == .hybridOptIn {
+            if cloudPolicyPermitted {
                 return [cloudOpenAI, appleProvider, deterministic]
             }
             var list: [any AIPlanningProvider] = [appleProvider]
@@ -68,7 +71,7 @@ public final class AIProviderRouter: Sendable {
             if let localOpenAI {
                 list.append(localOpenAI)
             }
-            if settings.privacyMode == .hybridOptIn, let cloudAPIKey, !cloudAPIKey.isEmpty {
+            if cloudPolicyPermitted, let cloudAPIKey, !cloudAPIKey.isEmpty {
                 list.append(cloudOpenAI)
             }
             list.append(deterministic)
@@ -81,7 +84,9 @@ public final class AIProviderRouter: Sendable {
         settings: AISettings,
         cloudAPIKey: String? = nil
     ) async -> AIActionPlan {
-        let chain = buildProviders(settings: settings, cloudAPIKey: cloudAPIKey)
+        let candidateURLs = request.files.map { URL(fileURLWithPath: $0.path) }
+        let policyURLs = candidateURLs.isEmpty ? [request.targetDirectory] : candidateURLs
+        let chain = buildProviders(settings: settings, cloudAPIKey: cloudAPIKey, targetURLs: policyURLs)
         return await planOrganization(
             request: request,
             providers: chain,
@@ -97,6 +102,7 @@ public final class AIProviderRouter: Sendable {
         initialFailureReasons: [String] = []
     ) async -> AIActionPlan {
         let candidateURLs = request.files.map { URL(fileURLWithPath: $0.path) }
+        let policyURLs = candidateURLs.isEmpty ? [request.targetDirectory] : candidateURLs
         var attemptedProviders = initialAttemptedProviders
         var failureReasons = initialFailureReasons
         var privacySkippedCount = 0
@@ -104,6 +110,7 @@ public final class AIProviderRouter: Sendable {
         if attemptedProviders.isEmpty && failureReasons.isEmpty {
             recordPreChainSkips(
                 settings: settings,
+                targetURLs: policyURLs,
                 attemptedProviders: &attemptedProviders,
                 failureReasons: &failureReasons,
                 privacySkippedCount: &privacySkippedCount
@@ -115,13 +122,20 @@ public final class AIProviderRouter: Sendable {
                 break
             }
             let isDeterministic = provider.providerID == deterministic.providerID
-            if provider.isCloud && !PrivacyGuard.canSendToCloud(urls: candidateURLs, settings: settings) {
-                if !attemptedProviders.contains(provider.displayName) {
-                    attemptedProviders.append(provider.displayName)
+            if provider.isCloud {
+                let evaluation = PrivacyGuard.cloudAccessEvaluation(for: policyURLs, settings: settings)
+                if evaluation != .allowed {
+                    if !attemptedProviders.contains(provider.displayName) {
+                        attemptedProviders.append(provider.displayName)
+                    }
+                    if case .blockedBySensitiveFile(let count) = evaluation {
+                        privacySkippedCount += count
+                    } else {
+                        privacySkippedCount += max(1, policyURLs.count)
+                    }
+                    failureReasons.append(Self.privacyBlockedReason(for: provider, evaluation: evaluation))
+                    continue
                 }
-                privacySkippedCount += max(1, Self.countSensitiveURLs(candidateURLs, settings: settings))
-                failureReasons.append(Self.privacyBlockedReason(for: provider, settings: settings))
-                continue
             }
             let avail = await provider.availability()
             if Task.isCancelled {
@@ -209,7 +223,8 @@ public final class AIProviderRouter: Sendable {
         settings: AISettings,
         cloudAPIKey: String? = nil
     ) async -> AIRenameResult {
-        let chain = buildProviders(settings: settings, cloudAPIKey: cloudAPIKey)
+        let candidateURLs = files.map { URL(fileURLWithPath: $0.path) }
+        let chain = buildProviders(settings: settings, cloudAPIKey: cloudAPIKey, targetURLs: candidateURLs)
         return await suggestRenamesWithDiagnostics(
             files: files,
             pattern: pattern,
@@ -244,6 +259,7 @@ public final class AIProviderRouter: Sendable {
         if attemptedProviders.isEmpty && failureReasons.isEmpty {
             recordPreChainSkips(
                 settings: settings,
+                targetURLs: candidateURLs,
                 attemptedProviders: &attemptedProviders,
                 failureReasons: &failureReasons,
                 privacySkippedCount: &privacySkippedCount
@@ -258,13 +274,20 @@ public final class AIProviderRouter: Sendable {
             if isDeterministic {
                 triedDeterministic = true
             }
-            if provider.isCloud && !PrivacyGuard.canSendToCloud(urls: candidateURLs, settings: settings) {
-                if !attemptedProviders.contains(provider.displayName) {
-                    attemptedProviders.append(provider.displayName)
+            if provider.isCloud {
+                let evaluation = PrivacyGuard.cloudAccessEvaluation(for: candidateURLs, settings: settings)
+                if evaluation != .allowed {
+                    if !attemptedProviders.contains(provider.displayName) {
+                        attemptedProviders.append(provider.displayName)
+                    }
+                    if case .blockedBySensitiveFile(let count) = evaluation {
+                        privacySkippedCount += count
+                    } else {
+                        privacySkippedCount += max(1, candidateURLs.count)
+                    }
+                    failureReasons.append(Self.privacyBlockedReason(for: provider, evaluation: evaluation))
+                    continue
                 }
-                privacySkippedCount += max(1, Self.countSensitiveURLs(candidateURLs, settings: settings))
-                failureReasons.append(Self.privacyBlockedReason(for: provider, settings: settings))
-                continue
             }
             let avail = await provider.availability()
             if Task.isCancelled {
@@ -363,45 +386,48 @@ public final class AIProviderRouter: Sendable {
 
     private func recordPreChainSkips(
         settings: AISettings,
+        targetURLs: [URL],
         attemptedProviders: inout [String],
         failureReasons: inout [String],
         privacySkippedCount: inout Int
     ) {
+        let cloudPolicyPermitted =
+            (settings.privacyMode == .hybridOptIn)
+            || (!targetURLs.isEmpty && PrivacyGuard.hasAllowCloudPathRule(matching: targetURLs, settings: settings))
         let isLocalHost = PrivacyGuard.isLoopbackEndpoint(settings.ollamaBaseURL)
-        if !isLocalHost && settings.privacyMode == .strictLocal
+        if !isLocalHost && !cloudPolicyPermitted
             && (settings.providerPreference == .localOpenAICompatible || settings.providerPreference == .auto)
         {
             attemptedProviders.append("本地模型")
             privacySkippedCount += 1
             failureReasons.append("本地模型端点非本机回环地址，严格隐私模式下已跳过")
         }
-        if settings.providerPreference == .cloudBYOK && settings.privacyMode != .hybridOptIn {
+        if settings.providerPreference == .cloudBYOK && !cloudPolicyPermitted {
             attemptedProviders.append("云端模型 (BYOK)")
             privacySkippedCount += 1
-            failureReasons.append("当前为仅限本地隐私模式，已跳过云端模型 (BYOK)")
+            let eval = PrivacyGuard.cloudAccessEvaluation(for: targetURLs, settings: settings)
+            if case .blockedByPathRule(let rulePath) = eval {
+                let shortPath = (rulePath as NSString).abbreviatingWithTildeInPath
+                failureReasons.append("路径权限规则（\(shortPath) 仅限本地 AI）已阻止发送至云端模型 (BYOK)")
+            } else {
+                failureReasons.append("当前为仅限本地隐私模式，已跳过云端模型 (BYOK)")
+            }
         }
     }
 
-    private static func countSensitiveURLs(_ urls: [URL], settings: AISettings) -> Int {
-        var count = 0
-        for u in urls where u.isFileURL {
-            guard let resolved = PrivacyGuard.canonicalFileURL(u) else {
-                count += 1
-                continue
-            }
-            let ignore = PrivacyGuard.loadGotooIgnore(around: resolved.deletingLastPathComponent())
-            if PrivacyGuard.isSensitive(url: u, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
-                count += 1
-            }
-        }
-        return count
-    }
-
-    private static func privacyBlockedReason(for provider: any AIPlanningProvider, settings: AISettings) -> String {
-        if settings.privacyMode != .hybridOptIn {
+    private static func privacyBlockedReason(
+        for provider: any AIPlanningProvider,
+        evaluation: PrivacyGuard.CloudAccessEvaluation
+    ) -> String {
+        switch evaluation {
+        case .blockedBySensitiveFile:
+            return "检测到受隐私保护文件，隐私护栏已阻止发送至\(provider.displayName)"
+        case .blockedByPathRule(let rulePath):
+            let shortPath = (rulePath as NSString).abbreviatingWithTildeInPath
+            return "路径权限规则（\(shortPath) 仅限本地 AI）已阻止发送至\(provider.displayName)"
+        case .blockedByGlobalLocalOnly, .allowed:
             return "当前为仅限本地隐私模式，已跳过\(provider.displayName)"
         }
-        return "检测到受隐私保护文件，隐私护栏已阻止发送至\(provider.displayName)"
     }
 
     private static func shouldSurfaceUnavailableReason(provider: any AIPlanningProvider, settings: AISettings) -> Bool {

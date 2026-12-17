@@ -2808,7 +2808,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardX: CGFloat = 24
         let cardW = width - 48
         let isHybrid = (settings.ai.privacyMode == .hybridOptIn)
-        let effectiveProviderPref = Self.sanitizedAIProviderPreference(settings.ai.providerPreference, for: settings.ai.privacyMode)
+        let hasCloudPathRules = settings.ai.hasAllowCloudPathRules
+        let canUseCloudAnywhere = isHybrid || hasCloudPathRules
+        let effectiveProviderPref = Self.sanitizedAIProviderPreference(
+            settings.ai.providerPreference,
+            for: settings.ai.privacyMode,
+            hasCloudPathRules: hasCloudPathRules
+        )
         let showsOllamaConfig = (effectiveProviderPref == .auto || effectiveProviderPref == .localOpenAICompatible)
 
         y = addSectionHeading(
@@ -2836,7 +2842,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let providerLabels = AIProviderPreference.allCases.map(Self.providerDisplayLabel(for:))
         var disabledProviderIndices: Set<Int> = []
-        if !isHybrid, let cloudIdx = AIProviderPreference.allCases.firstIndex(of: .cloudBYOK) {
+        if !canUseCloudAnywhere, let cloudIdx = AIProviderPreference.allCases.firstIndex(of: .cloudBYOK) {
             disabledProviderIndices.insert(cloudIdx)
         }
 
@@ -2854,7 +2860,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     let mode: AIPrivacyMode = (idx == 1) ? .hybridOptIn : .strictLocal
                     AppState.shared.updateSettings { s in
                         s.ai.privacyMode = mode
-                        s.ai.providerPreference = Self.sanitizedAIProviderPreference(s.ai.providerPreference, for: mode)
+                        s.ai.providerPreference = Self.sanitizedAIProviderPreference(
+                            s.ai.providerPreference,
+                            for: mode,
+                            hasCloudPathRules: s.ai.hasAllowCloudPathRules
+                        )
                     }
                     self?.showPage(.ai)
                 },
@@ -2873,6 +2883,130 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .statusAction(
                     title: GotooL10n.text("prefs.ai.engineProbeTitle", defaultValue: "Current Engine Status"), statusLabel: engLbl, buttons: [probeBtn]),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.ai.pathPermissions", defaultValue: "Per-Path AI Permissions"),
+            to: doc, x: cardX, y: y, width: cardW, theme: theme
+        )
+        let addCloudPathBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.pathPerm.addCloudBtn", defaultValue: "Add Cloud Allowed…"),
+            symbol: "plus",
+            style: .neutral
+        )
+        addCloudPathBtn.controlSize = .small
+        addCloudPathBtn.font = DesignTokens.fontSmall(11.5)
+        addCloudPathBtn.setAccessibilityLabel(
+            GotooL10n.text("prefs.ai.pathPerm.addCloudBtn", defaultValue: "Add Cloud Allowed…")
+        )
+        addCloudPathBtn.target = self
+        addCloudPathBtn.action = #selector(addCloudAIPathRuleClicked)
+
+        let addLocalPathBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.pathPerm.addLocalBtn", defaultValue: "Add Local Only…"),
+            symbol: "lock.fill",
+            style: .neutral
+        )
+        addLocalPathBtn.controlSize = .small
+        addLocalPathBtn.font = DesignTokens.fontSmall(11.5)
+        addLocalPathBtn.setAccessibilityLabel(
+            GotooL10n.text("prefs.ai.pathPerm.addLocalBtn", defaultValue: "Add Local Only…")
+        )
+        addLocalPathBtn.target = self
+        addLocalPathBtn.action = #selector(addLocalOnlyAIPathRuleClicked)
+
+        var pathPermRows: [SettingRow] = [
+            .action(
+                title: GotooL10n.text("prefs.ai.pathPerm.rulesTitle", defaultValue: "Per-Path AI Permission Rules"),
+                subtitle: settings.ai.pathPermissionRules.isEmpty
+                    ? GotooL10n.text(
+                        "prefs.ai.pathPerm.summarySub",
+                        defaultValue:
+                            "Override the global privacy boundary per folder: allow cloud AI for specific workspaces, or lock sensitive folders to local AI only."
+                    )
+                    : String(
+                        format: GotooL10n.text(
+                            "prefs.ai.pathPerm.countSub",
+                            defaultValue: "%lld path rules configured (most specific parent path wins; sensitive files always blocked)"
+                        ),
+                        Int64(settings.ai.pathPermissionRules.count)
+                    ),
+                buttons: [addCloudPathBtn, addLocalPathBtn]
+            )
+        ]
+
+        let sortedPathRules = settings.ai.pathPermissionRules.sorted {
+            $0.path.localizedStandardCompare($1.path) == .orderedAscending
+        }
+        let permTitles = [
+            GotooL10n.text("prefs.ai.pathPerm.localOnlyShort", defaultValue: "Local Only"),
+            GotooL10n.text("prefs.ai.pathPerm.allowCloudShort", defaultValue: "Cloud AI"),
+        ]
+        for rule in sortedPathRules {
+            let ruleID = rule.id
+            let rulePath = rule.path
+            let shortPath = (rulePath as NSString).abbreviatingWithTildeInPath
+            let folderTitle = URL(fileURLWithPath: rulePath).lastPathComponent
+            let displayTitle = folderTitle.isEmpty ? shortPath : folderTitle
+            let selectedPermIdx = (rule.permission == .allowCloud) ? 1 : 0
+            pathPermRows.append(
+                .customView(height: 46) { [weak self] rowView, rowW, t in
+                    let delBtn = GotooPillButton(
+                        title: "",
+                        symbol: "trash",
+                        style: .ghost,
+                        compactIconOnly: true,
+                        tooltip: GotooL10n.text("prefs.ai.pathPerm.removeBtnTooltip", defaultValue: "Remove Path AI Permission Rule")
+                    )
+                    delBtn.controlSize = .small
+                    delBtn.frame = NSRect(x: rowW - 14 - 24, y: floor((46 - 24) / 2), width: 24, height: 24)
+                    delBtn.identifier = NSUserInterfaceItemIdentifier("aipathrule:\(ruleID.uuidString)")
+                    delBtn.setAccessibilityLabel(
+                        GotooL10n.text("prefs.ai.pathPerm.removeBtnTooltip", defaultValue: "Remove Path AI Permission Rule")
+                    )
+                    delBtn.target = self
+                    delBtn.action = #selector(self?.deleteManageItemClicked(_:))
+                    rowView.addSubview(delBtn)
+
+                    let permPill = GotooSegmentedPill(titles: permTitles)
+                    permPill.selectedIndex = selectedPermIdx
+                    permPill.onSelect = { [weak self] idx in
+                        let newPerm: AIPathPermission = (idx == 1) ? .allowCloud : .localOnly
+                        AppState.shared.updateSettings { s in
+                            s.ai.setPathPermission(newPerm, forPath: rulePath)
+                            s.ai.providerPreference = Self.sanitizedAIProviderPreference(
+                                s.ai.providerPreference,
+                                for: s.ai.privacyMode,
+                                hasCloudPathRules: s.ai.hasAllowCloudPathRules
+                            )
+                        }
+                        self?.showPage(.ai, preserveScroll: true)
+                    }
+                    let pillW = max(148, ceil(permPill.intrinsicContentSize.width) + 12)
+                    let pillH = max(24, ceil(permPill.intrinsicContentSize.height))
+                    permPill.frame = NSRect(x: delBtn.frame.minX - 10 - pillW, y: floor((46 - pillH) / 2), width: pillW, height: pillH)
+                    permPill.setAccessibilityLabel(
+                        String(
+                            format: GotooL10n.text("prefs.ai.pathPerm.rulePickerA11y", defaultValue: "AI Permission for %@"),
+                            displayTitle
+                        )
+                    )
+                    rowView.addSubview(permPill)
+
+                    let textW = max(100, permPill.frame.minX - 14 - 10)
+                    self?.addRowLabelsFlipped(
+                        title: displayTitle,
+                        subtitle: shortPath,
+                        in: rowView,
+                        x: 14,
+                        rowH: 46,
+                        textW: textW,
+                        wrapSubtitle: false,
+                        theme: t
+                    )
+                }
+            )
+        }
+        y = addSettingGroup(pathPermRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         if showsOllamaConfig {
             y = addSectionHeading(
@@ -2901,7 +3035,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
         }
 
-        if isHybrid {
+        if canUseCloudAnywhere {
             y = addSectionHeading(
                 GotooL10n.text("prefs.section.ai.cloudModel", defaultValue: "Custom Cloud Model"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
             let cURLField = GotooCapsuleTextField()
@@ -4474,8 +4608,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    internal static func sanitizedAIProviderPreference(_ pref: AIProviderPreference, for mode: AIPrivacyMode) -> AIProviderPreference {
-        if mode == .strictLocal && pref == .cloudBYOK {
+    internal static func sanitizedAIProviderPreference(
+        _ pref: AIProviderPreference,
+        for mode: AIPrivacyMode,
+        hasCloudPathRules: Bool = false
+    ) -> AIProviderPreference {
+        if mode == .strictLocal && !hasCloudPathRules && pref == .cloudBYOK {
             return .auto
         }
         return pref
@@ -5143,6 +5281,38 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         showPage(.general, preserveScroll: true)
     }
 
+    @objc private func addCloudAIPathRuleClicked() {
+        presentAddAIPathRulePanel(permission: .allowCloud)
+    }
+
+    @objc private func addLocalOnlyAIPathRuleClicked() {
+        presentAddAIPathRulePanel(permission: .localOnly)
+    }
+
+    private func presentAddAIPathRulePanel(permission: AIPathPermission) {
+        let panel = NSOpenPanel()
+        panel.title =
+            (permission == .allowCloud)
+            ? GotooL10n.text("prefs.panel.addAIPathRuleAllowCloudTitle", defaultValue: "Choose Folder Allowed for Cloud AI")
+            : GotooL10n.text("prefs.panel.addAIPathRuleLocalOnlyTitle", defaultValue: "Choose Folder Restricted to Local AI Only")
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        AppState.shared.updateSettings { s in
+            for url in panel.urls {
+                s.ai.setPathPermission(permission, forPath: url.standardizedFileURL.path)
+            }
+            s.ai.providerPreference = Self.sanitizedAIProviderPreference(
+                s.ai.providerPreference,
+                for: s.ai.privacyMode,
+                hasCloudPathRules: s.ai.hasAllowCloudPathRules
+            )
+        }
+        showPage(.ai, preserveScroll: true)
+    }
+
     private func scheduleCommitAIIgnorePatterns() {
         aiIgnoreDebounce?.cancel()
         let item = DispatchWorkItem { [weak self] in
@@ -5182,7 +5352,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let theme = AppState.shared.resolvedTheme
         let aiSettings = AppState.shared.settings.ai
         engineStatusLabel?.stringValue =
-            aiSettings.privacyMode == .hybridOptIn
+            (aiSettings.privacyMode == .hybridOptIn || aiSettings.hasAllowCloudPathRules)
             ? GotooL10n.text("prefs.ai.probingAll", defaultValue: "Checking on-device, local model, and cloud BYOK connectivity…")
             : GotooL10n.text("prefs.ai.probingLocal", defaultValue: "Checking on-device and local model connectivity…")
         engineStatusLabel?.textColor = theme.inkSecondary
@@ -5348,6 +5518,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let path = String(raw.dropFirst("autostash:".count))
             AppState.shared.updateSettings { $0.removeAutoStashDirectory(path) }
             showPage(.general, preserveScroll: true)
+        } else if raw.hasPrefix("aipathrule:"), let id = UUID(uuidString: String(raw.dropFirst("aipathrule:".count))) {
+            AppState.shared.updateSettings { s in
+                s.ai.removePathPermission(id: id)
+                s.ai.providerPreference = Self.sanitizedAIProviderPreference(
+                    s.ai.providerPreference,
+                    for: s.ai.privacyMode,
+                    hasCloudPathRules: s.ai.hasAllowCloudPathRules
+                )
+            }
+            showPage(.ai, preserveScroll: true)
         }
     }
 

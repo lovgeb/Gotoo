@@ -695,6 +695,21 @@ public enum PreferenceSearchIndex {
         ),
         PreferenceSearchEntry(
             pageID: .ai,
+            sectionTitle: GotooL10n.text("prefs.section.ai.pathPermissions", defaultValue: "Per-Path AI Permissions"),
+            itemTitle: GotooL10n.text("prefs.search.ai.pathPermissions.title", defaultValue: "Per-Path AI Permissions"),
+            subtitle: GotooL10n.text(
+                "prefs.search.ai.pathPermissions.subtitle",
+                defaultValue: "Specify which folders may use cloud AI endpoints and which are restricted to local AI only"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.ai.pathPermissions.keywords",
+                    defaultValue: "ai,path,folder,permission,cloud,local only,privacy,exception"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .ai,
             sectionTitle: GotooL10n.text("prefs.section.ai.localModel", defaultValue: "Local Model Service"),
             itemTitle: GotooL10n.text("prefs.search.ai.localModel.title", defaultValue: "Local Model Service URL & Model Name"),
             subtitle: GotooL10n.text(

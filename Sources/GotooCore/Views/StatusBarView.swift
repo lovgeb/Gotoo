@@ -103,11 +103,6 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         lineBreakMode: .byTruncatingMiddle
     )
     private let pathEditor = NSTextField(frame: .zero)
-    private let shortcutHintLabel = NSTextField.gotooOpticallyCenteredLabel(
-        "",
-        font: DesignTokens.typography(for: .standard).microFont,
-        alignment: .right
-    )
 
     private var currentURL: URL = FileManager.default.homeDirectoryForCurrentUser
     private var editablePathString: String = FileManager.default.homeDirectoryForCurrentUser.path
@@ -124,7 +119,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
     public var currentDisplayPath: String { pathLabel.stringValue }
     public var pathEditorText: String { pathEditor.stringValue }
-    public var shortcutHintText: String { shortcutHintLabel.stringValue }
+    public var pathTooltipTextForTesting: String { pathTooltipText }
     public var pathTextFieldForTesting: NSTextField { pathEditor }
     public var hasConfiguredPath: Bool { !pathLabel.stringValue.isEmpty || isEditingPath }
 
@@ -155,9 +150,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         pathEditor.delegate = self
         pathEditor.setAccessibilityLabel("工作路径输入框")
 
-        shortcutHintLabel.font = DesignTokens.typography(for: .standard).microFont
-
-        for v: NSView in [locationIconView, pathLabel, pathEditor, shortcutHintLabel] {
+        for v: NSView in [locationIconView, pathLabel, pathEditor] {
             addSubview(v)
         }
         refreshShortcutTooltips()
@@ -174,17 +167,14 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
     public func refreshShortcutTooltips() {
         pathTooltipText = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
-        shortcutHintLabel.stringValue = AppState.shared.binding(for: .focusPath).displayString
         needsLayout = true
         needsDisplay = true
     }
 
     public func applyTheme() {
-        let scale = DesignTokens.typography(for: typographyTier)
         let textFont = DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
         pathLabel.font = textFont
         pathEditor.font = textFont
-        shortcutHintLabel.font = scale.microFont
         locationIconView.pointSize = (typographyTier == .standard) ? 11.0 : 10.0
         if isEditingPath {
             pathEditor.textColor = AppState.shared.resolvedTheme.inkPrimary
@@ -211,7 +201,6 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         pathLabel.stringValue = info.displayPath
         locationIconView.symbolName = info.locationSymbol
         pathTooltipText = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
-        shortcutHintLabel.stringValue = AppState.shared.binding(for: .focusPath).displayString
 
         needsLayout = true
         needsDisplay = true
@@ -233,24 +222,12 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         let iconW: CGFloat = 14
         let iconGap: CGFloat = 5
         let rightPad: CGFloat = 6
-        let hintGap: CGFloat = 8
         let pathFont = pathLabel.font ?? DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
         let measuredTextW = ceil((pathLabel.stringValue as NSString).size(withAttributes: [.font: pathFont]).width) + 4
         let textW = max(24, max(measuredTextW, ceil(pathLabel.intrinsicContentSize.width)))
 
-        let hint = shortcutHintLabel.stringValue
-        var hintW: CGFloat = 0
-        if !hint.isEmpty {
-            let hintFont = shortcutHintLabel.font ?? DesignTokens.typography(for: typographyTier).microFont
-            hintW = ceil((hint as NSString).size(withAttributes: [.font: hintFont]).width) + 4
-        }
-
-        let fullWithHint = leftPad + iconW + iconGap + textW + (hintW > 0 ? hintGap + hintW : 0) + rightPad
-        if hintW > 0 && (clampedMax >= 140 || (clampedMax >= 72 && fullWithHint <= clampedMax)) {
-            return min(clampedMax, fullWithHint)
-        }
-        let withoutHint = leftPad + iconW + iconGap + textW + rightPad
-        return min(clampedMax, max(min(clampedMax, 68), withoutHint))
+        let desired = leftPad + iconW + iconGap + textW + rightPad
+        return min(clampedMax, max(min(clampedMax, 68), desired))
     }
 
     public func beginPathEditing() {
@@ -260,7 +237,6 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         isEditingPath = true
         isPathHovered = false
         pathLabel.isHidden = true
-        shortcutHintLabel.isHidden = true
         pathEditor.isHidden = false
         pathEditor.stringValue = editablePathString
         let textFont = DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
@@ -541,38 +517,12 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
         if isEditingPath {
             pathLabel.isHidden = true
-            shortcutHintLabel.isHidden = true
             pathEditor.isHidden = false
             pathEditor.frame = NSRect(x: textX, y: 0, width: max(40, bounds.width - textX - rightPad), height: h)
         } else {
             pathEditor.isHidden = true
             pathLabel.isHidden = false
-
-            let hint = shortcutHintLabel.stringValue
-            let hintGap: CGFloat = 8
-            var showHint = false
-            var hintW: CGFloat = 0
-            if !hint.isEmpty {
-                let hintFont = shortcutHintLabel.font ?? DesignTokens.typography(for: typographyTier).microFont
-                hintW = ceil((hint as NSString).size(withAttributes: [.font: hintFont]).width) + 4
-                let maxTextBeforeHint = bounds.width - rightPad - textX - hintGap - hintW
-                let pathFont = pathLabel.font ?? DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
-                let measuredTextW = ceil((pathLabel.stringValue as NSString).size(withAttributes: [.font: pathFont]).width) + 2
-                if bounds.width >= 140 {
-                    showHint = maxTextBeforeHint >= 48
-                } else if bounds.width >= 72 {
-                    showHint = maxTextBeforeHint >= measuredTextW
-                }
-            }
-            shortcutHintLabel.isHidden = !showHint
-            if showHint {
-                let hintX = bounds.width - rightPad - hintW
-                shortcutHintLabel.frame = NSRect(x: hintX, y: 0, width: hintW, height: h)
-                pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, hintX - textX - hintGap), height: h)
-            } else {
-                shortcutHintLabel.frame = .zero
-                pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, bounds.width - textX - rightPad), height: h)
-            }
+            pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, bounds.width - textX - rightPad), height: h)
         }
         window?.invalidateCursorRects(for: self)
     }
@@ -604,7 +554,6 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         }
 
         pathLabel.textColor = theme.inkPrimary
-        shortcutHintLabel.textColor = theme.inkTertiary
 
         let baseAccent =
             locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
@@ -757,7 +706,7 @@ public final class StatusBarView: NSView {
     public var pathBarViewForTesting: StatusBarPathView { pathBarView }
     public var visiblePathBarFrame: NSRect { pathBarView.isHidden ? .zero : pathBarView.frame }
     public var currentDisplayPath: String { pathBarView.currentDisplayPath }
-    public var shortcutHintText: String { pathBarView.shortcutHintText }
+    public var pathTooltipTextForTesting: String { pathBarView.pathTooltipTextForTesting }
     public var isEditingPath: Bool { pathBarView.isEditingPath }
     public var visibleMessageIconFrame: NSRect { messageIconView.isHidden ? .zero : messageIconView.frame }
     public var visibleMessageFrame: NSRect { messageLabel.isHidden ? .zero : messageLabel.frame }

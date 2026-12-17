@@ -1797,4 +1797,131 @@ extension GotooAITests {
             ) == nil
         )
     }
+
+    @Test("PrivacyGuard per-path AI permissions honor longest prefix override, symlink fail-closed, and sensitive file blocking")
+    func perPathAIPermissionLongestPrefixAndSymlinkFailClosed() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let publicDir = dir.appendingPathComponent("work/public", isDirectory: true)
+        let privateDir = publicDir.appendingPathComponent("private", isDirectory: true)
+        let secretDir = dir.appendingPathComponent("secret", isDirectory: true)
+        try FileManager.default.createDirectory(at: privateDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: secretDir, withIntermediateDirectories: true)
+
+        let publicDoc = publicDir.appendingPathComponent("doc.txt")
+        let privateDoc = privateDir.appendingPathComponent("doc2.txt")
+        let secretNote = secretDir.appendingPathComponent("note.txt")
+        let envFile = publicDir.appendingPathComponent(".env")
+        let escapeLink = publicDir.appendingPathComponent("escape.txt")
+        try Data("public".utf8).write(to: publicDoc)
+        try Data("private".utf8).write(to: privateDoc)
+        try Data("secret".utf8).write(to: secretNote)
+        try Data("TOKEN=1".utf8).write(to: envFile)
+        try FileManager.default.createSymbolicLink(at: escapeLink, withDestinationURL: secretNote)
+
+        var strictSettings = AISettings()
+        strictSettings.privacyMode = .strictLocal
+        strictSettings.setPathPermission(.allowCloud, forPath: publicDir.path)
+        strictSettings.setPathPermission(.localOnly, forPath: privateDir.path)
+
+        let pubDetail = PrivacyGuard.effectivePathPermissionDetail(for: publicDoc, settings: strictSettings)
+        #expect(pubDetail.permission == .allowCloud)
+        #expect(pubDetail.isFromPathRule == true)
+        #expect(PrivacyGuard.cloudAccessEvaluation(for: [publicDoc], settings: strictSettings) == .allowed)
+        #expect(PrivacyGuard.canSendToCloud(urls: [publicDoc], settings: strictSettings) == true)
+
+        let privDetail = PrivacyGuard.effectivePathPermissionDetail(for: privateDoc, settings: strictSettings)
+        #expect(privDetail.permission == .localOnly)
+        #expect(privDetail.isFromPathRule == true)
+        if case .blockedByPathRule(let matchedPath) = PrivacyGuard.cloudAccessEvaluation(for: [privateDoc], settings: strictSettings) {
+            #expect(matchedPath == privateDir.standardizedFileURL.path)
+        } else {
+            Issue.record("Expected blockedByPathRule for nested local-only folder")
+        }
+        #expect(PrivacyGuard.canSendToCloud(urls: [privateDoc], settings: strictSettings) == false)
+
+        // Symlink inside allowCloud folder targeting strictLocal parent must fail closed to localOnly.
+        let linkDetail = PrivacyGuard.effectivePathPermissionDetail(for: escapeLink, settings: strictSettings)
+        #expect(linkDetail.permission == .localOnly)
+        #expect(PrivacyGuard.canSendToCloud(urls: [escapeLink], settings: strictSettings) == false)
+
+        // Sensitive files stay blocked even under an allowCloud path rule.
+        if case .blockedBySensitiveFile(let count) = PrivacyGuard.cloudAccessEvaluation(for: [envFile], settings: strictSettings) {
+            #expect(count == 1)
+        } else {
+            Issue.record("Expected blockedBySensitiveFile for .env inside allowCloud folder")
+        }
+        #expect(PrivacyGuard.canSendToCloud(urls: [envFile], settings: strictSettings) == false)
+
+        var hybridSettings = AISettings()
+        hybridSettings.privacyMode = .hybridOptIn
+        hybridSettings.setPathPermission(.localOnly, forPath: privateDir.path)
+
+        let hybridPubDetail = PrivacyGuard.effectivePathPermissionDetail(for: publicDoc, settings: hybridSettings)
+        #expect(hybridPubDetail.permission == .allowCloud)
+        #expect(hybridPubDetail.isFromPathRule == false)
+        #expect(PrivacyGuard.cloudAccessEvaluation(for: [publicDoc], settings: hybridSettings) == .allowed)
+
+        let hybridPrivDetail = PrivacyGuard.effectivePathPermissionDetail(for: privateDoc, settings: hybridSettings)
+        #expect(hybridPrivDetail.permission == .localOnly)
+        #expect(hybridPrivDetail.isFromPathRule == true)
+        if case .blockedByPathRule(let matchedPath) = PrivacyGuard.cloudAccessEvaluation(for: [privateDoc], settings: hybridSettings) {
+            #expect(matchedPath == privateDir.standardizedFileURL.path)
+        } else {
+            Issue.record("Expected blockedByPathRule under hybridOptIn with explicit localOnly rule")
+        }
+    }
+
+    @Test("AIProviderRouter builds and enforces per-path cloud and local-only permissions")
+    func providerRouterRespectsPerPathAIPermissions() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let publicDir = dir.appendingPathComponent("work/public", isDirectory: true)
+        let privateDir = publicDir.appendingPathComponent("private", isDirectory: true)
+        try FileManager.default.createDirectory(at: privateDir, withIntermediateDirectories: true)
+
+        let publicDoc = publicDir.appendingPathComponent("quarterly-report.pdf")
+        let privateDoc = privateDir.appendingPathComponent("salary-notes.pdf")
+        try Data("report".utf8).write(to: publicDoc)
+        try Data("salary".utf8).write(to: privateDoc)
+
+        let router = AIProviderRouter()
+        var strictWithRules = AISettings()
+        strictWithRules.privacyMode = .strictLocal
+        strictWithRules.providerPreference = .auto
+        strictWithRules.setPathPermission(.allowCloud, forPath: publicDir.path)
+        strictWithRules.setPathPermission(.localOnly, forPath: privateDir.path)
+
+        let publicChain = router.buildProviders(settings: strictWithRules, cloudAPIKey: "sk-test-key", targetURLs: [publicDoc])
+        #expect(publicChain.map(\.providerID).contains("cloud-byok"))
+
+        let privateChain = router.buildProviders(settings: strictWithRules, cloudAPIKey: "sk-test-key", targetURLs: [privateDoc])
+        #expect(!privateChain.map(\.providerID).contains("cloud-byok"))
+
+        var hybridWithPrivateRule = AISettings()
+        hybridWithPrivateRule.privacyMode = .hybridOptIn
+        hybridWithPrivateRule.providerPreference = .cloudBYOK
+        hybridWithPrivateRule.indexedRoots = [dir.path]
+        hybridWithPrivateRule.setPathPermission(.localOnly, forPath: privateDir.path)
+
+        let privateDesc = FileContextSummary(
+            path: privateDoc.path,
+            name: privateDoc.lastPathComponent,
+            isDirectory: false,
+            kind: "pdf",
+            sizeBytes: 32,
+            modifiedAt: Date(),
+            ocrSnippet: "Salary review"
+        )
+        let plan = await router.planOrganization(
+            request: AIPlanningRequest(intent: "整理文档", targetDirectory: privateDir, files: [privateDesc]),
+            settings: hybridWithPrivateRule,
+            cloudAPIKey: "sk-test-key"
+        )
+        #expect(plan.isCloudSuggestion == false)
+        #expect(plan.fallbackReason?.contains("路径权限规则") == true)
+        #expect(plan.fallbackReason?.contains("仅限本地 AI") == true)
+    }
 }

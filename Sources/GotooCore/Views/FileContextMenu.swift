@@ -1,4 +1,5 @@
 import AppKit
+import GotooAI
 
 /// 文件与文件夹完整上下文菜单。
 @MainActor
@@ -83,6 +84,8 @@ public final class FileContextMenu: NSObject {
         case aiDedupeStudio
         case aiSemanticRename
         case aiIndexFolder
+        case setAIPathPermission(URL, AIPathPermission?)
+        case openAIPathPermissionPrefs
         case remoteDownload
         case remoteUpload
         case remoteNewFolder
@@ -499,7 +502,7 @@ public final class FileContextMenu: NSObject {
                 enabled: true
             )
             addArchiveSubmenu(to: menu, entries: entries, single: single)
-            addAISmartSubmenu(to: menu, entries: entries, single: single, enabled: true)
+            addAISmartSubmenu(to: menu, entries: entries, directory: directory, single: single, enabled: true)
             addMoreActionsSubmenu(to: menu, entries: entries, single: single, hasOtherPane: hasOtherPane)
         } else {
             add(
@@ -548,7 +551,7 @@ public final class FileContextMenu: NSObject {
                 isBackground: true,
                 enabled: directory != nil
             )
-            addAISmartSubmenu(to: menu, entries: [], single: false, enabled: directory != nil)
+            addAISmartSubmenu(to: menu, entries: [], directory: directory, single: false, enabled: directory != nil)
         }
         sanitizeSeparators(in: menu)
         return menu
@@ -793,7 +796,7 @@ public final class FileContextMenu: NSObject {
         menu.addItem(archiveItem)
     }
 
-    private func addAISmartSubmenu(to menu: NSMenu, entries: [FileEntry], single: Bool, enabled: Bool) {
+    private func addAISmartSubmenu(to menu: NSMenu, entries: [FileEntry], directory: URL?, single: Bool, enabled: Bool) {
         let aiItem = NSMenuItem(
             title: GotooL10n.text("contextMenu.aiSmart", defaultValue: "AI Intelligence"),
             action: nil,
@@ -865,6 +868,75 @@ public final class FileContextMenu: NSObject {
                 enabled: true
             )
         }
+
+        let targetFolderURL: URL? = {
+            if single, let first = entries.first, first.isDirectory, !first.isRemote, !first.isArchiveMember, first.url.isFileURL {
+                return first.url.standardizedFileURL
+            }
+            if entries.isEmpty || !entries.contains(where: { $0.isRemote || $0.isArchiveMember }),
+                let directory, directory.isFileURL, !ArchiveLocationURL.isArchiveURL(directory)
+            {
+                return directory.standardizedFileURL
+            }
+            return nil
+        }()
+        if let targetFolderURL {
+            aiSub.addItem(.separator())
+            let permItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.aiPathPermission", defaultValue: "Path AI Permission"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            let permSub = NSMenu()
+            permSub.autoenablesItems = false
+            let aiSettings = AppState.shared.settings.ai
+            let explicitRule = aiSettings.explicitPathPermissionRule(forPath: targetFolderURL.path)
+            let globalDefaultTitle =
+                (aiSettings.privacyMode == .hybridOptIn)
+                ? GotooL10n.text("prefs.ai.privacyAuthorizedCloud", defaultValue: "Authorized Cloud")
+                : GotooL10n.text("prefs.ai.privacyLocalOnly", defaultValue: "Local Only")
+
+            let allowCloudItem = add(
+                permSub,
+                GotooL10n.text("contextMenu.aiPathPermission.allowCloud", defaultValue: "Allow Cloud AI"),
+                #selector(actSetAIPathAllowCloud(_:)),
+                enabled: enabled
+            )
+            allowCloudItem.representedObject = targetFolderURL
+            allowCloudItem.state = (explicitRule?.permission == .allowCloud) ? .on : .off
+
+            let localOnlyItem = add(
+                permSub,
+                GotooL10n.text("contextMenu.aiPathPermission.localOnly", defaultValue: "Local AI Only"),
+                #selector(actSetAIPathLocalOnly(_:)),
+                enabled: enabled
+            )
+            localOnlyItem.representedObject = targetFolderURL
+            localOnlyItem.state = (explicitRule?.permission == .localOnly) ? .on : .off
+
+            let followGlobalItem = add(
+                permSub,
+                String(
+                    format: GotooL10n.text("contextMenu.aiPathPermission.followGlobal", defaultValue: "Follow Global Policy (%@)"),
+                    globalDefaultTitle
+                ),
+                #selector(actClearAIPathPermission(_:)),
+                enabled: enabled
+            )
+            followGlobalItem.representedObject = targetFolderURL
+            followGlobalItem.state = (explicitRule == nil) ? .on : .off
+
+            permSub.addItem(.separator())
+            add(
+                permSub,
+                GotooL10n.text("contextMenu.aiPathPermission.manage", defaultValue: "Manage All Path AI Rules…"),
+                #selector(actOpenAIPathPermissionPrefs),
+                enabled: true
+            )
+            permItem.submenu = permSub
+            aiSub.addItem(permItem)
+        }
+
         aiItem.submenu = aiSub
         menu.addItem(aiItem)
     }
@@ -1377,6 +1449,22 @@ public final class FileContextMenu: NSObject {
     @objc private func actAIDedupe() { onAction?(.aiDedupeStudio) }
     @objc private func actAISemanticRename() { onAction?(.aiSemanticRename) }
     @objc private func actAIIndexFolder() { onAction?(.aiIndexFolder) }
+    @objc private func actSetAIPathAllowCloud(_ sender: NSMenuItem) {
+        if let url = sender.representedObject as? URL {
+            onAction?(.setAIPathPermission(url, .allowCloud))
+        }
+    }
+    @objc private func actSetAIPathLocalOnly(_ sender: NSMenuItem) {
+        if let url = sender.representedObject as? URL {
+            onAction?(.setAIPathPermission(url, .localOnly))
+        }
+    }
+    @objc private func actClearAIPathPermission(_ sender: NSMenuItem) {
+        if let url = sender.representedObject as? URL {
+            onAction?(.setAIPathPermission(url, nil))
+        }
+    }
+    @objc private func actOpenAIPathPermissionPrefs() { onAction?(.openAIPathPermissionPrefs) }
     @objc private func actSort(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let k = SortKey(rawValue: raw) {
             onAction?(.sortBy(k))
