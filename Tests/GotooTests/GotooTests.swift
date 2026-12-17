@@ -5764,14 +5764,128 @@ struct GotooTests {
 
     // MARK: - 14. Fundamental File Manager Capabilities Coverage
 
-    @Test("ShortcutRegistry guarantees zero conflicts across all default action bindings")
+    @MainActor
+    @Test("ShortcutRegistry guarantees zero conflicts across all presets and NSMenu items")
     func shortcutRegistryAllDefaultsHaveZeroConflicts() {
-        for action in ShortcutActionID.allCases {
-            let binding = ShortcutRegistry.defaultBinding(for: action)
-            #expect(!binding.keyEquivalent.isEmpty, "Missing default binding for \(action.rawValue)")
-            let conflict = ShortcutRegistry.findConflict(for: binding, excluding: action, custom: [:])
-            #expect(conflict == nil, "Default binding conflict between \(action.rawValue) and \(conflict?.rawValue ?? "")")
+        let forbiddenLookUp = KeyBinding(key: "d", modifiers: [.control, .command])
+        for preset in ShortcutPreset.allCases {
+            for action in ShortcutActionID.allCases {
+                let binding = ShortcutRegistry.defaultBinding(for: action, preset: preset)
+                #expect(!binding.keyEquivalent.isEmpty, "Missing default binding for \(action.rawValue) in \(preset.rawValue)")
+                #expect(binding != forbiddenLookUp, "Action \(action.rawValue) in \(preset.rawValue) collides with macOS Look Up (⌃⌘D)")
+                let conflict = ShortcutRegistry.findConflict(for: binding, excluding: action, preset: preset, custom: [:])
+                #expect(conflict == nil, "Default binding conflict in \(preset.rawValue) between \(action.rawValue) and \(conflict?.rawValue ?? "")")
+            }
         }
+
+        let prevPreset = AppState.shared.settings.shortcutPreset
+        let prevCustom = AppState.shared.settings.customShortcuts
+        defer {
+            AppState.shared.updateSettings {
+                $0.shortcutPreset = prevPreset
+                $0.customShortcuts = prevCustom
+            }
+        }
+
+        func collectMenuBindings(in menu: NSMenu, prefix: String = "") -> [(path: String, key: String, mods: UInt)] {
+            var results: [(path: String, key: String, mods: UInt)] = []
+            for item in menu.items {
+                let itemPath = prefix.isEmpty ? item.title : "\(prefix) > \(item.title)"
+                if !item.keyEquivalent.isEmpty {
+                    let allowed: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+                    let normalizedMods = item.keyEquivalentModifierMask.intersection(allowed).rawValue
+                    results.append((itemPath, item.keyEquivalent.lowercased(), normalizedMods))
+                }
+                if let sub = item.submenu {
+                    results.append(contentsOf: collectMenuBindings(in: sub, prefix: itemPath))
+                }
+            }
+            return results
+        }
+
+        let delegate = AppDelegate()
+        for preset in ShortcutPreset.allCases {
+            AppState.shared.updateSettings {
+                $0.shortcutPreset = preset
+                $0.customShortcuts.removeAll()
+            }
+            let mainMenu = delegate.buildMainMenuForTesting()
+            let allBindings = collectMenuBindings(in: mainMenu)
+            var seen: [String: String] = [:]
+            for entry in allBindings {
+                let sig = "\(entry.key)|\(entry.mods)"
+                if let existing = seen[sig] {
+                    Issue.record("Duplicate menu shortcut in \(preset.rawValue): \(existing) vs \(entry.path) (\(sig))")
+                } else {
+                    seen[sig] = entry.path
+                }
+            }
+        }
+    }
+
+    @MainActor
+    @Test("UserSettings decodes missing shortcutPreset to gotooDefault and setShortcutPreset updates live menu bindings")
+    func shortcutPresetDecodingAndLiveMenuUpdates() throws {
+        // 1. Legacy settings.json without shortcutPreset decodes cleanly to .gotooDefault
+        let legacyJSON = Data("{\"showHiddenFiles\":true}".utf8)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: legacyJSON)
+        #expect(decoded.shortcutPreset == .gotooDefault)
+        #expect(decoded.showHiddenFiles == true)
+
+        let prevPreset = AppState.shared.settings.shortcutPreset
+        let prevCustom = AppState.shared.settings.customShortcuts
+        defer {
+            AppState.shared.updateSettings {
+                $0.shortcutPreset = prevPreset
+                $0.customShortcuts = prevCustom
+            }
+        }
+
+        // 2. Preserve non-conflicting custom override and clear conflicting override when switching preset
+        AppState.shared.updateSettings {
+            $0.shortcutPreset = .gotooDefault
+            $0.customShortcuts = [:]
+        }
+        let nonConflictingCustom = KeyBinding(key: "j", modifiers: [.command, .option, .shift])
+        let conflictingWithFinderDuplicate = KeyBinding(key: "d", modifiers: [.command])
+        AppState.shared.setShortcut(nonConflictingCustom, for: .refresh)
+        AppState.shared.setShortcut(conflictingWithFinderDuplicate, for: .goHome, clearConflictingAction: .cycleLayout)
+
+        let delegate = AppDelegate()
+        let mainMenu = delegate.buildMainMenuForTesting()
+
+        AppState.shared.setShortcutPreset(.finderCompatible)
+        #expect(AppState.shared.settings.shortcutPreset == .finderCompatible)
+        #expect(AppState.shared.binding(for: .refresh) == nonConflictingCustom)
+        #expect(AppState.shared.binding(for: .duplicate) == KeyBinding(key: "d", modifiers: [.command]))
+        #expect(AppState.shared.binding(for: .goDesktop) == KeyBinding(key: "d", modifiers: [.command, .shift]))
+        #expect(AppState.shared.binding(for: .connectServer) == KeyBinding(key: "k", modifiers: [.command, .shift]))
+        #expect(AppState.shared.binding(for: .cycleLayout) == KeyBinding(key: "b", modifiers: [.command, .option]))
+        #expect(AppState.shared.binding(for: .toggleDarkMode) == KeyBinding(key: "d", modifiers: [.command, .option, .shift]))
+        #expect(AppState.shared.binding(for: .goHome) == ShortcutRegistry.defaultBinding(for: .goHome, preset: .finderCompatible))
+
+        // 3. Live menu update via applyShortcuts reflects Finder bindings
+        delegate.applyShortcuts(from: AppState.shared.settings)
+
+        func findMenuItem(in menu: NSMenu, action: Selector) -> NSMenuItem? {
+            for item in menu.items {
+                if item.action == action { return item }
+                if let sub = item.submenu, let hit = findMenuItem(in: sub, action: action) {
+                    return hit
+                }
+            }
+            return nil
+        }
+
+        let dupItem = findMenuItem(in: mainMenu, action: NSSelectorFromString("duplicateSelected"))
+        let desktopItem = findMenuItem(in: mainMenu, action: NSSelectorFromString("goDesktop"))
+        let connectItem = findMenuItem(in: mainMenu, action: NSSelectorFromString("connectServer"))
+        #expect(dupItem?.keyEquivalent == "d")
+        #expect(dupItem?.keyEquivalentModifierMask == [.command])
+        #expect(desktopItem?.keyEquivalent == "d")
+        #expect(desktopItem?.keyEquivalentModifierMask == [.command, .shift])
+        #expect(connectItem?.keyEquivalent == "k")
+        #expect(connectItem?.keyEquivalentModifierMask == [.command, .shift])
     }
 
     @Test("FileService resolves symlink and Finder alias originals, locks files, and empties trash directory")

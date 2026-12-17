@@ -3286,7 +3286,11 @@ public final class AppState {
     // MARK: - 快捷键自定义
 
     public func binding(for action: ShortcutActionID) -> KeyBinding {
-        ShortcutRegistry.effectiveBinding(for: action, custom: settings.customShortcuts)
+        ShortcutRegistry.effectiveBinding(
+            for: action,
+            preset: settings.shortcutPreset,
+            custom: settings.customShortcuts
+        )
     }
 
     public func setShortcut(_ binding: KeyBinding?, for action: ShortcutActionID, clearConflictingAction: ShortcutActionID? = nil) {
@@ -3298,11 +3302,42 @@ public final class AppState {
             if let conflictID = clearConflictingAction {
                 s.customShortcuts[conflictID.rawValue] = KeyBinding(key: "", modifiers: [])
             }
-            if let binding, binding != ShortcutRegistry.defaultBinding(for: action) {
+            if let binding, binding != ShortcutRegistry.defaultBinding(for: action, preset: s.shortcutPreset) {
                 s.customShortcuts[action.rawValue] = binding
             } else {
                 s.customShortcuts.removeValue(forKey: action.rawValue)
             }
+        }
+        emit(.shortcuts)
+    }
+
+    public func setShortcutPreset(_ preset: ShortcutPreset) {
+        if let sharedParent {
+            sharedParent.setShortcutPreset(preset)
+            return
+        }
+        guard settings.shortcutPreset != preset else { return }
+        updateSettings { s in
+            s.shortcutPreset = preset
+            var sanitized = s.customShortcuts
+            for (rawKey, binding) in s.customShortcuts {
+                guard let action = ShortcutActionID(rawValue: rawKey) else {
+                    sanitized.removeValue(forKey: rawKey)
+                    continue
+                }
+                if binding.keyEquivalent.isEmpty || binding == ShortcutRegistry.defaultBinding(for: action, preset: preset) {
+                    sanitized.removeValue(forKey: rawKey)
+                }
+            }
+            for rawKey in sanitized.keys.sorted() {
+                guard let binding = sanitized[rawKey], let action = ShortcutActionID(rawValue: rawKey) else {
+                    continue
+                }
+                if ShortcutRegistry.findConflict(for: binding, excluding: action, preset: preset, custom: sanitized) != nil {
+                    sanitized.removeValue(forKey: rawKey)
+                }
+            }
+            s.customShortcuts = sanitized
         }
         emit(.shortcuts)
     }
