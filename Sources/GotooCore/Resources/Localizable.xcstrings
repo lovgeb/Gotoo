@@ -7424,6 +7424,54 @@
         }
       }
     },
+    "list.disclosure.collapse": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "折叠文件夹"
+          }
+        }
+      }
+    },
+    "list.disclosure.expand": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开文件夹"
+          }
+        }
+      }
+    },
+    "list.headerMenu.calculateAllFolderSizes": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calculate All Sizes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计算所有大小"
+          }
+        }
+      }
+    },
     "menu.app.about": {
       "comment": "About Gotoo menu item",
       "localizations": {
@@ -13247,6 +13295,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "窄窗格自动隐藏次要信息列"
+          }
+        }
+      }
+    },
+    "prefs.interface.list.calcFolderSizesSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Asynchronously compute local folder sizes in List view and use them when sorting by size"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在列表视图中后台异步计算本地文件夹大小，并用于按大小排序"
+          }
+        }
+      }
+    },
+    "prefs.interface.list.calcFolderSizesTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calculate All Folder Sizes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计算所有文件夹大小"
           }
         }
       }

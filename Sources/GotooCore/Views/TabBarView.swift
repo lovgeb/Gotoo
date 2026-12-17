@@ -3,7 +3,7 @@ import AppKit
 /// 顶部标签栏（30pt 高）。
 /// 顶部标签栏（32pt 高），包含胶囊标签轨道与标签页组上下文菜单。
 @MainActor
-public final class TabBarView: GotooFocusableView {
+public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
 
     public weak var stateOverride: AppState?
     public var onSelectTab: ((UUID) -> Void)?
@@ -52,6 +52,7 @@ public final class TabBarView: GotooFocusableView {
     private var draggedTabID: UUID?
     private var dropInsertionIndex: Int?
     private var dropTargetTabID: UUID?
+    private var springLoadingState = SpringLoadingState<UUID>()
     public private(set) var focusedActionTarget: KeyboardFocusTarget?
     public private(set) var focusedSlotIndex: Int?
     public private(set) var typographyTier: TypographyTier = .standard
@@ -451,6 +452,8 @@ public final class TabBarView: GotooFocusableView {
             let isActive = (tab.id == activeID)
             let isHovered = hoverPoint.map { rect.contains($0) } ?? false
             let isDropTarget = (tab.id == dropTargetTabID)
+            let springHighlight: NSSpringLoadingHighlight =
+                (tab.id == springLoadingState.target) ? springLoadingState.highlight : .none
             let isDraggingSource = (tab.id == draggedTabID)
 
             let pill = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
@@ -463,7 +466,13 @@ public final class TabBarView: GotooFocusableView {
                 dashed.lineWidth = 1.0
                 theme.accent.withAlphaComponent(0.6).setStroke()
                 dashed.stroke()
-            } else if isDropTarget {
+            } else if springHighlight == .emphasized {
+                theme.accent.withAlphaComponent(0.28).setFill()
+                pill.fill()
+                theme.accent.setStroke()
+                pill.lineWidth = 2.0
+                pill.stroke()
+            } else if isDropTarget || springHighlight != .none {
                 theme.accent.withAlphaComponent(0.18).setFill()
                 pill.fill()
                 theme.accent.setStroke()
@@ -702,19 +711,29 @@ public final class TabBarView: GotooFocusableView {
     }
 
     public override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        springLoadingState.exit()
         setDropTargetTabID(nil)
+        needsDisplay = true
     }
 
     public override func draggingEnded(_ sender: any NSDraggingInfo) {
+        springLoadingState.exit()
         setDropTargetTabID(nil)
+        needsDisplay = true
     }
 
     public override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
+        springLoadingState.exit()
         setDropTargetTabID(nil)
+        needsDisplay = true
     }
 
     public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        defer { setDropTargetTabID(nil) }
+        defer {
+            springLoadingState.exit()
+            setDropTargetTabID(nil)
+            needsDisplay = true
+        }
         let pt = convert(sender.draggingLocation, from: nil)
         guard let item = tabRects.first(where: { $0.rect.contains(pt) }),
             let tab = tabs.first(where: { $0.id == item.id }),
@@ -729,6 +748,55 @@ public final class TabBarView: GotooFocusableView {
         }
         onDropURLsToTab?(tab.id, urls, isCopy)
         return true
+    }
+
+    private func springLoadingTargetTabID(for draggingInfo: NSDraggingInfo) -> UUID? {
+        let urls = FileDragDrop.fileURLs(from: draggingInfo)
+        let promises = urls.isEmpty ? FileDragDrop.filePromiseReceivers(from: draggingInfo) : []
+        guard !urls.isEmpty || !promises.isEmpty else { return nil }
+        let pt = convert(draggingInfo.draggingLocation, from: nil)
+        guard let item = tabRects.first(where: { $0.rect.contains(pt) }),
+            item.id != activeID
+        else {
+            return nil
+        }
+        return item.id
+    }
+
+    public func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
+        let target = springLoadingTargetTabID(for: draggingInfo)
+        let options = springLoadingState.enter(target: target)
+        needsDisplay = true
+        return options
+    }
+
+    public func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
+        let target = springLoadingTargetTabID(for: draggingInfo)
+        let (options, targetChanged) = springLoadingState.update(target: target)
+        if targetChanged {
+            draggingInfo.resetSpringLoading()
+            needsDisplay = true
+        }
+        return options
+    }
+
+    public func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
+        if springLoadingState.updateHighlight(draggingInfo.springLoadingHighlight) {
+            needsDisplay = true
+        }
+    }
+
+    public func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
+        let target = springLoadingState.activate(activated)
+        needsDisplay = true
+        if let tabID = target, tabID != activeID {
+            onSelectTab?(tabID)
+        }
+    }
+
+    public func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
+        springLoadingState.exit()
+        needsDisplay = true
     }
 
     private func validateTabDrop(_ sender: NSDraggingInfo) -> NSDragOperation {

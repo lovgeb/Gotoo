@@ -854,7 +854,8 @@ public enum FileService {
         _ entries: [FileEntry],
         by key: SortKey,
         ascending: Bool,
-        folderPlacement: FolderPlacement = .top
+        folderPlacement: FolderPlacement = .top,
+        cachedDirectorySizes: [String: Int64] = [:]
     ) -> [FileEntry] {
         func tieBreak(_ lhs: FileEntry, _ rhs: FileEntry) -> Bool {
             let nameCmp = lhs.name.localizedStandardCompare(rhs.name)
@@ -933,11 +934,25 @@ public enum FileService {
                 return tieBreak(lhs, rhs)
 
             case .size:
-                return compareOptional(lhs.fileSize, rhs.fileSize, lhs: lhs, rhs: rhs, ascending: ascending)
+                let lSize: Int64? =
+                    lhs.isEffectiveFolder
+                    ? (cachedDirectorySizes[lhs.url.standardizedFileURL.path] ?? lhs.fileSize)
+                    : lhs.fileSize
+                let rSize: Int64? =
+                    rhs.isEffectiveFolder
+                    ? (cachedDirectorySizes[rhs.url.standardizedFileURL.path] ?? rhs.fileSize)
+                    : rhs.fileSize
+                return compareOptional(lSize, rSize, lhs: lhs, rhs: rhs, ascending: ascending)
 
             case .sizeOnDisk:
-                let lVal: Int64? = lhs.isEffectiveFolder ? nil : (lhs.sizeOnDisk ?? (lhs.isRemote ? 0 : lhs.fileSize))
-                let rVal: Int64? = rhs.isEffectiveFolder ? nil : (rhs.sizeOnDisk ?? (rhs.isRemote ? 0 : rhs.fileSize))
+                let lVal: Int64? =
+                    lhs.isEffectiveFolder
+                    ? cachedDirectorySizes[lhs.url.standardizedFileURL.path]
+                    : (lhs.sizeOnDisk ?? (lhs.isRemote ? 0 : lhs.fileSize))
+                let rVal: Int64? =
+                    rhs.isEffectiveFolder
+                    ? cachedDirectorySizes[rhs.url.standardizedFileURL.path]
+                    : (rhs.sizeOnDisk ?? (rhs.isRemote ? 0 : rhs.fileSize))
                 return compareOptional(lVal, rVal, lhs: lhs, rhs: rhs, ascending: ascending)
 
             case .date:
@@ -987,7 +1002,8 @@ public enum FileService {
         sortKey: SortKey,
         ascending: Bool,
         folderPlacement: FolderPlacement,
-        referenceDate: Date = Date()
+        referenceDate: Date = Date(),
+        cachedDirectorySizes: [String: Int64] = [:]
     ) -> [FileEntryGroup] {
         guard !entries.isEmpty else { return [] }
         if groupBy == .none {
@@ -995,13 +1011,25 @@ public enum FileService {
                 FileEntryGroup(
                     id: "all",
                     title: "",
-                    entries: sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+                    entries: sortEntries(
+                        entries,
+                        by: sortKey,
+                        ascending: ascending,
+                        folderPlacement: folderPlacement,
+                        cachedDirectorySizes: cachedDirectorySizes
+                    )
                 )
             ]
         }
 
         func sortBucket(_ items: [FileEntry]) -> [FileEntry] {
-            sortEntries(items, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+            sortEntries(
+                items,
+                by: sortKey,
+                ascending: ascending,
+                folderPlacement: folderPlacement,
+                cachedDirectorySizes: cachedDirectorySizes
+            )
         }
 
         switch groupBy {

@@ -812,3 +812,59 @@ public enum FileDragDrop {
         return onDropPromises?(promises, destination) ?? receiveFilePromises(promises, to: destination)
     }
 }
+
+/// 跨导航视图共享的 `NSSpringLoadingDestination` 状态机，封装目标追踪、高亮过渡、目标切换重置及激活触发。
+public struct SpringLoadingState<Target: Equatable>: Equatable {
+    public private(set) var target: Target?
+    public private(set) var highlight: NSSpringLoadingHighlight = .none
+    public private(set) var isActivated: Bool = false
+
+    public init() {}
+
+    public mutating func enter(target: Target?, continuous: Bool = false) -> NSSpringLoadingOptions {
+        self.target = target
+        self.isActivated = false
+        guard target != nil else {
+            self.highlight = .none
+            return []
+        }
+        return continuous ? [.enabled, .continuousActivation] : [.enabled]
+    }
+
+    public mutating func update(target: Target?, continuous: Bool = false) -> (options: NSSpringLoadingOptions, targetChanged: Bool) {
+        let changed = (self.target != target)
+        if changed {
+            self.target = target
+            self.isActivated = false
+            if target == nil {
+                self.highlight = .none
+            }
+        }
+        let options: NSSpringLoadingOptions =
+            target == nil
+            ? []
+            : (continuous ? [.enabled, .continuousActivation] : [.enabled])
+        return (options, changed)
+    }
+
+    @discardableResult
+    public mutating func updateHighlight(_ newHighlight: NSSpringLoadingHighlight) -> Bool {
+        guard highlight != newHighlight else { return false }
+        highlight = newHighlight
+        return true
+    }
+
+    public mutating func activate(_ activated: Bool) -> Target? {
+        isActivated = activated
+        return activated ? target : nil
+    }
+
+    @discardableResult
+    public mutating func exit() -> Bool {
+        let hadState = (target != nil || highlight != .none || isActivated)
+        target = nil
+        highlight = .none
+        isActivated = false
+        return hadState
+    }
+}

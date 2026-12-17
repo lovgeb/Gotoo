@@ -1513,6 +1513,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.autoCloseListColumns.toggle() }
                     AppState.shared.applyDensity(AppState.shared.settings.density)
                 },
+                .toggle(
+                    title: GotooL10n.text("prefs.interface.list.calcFolderSizesTitle", defaultValue: "Calculate All Folder Sizes"),
+                    subtitle: GotooL10n.text(
+                        "prefs.interface.list.calcFolderSizesSub",
+                        defaultValue: "Asynchronously compute local folder sizes in List view and use them when sorting by size"),
+                    isOn: settings.calculateAllFolderSizes
+                ) { _ in
+                    AppState.shared.updateSettings { $0.calculateAllFolderSizes.toggle() }
+                    AppState.shared.applyDensity(AppState.shared.settings.density)
+                },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading(

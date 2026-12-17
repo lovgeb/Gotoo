@@ -1208,6 +1208,15 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         return formattedSize
     }
 
+    public func formattedSizeOnDisk(cachedDirectorySize: Int64?) -> String {
+        if isDirectory && !isPackage {
+            guard let cachedDirectorySize else { return "—" }
+            if cachedDirectorySize <= 0 { return "0 字节" }
+            return FileSizeFormatter.formatSystem(cachedDirectorySize)
+        }
+        return formattedSizeOnDisk
+    }
+
     public var availabilityText: String {
         if isArchiveMember { return "只读归档" }
         return cloudSyncState?.displayLabel ?? (isRemote ? "仅云端" : "本地")
@@ -1259,6 +1268,14 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         if isDirectory && !isPackage { return "—" }
         guard let fileSize else { return "—" }
         return FileSizeFormatter.formatCompact(fileSize)
+    }
+
+    public func formattedSize(cachedDirectorySize: Int64?) -> String {
+        if isDirectory && !isPackage {
+            guard let cachedDirectorySize else { return "—" }
+            return FileSizeFormatter.formatCompact(cachedDirectorySize)
+        }
+        return formattedSize
     }
 
     public var formattedDate: String {

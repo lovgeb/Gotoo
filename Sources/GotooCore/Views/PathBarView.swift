@@ -1079,10 +1079,10 @@ private final class AncestorDropPayload: NSObject {
 }
 
 @MainActor
-private final class EllipsisSegmentButton: GotooFocusableView {
+private final class EllipsisSegmentButton: GotooFocusableView, NSSpringLoadingDestination {
     private var hovered = false
     private var isDropHighlighted = false
-    private var dragHoverTask: Task<Void, Never>?
+    private var springLoadingState = SpringLoadingState<Bool>()
 
     var onClick: ((NSView) -> Void)?
     var onMoveFocus: ((Int) -> Void)?
@@ -1102,8 +1102,11 @@ private final class EllipsisSegmentButton: GotooFocusableView {
     override var focusRingCornerRadius: CGFloat { 4 }
 
     func cancelPendingDragHover() {
-        dragHoverTask?.cancel()
-        dragHoverTask = nil
+        let hadHighlight = springLoadingState.highlight != .none || springLoadingState.target != nil
+        springLoadingState.exit()
+        if hadHighlight {
+            needsDisplay = true
+        }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -1163,7 +1166,15 @@ private final class EllipsisSegmentButton: GotooFocusableView {
 
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        if isDropHighlighted {
+        if springLoadingState.highlight == .emphasized {
+            theme.accent.withAlphaComponent(0.28).setFill()
+            let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+            let p = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
+            p.fill()
+            theme.accent.setStroke()
+            p.lineWidth = 1.8
+            p.stroke()
+        } else if isDropHighlighted || springLoadingState.highlight != .none {
             theme.accent.withAlphaComponent(0.18).setFill()
             let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
             let p = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
@@ -1213,16 +1224,6 @@ private final class EllipsisSegmentButton: GotooFocusableView {
             isDropHighlighted = nextHighlight
             needsDisplay = true
         }
-        cancelPendingDragHover()
-        if !op.isEmpty {
-            let urls = FileDragDrop.fileURLs(from: sender)
-            let isCopy = FileDragDrop.isCopyForced(info: sender)
-            dragHoverTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(350))
-                guard let self, !Task.isCancelled, self.isDropHighlighted else { return }
-                self.onDragHoverTriggered?(urls, isCopy, self)
-            }
-        }
         return op
     }
 
@@ -1233,10 +1234,46 @@ private final class EllipsisSegmentButton: GotooFocusableView {
             isDropHighlighted = nextHighlight
             needsDisplay = true
         }
-        if op.isEmpty {
-            cancelPendingDragHover()
-        }
         return op
+    }
+
+    func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
+        let valid = !(onValidateDrag?(draggingInfo) ?? []).isEmpty
+        let options = springLoadingState.enter(target: valid ? true : nil)
+        needsDisplay = true
+        return options
+    }
+
+    func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
+        let valid = !(onValidateDrag?(draggingInfo) ?? []).isEmpty
+        let (options, targetChanged) = springLoadingState.update(target: valid ? true : nil)
+        if targetChanged {
+            draggingInfo.resetSpringLoading()
+            needsDisplay = true
+        }
+        return options
+    }
+
+    func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
+        if springLoadingState.updateHighlight(draggingInfo.springLoadingHighlight) {
+            needsDisplay = true
+        }
+    }
+
+    func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
+        let target = springLoadingState.activate(activated)
+        needsDisplay = true
+        if target == true {
+            let urls = FileDragDrop.fileURLs(from: draggingInfo)
+            guard !urls.isEmpty else { return }
+            let isCopy = FileDragDrop.isCopyForced(info: draggingInfo)
+            onDragHoverTriggered?(urls, isCopy, self)
+        }
+    }
+
+    func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
+        springLoadingState.exit()
+        needsDisplay = true
     }
 
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
@@ -1269,7 +1306,7 @@ private final class EllipsisSegmentButton: GotooFocusableView {
 }
 
 @MainActor
-internal final class SegmentButton: GotooFocusableView {
+internal final class SegmentButton: GotooFocusableView, NSSpringLoadingDestination {
     private let title: String
     internal let url: URL
     internal let cloudAccountID: UUID?
@@ -1280,6 +1317,7 @@ internal final class SegmentButton: GotooFocusableView {
     private let leadingSymbolTint: NSColor?
     private var hovered = false
     private var isDropHighlighted = false
+    private var springLoadingState = SpringLoadingState<URL>()
 
     var onClick: ((URL) -> Void)?
     var onShowSiblings: ((URL, NSView) -> Void)?
@@ -1393,7 +1431,15 @@ internal final class SegmentButton: GotooFocusableView {
         let theme = AppState.shared.resolvedTheme
         let trailingReserve: CGFloat = isLast ? 12 : (hasSiblingMenu ? DesignTokens.minPointerTarget + 6 : 22)
         let textW = max(10, bounds.width - trailingReserve)
-        if isDropHighlighted {
+        if springLoadingState.highlight == .emphasized {
+            theme.accent.withAlphaComponent(0.28).setFill()
+            let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+            let p = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
+            p.fill()
+            theme.accent.setStroke()
+            p.lineWidth = 1.8
+            p.stroke()
+        } else if isDropHighlighted || springLoadingState.highlight != .none {
             theme.accent.withAlphaComponent(0.18).setFill()
             let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
             let p = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
@@ -1469,21 +1515,25 @@ internal final class SegmentButton: GotooFocusableView {
     }
 
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        springLoadingState.exit()
         isDropHighlighted = false
         needsDisplay = true
     }
 
     override func draggingEnded(_ sender: any NSDraggingInfo) {
+        springLoadingState.exit()
         isDropHighlighted = false
         needsDisplay = true
     }
 
     override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
+        springLoadingState.exit()
         isDropHighlighted = false
         needsDisplay = true
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        springLoadingState.exit()
         isDropHighlighted = false
         needsDisplay = true
         let urls = FileDragDrop.fileURLs(from: sender)
@@ -1494,6 +1544,51 @@ internal final class SegmentButton: GotooFocusableView {
         }
         onDropFiles?(urls, url, isCopy)
         return true
+    }
+
+    func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
+        let target = springLoadingTargetURL(for: draggingInfo)
+        let options = springLoadingState.enter(target: target)
+        needsDisplay = true
+        return options
+    }
+
+    func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
+        let target = springLoadingTargetURL(for: draggingInfo)
+        let (options, targetChanged) = springLoadingState.update(target: target)
+        if targetChanged {
+            draggingInfo.resetSpringLoading()
+            needsDisplay = true
+        }
+        return options
+    }
+
+    func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
+        if springLoadingState.updateHighlight(draggingInfo.springLoadingHighlight) {
+            needsDisplay = true
+        }
+    }
+
+    func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
+        let target = springLoadingState.activate(activated)
+        needsDisplay = true
+        if let target {
+            onClick?(target)
+        }
+    }
+
+    func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
+        springLoadingState.exit()
+        needsDisplay = true
+    }
+
+    private func springLoadingTargetURL(for sender: NSDraggingInfo) -> URL? {
+        guard !isLast, url.isFileURL else { return nil }
+        let urls = FileDragDrop.fileURLs(from: sender)
+        guard !urls.isEmpty else { return nil }
+        let isCopy = FileDragDrop.isCopyForced(info: sender)
+        let op = FileDragDrop.resolveDropOperation(urls: urls, destination: url, forceCopy: isCopy)
+        return op.isEmpty ? nil : url
     }
 
     private func validateSegmentDrop(_ sender: NSDraggingInfo) -> NSDragOperation {

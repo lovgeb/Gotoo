@@ -379,6 +379,7 @@ public struct UserSettings: Codable, Sendable {
     public var showHiddenSidebarItems: Bool = false
     public var visibleListColumns: [String] = ["name", "size", "kind", "date"]
     public var autoCloseListColumns: Bool = true
+    public var calculateAllFolderSizes: Bool = false
 
     public var newFileTemplates: [NewFileTemplate] = NewFileTemplate.builtInDefaults
     public var customEditorApp: String = ""
@@ -418,7 +419,7 @@ public struct UserSettings: Codable, Sendable {
         case cloudAccounts, locationColors, volumeSpaceDisplay, locationIndicationMode
         case showCloudLocations, showVolumesSection, showRemoteLocations
         case hiddenSidebarItemIDs, showHiddenSidebarItems
-        case visibleListColumns, autoCloseListColumns
+        case visibleListColumns, autoCloseListColumns, calculateAllFolderSizes
         case newFileTemplates, customEditorApp, quickLaunchItems
         case fileColoringEnabled, fileColoringIgnoreSelected, fileColorRules
         case autoInstallAppPackages, autoEjectAfterAppInstall
@@ -554,6 +555,7 @@ public struct UserSettings: Codable, Sendable {
         let decodedColumns = try c.decodeIfPresent([String].self, forKey: .visibleListColumns) ?? ["name", "size", "kind", "date"]
         visibleListColumns = decodedColumns.isEmpty ? ["name", "size", "kind", "date"] : decodedColumns
         autoCloseListColumns = try c.decodeIfPresent(Bool.self, forKey: .autoCloseListColumns) ?? true
+        calculateAllFolderSizes = try c.decodeIfPresent(Bool.self, forKey: .calculateAllFolderSizes) ?? false
 
         newFileTemplates = try c.decodeIfPresent([NewFileTemplate].self, forKey: .newFileTemplates) ?? NewFileTemplate.builtInDefaults
         customEditorApp = try c.decodeIfPresent(String.self, forKey: .customEditorApp) ?? ""
