@@ -48,6 +48,7 @@ public enum AsyncProcessRunner {
         arguments: [String] = [],
         environment: [String: String]? = nil,
         currentDirectoryURL: URL? = nil,
+        stdinData: Data? = nil,
         captureStdout: Bool = true,
         captureStderr: Bool = true,
         maxStdoutBytes: Int? = nil,
@@ -68,6 +69,7 @@ public enum AsyncProcessRunner {
             arguments: arguments,
             environment: environment,
             currentDirectoryURL: currentDirectoryURL,
+            stdinData: stdinData,
             captureStdout: captureStdout,
             captureStderr: captureStderr,
             maxStdoutBytes: maxStdoutBytes,
@@ -105,6 +107,8 @@ public enum AsyncProcessRunner {
 private final class ProcessRunCoordinator: @unchecked Sendable {
     private let lock = NSLock()
     private let process: Process
+    private let stdinPipe: Pipe?
+    private let stdinData: Data?
     private let stdoutPipe: Pipe?
     private let stderrPipe: Pipe?
     private let maxStdoutBytes: Int?
@@ -131,6 +135,7 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
         arguments: [String],
         environment: [String: String]?,
         currentDirectoryURL: URL?,
+        stdinData: Data?,
         captureStdout: Bool,
         captureStderr: Bool,
         maxStdoutBytes: Int?,
@@ -147,12 +152,18 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
             proc.currentDirectoryURL = currentDirectoryURL
         }
 
+        let inPipe: Pipe? = stdinData != nil ? Pipe() : nil
+        if let inPipe {
+            proc.standardInput = inPipe
+        }
         let outPipe: Pipe? = captureStdout ? Pipe() : nil
         let errPipe: Pipe? = captureStderr ? Pipe() : nil
         proc.standardOutput = outPipe ?? FileHandle.nullDevice
         proc.standardError = errPipe ?? FileHandle.nullDevice
 
         self.process = proc
+        self.stdinPipe = inPipe
+        self.stdinData = stdinData
         self.stdoutPipe = outPipe
         self.stderrPipe = errPipe
         self.maxStdoutBytes = maxStdoutBytes
@@ -202,6 +213,11 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
             cleanupHandlers()
             cont?.resume()
             return
+        }
+
+        if let stdinPipe, let stdinData {
+            try? stdinPipe.fileHandleForWriting.write(contentsOf: stdinData)
+            try? stdinPipe.fileHandleForWriting.close()
         }
 
         let actionAfterLaunch: (shouldTerminate: Bool, pid: Int32) = lock.withLock {

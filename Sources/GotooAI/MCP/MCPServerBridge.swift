@@ -43,21 +43,42 @@ public final class MCPServerBridge: @unchecked Sendable {
         defaultSupportDirectory.appendingPathComponent("PendingPlans", isDirectory: true)
     }
 
+    public static var defaultSettingsURL: URL {
+        defaultSupportDirectory.appendingPathComponent("settings.json")
+    }
+
+    private struct SettingsFileStamp: Equatable {
+        let modDate: Date?
+        let fileSize: UInt64?
+        let fileNumber: UInt64?
+    }
+
     private let indexStore: SemanticIndexStore
     private let contextURL: URL
     private let pendingPlansDir: URL
-    private let settings: AISettings
+    private let settingsURL: URL?
+    private let settingsLock = NSLock()
+    private var cachedSettings: AISettings
+    private var lastSettingsStamp: SettingsFileStamp?
 
     public init(
         indexStore: SemanticIndexStore,
         contextURL: URL = MCPServerBridge.defaultContextURL,
         pendingPlansDir: URL = MCPServerBridge.defaultPendingPlansDirectory,
-        settings: AISettings = AISettings()
+        settings: AISettings = AISettings(),
+        settingsURL: URL? = nil
     ) {
         self.indexStore = indexStore
         self.contextURL = contextURL
         self.pendingPlansDir = pendingPlansDir
-        self.settings = settings
+        self.settingsURL = settingsURL
+        if let settingsURL, let loaded = Self.loadPersistedAISettingsIfPresent(from: settingsURL) {
+            self.cachedSettings = loaded
+            self.lastSettingsStamp = Self.readSettingsStamp(at: settingsURL)
+        } else {
+            self.cachedSettings = settings
+            self.lastSettingsStamp = settingsURL.flatMap { Self.readSettingsStamp(at: $0) }
+        }
     }
 
     public static func runDefaultStdio() async {
@@ -65,22 +86,52 @@ public final class MCPServerBridge: @unchecked Sendable {
             return
         }
         let store = SemanticIndexStore(database: db)
-        let loadedSettings = loadPersistedAISettings()
-        let bridge = MCPServerBridge(indexStore: store, settings: loadedSettings)
+        let settingsURL = defaultSettingsURL
+        let loadedSettings = loadPersistedAISettings(from: settingsURL)
+        let bridge = MCPServerBridge(indexStore: store, settings: loadedSettings, settingsURL: settingsURL)
         await bridge.runStdioLoop()
     }
 
-    private static func loadPersistedAISettings() -> AISettings {
-        let settingsURL = defaultSupportDirectory.appendingPathComponent("settings.json")
+    private static func readSettingsStamp(at url: URL) -> SettingsFileStamp? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return nil
+        }
+        let modDate = attrs[.modificationDate] as? Date
+        let fileSize = (attrs[.size] as? NSNumber)?.uint64Value
+        let fileNumber = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
+        return SettingsFileStamp(modDate: modDate, fileSize: fileSize, fileNumber: fileNumber)
+    }
+
+    private static func loadPersistedAISettingsIfPresent(from settingsURL: URL) -> AISettings? {
         guard let data = try? Data(contentsOf: settingsURL),
             let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let aiDict = raw["ai"],
             let aiData = try? JSONSerialization.data(withJSONObject: aiDict),
             let ai = try? JSONDecoder().decode(AISettings.self, from: aiData)
         else {
-            return AISettings()
+            return nil
         }
         return ai
+    }
+
+    private static func loadPersistedAISettings(from settingsURL: URL = defaultSettingsURL) -> AISettings {
+        loadPersistedAISettingsIfPresent(from: settingsURL) ?? AISettings()
+    }
+
+    private func currentSettings() -> AISettings {
+        settingsLock.lock()
+        defer { settingsLock.unlock() }
+        guard let settingsURL else {
+            return cachedSettings
+        }
+        let stamp = Self.readSettingsStamp(at: settingsURL)
+        if stamp != lastSettingsStamp {
+            lastSettingsStamp = stamp
+            if let reloaded = Self.loadPersistedAISettingsIfPresent(from: settingsURL) {
+                cachedSettings = reloaded
+            }
+        }
+        return cachedSettings
     }
 
     public func runStdioLoop() async {
@@ -274,6 +325,7 @@ public final class MCPServerBridge: @unchecked Sendable {
     private func handleToolCall(id: Any?, name: String, args: [String: Any]) async -> String? {
         switch name {
         case "gotoo_search_semantic":
+            let activeSettings = currentSettings()
             let query = ((args["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !query.isEmpty else {
                 return encodeError(id: id, code: -32602, message: "Missing required parameter: query")
@@ -290,7 +342,7 @@ public final class MCPServerBridge: @unchecked Sendable {
                 if res.path != std.path {
                     ignore.append(contentsOf: PrivacyGuard.loadGotooIgnore(around: res.deletingLastPathComponent()))
                 }
-                return !PrivacyGuard.isSensitive(url: hit.url, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore)
+                return !PrivacyGuard.isSensitive(url: hit.url, customPatterns: activeSettings.customIgnorePatterns, ignorePatterns: ignore)
             }
             let payload: [[String: Any]] = hits.map {
                 [
@@ -318,6 +370,7 @@ public final class MCPServerBridge: @unchecked Sendable {
     }
 
     private func handleProposeFilePlan(id: Any?, args: [String: Any]) -> String? {
+        let activeSettings = currentSettings()
         let title = (args["title"] as? String) ?? "外部 Agent 文件建议"
         let summary = (args["summary"] as? String) ?? "由外部 MCP Agent 提交，待人类 Ghost-Diff 审批"
         let clientName = (args["client_name"] as? String) ?? "MCP Agent"
@@ -325,7 +378,7 @@ public final class MCPServerBridge: @unchecked Sendable {
             return encodeToolText(id: id, text: "operations 不能为空", isError: true)
         }
 
-        let allowedRootURLs = PrivacyGuard.allowedRootURLs(from: settings)
+        let allowedRootURLs = PrivacyGuard.allowedRootURLs(from: activeSettings)
         guard !allowedRootURLs.isEmpty else {
             return encodeToolText(
                 id: id,
@@ -341,7 +394,7 @@ public final class MCPServerBridge: @unchecked Sendable {
             if res.path != std.path {
                 ignore.append(contentsOf: PrivacyGuard.loadGotooIgnore(around: res.deletingLastPathComponent()))
             }
-            return PrivacyGuard.isSensitive(url: url, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore)
+            return PrivacyGuard.isSensitive(url: url, customPatterns: activeSettings.customIgnorePatterns, ignorePatterns: ignore)
         }
 
         var ops: [AIFileOperation] = []
@@ -406,7 +459,7 @@ public final class MCPServerBridge: @unchecked Sendable {
                 isCloudSuggestion: false,
                 operations: ops
             ),
-            settings: settings,
+            settings: activeSettings,
             allowedRoots: allowedRootURLs
         )
 

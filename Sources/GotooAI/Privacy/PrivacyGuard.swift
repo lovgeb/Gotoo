@@ -266,6 +266,26 @@ public enum PrivacyGuard {
         return false
     }
 
+    public static let defaultGotooIgnoreTemplate = """
+        # Gotoo AI & MCP ignore rules (one pattern per line)
+        # Lines starting with # are comments. Matching files and folders are excluded from indexing and MCP file plans.
+        # Examples:
+        # build/
+        # dist/
+        # *.tmp
+        # private-drafts/
+        """
+
+    @discardableResult
+    public static func ensureGotooIgnoreFile(in directory: URL) throws -> URL {
+        let dirURL = directory.standardizedFileURL
+        let ignoreURL = dirURL.appendingPathComponent(".gotooignore")
+        if !FileManager.default.fileExists(atPath: ignoreURL.path) {
+            try (defaultGotooIgnoreTemplate + "\n").write(to: ignoreURL, atomically: true, encoding: .utf8)
+        }
+        return ignoreURL
+    }
+
     public static func loadGotooIgnore(around directory: URL) -> [String] {
         var patterns: [String] = []
         var cursor = directory.standardizedFileURL

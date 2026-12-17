@@ -16,6 +16,34 @@ public final class WindowSheetCoordinator {
     public static var promptTextHandlerForTesting:
         ((_ title: String, _ message: String, _ initialValue: String, _ placeholder: String?, _ confirmTitle: String, _ cancelTitle: String) -> String?)?
 
+    /// 供单元测试注入的信息提示回调钩子（为 `nil` 时走真实窗口 Sheet）。
+    public static var informHandlerForTesting: ((_ title: String, _ message: String, _ okTitle: String) -> Void)?
+
+    /// 以窗口级信息 Sheet 展示帮助或诊断摘要，不阻塞其他 Gotoo 窗口。
+    public static func inform(
+        in window: NSWindow?,
+        title: String,
+        message: String,
+        okTitle: String = "OK",
+        style: NSAlert.Style = .informational
+    ) {
+        if let hook = informHandlerForTesting {
+            hook(title, message, okTitle)
+            return
+        }
+        guard let hostWindow = resolveHostWindow(preferred: window) else {
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = style
+        alert.messageText = title
+        alert.informativeText = message
+        let okButton = alert.addButton(withTitle: okTitle)
+        okButton.keyEquivalent = "\r"
+        alert.window.appearance = AppState.shared.resolvedTheme.appearance
+        alert.beginSheetModal(for: hostWindow) { _ in }
+    }
+
     /// 以窗口级确认 Sheet 请求用户确认，不阻塞其他 Gotoo 窗口。
     public static func confirm(
         in window: NSWindow?,

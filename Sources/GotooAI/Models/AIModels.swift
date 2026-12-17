@@ -75,6 +75,46 @@ public enum AIProviderPreference: String, CaseIterable, LegacyRawValueDecodable 
     }
 }
 
+public enum AIProviderPreset: String, CaseIterable, Sendable, Equatable {
+    case ollama
+    case mlxLMStudio
+    case openAI
+    case openRouter
+
+    public var baseURL: String {
+        switch self {
+        case .ollama: return AISettings.defaultOllamaBaseURL
+        case .mlxLMStudio: return "http://127.0.0.1:1234/v1"
+        case .openAI: return AISettings.defaultCloudBaseURL
+        case .openRouter: return "https://openrouter.ai/api/v1"
+        }
+    }
+
+    public var isCloud: Bool {
+        switch self {
+        case .ollama, .mlxLMStudio: return false
+        case .openAI, .openRouter: return true
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .ollama: return "Ollama"
+        case .mlxLMStudio: return "MLX / LM Studio"
+        case .openAI: return "OpenAI"
+        case .openRouter: return "OpenRouter"
+        }
+    }
+
+    public static var localPresets: [AIProviderPreset] {
+        [.ollama, .mlxLMStudio]
+    }
+
+    public static var cloudPresets: [AIProviderPreset] {
+        [.openAI, .openRouter]
+    }
+}
+
 public struct AISettings: Codable, Sendable, Equatable {
     public static let defaultOllamaBaseURL = "http://127.0.0.1:11434/v1"
     public static let defaultCloudBaseURL = "https://api.openai.com/v1"
@@ -131,6 +171,28 @@ public struct AISettings: Codable, Sendable, Equatable {
         let normalized = Self.normalizedPermissionPath(rawPath).lowercased()
         guard !normalized.isEmpty else { return }
         pathPermissionRules.removeAll { Self.normalizedPermissionPath($0.path).lowercased() == normalized }
+    }
+
+    @discardableResult
+    public mutating func addIndexedRoot(_ rawPath: String) -> Bool {
+        let normalized = Self.normalizedPermissionPath(rawPath)
+        guard !normalized.isEmpty else { return false }
+        let lower = normalized.lowercased()
+        guard !indexedRoots.contains(where: { Self.normalizedPermissionPath($0).lowercased() == lower }) else {
+            return false
+        }
+        indexedRoots.append(normalized)
+        return true
+    }
+
+    public mutating func removeIndexedRoot(_ rawPath: String) {
+        let lower = Self.normalizedPermissionPath(rawPath).lowercased()
+        guard !lower.isEmpty else { return }
+        indexedRoots.removeAll { Self.normalizedPermissionPath($0).lowercased() == lower }
+    }
+
+    public mutating func resetIndexedRootsToDefaults() {
+        indexedRoots = Self.defaultIndexedRoots()
     }
 
     public static func defaultIndexedRoots() -> [String] {

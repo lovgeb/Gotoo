@@ -1924,4 +1924,251 @@ extension GotooAITests {
         #expect(plan.fallbackReason?.contains("路径权限规则") == true)
         #expect(plan.fallbackReason?.contains("仅限本地 AI") == true)
     }
+
+    @Test("AISettings indexedRoots helpers and PrivacyGuard.ensureGotooIgnoreFile control indexing and sensitivity")
+    func indexedRootsAndGotooIgnoreTemplate() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let customRoot = dir.appendingPathComponent("Projects/ClientWork", isDirectory: true)
+        let nestedDir = customRoot.appendingPathComponent("private-drafts", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+
+        let allowedFile = customRoot.appendingPathComponent("proposal.md")
+        let draftFile = nestedDir.appendingPathComponent("draft.md")
+        try Data("proposal".utf8).write(to: allowedFile)
+        try Data("draft".utf8).write(to: draftFile)
+
+        var settings = AISettings()
+        #expect(!PrivacyGuard.shouldIndex(url: allowedFile, settings: settings))
+        #expect(settings.addIndexedRoot(customRoot.path))
+        #expect(!settings.addIndexedRoot(customRoot.path))
+        #expect(PrivacyGuard.shouldIndex(url: allowedFile, settings: settings))
+
+        let ignoreURL = try PrivacyGuard.ensureGotooIgnoreFile(in: customRoot)
+        #expect(FileManager.default.fileExists(atPath: ignoreURL.path))
+        let initialContent = try String(contentsOf: ignoreURL, encoding: .utf8)
+        #expect(initialContent.contains("# Gotoo AI & MCP ignore rules"))
+        #expect(PrivacyGuard.shouldIndex(url: draftFile, settings: settings))
+
+        try "private-drafts/\n".write(to: ignoreURL, atomically: true, encoding: .utf8)
+        let ignoreURLAgain = try PrivacyGuard.ensureGotooIgnoreFile(in: customRoot)
+        #expect(ignoreURLAgain == ignoreURL)
+        #expect(try String(contentsOf: ignoreURL, encoding: .utf8) == "private-drafts/\n")
+
+        let loadedIgnore = PrivacyGuard.loadGotooIgnore(around: nestedDir)
+        #expect(PrivacyGuard.isSensitive(url: draftFile, ignorePatterns: loadedIgnore))
+        #expect(!PrivacyGuard.shouldIndex(url: draftFile, settings: settings))
+        #expect(PrivacyGuard.shouldIndex(url: allowedFile, settings: settings))
+
+        settings.removeIndexedRoot(customRoot.path)
+        #expect(!PrivacyGuard.shouldIndex(url: allowedFile, settings: settings))
+        settings.resetIndexedRootsToDefaults()
+        #expect(settings.indexedRoots == AISettings.defaultIndexedRoots())
+    }
+
+    @Test("MCPServerBridge hot-reloads settings.json on mtime change for propose_file_plan and search_semantic")
+    func mcpBridgeHotReloadsSettingsJSON() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let initialRoot = dir.appendingPathComponent("InitialRoot", isDirectory: true)
+        let newRoot = dir.appendingPathComponent("ClientWork", isDirectory: true)
+        try FileManager.default.createDirectory(at: initialRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: newRoot, withIntermediateDirectories: true)
+
+        let targetFile = newRoot.appendingPathComponent("roadmap.md")
+        try Data("roadmap alpha project notes".utf8).write(to: targetFile)
+
+        let dbURL = dir.appendingPathComponent("mcp-reload.sqlite")
+        let db = try SQLiteDatabase(url: dbURL)
+        let store = SemanticIndexStore(database: db)
+        let ctxURL = dir.appendingPathComponent("workspace-context.json")
+        let pendingDir = dir.appendingPathComponent("PendingPlans", isDirectory: true)
+        let settingsURL = dir.appendingPathComponent("settings.json")
+
+        func writeSettings(_ ai: AISettings) throws {
+            let aiData = try JSONEncoder().encode(ai)
+            let aiObj = try JSONSerialization.jsonObject(with: aiData)
+            let wrapper: [String: Any] = ["ai": aiObj]
+            let data = try JSONSerialization.data(withJSONObject: wrapper, options: [.prettyPrinted])
+            try data.write(to: settingsURL, options: .atomic)
+        }
+
+        var initialSettings = AISettings()
+        initialSettings.indexedRoots = [initialRoot.path]
+        try writeSettings(initialSettings)
+
+        var indexSettings = AISettings()
+        indexSettings.indexedRoots = [newRoot.path]
+        _ = await store.indexDirectory(newRoot, settings: indexSettings, recursive: true, maxFiles: 50, respectAllowedRoots: false)
+
+        let bridge = MCPServerBridge(
+            indexStore: store,
+            contextURL: ctxURL,
+            pendingPlansDir: pendingDir,
+            settings: initialSettings,
+            settingsURL: settingsURL
+        )
+
+        let proposeReqObj: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": [
+                "name": "gotoo_propose_file_plan",
+                "arguments": [
+                    "title": "Rename roadmap",
+                    "operations": [
+                        [
+                            "kind": "rename",
+                            "source_path": targetFile.path,
+                            "destination_path": newRoot.appendingPathComponent("roadmap-v2.md").path,
+                            "rationale": "Version bump",
+                        ]
+                    ],
+                ],
+            ],
+        ]
+        let proposeReqStr = String(data: try JSONSerialization.data(withJSONObject: proposeReqObj), encoding: .utf8)!
+
+        let firstResp = try #require(await bridge.handleJSONLine(proposeReqStr))
+        #expect(firstResp.contains("\"isError\":true") || firstResp.contains("\"isError\" : true"))
+
+        var updatedSettings = initialSettings
+        updatedSettings.addIndexedRoot(newRoot.path)
+        try writeSettings(updatedSettings)
+
+        let secondResp = try #require(await bridge.handleJSONLine(proposeReqStr))
+        #expect(secondResp.contains("pending_human_approval"))
+
+        let searchReqObj: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": [
+                "name": "gotoo_search_semantic",
+                "arguments": [
+                    "query": "roadmap",
+                    "limit": 10,
+                ],
+            ],
+        ]
+        let searchReqStr = String(data: try JSONSerialization.data(withJSONObject: searchReqObj), encoding: .utf8)!
+        let searchBefore = try #require(await bridge.handleJSONLine(searchReqStr))
+        #expect(searchBefore.contains("roadmap.md"))
+
+        updatedSettings.customIgnorePatterns = ["roadmap.md"]
+        try writeSettings(updatedSettings)
+
+        let searchAfter = try #require(await bridge.handleJSONLine(searchReqStr))
+        #expect(!searchAfter.contains("roadmap.md"))
+    }
+
+    @Test("OpenAICompatibleProvider.discoverModels queries /models, falls back to /api/tags, and enforces privacy rules")
+    func openAICompatibleDiscoverModels() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockAIProbeURLProtocol.self]
+        let mockSession = URLSession(configuration: config)
+        defer { MockAIProbeURLProtocol.setHandler(nil) }
+
+        // 1. Local /models returns models directly
+        MockAIProbeURLProtocol.setHandler { req in
+            let url = req.url!
+            if url.path.hasSuffix("/models") {
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (resp, Data(#"{"data":[{"id":"qwen2.5:7b"},{"id":"llama3.2:latest"},{"id":"qwen2.5:7b"}]}"#.utf8))
+            }
+            let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+            return (resp, Data())
+        }
+
+        let localOpenAI = OpenAICompatibleProvider(
+            providerID: "local-openai",
+            displayName: "Local Model",
+            isCloud: false,
+            baseURL: AIProviderPreset.mlxLMStudio.baseURL,
+            modelName: "qwen2.5:7b",
+            apiKey: nil,
+            sessionOverride: mockSession
+        )
+        let localRes = await localOpenAI.discoverModels()
+        #expect(localRes.isSuccess)
+        #expect(localRes.models == ["qwen2.5:7b", "llama3.2:latest"])
+
+        // 2. Local /models fails -> falls back to Ollama /api/tags
+        MockAIProbeURLProtocol.setHandler { req in
+            let url = req.url!
+            if url.path.hasSuffix("/api/tags") {
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (resp, Data(#"{"models":[{"name":"deepseek-r1:8b"},{"name":"qwen2.5:14b"}]}"#.utf8))
+            }
+            let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+            return (resp, Data())
+        }
+
+        let ollamaProvider = OpenAICompatibleProvider(
+            providerID: "local-openai",
+            displayName: "Ollama",
+            isCloud: false,
+            baseURL: AIProviderPreset.ollama.baseURL,
+            modelName: "qwen2.5:7b",
+            apiKey: nil,
+            sessionOverride: mockSession
+        )
+        let ollamaRes = await ollamaProvider.discoverModels()
+        #expect(ollamaRes.isSuccess)
+        #expect(ollamaRes.models == ["deepseek-r1:8b", "qwen2.5:14b"])
+
+        // 3. Local non-loopback is blocked
+        let blockedLocal = OpenAICompatibleProvider(
+            providerID: "local-openai",
+            displayName: "Local",
+            isCloud: false,
+            baseURL: "https://api.openai.com/v1",
+            modelName: "gpt-4o-mini",
+            apiKey: nil,
+            sessionOverride: mockSession
+        )
+        let blockedLocalRes = await blockedLocal.discoverModels()
+        #expect(!blockedLocalRes.isSuccess)
+        #expect(blockedLocalRes.models.isEmpty)
+
+        // 4. Cloud enforces HTTPS and sends Bearer token
+        MockAIProbeURLProtocol.setHandler { req in
+            let url = req.url!
+            if req.value(forHTTPHeaderField: "Authorization") != "Bearer sk-discover-key" {
+                let resp = HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: nil)!
+                return (resp, Data())
+            }
+            let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (resp, Data(#"{"data":[{"id":"gpt-4o-mini"},{"id":"gpt-4.1-mini"}]}"#.utf8))
+        }
+
+        let cloudProvider = OpenAICompatibleProvider(
+            providerID: "cloud-byok",
+            displayName: "Cloud BYOK",
+            isCloud: true,
+            baseURL: AIProviderPreset.openAI.baseURL,
+            modelName: "gpt-4o-mini",
+            apiKey: "sk-discover-key",
+            sessionOverride: mockSession
+        )
+        let cloudRes = await cloudProvider.discoverModels()
+        #expect(cloudRes.isSuccess)
+        #expect(cloudRes.models == ["gpt-4o-mini", "gpt-4.1-mini"])
+
+        let insecureCloud = OpenAICompatibleProvider(
+            providerID: "cloud-byok",
+            displayName: "Cloud BYOK",
+            isCloud: true,
+            baseURL: "http://api.example.com/v1",
+            modelName: "gpt-4o-mini",
+            apiKey: "sk-discover-key",
+            sessionOverride: mockSession
+        )
+        let insecureRes = await insecureCloud.discoverModels()
+        #expect(!insecureRes.isSuccess)
+        #expect(insecureRes.errorMessage?.contains("HTTPS") == true)
+    }
 }
