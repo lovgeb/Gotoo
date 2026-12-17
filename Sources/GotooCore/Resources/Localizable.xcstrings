@@ -14681,13 +14681,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Enable plugin hot-reload dev mode, unpacked local folder debugging, WebView inspector, and MCP diagnostics"
+            "value": "Enable plugin hot-reload dev mode, unpacked local folder debugging, WebView inspector, data folders, and diagnostics export"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "启用插件热重载开发模式、本地未打包目录调试、WebView 审查器与 MCP 诊断"
+            "value": "启用插件热重载开发模式、本地未打包目录调试、WebView 审查器、数据目录与诊断包导出"
           }
         }
       }
@@ -14905,13 +14905,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Overview of local AI semantic indexing, built-in Tailscale, Gotoo MCP, plugin runtime, and local data diagnostics"
+            "value": "Overview of local AI semantic indexing, built-in Tailscale, Gotoo MCP, and plugin runtime status"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "总览本地 AI 语义索引、内置 Tailscale、Gotoo MCP、插件运行时与本地数据诊断"
+            "value": "总览本地 AI 语义索引、内置 Tailscale、Gotoo MCP 与插件运行时状态"
           }
         }
       }
@@ -14969,13 +14969,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Configure built-in and external terminal behavior, login shell, font size, command completion memory, and history import"
+            "value": "Configure built-in and external terminal behavior, login shell, terminal font and size, command completion memory, and history import"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配置内置与外部终端呈现方式、登录 Shell、字体字号、命令补全记忆与历史导入"
+            "value": "配置内置与外部终端呈现方式、登录 Shell、终端字体与字号、命令补全记忆与历史导入"
           }
         }
       }
@@ -15001,13 +15001,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Customize 5 theme presets, light/dark materials, custom UI and terminal fonts, and file color rules"
+            "value": "Customize 5 theme presets, light/dark materials, custom UI font, and file color rules"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "定制 5 套主题配色预设、明暗材质、界面与终端自定义字体及文件规则着色"
+            "value": "定制 5 套主题配色预设、明暗材质、自定义界面字体及文件规则着色"
           }
         }
       }
@@ -16762,13 +16762,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "application support,mcp,stdio,data,plugin folder,diagnostics"
+            "value": "application support,mcp,stdio,ghost-diff,pending,data,plugin folder,index,diagnostics"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "application support,mcp,stdio,data,插件目录,插件数据,数据目录,诊断,plugin folder,diagnostics"
+            "value": "application support,mcp,stdio,ghost-diff,pending,data,插件目录,插件数据,数据目录,索引,诊断,plugin folder,diagnostics"
           }
         }
       }
@@ -16778,13 +16778,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open config/plugin/data/index/MCP pending folders in Finder and copy MCP stdio configuration"
+            "value": "Open config, plugins, plugin data, semantic index, and MCP pending folders in Finder"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "一键在访达打开配置/插件/插件数据/索引/MCP 待审目录并复制 MCP stdio 配置"
+            "value": "一键在访达打开配置、插件、插件数据、语义索引与 MCP 待审目录"
           }
         }
       }
@@ -16794,13 +16794,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Config, Plugin Data, Index & MCP Diagnostics"
+            "value": "Config, Plugin Data, Index & MCP Pending Folders"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配置、插件数据、索引与 MCP 诊断"
+            "value": "配置、插件数据、索引与 MCP 待审目录"
           }
         }
       }
@@ -16849,6 +16849,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "开发者模式、WebView 审查器与详细日志"
+          }
+        }
+      }
+    },
+    "prefs.search.developer.diagnosticsExport.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "diagnostics,diagnostic bundle,export,log,logs,bug report,support,诊断,诊断包,导出,日志"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "diagnostics,diagnostic bundle,export,log,logs,bug report,support,诊断,诊断包,导出,日志,故障排查"
+          }
+        }
+      }
+    },
+    "prefs.search.developer.diagnosticsExport.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export app version, macOS environment, recent logs, and redacted settings summary"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出应用版本、macOS 环境、近期日志与已脱敏的配置摘要"
+          }
+        }
+      }
+    },
+    "prefs.search.developer.diagnosticsExport.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System & Log Diagnostic Bundle Export"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统与日志诊断包导出"
           }
         }
       }
@@ -17441,6 +17489,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "全局默认排序、分组与目录独立记忆"
+          }
+        }
+      }
+    },
+    "prefs.search.interface.textScale.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "text scale,font size,zoom,scaling,accessibility,large text,文字缩放,字号,缩放,放大"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "text scale,font size,zoom,scaling,accessibility,large text,文字缩放,字号,缩放,放大,字体大小"
+          }
+        }
+      }
+    },
+    "prefs.search.interface.textScale.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adjust global UI text scale (100%–200%) or reset to default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调整全局界面文字缩放比例（100%–200%）或一键重置为默认大小"
+          }
+        }
+      }
+    },
+    "prefs.search.interface.textScale.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Global Interface Text Scale"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全局界面文字缩放"
           }
         }
       }
@@ -18426,13 +18522,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "server,service,status,hub,diagnostics,plugin status"
+            "value": "server,service,status,hub,plugin status"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "server,service,status,服务,中枢,运行状态,诊断,插件状态,hub,diagnostics,plugin status"
+            "value": "server,service,status,服务,中枢,运行状态,插件状态,hub,plugin status"
           }
         }
       }
@@ -18570,13 +18666,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "terminal,shell,zsh,bash,iterm,ghostty,cursor,blink"
+            "value": "terminal,shell,zsh,bash,iterm,ghostty,cursor,blink,terminal font,monospace,font"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "terminal,shell,zsh,bash,iterm,ghostty,cursor,blink,终端,字号,光标,闪烁"
+            "value": "terminal,shell,zsh,bash,iterm,ghostty,cursor,blink,terminal font,monospace,font,终端,终端字体,等宽,字号,光标,闪烁"
           }
         }
       }
@@ -18602,13 +18698,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Terminal Mode, Shell, Follow Folder, Font Size & Cursor Blink"
+            "value": "Terminal Mode, Shell, Follow Folder, Terminal Font, Size & Cursor Blink"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "终端呈现方式、Shell、跟随目录、字体大小与光标闪烁"
+            "value": "终端呈现方式、Shell、跟随目录、终端字体、字号与光标闪烁"
           }
         }
       }
@@ -18714,13 +18810,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "font,typography,monospace,terminal font"
+            "value": "font,typography,ui font,interface font"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "font,typography,monospace,字体,界面字体,终端字体,等宽,terminal font"
+            "value": "font,typography,字体,界面字体,ui font,interface font"
           }
         }
       }
@@ -18730,13 +18826,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choose any installed system font for the interface or monospace terminal"
+            "value": "Choose any installed system font for the interface"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "自由选择系统已安装字体作为界面字体或等宽终端字体"
+            "value": "自由选择系统已安装字体作为界面字体"
           }
         }
       }
@@ -18746,13 +18842,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Interface & Terminal Font Selection (Live Preview)"
+            "value": "Interface Font Selection (Live Preview)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "界面字体与终端字体选择（含实时预览）"
+            "value": "界面字体选择（含实时预览）"
           }
         }
       }
@@ -19836,13 +19932,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Service Hub · %@\nClick to view AI Index, Tailscale, MCP, plugin runtime, and local data diagnostics"
+            "value": "Service Hub · %@\nClick to view AI Index, Tailscale, MCP, and plugin runtime status"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "服务状态 · %@\n点击查看 AI 索引、Tailscale、MCP、插件运行与本地数据诊断"
+            "value": "服务状态 · %@\n点击查看 AI 索引、Tailscale、MCP 与插件运行状态"
           }
         }
       }
@@ -20117,6 +20213,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "导出应用版本、macOS 环境、近期日志、已脱敏的配置摘要与架构规范"
+          }
+        }
+      }
+    },
+    "prefs.serviceHub.row.diagnosticsLink": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Data Folders & Diagnostics"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据目录与诊断工具"
+          }
+        }
+      }
+    },
+    "prefs.serviceHub.row.diagnosticsLinkSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open data directories, inspect MCP pending queue, and export diagnostic bundles in Developer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在开发者页面打开数据目录、查看 MCP 待审队列及导出系统诊断包"
           }
         }
       }

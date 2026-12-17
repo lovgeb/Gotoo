@@ -944,11 +944,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         testMCPHubBtn.action = #selector(testMCPClicked)
         self.serviceHubTestMCPBtn = testMCPHubBtn
 
-        let copyMCPBtn = GotooPillButton(
-            title: GotooL10n.text("prefs.serviceHub.copyConfig", defaultValue: "Copy Config"), symbol: "doc.on.doc", style: .neutral)
-        copyMCPBtn.controlSize = .small
-        copyMCPBtn.target = self
-        copyMCPBtn.action = #selector(copyMCPConfig)
+        let mcpHelpBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.btn.mcpHelp", defaultValue: "MCP Help"), symbol: "questionmark.circle", style: .neutral)
+        mcpHelpBtn.controlSize = .small
+        mcpHelpBtn.target = self
+        mcpHelpBtn.action = #selector(openMCPHelpSummaryClicked)
+
+        let goMCPAIBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.openAI", defaultValue: "AI & Intelligence…"), symbol: "sparkles", style: .neutral)
+        goMCPAIBtn.controlSize = .small
+        goMCPAIBtn.target = self
+        goMCPAIBtn.action = #selector(openAIPageFromHubClicked)
 
         let pluginSettings = AppState.shared.settings.pluginSystem
         let loadedPlugins = PluginManager.shared.plugins
@@ -984,6 +990,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         goPluginsBtn.target = self
         goPluginsBtn.action = #selector(openPluginsPageFromHubClicked)
 
+        let goDevBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.plugins.openDevBtn", defaultValue: "Developer Tools…"), symbol: "hammer", style: .neutral)
+        goDevBtn.controlSize = .small
+        goDevBtn.target = self
+        goDevBtn.action = #selector(openPluginsDeveloperPageClicked)
+
         y = addSettingGroup(
             [
                 .statusAction(
@@ -993,91 +1005,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     title: GotooL10n.text("prefs.serviceHub.row.tailscale", defaultValue: "Tailscale Networking"), statusLabel: tsLbl, buttons: [goTSBtn]),
                 .statusAction(
                     title: GotooL10n.text("prefs.serviceHub.row.mcp", defaultValue: "Gotoo MCP External Agent Interface"), statusLabel: mcpLbl,
-                    buttons: [testMCPHubBtn, copyMCPBtn]),
+                    buttons: [testMCPHubBtn, mcpHelpBtn, goMCPAIBtn]),
                 .statusAction(
                     title: GotooL10n.text("prefs.serviceHub.row.plugins", defaultValue: "Plugin Runtime & Community"), statusLabel: pluginLbl,
                     buttons: [reloadPluginsHubBtn, goPluginsBtn]),
-            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
-
-        y = addSectionHeading(
-            GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics"), to: doc, x: cardX, y: y, width: cardW,
-            theme: theme)
-
-        let openSupportBtn = GotooPillButton(title: GotooL10n.text("prefs.serviceHub.btn.configDir", defaultValue: "Config Folder"), style: .neutral)
-        openSupportBtn.controlSize = .small
-        openSupportBtn.identifier = NSUserInterfaceItemIdentifier("datadir:support")
-        openSupportBtn.target = self
-        openSupportBtn.action = #selector(openSupportSubdirClicked(_:))
-
-        let openIndexDirBtn = GotooPillButton(title: GotooL10n.text("prefs.serviceHub.btn.indexDir", defaultValue: "Semantic Index"), style: .neutral)
-        openIndexDirBtn.controlSize = .small
-        openIndexDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:index")
-        openIndexDirBtn.target = self
-        openIndexDirBtn.action = #selector(openSupportSubdirClicked(_:))
-
-        let openPendingDirBtn = GotooPillButton(title: GotooL10n.text("prefs.serviceHub.btn.mcpPending", defaultValue: "MCP Pending"), style: .neutral)
-        openPendingDirBtn.controlSize = .small
-        openPendingDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:pending")
-        openPendingDirBtn.target = self
-        openPendingDirBtn.action = #selector(openSupportSubdirClicked(_:))
-
-        let mcpExe = SystemIntegrationService.mcpExecutablePath()
-        let mcpOutsideApps = !SystemIntegrationService.isExecutableInApplicationsApp(executablePath: mcpExe)
-        let mcpQueueSubBase = String(
-            format: GotooL10n.text("prefs.serviceHub.mcpQueueSubtitle", defaultValue: "Inspect pending Ghost-Diff JSON in Finder · %@ --mcp-stdio"),
-            mcpExe)
-        let mcpQueueSubtitle =
-            mcpOutsideApps
-            ? mcpQueueSubBase + " · "
-                + GotooL10n.text(
-                    "prefs.ai.mcpOutsideAppsWarning",
-                    defaultValue: "Outside /Applications/Gotoo.app — move app to /Applications for a stable MCP path")
-            : mcpQueueSubBase
-
-        let copyMCPDiagBtn = GotooPillButton(
-            title: GotooL10n.text("prefs.serviceHub.btn.copyMcp", defaultValue: "Copy MCP Config"), symbol: "doc.on.doc", style: .neutral)
-        copyMCPDiagBtn.controlSize = .small
-        copyMCPDiagBtn.target = self
-        copyMCPDiagBtn.action = #selector(copyMCPConfig)
-
-        let revealMCPHubBtn = GotooPillButton(
-            title: GotooL10n.text("prefs.ai.revealMcpConfigBtn", defaultValue: "Reveal Config File"), symbol: "folder", style: .neutral)
-        revealMCPHubBtn.controlSize = .small
-        revealMCPHubBtn.target = self
-        revealMCPHubBtn.action = #selector(revealMCPConfigClicked)
-
-        let mcpHelpBtn = GotooPillButton(
-            title: GotooL10n.text("prefs.serviceHub.btn.mcpHelp", defaultValue: "MCP Help"), symbol: "questionmark.circle", style: .neutral)
-        mcpHelpBtn.controlSize = .small
-        mcpHelpBtn.target = self
-        mcpHelpBtn.action = #selector(openMCPHelpSummaryClicked)
-
-        let openSpecBtn = makeOpenPluginSpecButton()
-
-        let exportDiagBtn = GotooPillButton(
-            title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…"), symbol: "square.and.arrow.up", style: .neutral)
-        exportDiagBtn.controlSize = .small
-        exportDiagBtn.target = self
-        exportDiagBtn.action = #selector(exportDiagnosticsClicked)
-
-        y = addSettingGroup(
-            [
                 .action(
-                    title: GotooL10n.text("prefs.serviceHub.row.dataDirs", defaultValue: "Config & Index Data Folders"),
-                    subtitle: (SettingsStore.defaultDirectory.path as NSString).abbreviatingWithTildeInPath,
-                    buttons: [openIndexDirBtn, openSupportBtn]
-                ),
-                .action(
-                    title: GotooL10n.text("prefs.serviceHub.row.mcpDiag", defaultValue: "MCP Pending Queue & CLI Diagnostics"),
-                    subtitle: mcpQueueSubtitle,
-                    buttons: [revealMCPHubBtn, copyMCPDiagBtn, openPendingDirBtn]
-                ),
-                .action(
-                    title: GotooL10n.text("prefs.serviceHub.row.diagBundle", defaultValue: "System & Log Diagnostic Bundle"),
+                    title: GotooL10n.text("prefs.serviceHub.row.diagnosticsLink", defaultValue: "Data Folders & Diagnostics"),
                     subtitle: GotooL10n.text(
-                        "prefs.serviceHub.row.diagBundleMcpHelpSub",
-                        defaultValue: "Export app version, macOS environment, recent logs, redacted config summary, or view MCP setup help"),
-                    buttons: [openSpecBtn, mcpHelpBtn, exportDiagBtn]
+                        "prefs.serviceHub.row.diagnosticsLinkSub",
+                        defaultValue: "Open data directories, inspect MCP pending queue, and export diagnostic bundles in Developer"
+                    ),
+                    buttons: [goDevBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
@@ -1161,7 +1099,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         y = addSectionHeading(GotooL10n.text("prefs.section.themes.fonts", defaultValue: "Custom Fonts"), to: doc, x: cardX, y: y, width: cardW, theme: theme)
         let uiFontMissing = !settings.uiFontFamily.isEmpty && !SystemFontCatalog.isFamilyInstalled(settings.uiFontFamily)
-        let termFontMissing = !settings.terminalFontFamily.isEmpty && !SystemFontCatalog.isFamilyInstalled(settings.terminalFontFamily)
         let uiFontSubtitle =
             uiFontMissing
             ? String(
@@ -1169,15 +1106,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     "prefs.themes.uiFontMissing", defaultValue: "Selected font \"%@\" is not installed; falling back to system default font"),
                 settings.uiFontFamily)
             : GotooL10n.text("prefs.themes.uiFont.sub", defaultValue: "Used for lists, sidebar, tab bar, dialogs, and tooltips")
-        let termFontSubtitle =
-            termFontMissing
-            ? String(
-                format: GotooL10n.text(
-                    "prefs.themes.terminalFontMissing", defaultValue: "Selected font \"%@\" is not installed; falling back to system default monospace font"),
-                settings.terminalFontFamily)
-            : GotooL10n.text(
-                "prefs.themes.terminalFont.sub",
-                defaultValue: "Used for built-in terminal and code preview; filters monospace fonts by default with option to show all system fonts")
 
         y = addSettingGroup(
             [
@@ -1195,22 +1123,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     mode: .ui,
                     familyName: settings.uiFontFamily,
                     fontSize: 12.5
-                ),
-                makeFontPickerRow(
-                    mode: .terminal,
-                    selectedFamily: settings.terminalFontFamily,
-                    title: GotooL10n.text("prefs.themes.terminalFont.title", defaultValue: "Terminal Font"),
-                    subtitle: termFontSubtitle,
-                    subtitleHighlightedWarning: termFontMissing
-                ) { [weak self] picked in
-                    AppState.shared.applyTerminalFontFamily(picked)
-                    AppState.shared.applyTerminalFontFamily(picked)
-                    self?.showPage(.themes, preserveScroll: true)
-                },
-                makeFontPreviewRow(
-                    mode: .terminal,
-                    familyName: settings.terminalFontFamily,
-                    fontSize: CGFloat(settings.embeddedTerminalFontSize)
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
@@ -1846,20 +1758,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ? QuickLaunchService.defaultEditorPath()
             : (settings.customEditorApp as NSString).expandingTildeInPath
         let stdResolvedEditorPath = URL(fileURLWithPath: resolvedEditorPath).standardizedFileURL.path
+        let abbreviatedEditorPath = (resolvedEditorPath as NSString).abbreviatingWithTildeInPath
         let selectedEditorIdx =
             editorChoices.firstIndex(where: {
                 URL(fileURLWithPath: $0.path).standardizedFileURL.path == stdResolvedEditorPath
             }) ?? 0
-
-        let browseEditorBtn = GotooPillButton(title: GotooL10n.text("prefs.common.chooseApp", defaultValue: "Choose App…"), symbol: "folder", style: .neutral)
-        browseEditorBtn.font = DesignTokens.fontSmall(11.5)
-        browseEditorBtn.cornerRadius = DesignTokens.radiusControl
-        browseEditorBtn.horizontalPadding = 10
-        browseEditorBtn.verticalPadding = 3
-        browseEditorBtn.toolTip = GotooL10n.text(
-            "prefs.general.editor.browseTooltip", defaultValue: "Browse and choose any .app as the default text/code editor")
-        browseEditorBtn.target = self
-        browseEditorBtn.action = #selector(browseCustomEditorClicked)
 
         y = addSettingGroup(
             [
@@ -1876,7 +1779,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 },
                 .popup(
                     title: GotooL10n.text("prefs.general.editor.defaultAppTitle", defaultValue: "Default App for \"Open in Editor\""),
-                    subtitle: GotooL10n.text("prefs.general.editor.defaultAppSub", defaultValue: "Code/text editor launched from the context menu"),
+                    subtitle: abbreviatedEditorPath,
                     items: editorChoices.map(\.name) + [GotooL10n.text("prefs.general.editor.chooseOther", defaultValue: "Choose Another App…")],
                     selectedIndex: selectedEditorIdx
                 ) { [weak self] idx, _ in
@@ -1889,11 +1792,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.customEditorApp = choice.path }
                     self.showPage(.general, preserveScroll: true)
                 },
-                .action(
-                    title: GotooL10n.text("prefs.general.editor.customAppTitle", defaultValue: "Custom Editor App (.app)"),
-                    subtitle: resolvedEditorPath,
-                    buttons: [browseEditorBtn]
-                ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading(
@@ -4156,11 +4054,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         openPendingDirBtn.action = #selector(openSupportSubdirClicked(_:))
 
         let mcpExe = Bundle.main.executablePath ?? "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
-        let copyMCPBtn = GotooPillButton(
-            title: GotooL10n.text("prefs.serviceHub.btn.copyMcp", defaultValue: "Copy MCP Config"), symbol: "doc.on.doc", style: .neutral)
-        copyMCPBtn.controlSize = .small
-        copyMCPBtn.target = self
-        copyMCPBtn.action = #selector(copyMCPConfig)
+        let openAIBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.openAI", defaultValue: "AI & Intelligence…"), symbol: "sparkles", style: .neutral)
+        openAIBtn.controlSize = .small
+        openAIBtn.target = self
+        openAIBtn.action = #selector(openAIPageFromHubClicked)
 
         let exportDiagBtn = GotooPillButton(
             title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…"), symbol: "square.and.arrow.up", style: .neutral)
@@ -4185,7 +4083,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .action(
                     title: GotooL10n.text("prefs.developer.row.mcpCmd", defaultValue: "Gotoo MCP stdio Diagnostic Command"),
                     subtitle: "\(mcpExe) --mcp-stdio",
-                    buttons: [copyMCPBtn]
+                    buttons: [openAIBtn]
                 ),
                 .action(
                     title: GotooL10n.text("prefs.serviceHub.row.diagBundle", defaultValue: "System & Log Diagnostic Bundle"),

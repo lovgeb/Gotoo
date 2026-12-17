@@ -44,7 +44,7 @@ public struct PreferencesPageDescriptor: Sendable {
             title: GotooL10n.text("prefs.page.serviceHub.title", defaultValue: "Service Hub"),
             subtitle: GotooL10n.text(
                 "prefs.page.serviceHub.subtitle",
-                defaultValue: "Overview of local AI semantic indexing, built-in Tailscale, Gotoo MCP, plugin runtime, and local data diagnostics"
+                defaultValue: "Overview of local AI semantic indexing, built-in Tailscale, Gotoo MCP, and plugin runtime status"
             ),
             symbolName: "server.rack"
         ),
@@ -89,7 +89,7 @@ public struct PreferencesPageDescriptor: Sendable {
             title: GotooL10n.text("prefs.page.themes.title", defaultValue: "Themes & Fonts"),
             subtitle: GotooL10n.text(
                 "prefs.page.themes.subtitle",
-                defaultValue: "Customize 5 theme presets, light/dark materials, custom UI and terminal fonts, and file color rules"
+                defaultValue: "Customize 5 theme presets, light/dark materials, custom UI font, and file color rules"
             ),
             symbolName: "paintpalette"
         ),
@@ -98,7 +98,8 @@ public struct PreferencesPageDescriptor: Sendable {
             title: GotooL10n.text("prefs.page.terminal.title", defaultValue: "Terminal"),
             subtitle: GotooL10n.text(
                 "prefs.page.terminal.subtitle",
-                defaultValue: "Configure built-in and external terminal behavior, login shell, font size, command completion memory, and history import"
+                defaultValue:
+                    "Configure built-in and external terminal behavior, login shell, terminal font and size, command completion memory, and history import"
             ),
             symbolName: "terminal"
         ),
@@ -143,7 +144,7 @@ public struct PreferencesPageDescriptor: Sendable {
             title: GotooL10n.text("prefs.page.developer.title", defaultValue: "Developer"),
             subtitle: GotooL10n.text(
                 "prefs.page.developer.subtitle",
-                defaultValue: "Enable plugin hot-reload dev mode, unpacked local folder debugging, WebView inspector, and MCP diagnostics"
+                defaultValue: "Enable plugin hot-reload dev mode, unpacked local folder debugging, WebView inspector, data folders, and diagnostics export"
             ),
             symbolName: "hammer"
         ),
@@ -192,37 +193,7 @@ public enum PreferenceSearchIndex {
             keywords: splitKeywords(
                 GotooL10n.text(
                     "prefs.search.serviceHub.overview.keywords",
-                    defaultValue: "server,service,status,hub,diagnostics,plugin status"
-                )
-            )
-        ),
-        PreferenceSearchEntry(
-            pageID: .serviceHub,
-            sectionTitle: GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics"),
-            itemTitle: GotooL10n.text("prefs.search.serviceHub.dataDir.title", defaultValue: "Configuration & Index Data Folders"),
-            subtitle: GotooL10n.text(
-                "prefs.search.serviceHub.dataDir.subtitle",
-                defaultValue: "Open the Application Support settings folder and local semantic index folder in Finder"
-            ),
-            keywords: splitKeywords(
-                GotooL10n.text(
-                    "prefs.search.serviceHub.dataDir.keywords",
-                    defaultValue: "application support,data,index,config,semantic index,diagnostics"
-                )
-            )
-        ),
-        PreferenceSearchEntry(
-            pageID: .serviceHub,
-            sectionTitle: GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics"),
-            itemTitle: GotooL10n.text("prefs.search.serviceHub.mcp.title", defaultValue: "MCP Pending Queue & CLI Diagnostics"),
-            subtitle: GotooL10n.text(
-                "prefs.search.serviceHub.mcp.subtitle",
-                defaultValue: "Inspect pending Ghost-Diff JSON files in Finder and copy Gotoo MCP stdio configuration"
-            ),
-            keywords: splitKeywords(
-                GotooL10n.text(
-                    "prefs.search.serviceHub.mcp.keywords",
-                    defaultValue: "mcp,stdio,ghost-diff,pending,diagnostics,cli"
+                    defaultValue: "server,service,status,hub,plugin status"
                 )
             )
         ),
@@ -522,6 +493,21 @@ public enum PreferenceSearchIndex {
         ),
         PreferenceSearchEntry(
             pageID: .interface,
+            sectionTitle: GotooL10n.text("prefs.section.interface.viewAndMotion", defaultValue: "Default View & Motion"),
+            itemTitle: GotooL10n.text("prefs.search.interface.textScale.title", defaultValue: "Global Interface Text Scale"),
+            subtitle: GotooL10n.text(
+                "prefs.search.interface.textScale.subtitle",
+                defaultValue: "Adjust global UI text scale (100%–200%) or reset to default"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.interface.textScale.keywords",
+                    defaultValue: "text scale,font size,zoom,scaling,accessibility,large text"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .interface,
             sectionTitle: GotooL10n.text("prefs.section.interface.sortAndGroup", defaultValue: "Sorting & Grouping"),
             itemTitle: GotooL10n.text("prefs.search.interface.sortAndGroup.title", defaultValue: "Default Sort, Grouping & Per-Folder Memory"),
             subtitle: GotooL10n.text(
@@ -600,15 +586,15 @@ public enum PreferenceSearchIndex {
         PreferenceSearchEntry(
             pageID: .themes,
             sectionTitle: GotooL10n.text("prefs.section.themes.fonts", defaultValue: "Custom Fonts"),
-            itemTitle: GotooL10n.text("prefs.search.themes.fonts.title", defaultValue: "Interface & Terminal Font Selection (Live Preview)"),
+            itemTitle: GotooL10n.text("prefs.search.themes.fonts.title", defaultValue: "Interface Font Selection (Live Preview)"),
             subtitle: GotooL10n.text(
                 "prefs.search.themes.fonts.subtitle",
-                defaultValue: "Choose any installed system font for the interface or monospace terminal"
+                defaultValue: "Choose any installed system font for the interface"
             ),
             keywords: splitKeywords(
                 GotooL10n.text(
                     "prefs.search.themes.fonts.keywords",
-                    defaultValue: "font,typography,monospace,terminal font"
+                    defaultValue: "font,typography,ui font,interface font"
                 )
             )
         ),
@@ -632,7 +618,10 @@ public enum PreferenceSearchIndex {
         PreferenceSearchEntry(
             pageID: .terminal,
             sectionTitle: GotooL10n.text("prefs.section.terminal.integration", defaultValue: "Terminal Integration & Customization"),
-            itemTitle: GotooL10n.text("prefs.search.terminal.integration.title", defaultValue: "Terminal Mode, Shell, Follow Folder, Font Size & Cursor Blink"),
+            itemTitle: GotooL10n.text(
+                "prefs.search.terminal.integration.title",
+                defaultValue: "Terminal Mode, Shell, Follow Folder, Terminal Font, Size & Cursor Blink"
+            ),
             subtitle: GotooL10n.text(
                 "prefs.search.terminal.integration.subtitle",
                 defaultValue: "Choose built-in right terminal, external terminal app, or custom command, plus cursor blink and font"
@@ -640,7 +629,7 @@ public enum PreferenceSearchIndex {
             keywords: splitKeywords(
                 GotooL10n.text(
                     "prefs.search.terminal.integration.keywords",
-                    defaultValue: "terminal,shell,zsh,bash,iterm,ghostty,cursor,blink"
+                    defaultValue: "terminal,shell,zsh,bash,iterm,ghostty,cursor,blink,terminal font,monospace,font"
                 )
             )
         ),
@@ -918,15 +907,30 @@ public enum PreferenceSearchIndex {
         PreferenceSearchEntry(
             pageID: .developer,
             sectionTitle: GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics"),
-            itemTitle: GotooL10n.text("prefs.search.developer.dataAndMcp.title", defaultValue: "Config, Plugin Data, Index & MCP Diagnostics"),
+            itemTitle: GotooL10n.text("prefs.search.developer.dataAndMcp.title", defaultValue: "Config, Plugin Data, Index & MCP Pending Folders"),
             subtitle: GotooL10n.text(
                 "prefs.search.developer.dataAndMcp.subtitle",
-                defaultValue: "Open config/plugin/data/index/MCP pending folders in Finder and copy MCP stdio configuration"
+                defaultValue: "Open config, plugins, plugin data, semantic index, and MCP pending folders in Finder"
             ),
             keywords: splitKeywords(
                 GotooL10n.text(
                     "prefs.search.developer.dataAndMcp.keywords",
-                    defaultValue: "application support,mcp,stdio,data,plugin folder,diagnostics"
+                    defaultValue: "application support,mcp,stdio,ghost-diff,pending,data,plugin folder,index,diagnostics"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .developer,
+            sectionTitle: GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics"),
+            itemTitle: GotooL10n.text("prefs.search.developer.diagnosticsExport.title", defaultValue: "System & Log Diagnostic Bundle Export"),
+            subtitle: GotooL10n.text(
+                "prefs.search.developer.diagnosticsExport.subtitle",
+                defaultValue: "Export app version, macOS environment, recent logs, and redacted settings summary"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.developer.diagnosticsExport.keywords",
+                    defaultValue: "diagnostics,diagnostic bundle,export,log,logs,bug report,support"
                 )
             )
         ),
@@ -983,7 +987,7 @@ public final class PrefsServiceStatusCard: GotooFocusableView {
             toolTip = String(
                 format: GotooL10n.text(
                     "prefs.serviceHub.cardTooltip",
-                    defaultValue: "Service Hub · %@\nClick to view AI Index, Tailscale, MCP, plugin runtime, and local data diagnostics"
+                    defaultValue: "Service Hub · %@\nClick to view AI Index, Tailscale, MCP, and plugin runtime status"
                 ),
                 statusSummaryText
             )
@@ -1028,7 +1032,7 @@ public final class PrefsServiceStatusCard: GotooFocusableView {
         toolTip = String(
             format: GotooL10n.text(
                 "prefs.serviceHub.cardTooltip",
-                defaultValue: "Service Hub · %@\nClick to view AI Index, Tailscale, MCP, plugin runtime, and local data diagnostics"
+                defaultValue: "Service Hub · %@\nClick to view AI Index, Tailscale, MCP, and plugin runtime status"
             ),
             statusSummaryText
         )

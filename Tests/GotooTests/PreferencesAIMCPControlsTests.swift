@@ -152,9 +152,12 @@ struct PreferencesAIMCPControlsTests {
         #expect(confirmAsked)
         #expect(AppState.shared.settings.ai.indexedRoots.count == 1)
 
-        // Service Hub renders MCP Help button alongside Open Spec and live probe status
+        // Service Hub renders MCP Help & Test MCP alongside live probe status; Open Spec lives on Plugins page
         prefs.showPage(.serviceHub)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.mcpHelp", defaultValue: "MCP Help")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.ai.testMcpBtn", defaultValue: "Test MCP")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec")) == nil)
+        prefs.showPage(.plugins)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec")) == true)
     }
 }
