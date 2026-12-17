@@ -667,7 +667,13 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
     ) -> NSDragOperation {
         let ip = proposedIndexPath.pointee as IndexPath
         let hovered = (dropOperation.pointee == .on) ? entries[safe: ip.item] : nil
-        let result = FileDragDrop.validateDrop(info: draggingInfo, hoveredEntry: hovered, fallbackDirectory: currentDirectory, allowPromises: true)
+        let result = FileDragDrop.validateDrop(
+            info: draggingInfo,
+            hoveredEntry: hovered,
+            fallbackDirectory: currentDirectory,
+            allowPromises: true,
+            allowWritableArchive: true
+        )
         guard !result.operation.isEmpty else {
             clearDropHighlights()
             return []
@@ -684,7 +690,13 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
         defer { clearDropHighlights() }
         let hovered = (dropOperation == .on) ? entries[safe: indexPath.item] : nil
         return FileDragDrop.acceptDrop(
-            info: draggingInfo, hoveredEntry: hovered, fallbackDirectory: currentDirectory, allowPromises: true, onDropURLs: onDropURLs)
+            info: draggingInfo,
+            hoveredEntry: hovered,
+            fallbackDirectory: currentDirectory,
+            allowPromises: true,
+            allowWritableArchive: true,
+            onDropURLs: onDropURLs
+        )
     }
 
     public func collectionView(

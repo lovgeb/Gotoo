@@ -166,7 +166,7 @@ struct InlineArchiveBrowsingTests {
         #expect(!bar.isShowingReadOnlyArchiveBadge)
     }
 
-    @Test("FileContextMenu exposes archive-safe actions and disables destructive mutations inside archives")
+    @Test("FileContextMenu enables Delete Immediately for writable ZIP and disables mutations for read-only archives")
     func archiveContextMenuSafety() {
         let helper = FileContextMenu()
         let archiveURL = URL(fileURLWithPath: "/tmp/release-assets.zip")
@@ -192,7 +192,25 @@ struct InlineArchiveBrowsingTests {
         #expect(selMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.rename", defaultValue: "Rename") })?.isEnabled == false)
         #expect(selMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.moveToTrash", defaultValue: "Move to Trash") })?.isEnabled == false)
         #expect(
-            selMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…") })?.isEnabled == false
+            selMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…") })?.isEnabled == true
+        )
+
+        let tarArchiveURL = URL(fileURLWithPath: "/tmp/release-assets.tar.gz")
+        let tarMember = FileEntry.fromArchiveEntry(
+            ArchiveEntry(path: "docs/release-notes.pdf", isDirectory: false, uncompressedSize: 1024, modifiedText: ""),
+            in: tarArchiveURL
+        )
+        let tarDirURL = ArchiveLocationURL.make(archiveURL: tarArchiveURL, internalPath: "docs")
+        let tarSelMenu = helper.buildMenu(
+            for: [tarMember],
+            directory: tarDirURL,
+            hasClipboard: true,
+            hasOtherPane: true,
+            isArchiveDirectory: true
+        )
+        #expect(
+            tarSelMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…") })?.isEnabled
+                == false
         )
 
         let bgMenu = helper.buildMenu(
@@ -221,18 +239,28 @@ struct InlineArchiveBrowsingTests {
             }) == true)
     }
 
-    @Test("FileDragDrop rejects drops into archives and vends NSFilePromiseProvider for archive files")
+    @Test("FileDragDrop accepts drops into writable ZIP, rejects read-only archives, and vends NSFilePromiseProvider")
     func archiveDragAndDropContracts() {
-        let archiveURL = URL(fileURLWithPath: "/tmp/release-assets.zip")
-        let archiveDir = ArchiveLocationURL.make(archiveURL: archiveURL, internalPath: "docs")
+        let zipArchiveURL = URL(fileURLWithPath: "/tmp/release-assets.zip")
+        let zipArchiveDir = ArchiveLocationURL.make(archiveURL: zipArchiveURL, internalPath: "docs")
         let localFile = URL(fileURLWithPath: "/tmp/other.txt")
 
-        let op = FileDragDrop.resolveDropOperation(urls: [localFile], destination: archiveDir, forceCopy: true)
-        #expect(op.isEmpty)
+        let zipOp = FileDragDrop.resolveDropOperation(urls: [localFile], destination: zipArchiveDir, forceCopy: false)
+        #expect(zipOp == .copy)
+
+        let selfDropOp = FileDragDrop.resolveDropOperation(urls: [zipArchiveURL], destination: zipArchiveDir, forceCopy: true)
+        #expect(selfDropOp.isEmpty)
+
+        for readOnlyName in ["release-assets.tar.gz", "release-assets.7z", "release-assets.rar"] {
+            let roURL = URL(fileURLWithPath: "/tmp/\(readOnlyName)")
+            let roDir = ArchiveLocationURL.make(archiveURL: roURL, internalPath: "docs")
+            let roOp = FileDragDrop.resolveDropOperation(urls: [localFile], destination: roDir, forceCopy: true)
+            #expect(roOp.isEmpty)
+        }
 
         let member = FileEntry.fromArchiveEntry(
             ArchiveEntry(path: "docs/release-notes.pdf", isDirectory: false, uncompressedSize: 2048, modifiedText: ""),
-            in: archiveURL
+            in: zipArchiveURL
         )
         let writer = FileDragDrop.pasteboardWriter(for: member)
         #expect(writer is NSFilePromiseProvider)

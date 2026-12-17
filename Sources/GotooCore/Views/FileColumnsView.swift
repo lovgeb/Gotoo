@@ -1971,7 +1971,13 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         _ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation
     ) -> NSDragOperation {
         let hovered = (dropOperation == .on) ? entryAtRow(row) : nil
-        let result = FileDragDrop.validateDrop(info: info, hoveredEntry: hovered, fallbackDirectory: directoryURL, allowPromises: true)
+        let result = FileDragDrop.validateDrop(
+            info: info,
+            hoveredEntry: hovered,
+            fallbackDirectory: directoryURL,
+            allowPromises: true,
+            allowWritableArchive: true
+        )
         guard !result.operation.isEmpty else {
             clearDropHighlights()
             return []
@@ -1990,7 +1996,14 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
         defer { clearDropHighlights() }
         let hovered = (dropOperation == .on) ? entryAtRow(row) : nil
-        return FileDragDrop.acceptDrop(info: info, hoveredEntry: hovered, fallbackDirectory: directoryURL, allowPromises: true, onDropURLs: onDropURLs)
+        return FileDragDrop.acceptDrop(
+            info: info,
+            hoveredEntry: hovered,
+            fallbackDirectory: directoryURL,
+            allowPromises: true,
+            allowWritableArchive: true,
+            onDropURLs: onDropURLs
+        )
     }
 
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {

@@ -7,12 +7,20 @@ public struct ArchivePromisePayload: Sendable {
     public let internalPath: String
     public let fileName: String
     public let isDirectory: Bool
+    public let sessionID: UUID?
 
-    public init(archiveURL: URL, internalPath: String, fileName: String, isDirectory: Bool) {
+    public init(
+        archiveURL: URL,
+        internalPath: String,
+        fileName: String,
+        isDirectory: Bool,
+        sessionID: UUID? = nil
+    ) {
         self.archiveURL = archiveURL
         self.internalPath = internalPath
         self.fileName = fileName
         self.isDirectory = isDirectory
+        self.sessionID = sessionID
     }
 }
 
@@ -48,7 +56,15 @@ public final class ArchiveFilePromiseProviderDelegate: NSObject, NSFilePromisePr
             completionHandler(FileOpError(message: "缺少归档拖拽元数据"))
             return
         }
-        switch ArchiveBrowseService.extractMember(payload.internalPath, from: payload.archiveURL, toExactURL: url) {
+        let password = payload.sessionID.flatMap {
+            ArchiveSessionPasswordStore.shared.password(for: payload.archiveURL, sessionID: $0)
+        }
+        switch ArchiveBrowseService.extractMember(
+            payload.internalPath,
+            from: payload.archiveURL,
+            toExactURL: url,
+            password: password
+        ) {
         case .success:
             completionHandler(nil)
         case .failure(let err):
@@ -337,6 +353,12 @@ public enum FileDragDrop {
         return !url.isFileURL
     }
 
+    /// 判断目标 URL 是否为可写归档（当前仅支持 `.zip`）。
+    nonisolated public static func isWritableArchiveDestination(_ url: URL?) -> Bool {
+        guard let url, let parsed = ArchiveLocationURL.parse(url) else { return false }
+        return ArchiveBrowseService.isWritableArchive(parsed.archiveURL)
+    }
+
     @MainActor
     public static func resolveServerConfig(for entry: FileEntry) -> ServerConnectionConfig? {
         if let transient = transientServerResolver?(entry) {
@@ -471,7 +493,8 @@ public enum FileDragDrop {
                 archiveURL: parsed.archiveURL,
                 internalPath: parsed.internalPath,
                 fileName: entry.name,
-                isDirectory: entry.isDirectory
+                isDirectory: entry.isDirectory,
+                sessionID: AppState.shared.activePane?.id
             )
             return provider
         }
@@ -497,13 +520,61 @@ public enum FileDragDrop {
         ) as? [NSFilePromiseReceiver]) ?? []
     }
 
-    /// 接收拖拽的 FilePromise 并解压至本地目标目录，完成后发送刷新通知。
+    /// 接收拖拽的 FilePromise 并解压至本地目标目录（或写入可写 `.zip` 归档），完成后发送刷新通知。
     @MainActor
     public static func receiveFilePromises(
         _ receivers: [NSFilePromiseReceiver],
         to destination: URL
     ) -> Bool {
-        guard !receivers.isEmpty, destination.isFileURL, !ArchiveLocationURL.isArchiveURL(destination) else {
+        guard !receivers.isEmpty else { return false }
+        if let parsedArchive = ArchiveLocationURL.parse(destination) {
+            guard ArchiveBrowseService.isWritableArchive(parsedArchive.archiveURL) else {
+                return false
+            }
+            let archiveURL = parsedArchive.archiveURL
+            let internalDir = parsedArchive.internalPath
+            for receiver in receivers {
+                let stageDir: URL
+                do {
+                    stageDir = try ArchiveBrowseService.makeStagingDirectory(appropriateFor: archiveURL)
+                } catch {
+                    continue
+                }
+                receiver.receivePromisedFiles(
+                    atDestination: stageDir,
+                    options: [:],
+                    operationQueue: promiseReceiveQueue
+                ) { fileURL, error in
+                    Task {
+                        defer { try? FileManager.default.removeItem(at: stageDir) }
+                        var errorMessage = error?.localizedDescription
+                        if errorMessage == nil {
+                            let addResult = await ArchiveBrowseService.addEntriesAsync(
+                                [fileURL],
+                                toZipArchive: archiveURL,
+                                inInternalDirectory: internalDir
+                            )
+                            if case .failure(let err) = addResult {
+                                errorMessage = err.message
+                            }
+                        }
+                        await MainActor.run {
+                            var userInfo: [String: Any] = ["destination": destination]
+                            if let errorMessage {
+                                userInfo["error"] = errorMessage
+                            }
+                            NotificationCenter.default.post(
+                                name: FileDragDrop.filePromiseDidCompleteNotification,
+                                object: destination,
+                                userInfo: userInfo
+                            )
+                        }
+                    }
+                }
+            }
+            return true
+        }
+        guard destination.isFileURL else {
             return false
         }
         let destURL = destination.standardizedFileURL
@@ -573,8 +644,21 @@ public enum FileDragDrop {
     ) -> NSDragOperation {
         guard !urls.isEmpty else { return [] }
 
-        if ArchiveLocationURL.isArchiveURL(destination) {
-            return []
+        if let parsedArchive = ArchiveLocationURL.parse(destination) {
+            guard ArchiveBrowseService.isWritableArchive(parsedArchive.archiveURL) else {
+                return []
+            }
+            guard urls.allSatisfy(\.isFileURL) else {
+                return []
+            }
+            let targetArchivePath = parsedArchive.archiveURL.standardizedFileURL.path
+            if urls.contains(where: { src in
+                src.standardizedFileURL.path == targetArchivePath
+                    || FileService.isSelfOrDescendant(source: src, destination: parsedArchive.archiveURL)
+            }) {
+                return []
+            }
+            return .copy
         }
 
         if CloudLocationURL.parse(destination) != nil {
@@ -614,16 +698,21 @@ public enum FileDragDrop {
         }
     }
 
-    /// 判断文件条目是否可作为拖放目标文件夹（仅本地非归档目录）。
-    nonisolated public static func canDropIntoEntry(_ entry: FileEntry) -> Bool {
-        entry.isDirectory && !entry.isRemote && !entry.isArchiveMember
+    /// 判断文件条目是否可作为拖放目标文件夹（本地非归档目录，或启用可写归档时的 `.zip` 目录条目）。
+    nonisolated public static func canDropIntoEntry(
+        _ entry: FileEntry,
+        allowWritableArchive: Bool = false
+    ) -> Bool {
+        entry.isDirectory && !entry.isRemote
+            && (!entry.isArchiveMember || (allowWritableArchive && isWritableArchiveDestination(entry.url)))
     }
 
     nonisolated private static func resolveDropTarget(
         hoveredEntry: FileEntry?,
-        fallbackDirectory: URL?
+        fallbackDirectory: URL?,
+        allowWritableArchive: Bool = false
     ) -> (destination: URL?, targetsHoveredEntry: Bool) {
-        if let hoveredEntry, canDropIntoEntry(hoveredEntry) {
+        if let hoveredEntry, canDropIntoEntry(hoveredEntry, allowWritableArchive: allowWritableArchive) {
             return (hoveredEntry.url, true)
         }
         return (fallbackDirectory, false)
@@ -636,6 +725,7 @@ public enum FileDragDrop {
         hoveredEntry: FileEntry?,
         fallbackDirectory: URL?,
         allowPromises: Bool = true,
+        allowWritableArchive: Bool = false,
         modifierFlags: NSEvent.ModifierFlags = NSEvent.modifierFlags,
         sameVolumeMove: Bool = AppState.shared.settings.sameVolumeMove
     ) -> DropValidation {
@@ -645,7 +735,11 @@ public enum FileDragDrop {
             return DropValidation(operation: [], destination: nil, targetsHoveredEntry: false)
         }
 
-        let target = resolveDropTarget(hoveredEntry: hoveredEntry, fallbackDirectory: fallbackDirectory)
+        let target = resolveDropTarget(
+            hoveredEntry: hoveredEntry,
+            fallbackDirectory: fallbackDirectory,
+            allowWritableArchive: allowWritableArchive
+        )
         guard let destination = target.destination else {
             return DropValidation(operation: [], destination: nil, targetsHoveredEntry: false)
         }
@@ -660,7 +754,10 @@ public enum FileDragDrop {
                 sameVolumeMove: sameVolumeMove
             )
         } else {
-            operation = (destination.isFileURL && !ArchiveLocationURL.isArchiveURL(destination)) ? .copy : []
+            let canReceivePromise =
+                (destination.isFileURL && !ArchiveLocationURL.isArchiveURL(destination))
+                || (allowWritableArchive && isWritableArchiveDestination(destination))
+            operation = canReceivePromise ? .copy : []
         }
 
         guard !operation.isEmpty else {
@@ -680,6 +777,7 @@ public enum FileDragDrop {
         hoveredEntry: FileEntry?,
         fallbackDirectory: URL?,
         allowPromises: Bool = true,
+        allowWritableArchive: Bool = false,
         modifierFlags: NSEvent.ModifierFlags = NSEvent.modifierFlags,
         sameVolumeMove: Bool = AppState.shared.settings.sameVolumeMove,
         onDropPromises: (([NSFilePromiseReceiver], URL) -> Bool)? = nil,
@@ -689,7 +787,11 @@ public enum FileDragDrop {
         let promises = (urls.isEmpty && allowPromises) ? filePromiseReceivers(from: info) : []
         guard !urls.isEmpty || !promises.isEmpty else { return false }
 
-        let target = resolveDropTarget(hoveredEntry: hoveredEntry, fallbackDirectory: fallbackDirectory)
+        let target = resolveDropTarget(
+            hoveredEntry: hoveredEntry,
+            fallbackDirectory: fallbackDirectory,
+            allowWritableArchive: allowWritableArchive
+        )
         guard let destination = target.destination else { return false }
 
         if !urls.isEmpty {

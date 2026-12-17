@@ -1941,8 +1941,10 @@ extension GotooAITests {
 
         var settings = AISettings()
         #expect(!PrivacyGuard.shouldIndex(url: allowedFile, settings: settings))
-        #expect(settings.addIndexedRoot(customRoot.path))
-        #expect(!settings.addIndexedRoot(customRoot.path))
+        let addedFirst = settings.addIndexedRoot(customRoot.path)
+        #expect(addedFirst)
+        let addedDuplicate = settings.addIndexedRoot(customRoot.path)
+        #expect(!addedDuplicate)
         #expect(PrivacyGuard.shouldIndex(url: allowedFile, settings: settings))
 
         let ignoreURL = try PrivacyGuard.ensureGotooIgnoreFile(in: customRoot)

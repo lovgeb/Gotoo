@@ -249,6 +249,10 @@ public final class FileContextMenu: NSObject {
         }
 
         if isArchiveContext {
+            let archiveURLForContext =
+                directory.flatMap(ArchiveLocationURL.parse)?.archiveURL
+                ?? entries.first.flatMap { ArchiveLocationURL.parse($0.url)?.archiveURL }
+            let isWritableArchive = archiveURLForContext.map(ArchiveBrowseService.isWritableArchive) ?? false
             if hasSel {
                 let openTitle =
                     entries.count > 1
@@ -304,7 +308,7 @@ public final class FileContextMenu: NSObject {
                     menu,
                     GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…"),
                     #selector(actDeleteDirect),
-                    enabled: false,
+                    enabled: isWritableArchive,
                     actionID: .deleteDirectly
                 )
             } else {

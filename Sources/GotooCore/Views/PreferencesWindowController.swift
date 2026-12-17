@@ -6259,9 +6259,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     title: GotooL10n.text("prefs.ai.indexedRoots.removeLastTitle", defaultValue: "Remove Last Indexed Root?"),
                     message: GotooL10n.text(
                         "prefs.ai.indexedRoots.removeLastMessage",
-                        defaultValue:
-                            "Removing the last indexed root leaves indexedRoots empty. "
-                            + "Gotoo MCP will reject file plan proposals until a folder is added."
+                        defaultValue: "Removing the last indexed root leaves indexedRoots empty. Gotoo MCP will reject file plan proposals until a folder is added."
                     ),
                     confirmTitle: GotooL10n.text("prefs.common.remove", defaultValue: "Remove"),
                     cancelTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"),

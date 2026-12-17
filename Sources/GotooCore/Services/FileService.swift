@@ -4,12 +4,22 @@ import Darwin
 import Foundation
 import GotooAI
 
+public enum ArchivePasswordErrorKind: String, Equatable, Sendable {
+    case passwordRequired
+    case wrongPassword
+}
+
 public struct FileOpError: Error, Sendable {
     public let message: String
     public let recoverySuggestion: String?
     public let technicalDetail: String?
+    public let archiveErrorKind: ArchivePasswordErrorKind?
 
     public var localizedDescription: String { message }
+
+    public var isArchivePasswordRequired: Bool { archiveErrorKind == .passwordRequired }
+    public var isArchiveWrongPassword: Bool { archiveErrorKind == .wrongPassword }
+    public var isArchivePasswordError: Bool { archiveErrorKind != nil }
 
     public var inlineSummary: String {
         UserFacingError(
@@ -19,10 +29,50 @@ public struct FileOpError: Error, Sendable {
         ).inlineSummary
     }
 
-    public init(message: String, recoverySuggestion: String? = nil, technicalDetail: String? = nil) {
+    public init(
+        message: String,
+        recoverySuggestion: String? = nil,
+        technicalDetail: String? = nil,
+        archiveErrorKind: ArchivePasswordErrorKind? = nil
+    ) {
         self.message = message
         self.recoverySuggestion = recoverySuggestion
         self.technicalDetail = technicalDetail
+        self.archiveErrorKind = archiveErrorKind
+    }
+
+    public static func archivePasswordRequired(archiveName: String) -> FileOpError {
+        FileOpError(
+            message: String(
+                format: GotooL10n.text(
+                    "fileOp.error.archivePasswordRequired",
+                    defaultValue: "Archive \"%@\" is password-protected"
+                ),
+                archiveName
+            ),
+            recoverySuggestion: GotooL10n.text(
+                "fileOp.recovery.archivePasswordRequired",
+                defaultValue: "Enter the archive password to continue."
+            ),
+            archiveErrorKind: .passwordRequired
+        )
+    }
+
+    public static func archiveWrongPassword(archiveName: String) -> FileOpError {
+        FileOpError(
+            message: String(
+                format: GotooL10n.text(
+                    "fileOp.error.archiveWrongPassword",
+                    defaultValue: "Incorrect password for archive \"%@\""
+                ),
+                archiveName
+            ),
+            recoverySuggestion: GotooL10n.text(
+                "fileOp.recovery.archiveWrongPassword",
+                defaultValue: "Check the password and try again."
+            ),
+            archiveErrorKind: .wrongPassword
+        )
     }
 
     public static func from(_ error: Error, action: String? = nil) -> FileOpError {
@@ -230,11 +280,15 @@ public enum PathCopyStyle: Sendable {
 public enum ArchiveFormat: String, CaseIterable, Sendable {
     case zip = "ZIP (.zip)"
     case tarGz = "TAR.GZ (.tar.gz)"
+    case tarBz2 = "TAR.BZ2 (.tar.bz2)"
+    case tarXz = "TAR.XZ (.tar.xz)"
 
     public var fileExtension: String {
         switch self {
         case .zip: return "zip"
         case .tarGz: return "tar.gz"
+        case .tarBz2: return "tar.bz2"
+        case .tarXz: return "tar.xz"
         }
     }
 }
@@ -3096,8 +3150,9 @@ public enum FileService {
         let commonParent = firstURL.deletingLastPathComponent()
         let commonParentPath = commonParent.path
 
-        var relativeNames: [String] = []
-        relativeNames.reserveCapacity(items.count)
+        var validatedURLs: [URL] = []
+        validatedURLs.reserveCapacity(items.count)
+        var hasMultipleParents = false
         for item in items {
             guard isValidItemName(item.name) else {
                 return .failure(
@@ -3110,12 +3165,8 @@ public enum FileService {
                 )
             }
             let itemURL = item.url.standardizedFileURL
-            guard itemURL.isFileURL, itemURL.deletingLastPathComponent().path == commonParentPath else {
-                return .failure(
-                    FileOpError(
-                        message: GotooL10n.text("fileOp.error.compressItemsSameDir", defaultValue: "All items to compress must be in the same folder")
-                    )
-                )
+            guard itemURL.isFileURL else {
+                return .failure(FileOpError(message: GotooL10n.text("fileOp.error.invalidCompressItemPath", defaultValue: "Invalid path for item to compress")))
             }
             let actualName = itemURL.lastPathComponent
             guard isValidItemName(actualName), actualName == item.name else {
@@ -3128,7 +3179,56 @@ public enum FileService {
                     )
                 )
             }
-            relativeNames.append(actualName)
+            if itemURL.deletingLastPathComponent().path != commonParentPath {
+                hasMultipleParents = true
+            }
+            validatedURLs.append(itemURL)
+        }
+
+        let workingDirectory: URL
+        let relativeNames: [String]
+        let stagingDir: URL?
+        if hasMultipleParents {
+            let createdStagingDir: URL
+            do {
+                createdStagingDir = try ArchiveBrowseService.makeStagingDirectory(appropriateFor: normalizedArchiveURL)
+            } catch {
+                return .failure(
+                    FileOpError.from(
+                        error,
+                        action: GotooL10n.text("fileOp.action.createStagingDir", defaultValue: "Create temporary staging folder")
+                    )
+                )
+            }
+            stagingDir = createdStagingDir
+            var stagedNames: [String] = []
+            stagedNames.reserveCapacity(validatedURLs.count)
+            var usedLowercaseNames: Set<String> = []
+            for itemURL in validatedURLs {
+                let stagedName = deterministicUniqueStagedName(
+                    for: itemURL.lastPathComponent,
+                    usedLowercaseNames: &usedLowercaseNames
+                )
+                let destURL = createdStagingDir.appendingPathComponent(stagedName)
+                do {
+                    try fm.copyItem(at: itemURL, to: destURL)
+                } catch {
+                    try? fm.removeItem(at: createdStagingDir)
+                    return .failure(FileOpError.from(error))
+                }
+                stagedNames.append(stagedName)
+            }
+            workingDirectory = createdStagingDir
+            relativeNames = stagedNames
+        } else {
+            stagingDir = nil
+            workingDirectory = commonParent
+            relativeNames = validatedURLs.map(\.lastPathComponent)
+        }
+        defer {
+            if let stagingDir {
+                try? fm.removeItem(at: stagingDir)
+            }
         }
 
         let nonEmptyZipPassword: String? = (format == .zip && password?.isEmpty == false) ? password : nil
@@ -3177,7 +3277,7 @@ public enum FileService {
             zipArgs.append(contentsOf: relativeNames)
             args = zipArgs
 
-        case .tarGz:
+        case .tarGz, .tarBz2, .tarXz:
             executablePath = "/usr/bin/tar"
             var tarArgs: [String] = []
             for pat in excludePatterns {
@@ -3193,7 +3293,14 @@ public enum FileService {
                 }
                 tarArgs.append("--exclude=\(pat)")
             }
-            tarArgs.append(contentsOf: ["-czf", archivePath, "--"])
+            let tarFlag: String
+            switch format {
+            case .tarGz: tarFlag = "-czf"
+            case .tarBz2: tarFlag = "-cjf"
+            case .tarXz: tarFlag = "-cJf"
+            case .zip: tarFlag = "-czf"
+            }
+            tarArgs.append(contentsOf: [tarFlag, archivePath, "--"])
             tarArgs.append(contentsOf: relativeNames)
             args = tarArgs
         }
@@ -3202,7 +3309,7 @@ public enum FileService {
             return runZipWithPTYPassword(
                 executablePath: executablePath,
                 arguments: args,
-                workingDirectory: commonParent,
+                workingDirectory: workingDirectory,
                 archiveURL: normalizedArchiveURL,
                 password: zipPassword,
                 processHandler: processHandler
@@ -3210,7 +3317,7 @@ public enum FileService {
         }
 
         let process = Process()
-        process.currentDirectoryURL = commonParent
+        process.currentDirectoryURL = workingDirectory
         process.executableURL = URL(fileURLWithPath: executablePath)
         process.arguments = args
         do {
@@ -3242,6 +3349,45 @@ public enum FileService {
             return .success(())
         } catch {
             return .failure(FileOpError.from(error))
+        }
+    }
+
+    internal static func deterministicUniqueStagedName(
+        for originalName: String,
+        usedLowercaseNames: inout Set<String>
+    ) -> String {
+        let initialKey = originalName.lowercased()
+        if usedLowercaseNames.insert(initialKey).inserted {
+            return originalName
+        }
+
+        let lower = originalName.lowercased()
+        let compoundExts = [".tar.gz", ".tar.bz2", ".tar.xz"]
+        let stem: String
+        let extWithDot: String
+        if let compound = compoundExts.first(where: { lower.hasSuffix($0) && originalName.count > $0.count }) {
+            stem = String(originalName.dropLast(compound.count))
+            extWithDot = String(originalName.suffix(compound.count))
+        } else {
+            let ns = originalName as NSString
+            let ext = ns.pathExtension
+            let base = ns.deletingPathExtension
+            if !ext.isEmpty && !base.isEmpty {
+                stem = base
+                extWithDot = ".\(ext)"
+            } else {
+                stem = originalName
+                extWithDot = ""
+            }
+        }
+
+        var index = 2
+        while true {
+            let candidate = "\(stem) (\(index))\(extWithDot)"
+            if usedLowercaseNames.insert(candidate.lowercased()).inserted {
+                return candidate
+            }
+            index += 1
         }
     }
 
@@ -3681,83 +3827,15 @@ public enum FileService {
     public static func extract(
         _ archive: FileEntry,
         to destination: URL,
+        password: String? = nil,
         processHandler: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
-        if case .failure(let safetyErr) = ArchiveBrowseService.validateSafeExtraction(of: archive.url, to: destination) {
-            return .failure(safetyErr)
-        }
-
-        let fm = FileManager.default
-        do {
-            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
-        } catch {
-            return .failure(
-                FileOpError.from(
-                    error,
-                    action: GotooL10n.text("fileOp.action.createExtractDir", defaultValue: "Create extraction folder")
-                )
-            )
-        }
-
-        let stagingDir: URL
-        do {
-            stagingDir = try ArchiveBrowseService.makeStagingDirectory(appropriateFor: destination)
-        } catch {
-            return .failure(
-                FileOpError.from(
-                    error,
-                    action: GotooL10n.text("fileOp.action.createStagingDir", defaultValue: "Create temporary staging folder")
-                )
-            )
-        }
-        defer { try? fm.removeItem(at: stagingDir) }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-        process.arguments = ["-xf", archive.url.path, "-C", stagingDir.path]
-        var env = ProcessInfo.processInfo.environment
-        env["LC_ALL"] = "en_US.UTF-8"
-        process.environment = env
-
-        do {
-            let result = try SubprocessRunner.run(
-                process,
-                options: SubprocessRunner.Options(
-                    captureStandardOutput: false,
-                    beforeRun: processHandler
-                )
-            )
-            if result.terminationReason == .uncaughtSignal {
-                return .failure(FileOpError(message: GotooL10n.text("fileOp.error.extractCancelled", defaultValue: "Extraction cancelled")))
-            }
-            if result.terminationStatus != 0 {
-                let err = String(data: result.stderr, encoding: .utf8) ?? ""
-                let msg = err.trimmingCharacters(in: .whitespacesAndNewlines)
-                return .failure(
-                    FileOpError(
-                        message: msg.isEmpty
-                            ? String(
-                                format: GotooL10n.text("fileOp.error.extractFailedExit", defaultValue: "Extraction failed (exit %d)"),
-                                result.terminationStatus
-                            )
-                            : msg
-                    )
-                )
-            }
-
-            if case .failure(let containmentErr) = ArchiveBrowseService.verifyExtractedContainment(in: stagingDir) {
-                return .failure(containmentErr)
-            }
-
-            if case .failure(let quarantineErr) = FileQuarantine.propagate(from: archive.url, to: stagingDir) {
-                return .failure(quarantineErr)
-            }
-
-            try ArchiveBrowseService.moveVerifiedContents(from: stagingDir, to: destination)
-            return .success(())
-        } catch {
-            return .failure(FileOpError.from(error))
-        }
+        ArchiveBrowseService.extractAll(
+            from: archive.url,
+            to: destination,
+            password: password,
+            processHandler: processHandler
+        )
     }
 
     // MARK: - 卷 / 云盘 / 空间信息
