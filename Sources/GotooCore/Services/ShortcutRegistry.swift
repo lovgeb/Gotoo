@@ -8,6 +8,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case newTab
     case reopenClosedTab
     case closeTab
+    case closeWindow
     case nextTab
     case previousTab
     case newFolder
@@ -249,6 +250,12 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.closeTab", defaultValue: "Close Current Pane / Tab"),
             category: catFile,
             defaultBinding: KeyBinding(key: "w", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .closeWindow,
+            title: GotooL10n.text("shortcuts.action.closeWindow", defaultValue: "Close Window"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "w", modifiers: [.command, .shift])
         ),
         ShortcutDescriptor(
             action: .nextTab,

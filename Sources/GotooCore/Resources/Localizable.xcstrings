@@ -20872,6 +20872,22 @@
         }
       }
     },
+    "shortcuts.action.closeWindow": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭窗口"
+          }
+        }
+      }
+    },
     "shortcuts.action.commandPalette": {
       "localizations": {
         "en": {

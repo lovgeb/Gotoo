@@ -52,6 +52,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var systemAppearanceObservation: NSKeyValueObservation?
     private var pendingExternalOpenURLs: [URL] = []
     private var pendingExternalRevealURLs: [URL] = []
+    private var hasFinishedLaunching = false
     internal var firstResponderOverrideForTesting: NSResponder?
 
     internal func setMainControllerForTesting(_ controller: MainWindowController?) {
@@ -82,7 +83,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             }
         }
         let controller = MainWindowController()
+        GotooWindowManager.shared.registerRetained(controller)
         mainController = controller
+        hasFinishedLaunching = true
         NotificationService.shared.registerDelegate()
         NotificationService.shared.onActivateRevealURL = { [weak self] url in
             guard let self else { return }
@@ -184,7 +187,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        false
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
@@ -211,7 +214,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     public func application(_ application: NSApplication, open urls: [URL]) {
         let fileURLs = urls.filter(\.isFileURL).map(Self.normalizeFileURL)
         guard !fileURLs.isEmpty else { return }
-        if mainController != nil || GotooWindowManager.shared.primaryController != nil {
+        if hasFinishedLaunching || mainController != nil || GotooWindowManager.shared.primaryController != nil {
             let controller = ensurePrimaryController()
             controller.openExternalURLs(fileURLs)
         } else {
@@ -223,7 +226,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         guard let directObj = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)) else { return }
         let urls = Self.extractFileURLs(from: directObj)
         guard !urls.isEmpty else { return }
-        if mainController != nil || GotooWindowManager.shared.primaryController != nil {
+        if hasFinishedLaunching || mainController != nil || GotooWindowManager.shared.primaryController != nil {
             let controller = ensurePrimaryController()
             controller.revealExternalURLs(urls)
         } else {
@@ -232,10 +235,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     private func ensurePrimaryController() -> MainWindowController {
-        if let existing = GotooWindowManager.shared.primaryController ?? mainController {
+        if let existing = GotooWindowManager.shared.primaryController {
             mainController = existing
             return existing
         }
+        if let existing = mainController,
+            existing.window?.isVisible == true
+        {
+            GotooWindowManager.shared.registerRetained(existing)
+            return existing
+        }
+        mainController = nil
         let created = GotooWindowManager.shared.createNewWindow(parent: .shared)
         mainController = created
         if !created.hasBootstrapped {
@@ -395,8 +405,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 mods: [.command], actionID: .closeTab))
         fileMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.file.closeWindow", defaultValue: "Close Window", comment: "Close window menu item"),
+                #selector(closeWindow), key: "w", mods: [.command, .shift], actionID: .closeWindow))
+        fileMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.file.closeWholeTab", defaultValue: "Close Entire Tab", comment: "Close entire tab menu item"),
-                #selector(closeWholeTab), key: "w", mods: [.command, .shift]))
+                #selector(closeWholeTab), key: "w", mods: [.command, .option]))
         fileMenu.addItem(.separator())
         fileMenu.addItem(
             makeItem(
@@ -1418,21 +1432,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 menuItem.title = GotooL10n.text("menu.file.closeWindow", defaultValue: "Close Window", comment: "Close window menu item")
                 return true
             }
+            if let activePane = currentState.activePane, activePane.paneTabs.count > 1 {
+                menuItem.title = GotooL10n.text("menu.file.closeTab", defaultValue: "Close Tab", comment: "Close tab menu item")
+                return true
+            }
             if currentState.activeTab?.isMultiPane == true {
                 menuItem.title = GotooL10n.text("menu.file.closePane", defaultValue: "Close Pane", comment: "Close active split pane menu item")
                 return true
             }
             if currentState.tabs.count <= 1 {
-                if GotooWindowManager.shared.allControllers.count > 1 {
-                    menuItem.title = GotooL10n.text("menu.file.closeWindow", defaultValue: "Close Window", comment: "Close window menu item")
-                } else {
-                    menuItem.title = GotooL10n.text(
-                        "menu.file.closeApp", defaultValue: "Close Gotoo", comment: "Close app menu item when on last remaining pane")
-                }
+                menuItem.title = GotooL10n.text("menu.file.closeWindow", defaultValue: "Close Window", comment: "Close window menu item")
                 return true
             }
             menuItem.title = GotooL10n.text("menu.file.closeTab", defaultValue: "Close Tab", comment: "Close tab menu item")
             return true
+        case #selector(closeWindow):
+            return NSApp.keyWindow != nil || activeController != nil
         case #selector(closeWholeTab):
             return currentState.activeTab?.isMultiPane == true || currentState.tabs.count > 1
         case #selector(closeActivePane):
@@ -1504,6 +1519,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return
         }
         activeController?.closeCurrentPaneOrTab()
+    }
+    @objc private func closeWindow() {
+        if let keyWin = NSApp.keyWindow {
+            if let controller = GotooWindowManager.shared.controller(for: keyWin) {
+                controller.closeWindowWithConfirmation()
+                return
+            }
+            if keyWin !== mainController?.window {
+                keyWin.performClose(nil)
+                return
+            }
+        }
+        activeController?.closeWindowWithConfirmation()
     }
     @objc private func closeWholeTab() { activeController?.closeCurrentTab() }
     @objc private func nextTab() { activeController?.selectNextTab() }

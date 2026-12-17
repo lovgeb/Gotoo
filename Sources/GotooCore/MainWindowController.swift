@@ -590,7 +590,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if allowCloseWithRunningTerminal || !terminalPanel.hasRunningTasks {
             return true
         }
-        requestConfirmedWindowClose(terminatingApp: GotooWindowManager.shared.allControllers.count <= 1)
+        requestConfirmedWindowClose(terminatingApp: false)
         return false
     }
 
@@ -602,22 +602,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if AppState.focusedWindowState === state {
             AppState.focusedWindowState = GotooWindowManager.shared.primaryController?.state
         }
+        for id in observerIDs {
+            state.removeObserver(id)
+        }
+        observerIDs.removeAll()
         if state !== AppState.shared {
-            for id in observerIDs {
-                state.removeObserver(id)
-            }
-            observerIDs.removeAll()
             state.detachFromSharedParent()
         }
+        workspaceGrid.stopAllWatchers()
         workspaceSwitcherSyncDebounceWork?.cancel()
         workspaceSwitcherSyncDebounceWork = nil
         cancelSidebarSnapAnimation()
         cancelRemoteQuickLookDownload()
         archiveQuickLookTask?.cancel()
         archiveQuickLookTask = nil
-        RemoteEditSessionWatcher.shared.stopAll()
-        RemotePreviewCache.shared.clearAll()
-        FileDragDrop.transientServerResolver = nil
+        if GotooWindowManager.shared.allControllers.isEmpty {
+            RemoteEditSessionWatcher.shared.stopAll()
+            RemotePreviewCache.shared.clearAll()
+            FileDragDrop.transientServerResolver = nil
+        }
         terminalPanel.terminateSession()
         stashExpiryTask?.cancel()
         stashExpiryTask = nil
@@ -1756,6 +1759,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         paneProxy.onClosePane = { [weak self] pid in
             _ = self?.closePane(id: pid)
+        }
+        paneProxy.onNewPaneTab = { [weak self] pid in
+            self?.newPaneTab(inPane: pid)
+        }
+        paneProxy.onSelectPaneTab = { [weak self] pid, tabID in
+            self?.selectPaneTab(id: tabID, inPane: pid)
+        }
+        paneProxy.onClosePaneTab = { [weak self] pid, tabID in
+            self?.closePaneTab(id: tabID, inPane: pid)
+        }
+        paneProxy.onCloseOtherPaneTabs = { [weak self] pid, tabID in
+            self?.closeOtherPaneTabs(keeping: tabID, inPane: pid)
+        }
+        paneProxy.onMovePaneTab = { [weak self] pid, from, to in
+            self?.movePaneTab(from: from, to: to, inPane: pid)
         }
         paneProxy.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
             guard let self,
@@ -5716,7 +5734,62 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return true
     }
 
+    public func newPaneTab(inPane paneID: UUID, url: URL? = nil) {
+        state.setActivePane(id: paneID)
+        guard state.addPaneTab(inPane: paneID, url: url, activate: true) != nil else { return }
+        syncWorkspace()
+        syncTabBar()
+        syncToolbarAndStatus()
+        reloadPane(paneID)
+    }
+
+    public func selectPaneTab(id paneTabID: UUID, inPane paneID: UUID) {
+        state.setActivePane(id: paneID)
+        guard state.selectPaneTab(id: paneTabID, inPane: paneID) else { return }
+        syncWorkspace()
+        syncTabBar()
+        syncToolbarAndStatus()
+        reloadPane(paneID)
+    }
+
+    public func closePaneTab(id paneTabID: UUID, inPane paneID: UUID) {
+        guard let paneBefore = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
+        let wasActive = paneBefore.activePaneTabID == paneTabID
+        guard state.closePaneTab(id: paneTabID, inPane: paneID) else { return }
+        syncWorkspace()
+        syncTabBar()
+        syncToolbarAndStatus()
+        if wasActive {
+            reloadPane(paneID)
+        }
+    }
+
+    public func closeOtherPaneTabs(keeping paneTabID: UUID, inPane paneID: UUID) {
+        guard let paneBefore = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
+        let changedActive = paneBefore.activePaneTabID != paneTabID
+        guard state.closeOtherPaneTabs(keeping: paneTabID, inPane: paneID) else { return }
+        syncWorkspace()
+        syncTabBar()
+        syncToolbarAndStatus()
+        if changedActive {
+            reloadPane(paneID)
+        }
+    }
+
+    public func movePaneTab(from sourceIndex: Int, to destinationIndex: Int, inPane paneID: UUID) {
+        guard state.movePaneTab(from: sourceIndex, to: destinationIndex, inPane: paneID) else { return }
+        syncWorkspace()
+    }
+
+    public func closeWindowWithConfirmation() {
+        requestConfirmedWindowClose(terminatingApp: false)
+    }
+
     public func closeCurrentPaneOrTab() {
+        if let activePane = state.activePane, activePane.paneTabs.count > 1 {
+            closePaneTab(id: activePane.activePaneTabID, inPane: activePane.id)
+            return
+        }
         if let activeTab = state.activeTab, activeTab.isMultiPane {
             _ = closePane(id: activeTab.activePaneID)
             return
@@ -5725,8 +5798,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             closeCurrentTab()
             return
         }
-        let shouldTerminateApp = GotooWindowManager.shared.allControllers.count <= 1
-        requestConfirmedWindowClose(terminatingApp: shouldTerminateApp)
+        requestConfirmedWindowClose(terminatingApp: false)
     }
 
     private func requestConfirmedWindowClose(terminatingApp: Bool) {

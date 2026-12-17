@@ -1308,7 +1308,7 @@ struct TabDragAndFreeLayoutTests {
         #expect(!singleTitles.contains(detachWindowTitle))
     }
 
-    @Test("Cmd+W on last pane quits app directly, or prompts confirmation when terminal has running tasks")
+    @Test("Cmd+W on last pane closes window without quitting app, or prompts confirmation when terminal has running tasks")
     func cmdWOnLastPaneQuitsAppOrConfirmsWhenTerminalHasRunningTasks() async throws {
         let manager = GotooWindowManager.shared
         manager.resetForTesting()
@@ -1321,7 +1321,7 @@ struct TabDragAndFreeLayoutTests {
             manager.resetForTesting()
         }
 
-        // Case A: Last remaining window + 1 tab + 1 pane + NO running terminal tasks -> quits immediately
+        // Case A: Last remaining window + 1 tab + 1 pane + NO running terminal tasks -> closes window, app keeps running
         let stateA = makeIsolatedState(name: "cmdw-quit-idle")
         defer { stateA.detachFromSharedParent() }
         stateA.addTab(url: URL(fileURLWithPath: "/tmp"), activate: true)
@@ -1345,7 +1345,7 @@ struct TabDragAndFreeLayoutTests {
         ctrlA.closeCurrentPaneOrTab()
         #expect(confirmPrompts.isEmpty)
         #expect(manager.controller(for: stateA) == nil)
-        #expect(terminateCount == 1)
+        #expect(terminateCount == 0)
 
         // Case B: Running terminal tasks + user cancels -> confirms, keeps window open, does NOT quit
         let stateB = makeIsolatedState(name: "cmdw-quit-confirm")
@@ -1372,9 +1372,9 @@ struct TabDragAndFreeLayoutTests {
         #expect(confirmPrompts[0].title.contains("终端仍有任务"))
         #expect(confirmPrompts[0].message.contains("swift build"))
         #expect(manager.controller(for: stateB) === ctrlB)
-        #expect(terminateCount == 1)
+        #expect(terminateCount == 0)
 
-        // Case C: Running terminal tasks + user confirms -> closes window & terminates app
+        // Case C: Running terminal tasks + user confirms -> closes window while app stays running
         WindowSheetCoordinator.confirmHandlerForTesting = { title, message, _, _, _, _ in
             confirmPrompts.append((title, message))
             return true
@@ -1384,6 +1384,6 @@ struct TabDragAndFreeLayoutTests {
 
         #expect(confirmPrompts.count == 2)
         #expect(manager.controller(for: stateB) == nil)
-        #expect(terminateCount == 2)
+        #expect(terminateCount == 0)
     }
 }
