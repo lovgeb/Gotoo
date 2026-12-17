@@ -12,6 +12,14 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         func cancel() { lock.withLock { cancelled = true } }
     }
 
+    @MainActor
+    private final class EndpointPickBox: NSObject {
+        let apply: @MainActor () -> Void
+        init(_ apply: @escaping @MainActor () -> Void) {
+            self.apply = apply
+        }
+    }
+
     private var activeScanToken: CancelToken?
     private var activeExecuteToken: CancelToken?
     private var activeScanTask: Task<Void, Never>?
@@ -19,14 +27,24 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
     public var onSyncCompleted: ((FolderSyncExecutionResult) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
+    public var appState: AppState = .shared
+    public var transientServerResolver: ((UUID) -> ServerConnectionConfig?)?
+    public var presetFileURL: URL = SyncPresetStore.defaultFileURL {
+        didSet {
+            reloadPresets()
+        }
+    }
 
     private var leftEndpoint: any SyncEndpoint
     private var rightEndpoint: any SyncEndpoint
+    private var lastPlan: FolderSyncPlan?
     private var items: [FolderSyncItem] = []
+    private var presets: [SyncPreset] = []
     private var lastExecutedItems: [FolderSyncItem] = []
     private var lastErrors: [String] = []
     private var failedItemsForRetry: [FolderSyncItem] = []
     private var isErrorDrawerOpen = false
+    private var isBusy = false
     private var mode: FolderSyncMode = .updateRight
     private var includeHidden = false
     private var deleteExtraneous = false
@@ -35,15 +53,25 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     public var lastExecutionSummaryText: String { summaryLabel.stringValue }
     public var lastExecutionErrors: [String] { lastErrors }
     public var isErrorDrawerExpanded: Bool { isErrorDrawerOpen }
+    public var isCancelSyncButtonHidden: Bool { cancelSyncBtn.isHidden }
+    public var isProgressBarHidden: Bool { progressBar.isHidden }
+    public var isSyncOperationActive: Bool { isBusy }
+    public var currentLeftEndpoint: any SyncEndpoint { leftEndpoint }
+    public var currentRightEndpoint: any SyncEndpoint { rightEndpoint }
 
     private let headerCard = GotooCardView(frame: .zero)
     private let listCard = GotooCardView(frame: .zero)
 
+    private let presetLabel = NSTextField(labelWithString: "预设:")
+    private let presetPopUp = GotooPopUpButton(frame: .zero)
+    private let savePresetBtn = GotooPillButton(title: "保存预设", symbol: "square.and.arrow.down", style: .neutral)
+    private let deletePresetBtn = GotooPillButton(title: "删除预设", symbol: "trash", style: .neutral)
+
     private let leftPathLabel = NSTextField(labelWithString: "")
-    private let chooseLeftBtn = GotooPillButton(title: "选择左侧…", symbol: "folder", style: .neutral)
+    private let chooseLeftBtn = GotooPillButton(title: "选择左侧 ▾", symbol: "folder", style: .neutral)
     private let swapBtn = GotooPillButton(title: "⇄ 互换", style: .neutral)
     private let rightPathLabel = NSTextField(labelWithString: "")
-    private let chooseRightBtn = GotooPillButton(title: "选择右侧…", symbol: "folder", style: .neutral)
+    private let chooseRightBtn = GotooPillButton(title: "选择右侧 ▾", symbol: "folder", style: .neutral)
 
     private let modeSeg = GotooSegmentedPill(titles: FolderSyncMode.allCases.map(\.localizedTitle))
     private let hiddenSwitch = GotooToggleSwitch(isOn: false)
@@ -62,6 +90,9 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private let retryFailedBtn = GotooPillButton(title: "重试失败项", symbol: "arrow.clockwise", style: .accent)
     private var errorDrawerHeightConstraint: NSLayoutConstraint?
     private let footerDivider = HairlineView(frame: .zero)
+    private let progressBar = NSProgressIndicator(frame: .zero)
+    private let progressDetailLabel = NSTextField(labelWithString: "")
+    private let cancelSyncBtn = GotooPillButton(title: "取消同步", symbol: "xmark.circle", style: .neutral)
     private let summaryLabel = NSTextField(labelWithString: "选择左右目录并扫描差异")
     private let selectAllBtn = GotooPillButton(title: "全选", style: .neutral)
     private let deselectAllBtn = GotooPillButton(title: "全不选", style: .neutral)
@@ -90,6 +121,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         super.init(window: window)
         window.delegate = self
         buildUI()
+        reloadPresets()
         registerForThemeUpdates()
         applyTheme()
         rescan()
@@ -136,22 +168,29 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 element: window
             )
         }
+        setProgressUI(active: true, indeterminate: true, detailText: "正在扫描目录…")
         executeBtn.isEnabled = false
 
         activeScanTask = Task { @MainActor [weak self] in
             do {
-                let scanned = try await FolderSyncService.scan(
+                let plan = try await FolderSyncService.scanPlan(
                     left: left,
                     right: right,
                     options: options,
                     isCancelled: { token.isCancelled }
                 )
                 guard let self, !token.isCancelled, !Task.isCancelled else { return }
-                self.items = scanned
+                self.activeScanToken = nil
+                self.lastPlan = plan
+                self.items = plan.items
+                self.setProgressUI(active: false)
                 self.tableView.reloadData()
                 self.updateSummary(preservingSummary: preservingSummary, announce: preservingSummary == nil)
             } catch {
                 guard let self, !token.isCancelled, !Task.isCancelled else { return }
+                self.activeScanToken = nil
+                self.lastPlan = nil
+                self.setProgressUI(active: false)
                 let msg = "扫描失败：\(error.localizedDescription)"
                 self.items = []
                 self.tableView.reloadData()
@@ -176,6 +215,9 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         activeExecuteTask?.cancel()
     }
 
+    private var presetPopHeightConstraint: NSLayoutConstraint?
+    private var savePresetHeightConstraint: NSLayoutConstraint?
+    private var deletePresetHeightConstraint: NSLayoutConstraint?
     private var chooseLeftHeightConstraint: NSLayoutConstraint?
     private var swapHeightConstraint: NSLayoutConstraint?
     private var chooseRightHeightConstraint: NSLayoutConstraint?
@@ -183,6 +225,9 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
     public func applyTextScale() {
         let controlH = DesignTokens.scaledDimension(26)
+        presetPopHeightConstraint?.constant = controlH
+        savePresetHeightConstraint?.constant = controlH
+        deletePresetHeightConstraint?.constant = controlH
         chooseLeftHeightConstraint?.constant = controlH
         swapHeightConstraint?.constant = controlH
         chooseRightHeightConstraint?.constant = controlH
@@ -200,19 +245,22 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         window?.appearance = theme.appearance
         window?.backgroundColor = theme.windowBackground
         window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        presetLabel.textColor = theme.inkSecondary
         leftPathLabel.textColor = theme.inkPrimary
         rightPathLabel.textColor = theme.inkPrimary
         hiddenLabel.textColor = theme.inkSecondary
         deleteLabel.textColor = (mode == .twoWay) ? theme.inkTertiary : theme.inkSecondary
         excludeLabel.textColor = theme.inkSecondary
         summaryLabel.textColor = theme.inkTertiary
+        progressDetailLabel.textColor = theme.inkSecondary
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         excludeField.applyTheme()
         headerCard.needsDisplay = true
         listCard.needsDisplay = true
         for view: NSView in [
+            presetPopUp, savePresetBtn, deletePresetBtn,
             chooseLeftBtn, swapBtn, chooseRightBtn, modeSeg, hiddenSwitch, deleteSwitch,
-            rescanBtn, selectAllBtn, deselectAllBtn, closeBtn, executeBtn,
+            rescanBtn, selectAllBtn, deselectAllBtn, cancelSyncBtn, closeBtn, executeBtn,
         ] {
             view.needsDisplay = true
         }
@@ -228,6 +276,29 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         window.backgroundColor = theme.windowBackground
         root.wantsLayer = true
         root.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        presetLabel.font = DesignTokens.fontSmall(11.5)
+        presetLabel.textColor = theme.inkSecondary
+        presetLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        presetPopUp.setAccessibilityLabel("同步预设")
+        presetPopUp.onSelect = { [weak self] idx, _ in
+            guard let self, let preset = self.presets[safe: idx] else { return }
+            _ = self.applyPreset(preset)
+        }
+        GotooAccessibilityHelpers.associateLabel(presetLabel, with: presetPopUp)
+
+        savePresetBtn.controlSize = .small
+        savePresetBtn.setContentHuggingPriority(.required, for: .horizontal)
+        savePresetBtn.setAccessibilityLabel("保存当前同步预设")
+        savePresetBtn.target = self
+        savePresetBtn.action = #selector(savePresetClicked)
+
+        deletePresetBtn.controlSize = .small
+        deletePresetBtn.setContentHuggingPriority(.required, for: .horizontal)
+        deletePresetBtn.setAccessibilityLabel("删除当前选中同步预设")
+        deletePresetBtn.target = self
+        deletePresetBtn.action = #selector(deletePresetClicked)
 
         leftPathLabel.font = DesignTokens.fontMonoDigits(11.5)
         leftPathLabel.textColor = theme.inkPrimary
@@ -308,6 +379,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         listCard.showsShadow = false
         let hc = headerCard.contentContainer
         for v: NSView in [
+            presetLabel, presetPopUp, savePresetBtn, deletePresetBtn,
             chooseLeftBtn, leftPathLabel, swapBtn, chooseRightBtn, rightPathLabel,
             modeSeg, hiddenSwitch, hiddenLabel, deleteSwitch, deleteLabel, excludeLabel, excludeField, rescanBtn,
         ] {
@@ -316,17 +388,40 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         }
 
         let controlH = DesignTokens.scaledDimension(26)
+        let presetPopH = presetPopUp.heightAnchor.constraint(equalToConstant: controlH)
+        let savePresetH = savePresetBtn.heightAnchor.constraint(equalToConstant: controlH)
+        let deletePresetH = deletePresetBtn.heightAnchor.constraint(equalToConstant: controlH)
         let leftH = chooseLeftBtn.heightAnchor.constraint(equalToConstant: controlH)
         let swapH = swapBtn.heightAnchor.constraint(equalToConstant: controlH)
         let rightH = chooseRightBtn.heightAnchor.constraint(equalToConstant: controlH)
         let exclH = excludeField.heightAnchor.constraint(equalToConstant: controlH)
+        presetPopHeightConstraint = presetPopH
+        savePresetHeightConstraint = savePresetH
+        deletePresetHeightConstraint = deletePresetH
         chooseLeftHeightConstraint = leftH
         swapHeightConstraint = swapH
         chooseRightHeightConstraint = rightH
         excludeFieldHeightConstraint = exclH
 
         NSLayoutConstraint.activate([
-            chooseLeftBtn.topAnchor.constraint(equalTo: hc.topAnchor, constant: 12),
+            presetLabel.topAnchor.constraint(equalTo: hc.topAnchor, constant: 12),
+            presetLabel.leadingAnchor.constraint(equalTo: hc.leadingAnchor, constant: 14),
+
+            presetPopUp.centerYAnchor.constraint(equalTo: presetLabel.centerYAnchor),
+            presetPopUp.leadingAnchor.constraint(equalTo: presetLabel.trailingAnchor, constant: 8),
+            presetPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 180),
+            presetPopUp.widthAnchor.constraint(lessThanOrEqualToConstant: 280),
+            presetPopH,
+
+            savePresetBtn.centerYAnchor.constraint(equalTo: presetLabel.centerYAnchor),
+            savePresetBtn.leadingAnchor.constraint(equalTo: presetPopUp.trailingAnchor, constant: 8),
+            savePresetH,
+
+            deletePresetBtn.centerYAnchor.constraint(equalTo: presetLabel.centerYAnchor),
+            deletePresetBtn.leadingAnchor.constraint(equalTo: savePresetBtn.trailingAnchor, constant: 8),
+            deletePresetH,
+
+            chooseLeftBtn.topAnchor.constraint(equalTo: presetPopUp.bottomAnchor, constant: 10),
             chooseLeftBtn.leadingAnchor.constraint(equalTo: hc.leadingAnchor, constant: 14),
             leftH,
 
@@ -455,6 +550,27 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
 
+        progressBar.style = .bar
+        progressBar.isIndeterminate = false
+        progressBar.minValue = 0
+        progressBar.maxValue = 1
+        progressBar.doubleValue = 0
+        progressBar.isHidden = true
+        progressBar.setAccessibilityLabel("同步进度")
+
+        progressDetailLabel.font = DesignTokens.fontMonoDigits(11)
+        progressDetailLabel.textColor = theme.inkSecondary
+        progressDetailLabel.lineBreakMode = .byTruncatingMiddle
+        progressDetailLabel.usesSingleLineMode = true
+        progressDetailLabel.isHidden = true
+        progressDetailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        cancelSyncBtn.controlSize = .small
+        cancelSyncBtn.isHidden = true
+        cancelSyncBtn.setAccessibilityLabel("取消当前同步")
+        cancelSyncBtn.target = self
+        cancelSyncBtn.action = #selector(cancelActiveSyncClicked)
+
         selectAllBtn.controlSize = .small
         selectAllBtn.target = self
         selectAllBtn.action = #selector(selectAllClicked)
@@ -472,7 +588,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
         for v: NSView in [
             headerCard, summaryLabel, errorDrawerToggleBtn, selectAllBtn, deselectAllBtn,
-            listCard, errorDrawerCard, footerDivider, closeBtn, executeBtn,
+            listCard, errorDrawerCard, footerDivider, progressBar, progressDetailLabel, cancelSyncBtn, closeBtn, executeBtn,
         ] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
@@ -518,6 +634,16 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             executeBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             closeBtn.centerYAnchor.constraint(equalTo: executeBtn.centerYAnchor),
             closeBtn.trailingAnchor.constraint(equalTo: executeBtn.leadingAnchor, constant: -8),
+            cancelSyncBtn.centerYAnchor.constraint(equalTo: executeBtn.centerYAnchor),
+            cancelSyncBtn.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -8),
+
+            progressBar.centerYAnchor.constraint(equalTo: executeBtn.centerYAnchor),
+            progressBar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            progressBar.widthAnchor.constraint(equalToConstant: 160),
+
+            progressDetailLabel.centerYAnchor.constraint(equalTo: executeBtn.centerYAnchor),
+            progressDetailLabel.leadingAnchor.constraint(equalTo: progressBar.trailingAnchor, constant: 10),
+            progressDetailLabel.trailingAnchor.constraint(lessThanOrEqualTo: cancelSyncBtn.leadingAnchor, constant: -10),
         ])
     }
 
@@ -609,20 +735,267 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         handleExecutionResult(result, executedItems: executedItems, triggerRescan: false)
     }
 
-    @objc private func pickLeftFolder() {
-        let initial = leftEndpoint.localRootURL ?? FileManager.default.homeDirectoryForCurrentUser
-        if let picked = pickDirectory(title: "选择左侧同步目录", initial: initial) {
-            leftEndpoint = LocalSyncEndpoint(rootURL: picked)
-            rescan()
+    public func reloadPresets() {
+        presets = SyncPresetStore.loadAll(from: presetFileURL)
+        if presets.isEmpty {
+            presetPopUp.setItems(["无已保存预设"], selectedIndex: 0)
+            deletePresetBtn.isEnabled = false
+        } else {
+            presetPopUp.setItems(presets.map(\.name), selectedIndex: 0)
+            deletePresetBtn.isEnabled = true
         }
     }
 
-    @objc private func pickRightFolder() {
-        let initial = rightEndpoint.localRootURL ?? FileManager.default.homeDirectoryForCurrentUser
-        if let picked = pickDirectory(title: "选择右侧同步目录", initial: initial) {
-            rightEndpoint = LocalSyncEndpoint(rootURL: picked)
-            rescan()
+    @discardableResult
+    public func applyPreset(_ preset: SyncPreset) -> Bool {
+        guard let resolvedLeft = preset.leftEndpoint.resolveEndpoint(using: appState, transientServerResolver: transientServerResolver),
+            let resolvedRight = preset.rightEndpoint.resolveEndpoint(using: appState, transientServerResolver: transientServerResolver)
+        else {
+            summaryLabel.setAccessibleStatus(
+                "无法加载预设「\(preset.name)」：关联的服务器或云盘账号不可用",
+                priority: .high,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
+            return false
         }
+        leftEndpoint = resolvedLeft
+        rightEndpoint = resolvedRight
+        mode = preset.mode
+        if let idx = FolderSyncMode.allCases.firstIndex(of: preset.mode) {
+            modeSeg.selectedIndex = idx
+        }
+        includeHidden = preset.includeHidden
+        hiddenSwitch.isOn = preset.includeHidden
+        deleteExtraneous = (preset.mode == .twoWay) ? false : preset.deleteExtraneous
+        deleteSwitch.isOn = deleteExtraneous
+        deleteSwitch.isEnabled = (preset.mode != .twoWay)
+        deleteLabel.textColor = (preset.mode == .twoWay) ? AppState.shared.resolvedTheme.inkTertiary : AppState.shared.resolvedTheme.inkSecondary
+        excludePatterns = preset.excludePatterns
+        excludeField.stringValue = preset.excludePatterns.joined(separator: ", ")
+        rescan()
+        return true
+    }
+
+    @objc private func savePresetClicked() {
+        guard let leftRef = SyncEndpointReference.from(endpoint: leftEndpoint),
+            let rightRef = SyncEndpointReference.from(endpoint: rightEndpoint)
+        else {
+            summaryLabel.setAccessibleStatus(
+                "当前端点不支持保存为预设",
+                priority: .medium,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard
+                let name = await WindowSheetCoordinator.promptText(
+                    in: self.window,
+                    title: "保存同步预设",
+                    message: "输入同步预设名称（仅保存端点引用，不保存密码）",
+                    initialValue: "",
+                    placeholder: "例如：部署站点到生产服务器",
+                    confirmTitle: "保存",
+                    cancelTitle: "取消"
+                )
+            else { return }
+            let patterns = self.excludeField.stringValue
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let preset = SyncPreset(
+                name: name,
+                leftEndpoint: leftRef,
+                rightEndpoint: rightRef,
+                mode: self.mode,
+                includeHidden: self.includeHidden,
+                deleteExtraneous: (self.mode == .twoWay) ? false : self.deleteExtraneous,
+                excludePatterns: patterns
+            )
+            if SyncPresetStore.save(preset, to: self.presetFileURL) {
+                self.reloadPresets()
+                self.presetPopUp.selectItem(withTitle: name.trimmingCharacters(in: .whitespacesAndNewlines))
+                self.summaryLabel.setAccessibleStatus(
+                    "已保存同步预设「\(name)」",
+                    priority: .medium,
+                    channel: .folderSync,
+                    service: self.announcementService,
+                    element: self.window
+                )
+            }
+        }
+    }
+
+    @objc private func deletePresetClicked() {
+        guard !presets.isEmpty else { return }
+        let idx = presetPopUp.indexOfSelectedItem
+        guard idx >= 0, let preset = presets[safe: idx] else { return }
+        SyncPresetStore.delete(id: preset.id, from: presetFileURL)
+        reloadPresets()
+        summaryLabel.setAccessibleStatus(
+            "已删除同步预设「\(preset.name)」",
+            priority: .medium,
+            channel: .folderSync,
+            service: announcementService,
+            element: window
+        )
+    }
+
+    private func makeSyncEndpoint(for pane: PaneState) -> (any SyncEndpoint)? {
+        if let cloudID = pane.activeCloudAccountID,
+            let account = appState.cloudAccount(id: cloudID)
+        {
+            let folderID = pane.cloudFolderID ?? account.rootFolderID
+            let name = pane.cloudBreadcrumbs.last?.name ?? account.displayName
+            return CloudSyncEndpoint(
+                account: account,
+                rootFolderID: folderID,
+                displayName: name,
+                service: appState.cloudDriveService
+            )
+        }
+        if let srvID = pane.activeServerID,
+            let cfg = appState.settings.savedServers.first(where: { $0.id == srvID }) ?? transientServerResolver?(srvID)
+        {
+            let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+            let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: appState.tailscaleStatus)
+            let remotePath = pane.remotePath ?? cfg.basePath
+            switch cfg.kind {
+            case .webdav:
+                return WebDAVSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
+            case .sftp:
+                return SFTPSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
+            default:
+                break
+            }
+        }
+        if pane.currentURL.isFileURL {
+            return LocalSyncEndpoint(rootURL: pane.currentURL)
+        }
+        return nil
+    }
+
+    public func buildEndpointMenu(forSide isLeft: Bool) -> NSMenu {
+        let menu = NSMenu(title: isLeft ? "选择左侧端点" : "选择右侧端点")
+        menu.autoenablesItems = false
+
+        let localItem = NSMenuItem(title: "选择本地文件夹…", action: #selector(handleEndpointMenuPick(_:)), keyEquivalent: "")
+        localItem.target = self
+        localItem.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+        localItem.representedObject = EndpointPickBox { [weak self] in
+            guard let self else { return }
+            let initial = (isLeft ? self.leftEndpoint.localRootURL : self.rightEndpoint.localRootURL) ?? FileManager.default.homeDirectoryForCurrentUser
+            if let picked = self.pickDirectory(title: isLeft ? "选择左侧同步目录" : "选择右侧同步目录", initial: initial) {
+                self.setEndpoint(LocalSyncEndpoint(rootURL: picked), isLeft: isLeft)
+            }
+        }
+        menu.addItem(localItem)
+
+        let paneEndpoints: [(Int, any SyncEndpoint)] = (appState.activeTab?.visiblePanes ?? []).enumerated().compactMap { idx, pane in
+            guard let ep = makeSyncEndpoint(for: pane) else { return nil }
+            return (idx, ep)
+        }
+        if !paneEndpoints.isEmpty {
+            menu.addItem(.separator())
+            let header = NSMenuItem(title: "当前窗口窗格", action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            for (idx, endpoint) in paneEndpoints {
+                let item = NSMenuItem(title: "窗格 \(idx + 1)：\(endpoint.displayName)", action: #selector(handleEndpointMenuPick(_:)), keyEquivalent: "")
+                item.target = self
+                item.toolTip = endpoint.displayPath
+                item.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil)
+                item.representedObject = EndpointPickBox { [weak self] in
+                    self?.setEndpoint(endpoint, isLeft: isLeft)
+                }
+                menu.addItem(item)
+            }
+        }
+
+        let remoteServers = appState.settings.savedServers.filter { $0.kind == .sftp || $0.kind == .webdav }
+        if !remoteServers.isEmpty {
+            menu.addItem(.separator())
+            let header = NSMenuItem(title: "远程服务器 (SFTP / WebDAV)", action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            for cfg in remoteServers {
+                let proto = cfg.kind == .sftp ? "SFTP" : "WebDAV"
+                let item = NSMenuItem(title: "\(cfg.name) (\(proto) · \(cfg.basePath))", action: #selector(handleEndpointMenuPick(_:)), keyEquivalent: "")
+                item.target = self
+                item.image = NSImage(systemSymbolName: "server.rack", accessibilityDescription: nil)
+                item.representedObject = EndpointPickBox { [weak self] in
+                    guard let self else { return }
+                    let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+                    let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: self.appState.tailscaleStatus)
+                    let endpoint: any SyncEndpoint =
+                        (cfg.kind == .sftp)
+                        ? SFTPSyncEndpoint(config: cfg, basePath: cfg.basePath, password: pwd, tailscaleRoute: route)
+                        : WebDAVSyncEndpoint(config: cfg, basePath: cfg.basePath, password: pwd, tailscaleRoute: route)
+                    self.setEndpoint(endpoint, isLeft: isLeft)
+                }
+                menu.addItem(item)
+            }
+        }
+
+        let cloudAccounts = appState.settings.cloudAccounts.filter(\.isEnabled)
+        if !cloudAccounts.isEmpty {
+            menu.addItem(.separator())
+            let header = NSMenuItem(title: "云端网盘", action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            for account in cloudAccounts {
+                let item = NSMenuItem(
+                    title: "\(account.displayName) (\(account.provider.displayName))",
+                    action: #selector(handleEndpointMenuPick(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.image = NSImage(systemSymbolName: "icloud", accessibilityDescription: nil)
+                item.representedObject = EndpointPickBox { [weak self] in
+                    guard let self else { return }
+                    let endpoint = CloudSyncEndpoint(
+                        account: account,
+                        rootFolderID: account.rootFolderID,
+                        displayName: account.displayName,
+                        service: self.appState.cloudDriveService
+                    )
+                    self.setEndpoint(endpoint, isLeft: isLeft)
+                }
+                menu.addItem(item)
+            }
+        }
+
+        return menu
+    }
+
+    private func setEndpoint(_ endpoint: any SyncEndpoint, isLeft: Bool) {
+        if isLeft {
+            leftEndpoint = endpoint
+        } else {
+            rightEndpoint = endpoint
+        }
+        rescan()
+    }
+
+    @objc private func handleEndpointMenuPick(_ sender: NSMenuItem) {
+        if let box = sender.representedObject as? EndpointPickBox {
+            box.apply()
+        }
+    }
+
+    @objc private func pickLeftFolder() {
+        let menu = buildEndpointMenu(forSide: true)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: chooseLeftBtn.bounds.height + 4), in: chooseLeftBtn)
+    }
+
+    @objc private func pickRightFolder() {
+        let menu = buildEndpointMenu(forSide: false)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: chooseRightBtn.bounds.height + 4), in: chooseRightBtn)
     }
 
     private func pickDirectory(title: String, initial: URL) -> URL? {
@@ -664,6 +1037,75 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         executeSync(items: items)
     }
 
+    private func setProgressUI(
+        active: Bool,
+        indeterminate: Bool = false,
+        fraction: Double = 0,
+        detailText: String = "",
+        lockEndpoints: Bool = false
+    ) {
+        let prevCancelHidden = cancelSyncBtn.isHidden
+        isBusy = active
+        progressBar.isHidden = !active
+        progressDetailLabel.isHidden = !active || detailText.isEmpty
+        cancelSyncBtn.isHidden = !active
+        let shouldLock = active && lockEndpoints
+        chooseLeftBtn.isEnabled = !shouldLock
+        chooseRightBtn.isEnabled = !shouldLock
+        swapBtn.isEnabled = !shouldLock
+        rescanBtn.isEnabled = !shouldLock
+        if active {
+            progressBar.isIndeterminate = indeterminate
+            if indeterminate {
+                progressBar.startAnimation(nil)
+            } else {
+                progressBar.stopAnimation(nil)
+                progressBar.doubleValue = max(0, min(1, fraction))
+            }
+            progressDetailLabel.stringValue = detailText
+        } else {
+            progressBar.stopAnimation(nil)
+            progressBar.doubleValue = 0
+            progressDetailLabel.stringValue = ""
+        }
+        if prevCancelHidden != cancelSyncBtn.isHidden {
+            rebuildKeyViewLoop()
+        }
+    }
+
+    public func cancelActiveOperation() {
+        cancelActiveSyncClicked()
+    }
+
+    @objc private func cancelActiveSyncClicked() {
+        if let execToken = activeExecuteToken {
+            execToken.cancel()
+            activeExecuteTask?.cancel()
+            summaryLabel.setAccessibleStatus(
+                "正在取消同步…",
+                priority: .medium,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
+            return
+        }
+        if let scanToken = activeScanToken {
+            scanToken.cancel()
+            activeScanTask?.cancel()
+            activeScanToken = nil
+            setProgressUI(active: false)
+            summaryLabel.setAccessibleStatus(
+                "扫描已取消",
+                priority: .medium,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
+            executeBtn.isEnabled = items.contains { $0.isIncluded && $0.action != .skip }
+        }
+    }
+
     private func executeSync(items snapshotItems: [FolderSyncItem]) {
         activeExecuteToken?.cancel()
         activeExecuteTask?.cancel()
@@ -673,9 +1115,12 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
         let left = leftEndpoint
         let right = rightEndpoint
+        let leftSnaps = lastPlan?.leftSnapshots ?? [:]
+        let rightSnaps = lastPlan?.rightSnapshots ?? [:]
         let journal = AppState.shared.aiCoordinator.journal
         executeBtn.isEnabled = false
         retryFailedBtn.isEnabled = false
+        setProgressUI(active: true, indeterminate: false, fraction: 0, detailText: "准备同步…", lockEndpoints: true)
         summaryLabel.setAccessibleStatus(
             "正在同步文件…",
             priority: .low,
@@ -689,10 +1134,27 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 items: snapshotItems,
                 left: left,
                 right: right,
+                leftSnapshots: leftSnaps,
+                rightSnapshots: rightSnaps,
                 journal: journal,
-                isCancelled: { token.isCancelled }
+                isCancelled: { token.isCancelled },
+                onProgress: { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.activeExecuteToken === token else { return }
+                        let fraction = progress.totalCount > 0 ? Double(progress.completedCount) / Double(progress.totalCount) : 0
+                        let bytesText = FileSizeFormatter.formatCompact(progress.transferredBytes)
+                        let detail =
+                            progress.activePath.isEmpty
+                            ? "\(progress.completedCount)/\(progress.totalCount) · \(bytesText)"
+                            : "\(progress.completedCount)/\(progress.totalCount) · \(bytesText) · \(progress.activePath)"
+                        self.setProgressUI(active: true, indeterminate: false, fraction: fraction, detailText: detail, lockEndpoints: true)
+                        self.summaryLabel.stringValue = "正在同步：\(progress.completedCount)/\(progress.totalCount) 项（已传输 \(bytesText)）"
+                    }
+                }
             )
             guard let self else { return }
+            self.activeExecuteToken = nil
+            self.setProgressUI(active: false)
             self.handleExecutionResult(result, executedItems: snapshotItems, triggerRescan: true)
         }
     }
@@ -842,6 +1304,7 @@ private final class FolderSyncRowCell: NSTableCellView {
         case .onlyRight: badgeColor = .systemTeal
         case .leftNewer, .rightNewer: badgeColor = theme.success
         case .sizeDiff: badgeColor = theme.warning
+        case .conflict: badgeColor = theme.danger
         }
         statusBadge.configure(text: item.status.localizedTitle, tint: badgeColor)
 

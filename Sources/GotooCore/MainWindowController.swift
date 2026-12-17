@@ -2278,6 +2278,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.observe([.tabs, .activeTab, .layout]) { [weak self] topics in
                 guard let self else { return }
                 if topics.contains(.layout) {
+                    if self.state.activeTab?.syncBrowsing != true {
+                        self.cancelAllSyncBrowseTasks()
+                    }
                     self.reloadAllVisiblePanes()
                 } else if let visible = self.state.activeTab?.visiblePanes {
                     for pane in visible where pane.loadState == .idle && pane.entries.isEmpty {
@@ -3209,6 +3212,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 folderID: parsed.remoteID,
                 folderName: nil,
                 recordHistory: recordHistory,
+                propagateSync: propagateSync,
                 fromSync: fromSync
             )
             return
@@ -3217,7 +3221,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let parsedRemote = RemoteLocationURL.parse(url),
             let cfg = resolveServerConfig(id: parsedRemote.serverID)
         {
-            loadRemoteDirectory(config: cfg, path: parsedRemote.remotePath, into: paneID, recordHistory: recordHistory)
+            loadRemoteDirectory(
+                config: cfg,
+                path: parsedRemote.remotePath,
+                into: paneID,
+                recordHistory: recordHistory,
+                propagateSync: propagateSync,
+                fromSync: fromSync
+            )
             return
         }
 
@@ -3246,7 +3257,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         }
 
-        var oldFolderName: String?
         var paneSortKey: SortKey = .name
         var paneSortAscending: Bool = true
         var wasBrowsingArchive = false
@@ -3254,7 +3264,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.updatePane(id: paneID) { pane in
             let prevPath = pane.currentURL.isFileURL ? pane.currentURL.standardizedFileURL.path : pane.currentURL.absoluteString
             let nextPath = std.isFileURL ? std.standardizedFileURL.path : std.absoluteString
-            oldFolderName = pane.currentURL.lastPathComponent
             wasBrowsingArchive = pane.activeArchiveURL != nil
             hadSearchState = Self.hasActiveSearchUIState(pane)
             if recordHistory && pane.currentURL.absoluteString != std.absoluteString {
@@ -3318,59 +3327,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             updateStatusOnComplete: true
         )
 
-        // 双窗格同步浏览：在后台检查另一侧窗格同名子目录或共同父目录存在性，再异步跟随导航（不抢占焦点）
-        if propagateSync, let tab = state.activeTab, tab.syncBrowsing, tab.isMultiPane,
-            let folder = oldFolderName
-        {
-            let newName = std.lastPathComponent
-            let candidates: [(paneID: UUID, siblingURL: URL, parentURL: URL, shouldCheckParent: Bool)] =
-                tab.visiblePanes.compactMap { other in
-                    guard other.id != paneID,
-                        other.activeCloudAccountID == nil,
-                        other.activeServerID == nil,
-                        other.currentURL.isFileURL
-                    else { return nil }
-                    let candidate = other.currentURL.appendingPathComponent(newName)
-                    let parent = other.currentURL.deletingLastPathComponent()
-                    let shouldCheckParent =
-                        (std.lastPathComponent == parent.lastPathComponent || newName != folder)
-                        && parent.lastPathComponent == newName
-                    return (other.id, candidate, parent, shouldCheckParent)
-                }
-            if !candidates.isEmpty {
-                let syncToken = remoteLoadTokenByPane[paneID]
-                syncBrowseTaskByPane[paneID] = Task { @MainActor [weak self] in
-                    let probeTask = Task.detached(priority: .userInitiated) { () -> [(UUID, URL)] in
-                        let fm = FileManager()
-                        var matches: [(UUID, URL)] = []
-                        for item in candidates {
-                            if Task.isCancelled { return [] }
-                            var isDir: ObjCBool = false
-                            if fm.fileExists(atPath: item.siblingURL.path, isDirectory: &isDir), isDir.boolValue {
-                                matches.append((item.paneID, item.siblingURL))
-                            } else if item.shouldCheckParent {
-                                matches.append((item.paneID, item.parentURL))
-                            }
-                        }
-                        return matches
-                    }
-                    let resolved = await withTaskCancellationHandler {
-                        await probeTask.value
-                    } onCancel: {
-                        probeTask.cancel()
-                    }
-                    guard let self else { return }
-                    defer {
-                        if self.remoteLoadTokenByPane[paneID] == syncToken {
-                            self.syncBrowseTaskByPane.removeValue(forKey: paneID)
-                        }
-                    }
-                    guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == syncToken else { return }
-                    for (otherID, targetURL) in resolved {
-                        self.navigatePane(otherID, to: targetURL, recordHistory: true, propagateSync: false, fromSync: true)
-                    }
-                }
-            }
+        // 双窗格同步浏览：基于锚点相对路径跨本地 / SFTP / WebDAV / FTP / 云盘异步探测并跟随导航（不抢占焦点）
+        if propagateSync, std.isFileURL {
+            propagateSyncBrowsing(from: paneID, currentLocation: .local(std))
         }
 
         workspaceGrid.paneView(for: paneID)?.browserView.columnsView.resetNavigationState()
@@ -8761,13 +8720,286 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         loadRemoteDirectory(config: cfg, path: cfg.basePath, into: pid)
     }
 
+    private enum SyncBrowseProbeTarget: Sendable {
+        case local(paneID: UUID, targetURL: URL)
+        case remote(
+            paneID: UUID,
+            config: ServerConnectionConfig,
+            password: String?,
+            tailscaleRoute: TailscaleDialRoute?,
+            targetPath: String
+        )
+        case cloud(
+            paneID: UUID,
+            account: CloudDriveAccount,
+            startFolderID: String,
+            baseBreadcrumbs: [CloudBreadcrumb],
+            downSegments: [String],
+            cloudService: CloudDriveService
+        )
+    }
+
+    private enum SyncBrowseResolvedTarget: Sendable {
+        case local(paneID: UUID, url: URL)
+        case remote(paneID: UUID, config: ServerConnectionConfig, path: String)
+        case cloud(paneID: UUID, accountID: UUID, folderID: String, breadcrumbs: [CloudBreadcrumb])
+    }
+
+    private func cancelAllSyncBrowseTasks() {
+        for task in syncBrowseTaskByPane.values {
+            task.cancel()
+        }
+        syncBrowseTaskByPane.removeAll()
+    }
+
+    private func propagateSyncBrowsing(from sourcePaneID: UUID, currentLocation: SyncBrowseAnchor) {
+        guard let tab = state.activeTab, tab.syncBrowsing, tab.isMultiPane else { return }
+        let sourceAnchor: SyncBrowseAnchor
+        if let existing = tab.syncBrowseAnchors[sourcePaneID] {
+            sourceAnchor = existing
+        } else {
+            state.recordSyncBrowseAnchor(currentLocation, forPane: sourcePaneID)
+            sourceAnchor = currentLocation
+        }
+
+        guard let delta = sourceAnchor.relativeDelta(to: currentLocation) else {
+            state.recordSyncBrowseAnchor(currentLocation, forPane: sourcePaneID)
+            return
+        }
+
+        var targets: [SyncBrowseProbeTarget] = []
+        for other in tab.visiblePanes where other.id != sourcePaneID {
+            let otherAnchor: SyncBrowseAnchor
+            if let recorded = tab.syncBrowseAnchors[other.id] {
+                otherAnchor = recorded
+            } else if let inferred = SyncBrowseAnchor.from(pane: other) {
+                state.recordSyncBrowseAnchor(inferred, forPane: other.id)
+                otherAnchor = inferred
+            } else {
+                continue
+            }
+
+            switch otherAnchor {
+            case .local:
+                guard let targetURL = otherAnchor.applyingLocal(delta) else { continue }
+                if other.activeServerID == nil,
+                    other.activeCloudAccountID == nil,
+                    other.currentURL.isFileURL,
+                    other.currentURL.standardizedFileURL == targetURL
+                {
+                    continue
+                }
+                targets.append(.local(paneID: other.id, targetURL: targetURL))
+
+            case .remote:
+                guard let resolved = otherAnchor.applyingRemote(delta),
+                    let cfg = resolveServerConfig(id: resolved.serverID),
+                    cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp
+                else { continue }
+                if other.activeServerID == cfg.id,
+                    SyncBrowseAnchor.normalizeRemotePath(other.remotePath ?? "/") == resolved.path
+                {
+                    continue
+                }
+                let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+                let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+                targets.append(
+                    .remote(
+                        paneID: other.id,
+                        config: cfg,
+                        password: pwd,
+                        tailscaleRoute: route,
+                        targetPath: resolved.path
+                    ))
+
+            case .cloud:
+                guard let resolved = otherAnchor.applyingCloud(delta),
+                    let account = state.cloudAccount(id: resolved.accountID),
+                    account.isEnabled
+                else { continue }
+                if resolved.downSegments.isEmpty,
+                    other.activeCloudAccountID == account.id,
+                    other.cloudFolderID == resolved.startFolderID
+                {
+                    continue
+                }
+                targets.append(
+                    .cloud(
+                        paneID: other.id,
+                        account: account,
+                        startFolderID: resolved.startFolderID,
+                        baseBreadcrumbs: resolved.baseBreadcrumbs,
+                        downSegments: resolved.downSegments,
+                        cloudService: state.cloudDriveService
+                    ))
+            }
+        }
+
+        guard !targets.isEmpty else { return }
+
+        syncBrowseTaskByPane[sourcePaneID]?.cancel()
+        let syncToken = remoteLoadTokenByPane[sourcePaneID]
+        syncBrowseTaskByPane[sourcePaneID] = Task { @MainActor [weak self] in
+            let probeTask = Task.detached(priority: .userInitiated) { () async -> [SyncBrowseResolvedTarget] in
+                var matches: [SyncBrowseResolvedTarget] = []
+                for target in targets {
+                    if Task.isCancelled { return [] }
+                    switch target {
+                    case .local(let otherID, let targetURL):
+                        let fm = FileManager()
+                        var isDir: ObjCBool = false
+                        if fm.fileExists(atPath: targetURL.path, isDirectory: &isDir), isDir.boolValue {
+                            matches.append(.local(paneID: otherID, url: targetURL))
+                        }
+
+                    case .remote(let otherID, let cfg, let pwd, let route, let targetPath):
+                        let exists: Bool
+                        switch cfg.kind {
+                        case .webdav:
+                            let res = await NetworkService.listWebDAV(
+                                config: cfg,
+                                remotePath: targetPath,
+                                password: pwd,
+                                tailscaleRoute: route
+                            )
+                            if case .success = res {
+                                exists = true
+                            } else {
+                                exists = false
+                            }
+                        case .sftp:
+                            let res = NetworkService.listSFTP(
+                                config: cfg,
+                                remotePath: targetPath,
+                                password: pwd,
+                                tailscaleRoute: route
+                            )
+                            if case .success = res {
+                                exists = true
+                            } else {
+                                exists = false
+                            }
+                        case .ftp:
+                            let res = NetworkService.listFTP(
+                                config: cfg,
+                                remotePath: targetPath,
+                                password: pwd,
+                                tailscaleRoute: route
+                            )
+                            if case .success = res {
+                                exists = true
+                            } else {
+                                exists = false
+                            }
+                        default:
+                            exists = false
+                        }
+                        if Task.isCancelled { return [] }
+                        if exists {
+                            matches.append(.remote(paneID: otherID, config: cfg, path: targetPath))
+                        }
+
+                    case .cloud(let otherID, let account, let startFolderID, let baseBreadcrumbs, let downSegments, let cloudService):
+                        if downSegments.isEmpty {
+                            matches.append(
+                                .cloud(
+                                    paneID: otherID,
+                                    accountID: account.id,
+                                    folderID: startFolderID,
+                                    breadcrumbs: baseBreadcrumbs
+                                ))
+                        } else {
+                            var currentFolderID = startFolderID
+                            var resolvedBreadcrumbs = baseBreadcrumbs
+                            var matchedAll = true
+                            for seg in downSegments {
+                                if Task.isCancelled { return [] }
+                                let listRes = await cloudService.listDirectory(account: account, folderID: currentFolderID)
+                                guard case .success(let entries) = listRes,
+                                    let child = entries.first(where: { $0.isDirectory && $0.name == seg }),
+                                    let childID = child.remoteID ?? CloudLocationURL.parse(child.url)?.remoteID,
+                                    !childID.isEmpty
+                                else {
+                                    matchedAll = false
+                                    break
+                                }
+                                currentFolderID = childID
+                                resolvedBreadcrumbs.append(CloudBreadcrumb(id: childID, name: child.name))
+                            }
+                            if Task.isCancelled { return [] }
+                            if matchedAll {
+                                matches.append(
+                                    .cloud(
+                                        paneID: otherID,
+                                        accountID: account.id,
+                                        folderID: currentFolderID,
+                                        breadcrumbs: resolvedBreadcrumbs
+                                    ))
+                            }
+                        }
+                    }
+                }
+                return matches
+            }
+
+            let resolved = await withTaskCancellationHandler {
+                await probeTask.value
+            } onCancel: {
+                probeTask.cancel()
+            }
+
+            guard let self else { return }
+            defer {
+                if self.remoteLoadTokenByPane[sourcePaneID] == syncToken {
+                    self.syncBrowseTaskByPane.removeValue(forKey: sourcePaneID)
+                }
+            }
+            guard !Task.isCancelled,
+                self.remoteLoadTokenByPane[sourcePaneID] == syncToken,
+                self.state.activeTab?.syncBrowsing == true
+            else { return }
+
+            for match in resolved {
+                switch match {
+                case .local(let otherID, let targetURL):
+                    self.navigatePane(otherID, to: targetURL, recordHistory: true, propagateSync: false, fromSync: true)
+                case .remote(let otherID, let cfg, let targetPath):
+                    self.loadRemoteDirectory(
+                        config: cfg,
+                        path: targetPath,
+                        into: otherID,
+                        recordHistory: true,
+                        propagateSync: false,
+                        fromSync: true
+                    )
+                case .cloud(let otherID, let accountID, let folderID, let breadcrumbs):
+                    self.loadCloudDirectory(
+                        paneID: otherID,
+                        accountID: accountID,
+                        folderID: folderID,
+                        folderName: breadcrumbs.last?.name,
+                        breadcrumbsOverride: breadcrumbs,
+                        recordHistory: true,
+                        propagateSync: false,
+                        fromSync: true
+                    )
+                }
+            }
+        }
+    }
+
     private func loadRemoteDirectory(
         config: ServerConnectionConfig,
         path: String,
         into paneID: UUID,
         recordHistory: Bool = true,
-        forceRemote: Bool = false
+        forceRemote: Bool = false,
+        propagateSync: Bool = true,
+        fromSync: Bool = false
     ) {
+        syncBrowseTaskByPane[paneID]?.cancel()
+        syncBrowseTaskByPane.removeValue(forKey: paneID)
+
         let localIdentity = LocalHostIdentity.current(tailscale: state.tailscaleStatus)
         if !forceRemote,
             (config.kind == .sftp || config.kind == .smb),
@@ -8783,7 +9015,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: localURL.path, isDirectory: &isDir), isDir.boolValue {
-                navigatePane(paneID, to: localURL, recordHistory: recordHistory)
+                navigatePane(paneID, to: localURL, recordHistory: recordHistory, propagateSync: propagateSync, fromSync: fromSync)
                 state.setStatus("「\(config.name)」为本机地址（\(reason.displayDescription)），已直接打开本地目录", severity: .info)
                 return
             }
@@ -8846,6 +9078,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.loadState = .loading(source: source, message: "正在读取 FTP 目录：\(config.name)…")
             }
             clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
+            if propagateSync {
+                propagateSyncBrowsing(
+                    from: paneID,
+                    currentLocation: .remote(serverID: config.id, basePath: SyncBrowseAnchor.normalizeRemotePath(effectivePath))
+                )
+            }
             syncTabBar()
             syncWorkspace()
             syncToolbarAndStatus()
@@ -8962,6 +9200,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.loadState = .loading(source: source, message: "正在连接 WebDAV：\(config.name)…")
             }
             clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
+            if propagateSync {
+                propagateSyncBrowsing(
+                    from: paneID,
+                    currentLocation: .remote(serverID: config.id, basePath: SyncBrowseAnchor.normalizeRemotePath(effectivePath))
+                )
+            }
             syncTabBar()
             syncWorkspace()
             syncToolbarAndStatus()
@@ -9129,6 +9373,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             resultCount = sorted.count
                         }
                         self.state.setRemoteServerHealth(.connected, for: config.id)
+                        if propagateSync {
+                            self.propagateSyncBrowsing(
+                                from: paneID,
+                                currentLocation: .remote(serverID: config.id, basePath: SyncBrowseAnchor.normalizeRemotePath(resolvedPath))
+                            )
+                        }
                         self.syncTabBar()
                         self.syncWorkspace()
                         self.syncToolbarAndStatus()
@@ -11247,6 +11497,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             ?? (panes.count >= 2 ? makeSyncEndpoint(for: panes[1]) : nil)
             ?? LocalSyncEndpoint(rootURL: (leftEndpoint.localRootURL ?? fallbackURL).deletingLastPathComponent())
         let ctrl = FolderSyncWindowController(leftEndpoint: leftEndpoint, rightEndpoint: rightEndpoint)
+        ctrl.appState = state
+        ctrl.transientServerResolver = { [weak self] id in
+            self?.resolveServerConfig(id: id)
+        }
         ctrl.onSyncCompleted = { [weak self] result in
             guard let self else { return }
             self.state.setStatus("文件夹同步完成：成功 \(result.succeeded) 项，失败 \(result.failed) 项", severity: result.failed == 0 ? .success : .error)
@@ -12492,9 +12746,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         accountID: UUID,
         folderID: String,
         folderName: String?,
+        breadcrumbsOverride: [CloudBreadcrumb]? = nil,
         recordHistory: Bool,
+        propagateSync: Bool = true,
         fromSync: Bool = false
     ) {
+        syncBrowseTaskByPane[paneID]?.cancel()
+        syncBrowseTaskByPane.removeValue(forKey: paneID)
         let reqToken = beginPaneLoad(for: paneID)
 
         guard let account = state.cloudAccount(id: accountID) else {
@@ -12592,7 +12850,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             let rootCrumb = CloudBreadcrumb(id: account.rootFolderID, name: account.displayName)
             let existing = (p.activeCloudAccountID == account.id) ? p.cloudBreadcrumbs : []
-            if resolvedFolderID == account.rootFolderID {
+            if let breadcrumbsOverride, !breadcrumbsOverride.isEmpty {
+                nextBreadcrumbs = breadcrumbsOverride
+            } else if resolvedFolderID == account.rootFolderID {
                 nextBreadcrumbs = [rootCrumb]
             } else if let idx = existing.firstIndex(where: { $0.id == resolvedFolderID }) {
                 nextBreadcrumbs = Array(existing[0...idx])
@@ -12637,6 +12897,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         if !fromSync {
             state.setActivePane(id: paneID)
+        }
+        if propagateSync {
+            propagateSyncBrowsing(
+                from: paneID,
+                currentLocation: .cloud(accountID: account.id, rootFolderID: resolvedFolderID, breadcrumbs: nextBreadcrumbs)
+            )
         }
         clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
         syncTabBar()

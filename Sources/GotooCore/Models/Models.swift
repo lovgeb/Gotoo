@@ -2457,6 +2457,161 @@ public struct PaneState: Identifiable, Sendable {
     public var canGoForward: Bool { !forwardStack.isEmpty }
 }
 
+public struct SyncRelativeDelta: Equatable, Hashable, Sendable {
+    public let upLevels: Int
+    public let downSegments: [String]
+
+    public init(upLevels: Int = 0, downSegments: [String] = []) {
+        self.upLevels = max(0, upLevels)
+        self.downSegments = downSegments
+    }
+}
+
+public enum SyncBrowseAnchor: Equatable, Hashable, Sendable {
+    case local(URL)
+    case remote(serverID: UUID, basePath: String)
+    case cloud(accountID: UUID, rootFolderID: String, breadcrumbs: [CloudBreadcrumb])
+
+    public static func from(pane: PaneState) -> SyncBrowseAnchor? {
+        if pane.isBrowsingArchive {
+            return nil
+        }
+        if let cloudID = pane.activeCloudAccountID {
+            let folderID = pane.cloudFolderID ?? pane.cloudBreadcrumbs.last?.id ?? "root"
+            let crumbs: [CloudBreadcrumb]
+            if pane.cloudBreadcrumbs.isEmpty {
+                crumbs = [CloudBreadcrumb(id: folderID, name: folderID)]
+            } else {
+                crumbs = pane.cloudBreadcrumbs
+            }
+            return .cloud(accountID: cloudID, rootFolderID: folderID, breadcrumbs: crumbs)
+        }
+        if let serverID = pane.activeServerID {
+            let normalized = normalizeRemotePath(pane.remotePath ?? "/")
+            return .remote(serverID: serverID, basePath: normalized)
+        }
+        if pane.currentURL.isFileURL {
+            return .local(pane.currentURL.standardizedFileURL)
+        }
+        return nil
+    }
+
+    public static func normalizeRemotePath(_ path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "/" else { return "/" }
+        let parts = trimmed.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." }
+        guard !parts.isEmpty else { return "/" }
+        return "/" + parts.joined(separator: "/")
+    }
+
+    public static func remoteSegments(_ path: String) -> [String] {
+        let normalized = normalizeRemotePath(path)
+        guard normalized != "/" else { return [] }
+        return normalized.split(separator: "/").map(String.init).filter { !$0.isEmpty }
+    }
+
+    private static func localSegments(_ url: URL) -> [String] {
+        url.standardizedFileURL.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+    }
+
+    /// Computes the relative path delta from `self` (the anchor) to `current` (the current location).
+    /// Returns `nil` when `current` belongs to a different backend, server, or cloud account.
+    public func relativeDelta(to current: SyncBrowseAnchor) -> SyncRelativeDelta? {
+        switch (self, current) {
+        case (.local(let anchorURL), .local(let currentURL)):
+            let anchorParts = Self.localSegments(anchorURL)
+            let currentParts = Self.localSegments(currentURL)
+            var common = 0
+            while common < anchorParts.count, common < currentParts.count, anchorParts[common] == currentParts[common] {
+                common += 1
+            }
+            return SyncRelativeDelta(
+                upLevels: anchorParts.count - common,
+                downSegments: Array(currentParts.dropFirst(common))
+            )
+
+        case (.remote(let anchorSrv, let anchorPath), .remote(let currentSrv, let currentPath)):
+            guard anchorSrv == currentSrv else { return nil }
+            let anchorParts = Self.remoteSegments(anchorPath)
+            let currentParts = Self.remoteSegments(currentPath)
+            var common = 0
+            while common < anchorParts.count, common < currentParts.count, anchorParts[common] == currentParts[common] {
+                common += 1
+            }
+            return SyncRelativeDelta(
+                upLevels: anchorParts.count - common,
+                downSegments: Array(currentParts.dropFirst(common))
+            )
+
+        case (.cloud(let anchorAcc, _, let anchorCrumbs), .cloud(let currentAcc, _, let currentCrumbs)):
+            guard anchorAcc == currentAcc else { return nil }
+            var common = 0
+            while common < anchorCrumbs.count, common < currentCrumbs.count, anchorCrumbs[common].id == currentCrumbs[common].id {
+                common += 1
+            }
+            guard common > 0 else { return nil }
+            let down = currentCrumbs.dropFirst(common).map(\.name)
+            return SyncRelativeDelta(
+                upLevels: anchorCrumbs.count - common,
+                downSegments: down
+            )
+
+        default:
+            return nil
+        }
+    }
+
+    /// Applies `delta` to a `.local` anchor, returning the target local URL if within root bounds.
+    public func applyingLocal(_ delta: SyncRelativeDelta) -> URL? {
+        guard case .local(let anchorURL) = self else { return nil }
+        var parts = Self.localSegments(anchorURL)
+        guard delta.upLevels <= parts.count else { return nil }
+        if delta.upLevels > 0 {
+            parts.removeLast(delta.upLevels)
+        }
+        for seg in delta.downSegments {
+            guard !seg.isEmpty, seg != ".", seg != "..", !seg.contains("/") else { return nil }
+            parts.append(seg)
+        }
+        var result = URL(fileURLWithPath: "/", isDirectory: true)
+        for seg in parts {
+            result.appendPathComponent(seg, isDirectory: true)
+        }
+        return result.standardizedFileURL
+    }
+
+    /// Applies `delta` to a `.remote` anchor, returning `(serverID, targetRemotePath)` if within root bounds.
+    public func applyingRemote(_ delta: SyncRelativeDelta) -> (serverID: UUID, path: String)? {
+        guard case .remote(let serverID, let basePath) = self else { return nil }
+        var parts = Self.remoteSegments(basePath)
+        guard delta.upLevels <= parts.count else { return nil }
+        if delta.upLevels > 0 {
+            parts.removeLast(delta.upLevels)
+        }
+        for seg in delta.downSegments {
+            guard !seg.isEmpty, seg != ".", seg != "..", !seg.contains("/") else { return nil }
+            parts.append(seg)
+        }
+        let targetPath = parts.isEmpty ? "/" : "/" + parts.joined(separator: "/")
+        return (serverID, targetPath)
+    }
+
+    /// Applies `delta` to a `.cloud` anchor, returning the starting folder ID, base breadcrumbs, and remaining child segments to resolve.
+    public func applyingCloud(_ delta: SyncRelativeDelta) -> (accountID: UUID, startFolderID: String, baseBreadcrumbs: [CloudBreadcrumb], downSegments: [String])? {
+        guard case .cloud(let accountID, let rootFolderID, let breadcrumbs) = self else { return nil }
+        for seg in delta.downSegments {
+            guard !seg.isEmpty, seg != ".", seg != "..", !seg.contains("/") else { return nil }
+        }
+        if delta.upLevels == 0 {
+            return (accountID, rootFolderID, breadcrumbs, delta.downSegments)
+        }
+        guard delta.upLevels < breadcrumbs.count else { return nil }
+        let trimmed = Array(breadcrumbs.dropLast(delta.upLevels))
+        guard let last = trimmed.last else { return nil }
+        return (accountID, last.id, trimmed, delta.downSegments)
+    }
+}
+
 public struct WindowTab: Identifiable, Sendable {
     public static let maxFreeLayoutPaneCount = 6
 
@@ -2467,6 +2622,7 @@ public struct WindowTab: Identifiable, Sendable {
     public var panes: [PaneState]
     public var activePaneID: UUID
     public var syncBrowsing: Bool = false
+    public var syncBrowseAnchors: [UUID: SyncBrowseAnchor] = [:]
     public var customSplitTree: PaneSplitNode? = nil
 
     public init(
@@ -2477,6 +2633,7 @@ public struct WindowTab: Identifiable, Sendable {
         panes: [PaneState],
         activePaneID: UUID? = nil,
         syncBrowsing: Bool = false,
+        syncBrowseAnchors: [UUID: SyncBrowseAnchor] = [:],
         customSplitTree: PaneSplitNode? = nil
     ) {
         self.id = id
@@ -2486,6 +2643,7 @@ public struct WindowTab: Identifiable, Sendable {
         self.panes = panes
         self.activePaneID = activePaneID ?? panes.first?.id ?? UUID()
         self.syncBrowsing = syncBrowsing
+        self.syncBrowseAnchors = syncBrowseAnchors
         self.customSplitTree = customSplitTree
     }
 
