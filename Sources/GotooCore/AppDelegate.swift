@@ -485,7 +485,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 GotooL10n.text("menu.edit.duplicate", defaultValue: "Duplicate", comment: "Duplicate menu item"), #selector(duplicateSelected), key: "b",
                 mods: [.command, .option], actionID: .duplicate))
         editMenu.addItem(.separator())
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.rename", defaultValue: "Rename", comment: "Rename menu item"), #selector(renameSelected)))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.rename", defaultValue: "Rename", comment: "Rename menu item"), #selector(renameSelected), key: "\u{F705}",
+                mods: [], actionID: .rename))
         editMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.edit.batchRename", defaultValue: "Batch Rename…", comment: "Batch rename menu item"), #selector(batchRename), key: "r",
@@ -561,15 +564,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         viewMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.view.zoomInText", defaultValue: "Larger Text", comment: "Larger text menu item"), #selector(zoomInText), key: "=",
-                mods: [.command]))
+                mods: [.control, .command], actionID: .zoomInText))
         viewMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.view.zoomOutText", defaultValue: "Smaller Text", comment: "Smaller text menu item"), #selector(zoomOutText), key: "-",
-                mods: [.command]))
+                mods: [.control, .command], actionID: .zoomOutText))
         viewMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.view.resetTextSize", defaultValue: "Actual Size", comment: "Actual text size menu item"), #selector(resetTextSize),
-                key: "0", mods: [.command]))
+                key: "0", mods: [.control, .command], actionID: .resetTextSize))
         viewMenu.addItem(.separator())
         viewMenu.addItem(
             makeItem(
@@ -892,7 +895,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         goMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.go.desktop", defaultValue: "Desktop", comment: "Desktop menu item"), #selector(goDesktop), key: "d",
-                mods: [.control, .command], actionID: .goDesktop))
+                mods: [.command, .option, .shift], actionID: .goDesktop))
         goMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.go.documents", defaultValue: "Documents", comment: "Documents menu item"), #selector(goDocuments), key: "o",
@@ -922,7 +925,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         goMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.go.goToFolder", defaultValue: "Go to Folder…", comment: "Go to folder menu item"), #selector(focusPath), key: "g",
-                mods: [.command, .shift]))
+                mods: [.command, .shift], actionID: .goToFolder))
         goMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.go.connectServer", defaultValue: "Connect to Server…", comment: "Connect to server menu item"), #selector(connectServer),
@@ -977,7 +980,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         toolsMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.tools.calcHash", defaultValue: "Calculate File Hash…", comment: "Calculate file hash menu item"), #selector(calcHash),
-                key: "h", mods: [.command, .option], actionID: .calcHash))
+                key: "h", mods: [.command, .option, .shift], actionID: .calcHash))
         toolsMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.tools.convertImages", defaultValue: "Convert Image Format & Size…", comment: "Convert images menu item"),
@@ -1083,7 +1086,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     public func applyShortcuts(from settings: UserSettings) {
         for (actionID, item) in shortcutMenuItems {
-            let binding = ShortcutRegistry.effectiveBinding(for: actionID, custom: settings.customShortcuts)
+            let binding = ShortcutRegistry.effectiveBinding(
+                for: actionID,
+                preset: settings.shortcutPreset,
+                custom: settings.customShortcuts
+            )
             item.keyEquivalent = binding.menuKeyEquivalent
             item.keyEquivalentModifierMask = binding.modifierFlags
         }

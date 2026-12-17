@@ -364,6 +364,7 @@ public struct UserSettings: Codable, Sendable {
     public var recentLocations: [String] = []
     public var lastPanePaths: [String] = []
     public var savedServers: [ServerConnectionConfig] = []
+    public var shortcutPreset: ShortcutPreset = .gotooDefault
     public var customShortcuts: [String: KeyBinding] = [:]
     public var ai: AISettings = AISettings()
 
@@ -412,7 +413,8 @@ public struct UserSettings: Codable, Sendable {
             tailscaleEmbeddedOutbound
         case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, showSidebar, showPreview, alwaysShowPaneHeaders, bottomAIPanelHeight,
             bottomAIPanelMode
-        case bookmarks, smartFolders, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths, savedServers, customShortcuts, ai
+        case bookmarks, smartFolders, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths, savedServers, shortcutPreset,
+            customShortcuts, ai
         case cloudAccounts, locationColors, volumeSpaceDisplay, locationIndicationMode
         case showCloudLocations, showVolumesSection, showRemoteLocations
         case hiddenSidebarItemIDs, showHiddenSidebarItems
@@ -536,6 +538,7 @@ public struct UserSettings: Codable, Sendable {
         recentLocations = try c.decodeIfPresent([String].self, forKey: .recentLocations) ?? []
         lastPanePaths = try c.decodeIfPresent([String].self, forKey: .lastPanePaths) ?? []
         savedServers = try c.decodeIfPresent([ServerConnectionConfig].self, forKey: .savedServers) ?? []
+        shortcutPreset = (try? c.decodeIfPresent(ShortcutPreset.self, forKey: .shortcutPreset)) ?? .gotooDefault
         customShortcuts = try c.decodeIfPresent([String: KeyBinding].self, forKey: .customShortcuts) ?? [:]
         ai = try c.decodeIfPresent(AISettings.self, forKey: .ai) ?? AISettings()
 

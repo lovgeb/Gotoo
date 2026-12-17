@@ -208,6 +208,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var tsCustomCLIDebounce: DispatchWorkItem?
 
     // 快捷键页签持久控件
+    private let shortcutPresetLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("prefs.shortcuts.presetLabel", defaultValue: "Keymap Preset"), font: DesignTokens.fontMedium(12))
+    private let shortcutPresetSeg = GotooSegmentedPill(titles: ShortcutPreset.allCases.map(\.localizedTitle))
     private let shortcutSearchField = GotooCapsuleSearchField(frame: .zero)
     private let shortcutsContainer = BackgroundView(frame: .zero)
     private let shortcutsScroll = GotooScrollView(frame: .zero)
@@ -3865,7 +3868,36 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     // MARK: - 页签：快捷键编辑器
 
     private func buildShortcutsPage(in container: NSView, width: CGFloat, topY: CGFloat, theme: ResolvedTheme) {
+        let presetLabelText = GotooL10n.text("prefs.shortcuts.presetLabel", defaultValue: "Keymap Preset")
+        shortcutPresetLabel.stringValue = presetLabelText
+        shortcutPresetLabel.font = DesignTokens.fontMedium(12)
+        shortcutPresetLabel.textColor = theme.inkSecondary
+        shortcutPresetSeg.configure(titles: ShortcutPreset.allCases.map(\.localizedTitle))
+        shortcutPresetSeg.selectedIndex = ShortcutPreset.allCases.firstIndex(of: AppState.shared.settings.shortcutPreset) ?? 0
+        shortcutPresetSeg.setAccessibilityLabel(presetLabelText)
+        GotooAccessibilityHelpers.associateLabel(shortcutPresetLabel, with: shortcutPresetSeg, fallbackLabel: presetLabelText)
+        shortcutPresetSeg.onSelect = { [weak self] idx in
+            guard let preset = ShortcutPreset.allCases[safe: idx] else { return }
+            self?.stopShortcutRecording()
+            self?.pendingConflict = nil
+            AppState.shared.setShortcutPreset(preset)
+            self?.showPage(.shortcuts)
+        }
+        shortcutPresetSeg.applyTheme()
+        let presetH = max(DesignTokens.scaledDimension(26), ceil(shortcutPresetSeg.intrinsicContentSize.height))
+        let presetW = min(max(180, ceil(shortcutPresetSeg.intrinsicContentSize.width)), max(180, width - 48))
+        let presetY = topY - presetH
+        let presetLabelW = max(80, width - 48 - presetW - 10)
+        shortcutPresetLabel.frame = NSRect(x: 24, y: presetY, width: presetLabelW, height: presetH)
+        shortcutPresetLabel.autoresizingMask = [.width, .minYMargin]
+        container.addSubview(shortcutPresetLabel)
+
+        shortcutPresetSeg.frame = NSRect(x: width - 24 - presetW, y: presetY, width: presetW, height: presetH)
+        shortcutPresetSeg.autoresizingMask = [.minXMargin, .minYMargin]
+        container.addSubview(shortcutPresetSeg)
+
         let searchH = DesignTokens.scaledDimension(26)
+        let searchY = presetY - 8 - searchH
         shortcutSearchField.placeholderString = GotooL10n.text("prefs.shortcuts.searchPlaceholder", defaultValue: "Search commands, categories, or shortcuts")
         shortcutSearchField.onTextChanged = { [weak self] _ in
             self?.refreshShortcutsFilter()
@@ -3877,11 +3909,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         resetShortcutsBtn.applyTheme()
         let resetShortcutsW = max(102, ceil(resetShortcutsBtn.intrinsicContentSize.width) + 8)
 
-        shortcutSearchField.frame = NSRect(x: 24, y: topY - searchH, width: max(140, width - 58 - resetShortcutsW), height: searchH)
+        shortcutSearchField.frame = NSRect(x: 24, y: searchY, width: max(140, width - 58 - resetShortcutsW), height: searchH)
         shortcutSearchField.autoresizingMask = [.width, .minYMargin]
         container.addSubview(shortcutSearchField)
 
-        resetShortcutsBtn.frame = NSRect(x: width - 24 - resetShortcutsW, y: topY - searchH, width: resetShortcutsW, height: searchH)
+        resetShortcutsBtn.frame = NSRect(x: width - 24 - resetShortcutsW, y: searchY, width: resetShortcutsW, height: searchH)
         resetShortcutsBtn.autoresizingMask = [.minXMargin, .minYMargin]
         container.addSubview(resetShortcutsBtn)
 
@@ -3948,7 +3980,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         container.addSubview(conflictBanner)
 
         let tableBottom: CGFloat = 16 + conflictH
-        let tableH = max(80, (topY - searchH - 10) - tableBottom)
+        let tableH = max(80, (searchY - 10) - tableBottom)
         shortcutsContainer.cornerRadius = DesignTokens.radiusPanel
         shortcutsContainer.borderWidth = DesignTokens.strokeHairline
         shortcutsContainer.backgroundColor = theme.surfaceRaised
@@ -4576,11 +4608,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     // MARK: - 快捷键与异步回调处理
 
     private func refreshShortcutsFilter() {
+        let preset = AppState.shared.settings.shortcutPreset
         let custom = AppState.shared.settings.customShortcuts
         let q = shortcutSearchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         filteredShortcuts = ShortcutRegistry.allDescriptors.filter { desc in
             if q.isEmpty { return true }
-            let cur = ShortcutRegistry.effectiveBinding(for: desc.action, custom: custom).displayString
+            let cur = ShortcutRegistry.effectiveBinding(for: desc.action, preset: preset, custom: custom).displayString
             return desc.title.localizedCaseInsensitiveContains(q)
                 || desc.category.localizedCaseInsensitiveContains(q)
                 || cur.localizedCaseInsensitiveContains(q)
@@ -5664,8 +5697,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 return nil
             }
             self.stopShortcutRecording()
+            let preset = AppState.shared.settings.shortcutPreset
             let custom = AppState.shared.settings.customShortcuts
-            if let conflictID = ShortcutRegistry.findConflict(for: binding, excluding: action, custom: custom) {
+            if let conflictID = ShortcutRegistry.findConflict(for: binding, excluding: action, preset: preset, custom: custom) {
                 let conflictTitle = ShortcutRegistry.descriptor(for: conflictID).title
                 let targetTitle = ShortcutRegistry.descriptor(for: action).title
                 self.pendingConflict = (action, conflictID, binding)
@@ -5765,8 +5799,9 @@ extension PreferencesWindowController: NSTableViewDataSource, NSTableViewDelegat
                 return cell
             case .item(let desc, let filteredIndex):
                 let cell = Reuse.cell(tableView, ShortcutRowCell.self)
+                let preset = AppState.shared.settings.shortcutPreset
                 let custom = AppState.shared.settings.customShortcuts
-                let binding = ShortcutRegistry.effectiveBinding(for: desc.action, custom: custom)
+                let binding = ShortcutRegistry.effectiveBinding(for: desc.action, preset: preset, custom: custom)
                 let showDivider: Bool
                 if case .item? = shortcutDisplayRows[safe: row + 1] {
                     showDivider = true
@@ -5777,7 +5812,7 @@ extension PreferencesWindowController: NSTableViewDataSource, NSTableViewDelegat
                     descriptor: desc,
                     binding: binding,
                     isRecording: recordingAction == desc.action,
-                    isCustomized: ShortcutRegistry.isCustomized(desc.action, custom: custom),
+                    isCustomized: ShortcutRegistry.isCustomized(desc.action, preset: preset, custom: custom),
                     showDivider: showDivider,
                     rowIndex: filteredIndex,
                     target: self,
