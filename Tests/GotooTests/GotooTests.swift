@@ -11893,4 +11893,101 @@ struct GotooTests {
         }
         #expect(listView.cachedFinderCommentCountForTesting == 1)
     }
+
+    @MainActor
+    @Test("DesignTokens.scaledRowHeight returns exact base at 1.0 and ceil(base * scale) at 1.5 and 2.0")
+    func designTokensScaledRowHeightFormula() {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        DesignTokens.configureTextScale(1.0)
+        #expect(DesignTokens.scaledRowHeight(14) == 14)
+        #expect(DesignTokens.scaledRowHeight(25) == 25)
+        #expect(DesignTokens.scaledRowHeight(38) == 38)
+        #expect(DesignTokens.scaledRowHeight(54) == 54)
+
+        #expect(DesignTokens.scaledRowHeight(25, for: 1.5) == 38)
+        #expect(DesignTokens.scaledRowHeight(36, for: 1.5) == 54)
+        #expect(DesignTokens.scaledRowHeight(14, for: 1.5) == 21)
+        #expect(DesignTokens.scaledRowHeight(25, for: 2.0) == 50)
+        #expect(DesignTokens.scaledRowHeight(54, for: 2.0) == 108)
+
+        DesignTokens.configureTextScale(1.5)
+        #expect(DesignTokens.scaledRowHeight(25) == 38)
+        #expect(DesignTokens.scaledRowHeight(40) == 60)
+
+        DesignTokens.configureTextScale(2.0)
+        #expect(DesignTokens.scaledRowHeight(38) == 76)
+        #expect(DesignTokens.scaledRowHeight(46) == 92)
+    }
+
+    @MainActor
+    @Test("DesignTokens.refreshFonts(in:) updates registered uniform tables and recalculates delegate-driven table heights")
+    func refreshFontsUpdatesRegisteredAndDelegateTableRowHeights() {
+        @MainActor
+        final class VariableRowHeightDelegateSpy: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+            var heightQueryCount = 0
+            var lastQueriedHeights: [Int: CGFloat] = [:]
+
+            func numberOfRows(in tableView: NSTableView) -> Int {
+                2
+            }
+
+            func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+                heightQueryCount += 1
+                let height = DesignTokens.scaledRowHeight(row == 0 ? 24 : 44)
+                lastQueriedHeights[row] = height
+                return height
+            }
+
+            func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+                NSTableCellView(frame: .zero)
+            }
+        }
+
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        DesignTokens.configureTextScale(1.0)
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+
+        let uniformTable = NSTableView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        uniformTable.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("col")))
+        DesignTokens.configureScaledRowHeight(38, for: uniformTable)
+        container.addSubview(uniformTable)
+
+        #expect(DesignTokens.baseRowHeight(for: uniformTable) == 38)
+        #expect(uniformTable.rowHeight == 38)
+
+        let delegateTable = NSTableView(frame: NSRect(x: 0, y: 120, width: 320, height: 120))
+        delegateTable.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("col")))
+        let spy = VariableRowHeightDelegateSpy()
+        delegateTable.dataSource = spy
+        delegateTable.delegate = spy
+        container.addSubview(delegateTable)
+        delegateTable.reloadData()
+        delegateTable.layoutSubtreeIfNeeded()
+
+        #expect(spy.lastQueriedHeights[0] == 24)
+        #expect(spy.lastQueriedHeights[1] == 44)
+
+        spy.heightQueryCount = 0
+        DesignTokens.configureTextScale(2.0)
+        DesignTokens.refreshFonts(in: container)
+        delegateTable.layoutSubtreeIfNeeded()
+
+        #expect(uniformTable.rowHeight == 76)
+        #expect(spy.heightQueryCount > 0)
+        #expect(spy.lastQueriedHeights[0] == 48)
+        #expect(spy.lastQueriedHeights[1] == 88)
+
+        DesignTokens.configureTextScale(1.0)
+        DesignTokens.refreshFonts(in: container)
+        delegateTable.layoutSubtreeIfNeeded()
+
+        #expect(uniformTable.rowHeight == 38)
+        #expect(spy.lastQueriedHeights[0] == 24)
+        #expect(spy.lastQueriedHeights[1] == 44)
+    }
 }

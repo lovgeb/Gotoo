@@ -390,8 +390,24 @@ public enum DesignTokens {
     }
 
     @MainActor
+    private static let registeredTableBaseRowHeights = NSMapTable<NSTableView, NSNumber>.weakToStrongObjects()
+
+    @MainActor
     public static func scaledRowHeight(_ base: CGFloat) -> CGFloat {
         scaledRowHeight(base, for: activeTextScale)
+    }
+
+    /// 记录等高 `NSTableView` 的未缩放基准行高，并立即按当前字号缩放设置 `rowHeight`。
+    @MainActor
+    public static func configureScaledRowHeight(_ baseRowHeight: CGFloat, for tableView: NSTableView) {
+        registeredTableBaseRowHeights.setObject(NSNumber(value: Double(baseRowHeight)), forKey: tableView)
+        tableView.rowHeight = scaledRowHeight(baseRowHeight)
+    }
+
+    /// 读取已通过 `configureScaledRowHeight(_:for:)` 注册的基准行高。
+    @MainActor
+    public static func baseRowHeight(for tableView: NSTableView) -> CGFloat? {
+        registeredTableBaseRowHeights.object(forKey: tableView).map { CGFloat($0.doubleValue) }
     }
 
     public static func scaledTitleToolbarHeight(for textScale: CGFloat) -> CGFloat {
@@ -855,10 +871,19 @@ public enum DesignTokens {
                 didChangeFont = true
             }
         } else if let table = rootView as? NSTableView {
+            if let baseHeight = baseRowHeight(for: table) {
+                table.rowHeight = scaledRowHeight(baseHeight)
+            }
             table.headerView?.needsDisplay = true
             let rowCount = table.numberOfRows
             if rowCount > 0 {
                 table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rowCount))
+            }
+            table.enumerateAvailableRowViews { rowView, _ in
+                rowView.needsLayout = true
+                for col in 0..<rowView.numberOfColumns {
+                    (rowView.view(atColumn: col) as? NSView)?.needsLayout = true
+                }
             }
             table.needsLayout = true
         }

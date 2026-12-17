@@ -111,7 +111,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         txTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         txTable.headerView = nil
         txTable.backgroundColor = .clear
-        txTable.rowHeight = DesignTokens.scaledRowHeight(38)
+        DesignTokens.configureScaledRowHeight(38, for: txTable)
         txTable.dataSource = self
         txTable.delegate = self
         GotooAccessibilityHelpers.labelTable(txTable, label: "文件变更批次列表")
@@ -128,7 +128,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         opsTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         opsTable.headerView = nil
         opsTable.backgroundColor = .clear
-        opsTable.rowHeight = DesignTokens.scaledRowHeight(38)
+        DesignTokens.configureScaledRowHeight(38, for: opsTable)
         opsTable.selectionHighlightStyle = .none
         opsTable.dataSource = self
         opsTable.delegate = self
@@ -517,11 +517,18 @@ private final class TimelineTxCell: NSTableCellView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        let badgeW = max(44, statusBadge.intrinsicContentSize.width)
-        statusBadge.frame = NSRect(x: w - 10 - badgeW, y: floor((h - 17) / 2), width: badgeW, height: 17)
+        let badgeSize = statusBadge.intrinsicContentSize
+        let badgeW = max(44, ceil(badgeSize.width))
+        let badgeH = max(17, ceil(badgeSize.height))
+        statusBadge.frame = NSRect(x: w - 10 - badgeW, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
         let titleW = max(56, statusBadge.frame.minX - 18)
-        titleLbl.frame = NSRect(x: 10, y: floor(h * 0.52), width: titleW, height: 15)
-        subLbl.frame = NSRect(x: 10, y: 5, width: titleW, height: 13)
+        let titleH = max(15, ceil(titleLbl.intrinsicContentSize.height))
+        let subH = max(13, ceil(subLbl.intrinsicContentSize.height))
+        let gap: CGFloat = 2
+        let totalTextH = titleH + gap + subH
+        let bottomY = max(2, floor((h - totalTextH) / 2))
+        subLbl.frame = NSRect(x: 10, y: bottomY, width: titleW, height: subH)
+        titleLbl.frame = NSRect(x: 10, y: bottomY + subH + gap, width: titleW, height: titleH)
         divider.frame = NSRect(x: 10, y: 0, width: max(0, w - 20), height: 0.5)
     }
 
@@ -565,12 +572,19 @@ private final class TimelineOpCell: NSTableCellView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        let badgeW = max(52, kindBadge.intrinsicContentSize.width)
-        kindBadge.frame = NSRect(x: 10, y: floor((h - 17) / 2), width: badgeW, height: 17)
+        let badgeSize = kindBadge.intrinsicContentSize
+        let badgeW = max(52, ceil(badgeSize.width))
+        let badgeH = max(17, ceil(badgeSize.height))
+        kindBadge.frame = NSRect(x: 10, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
         let textX = kindBadge.frame.maxX + 8
         let textW = max(72, w - textX - 10)
-        titleLbl.frame = NSRect(x: textX, y: floor(h * 0.52), width: textW, height: 15)
-        pathLbl.frame = NSRect(x: textX, y: 5, width: textW, height: 13)
+        let titleH = max(15, ceil(titleLbl.intrinsicContentSize.height))
+        let pathH = max(13, ceil(pathLbl.intrinsicContentSize.height))
+        let gap: CGFloat = 2
+        let totalTextH = titleH + gap + pathH
+        let bottomY = max(2, floor((h - totalTextH) / 2))
+        pathLbl.frame = NSRect(x: textX, y: bottomY, width: textW, height: pathH)
+        titleLbl.frame = NSRect(x: textX, y: bottomY + pathH + gap, width: textW, height: titleH)
         divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 10), height: 0.5)
     }
 

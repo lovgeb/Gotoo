@@ -475,7 +475,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         tableView.headerView = nil
         tableView.backgroundColor = .clear
-        tableView.rowHeight = DesignTokens.scaledRowHeight(46)
+        DesignTokens.configureScaledRowHeight(46, for: tableView)
         tableView.selectionHighlightStyle = .none
         tableView.dataSource = self
         tableView.delegate = self
@@ -1267,14 +1267,26 @@ private final class FolderSyncRowCell: NSTableCellView {
     override func layout() {
         super.layout()
         let w = bounds.width
-        toggle.frame = NSRect(x: 14, y: 14, width: 18, height: 18)
-        actionPop.frame = NSRect(x: w - 154, y: 10, width: 142, height: 26)
-        let badgeW = max(60, statusBadge.intrinsicContentSize.width)
-        statusBadge.frame = NSRect(x: actionPop.frame.minX - 8 - badgeW, y: 14, width: badgeW, height: 18)
+        let h = bounds.height
+        let toggleSize: CGFloat = 18
+        toggle.frame = NSRect(x: 14, y: floor((h - toggleSize) / 2), width: toggleSize, height: toggleSize)
+        let popSize = actionPop.intrinsicContentSize
+        let popW = max(142, ceil(popSize.width))
+        let popH = min(h - 4, max(26, ceil(popSize.height)))
+        actionPop.frame = NSRect(x: w - 12 - popW, y: floor((h - popH) / 2), width: popW, height: popH)
+        let badgeSize = statusBadge.intrinsicContentSize
+        let badgeW = max(60, ceil(badgeSize.width))
+        let badgeH = max(18, ceil(badgeSize.height))
+        statusBadge.frame = NSRect(x: actionPop.frame.minX - 8 - badgeW, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
         let textX: CGFloat = 42
         let textW = max(80, statusBadge.frame.minX - textX - 10)
-        pathLabel.frame = NSRect(x: textX, y: 24, width: textW, height: 16)
-        metaLabel.frame = NSRect(x: textX, y: 5, width: textW, height: 14)
+        let pathH = max(16, ceil(pathLabel.intrinsicContentSize.height))
+        let metaH = max(14, ceil(metaLabel.intrinsicContentSize.height))
+        let gap: CGFloat = 3
+        let totalTextH = pathH + gap + metaH
+        let bottomY = max(2, floor((h - totalTextH) / 2))
+        metaLabel.frame = NSRect(x: textX, y: bottomY, width: textW, height: metaH)
+        pathLabel.frame = NSRect(x: textX, y: bottomY + metaH + gap, width: textW, height: pathH)
         divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 12), height: 0.5)
     }
 
