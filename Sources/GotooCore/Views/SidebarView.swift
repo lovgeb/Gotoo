@@ -103,7 +103,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private var currentIsSearching = false
     private var currentSearchMatchContent = false
     private var currentHasActiveSmartFolder = false
-    private var currentIsRemotePane = false
+    private var currentSearchBackend: PaneSearchBackend = .local
     private var isUpdatingSearchFieldProgrammatically = false
     private var lastPlaceholderText: String?
     private var lastPlaceholderFont: NSFont?
@@ -503,14 +503,14 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         isSearching: Bool,
         matchContent: Bool,
         hasActiveSmartFolder: Bool,
-        isRemotePane: Bool
+        searchBackend: PaneSearchBackend
     ) {
         currentSearchQuery = query
-        currentSearchScope = scope
+        currentSearchScope = searchBackend.normalizedScope(scope)
         currentIsSearching = isSearching
-        currentSearchMatchContent = matchContent
+        currentSearchMatchContent = searchBackend.allowsMatchContent ? matchContent : false
         currentHasActiveSmartFolder = hasActiveSmartFolder
-        currentIsRemotePane = isRemotePane
+        currentSearchBackend = searchBackend
 
         if searchField.currentEditor() == nil && searchField.stringValue != query {
             isUpdatingSearchFieldProgrammatically = true
@@ -531,20 +531,38 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if compactSearchPopover?.isShown == true {
             compactSearchPopover?.updateState(
                 query: query,
-                scope: scope,
-                matchContent: matchContent,
-                isRemotePane: isRemotePane
+                scope: currentSearchScope,
+                matchContent: currentSearchMatchContent,
+                searchBackend: searchBackend
             )
         }
         refreshSearchUIState()
         needsLayout = true
     }
 
+    public func syncSearchState(
+        query: String,
+        scope: SearchScope,
+        isSearching: Bool,
+        matchContent: Bool,
+        hasActiveSmartFolder: Bool,
+        isRemotePane: Bool
+    ) {
+        syncSearchState(
+            query: query,
+            scope: scope,
+            isSearching: isSearching,
+            matchContent: matchContent,
+            hasActiveSmartFolder: hasActiveSmartFolder,
+            searchBackend: isRemotePane ? .remote : .local
+        )
+    }
+
     public func setSearchQueryText(_ text: String, scope: SearchScope? = nil) {
         cancelPendingSearchDebounce()
         currentSearchQuery = text
         if let scope {
-            currentSearchScope = scope
+            currentSearchScope = currentSearchBackend.normalizedScope(scope)
         }
         isUpdatingSearchFieldProgrammatically = true
         searchField.isSuppressingResignFocus = true
@@ -562,7 +580,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 query: text,
                 scope: currentSearchScope,
                 matchContent: currentSearchMatchContent,
-                isRemotePane: currentIsRemotePane
+                searchBackend: currentSearchBackend
             )
         }
         refreshSearchUIState()
@@ -692,7 +710,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             query: query,
             scope: currentSearchScope,
             matchContent: currentSearchMatchContent,
-            isRemotePane: currentIsRemotePane
+            searchBackend: currentSearchBackend
         )
         refreshSearchUIState()
         needsLayout = true

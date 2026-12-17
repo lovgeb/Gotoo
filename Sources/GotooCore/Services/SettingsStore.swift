@@ -299,7 +299,7 @@ public struct UserSettings: Codable, Sendable {
     public var uiFontFamily: String = ""
     public var terminalFontFamily: String = ""
 
-    public static let currentSortDefaultsVersion: Int = 2
+    public static let currentSortDefaultsVersion: Int = 3
 
     public var showHiddenFiles: Bool = false
     public var defaultSortKey: SortKey = .dateAdded
@@ -466,7 +466,7 @@ public struct UserSettings: Codable, Sendable {
             explicitFolderPlacement
             ?? (legacyFoldersOnTop.map { $0 ? .top : .mixed } ?? .mixed)
 
-        if decodedSortDefaultsVersion < Self.currentSortDefaultsVersion
+        if decodedSortDefaultsVersion < 2
             && decodedSortKey == .name
             && decodedSortAscending == true
             && decodedGroupBy == .none
@@ -475,6 +475,15 @@ public struct UserSettings: Codable, Sendable {
             defaultSortAscending = false
             defaultGroupBy = .dateAdded
             folderPlacement = (legacyFoldersOnTop == nil && decodedFolderPlacement == .top) ? .mixed : decodedFolderPlacement
+        } else if decodedSortDefaultsVersion < Self.currentSortDefaultsVersion
+            && decodedSortKey == .dateAdded
+            && decodedSortAscending == false
+            && decodedGroupBy == .date
+        {
+            defaultSortKey = decodedSortKey
+            defaultSortAscending = decodedSortAscending
+            defaultGroupBy = .dateAdded
+            folderPlacement = decodedFolderPlacement
         } else {
             defaultSortKey = decodedSortKey
             defaultSortAscending = decodedSortAscending

@@ -424,11 +424,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         let isSearchOrSmart = pane.isSearching || pane.activeSmartFolderID != nil
         listView.setSearchResultsMode(isSearchOrSmart)
         let isReadOnlySF = pane.activeRawSpotlightPredicate != nil
+        let searchBackend = pane.searchBackend
         searchFilterBar.update(
             queryText: pane.searchQuery,
-            scope: pane.activeServerID != nil ? .remote : pane.searchScope,
+            scope: searchBackend.normalizedScope(pane.searchScope),
             matchContent: pane.searchMatchContent,
-            isRemotePane: pane.activeServerID != nil,
+            searchBackend: searchBackend,
             isReadOnlySmartFolder: isReadOnlySF
         )
         columnsView.currentArchiveAllEntries = pane.archiveAllEntries

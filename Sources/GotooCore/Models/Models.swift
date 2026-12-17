@@ -638,6 +638,38 @@ public enum SearchScope: String, CaseIterable, LegacyRawValueDecodable {
     }
 }
 
+public enum PaneSearchBackend: String, Equatable, Hashable, Sendable {
+    case local
+    case remote
+    case cloud
+
+    public var availableScopes: [SearchScope] {
+        switch self {
+        case .local:
+            return [.currentFolder, .spotlight, .semantic]
+        case .remote, .cloud:
+            return [.remote]
+        }
+    }
+
+    public var allowsScopeSelection: Bool {
+        self == .local
+    }
+
+    public var allowsMatchContent: Bool {
+        self == .local
+    }
+
+    public func normalizedScope(_ scope: SearchScope) -> SearchScope {
+        switch self {
+        case .local:
+            return scope == .remote ? .currentFolder : scope
+        case .remote, .cloud:
+            return .remote
+        }
+    }
+}
+
 // MARK: - 云存储与磁盘卷模型
 
 public enum CloudProviderKind: String, CaseIterable, LegacyRawValueDecodable {
@@ -2315,6 +2347,16 @@ public struct PaneState: Identifiable, Sendable {
 
     public var isBrowsingArchive: Bool {
         activeArchiveURL != nil || ArchiveLocationURL.isArchiveURL(currentURL)
+    }
+
+    public var searchBackend: PaneSearchBackend {
+        if activeCloudAccountID != nil {
+            return .cloud
+        }
+        if activeServerID != nil {
+            return .remote
+        }
+        return .local
     }
 
     public var localLoadError: DirectoryLoadError? {

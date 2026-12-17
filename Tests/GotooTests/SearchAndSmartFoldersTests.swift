@@ -840,7 +840,7 @@ struct SearchAndSmartFoldersTests {
         #expect(state.activePane?.activeRawSpotlightPredicate == nil)
         #expect(state.activePane?.activeRawSpotlightScopes == nil)
 
-        // 2. Switching to .currentFolder on a remote pane executes local search instead of forcing .remote
+        // 2. Remote pane normalizes .currentFolder to .remote, and local pane normalizes .remote back to .currentFolder
         let serverID = UUID()
         state.updatePane(id: paneID) { p in
             p.backStack = [dir]
@@ -851,6 +851,10 @@ struct SearchAndSmartFoldersTests {
             p.entries = []
         }
         controller.performSearch(query: "ext:txt", scope: .currentFolder, paneID: paneID)
+        #expect(state.activePane?.searchScope == .remote)
+
+        controller.navigatePane(paneID, to: dir, recordHistory: false)
+        controller.performSearch(query: "ext:txt", scope: .remote, paneID: paneID)
         #expect(state.activePane?.searchScope == .currentFolder)
 
         for _ in 0..<50 {
@@ -878,5 +882,71 @@ struct SearchAndSmartFoldersTests {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         #expect(state.activePane?.entries.count == 4)
+    }
+
+    @MainActor
+    @Test("PaneSearchBackend restricts SearchFilterBarView and CompactSearchPopoverController scopes by local, remote, and cloud panes")
+    func paneSearchBackendRestrictsScopesAndNormalizesIncomingValues() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let localPane = PaneState(currentURL: home)
+        let remotePane = PaneState(currentURL: home, activeServerID: UUID(), remotePath: "/srv")
+        let cloudPane = PaneState(currentURL: home, activeCloudAccountID: UUID(), cloudFolderID: "root")
+
+        #expect(localPane.searchBackend == .local)
+        #expect(remotePane.searchBackend == .remote)
+        #expect(cloudPane.searchBackend == .cloud)
+
+        #expect(PaneSearchBackend.local.normalizedScope(.remote) == .currentFolder)
+        #expect(PaneSearchBackend.local.normalizedScope(.spotlight) == .spotlight)
+        #expect(PaneSearchBackend.local.normalizedScope(.semantic) == .semantic)
+        #expect(PaneSearchBackend.remote.normalizedScope(.currentFolder) == .remote)
+        #expect(PaneSearchBackend.remote.normalizedScope(.spotlight) == .remote)
+        #expect(PaneSearchBackend.cloud.normalizedScope(.semantic) == .remote)
+
+        let bar = SearchFilterBarView(frame: NSRect(x: 0, y: 0, width: 720, height: SearchFilterBarView.barHeight))
+        var emittedScopes: [SearchScope] = []
+        bar.onScopeChanged = { emittedScopes.append($0) }
+
+        // Local pane exposes all three local scopes
+        bar.update(queryText: "report", scope: .currentFolder, matchContent: false, searchBackend: .local)
+        #expect(bar.displayedScopesForTesting == [.currentFolder, .spotlight, .semantic])
+        #expect(bar.scopeButtonTitlesForTesting == ["当前目录", "本机", "语义"])
+        #expect(bar.currentScope == .currentFolder)
+
+        // Remote SFTP/WebDAV pane exposes only the remote scope pill
+        bar.update(queryText: "report", scope: .spotlight, matchContent: false, searchBackend: .remote)
+        #expect(bar.displayedScopesForTesting == [.remote])
+        #expect(bar.scopeButtonTitlesForTesting == ["远程"])
+        #expect(bar.currentScope == .remote)
+        bar.scopeButtonsForTesting.first?.performClick(nil)
+        #expect(emittedScopes.isEmpty)
+
+        // Cloud pane exposes only the cloud scope indicator and hides all local scopes
+        bar.update(queryText: "report", scope: .semantic, matchContent: false, searchBackend: .cloud)
+        #expect(bar.displayedScopesForTesting == [.remote])
+        #expect(bar.scopeButtonTitlesForTesting == ["云盘"])
+        #expect(bar.currentScope == .remote)
+        bar.scopeButtonsForTesting.first?.performClick(nil)
+        #expect(emittedScopes.isEmpty)
+
+        // Switching back to local normalizes stale .remote scope to .currentFolder
+        bar.update(queryText: "report", scope: .remote, matchContent: false, searchBackend: .local)
+        #expect(bar.displayedScopesForTesting == [.currentFolder, .spotlight, .semantic])
+        #expect(bar.currentScope == .currentFolder)
+
+        // CompactSearchPopoverController mirrors local, remote, and cloud scope restrictions
+        let popover = CompactSearchPopoverController()
+        _ = popover.view
+        popover.updateState(query: "", scope: .currentFolder, matchContent: false, searchBackend: .local)
+        #expect(popover.visibleScopeTitlesForTesting == ["当前文件夹", "全盘 Spotlight"])
+        #expect(popover.isContentToggleHiddenForTesting == false)
+
+        popover.updateState(query: "", scope: .spotlight, matchContent: true, searchBackend: .remote)
+        #expect(popover.visibleScopeTitlesForTesting == ["远程目录"])
+        #expect(popover.isContentToggleHiddenForTesting == true)
+
+        popover.updateState(query: "", scope: .semantic, matchContent: true, searchBackend: .cloud)
+        #expect(popover.visibleScopeTitlesForTesting == ["云盘"])
+        #expect(popover.isContentToggleHiddenForTesting == true)
     }
 }
