@@ -560,8 +560,12 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         panel.directoryURL = archiveURL.deletingLastPathComponent()
         panel.prompt = "提取到此处"
         panel.message = "选择所选归档条目的提取目标目录"
-        guard panel.runModal() == .OK, let dest = panel.url else { return }
-        performSelectiveExtract(to: dest)
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let dest = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            self.performSelectiveExtract(to: dest)
+        }
     }
 
     private func performSelectiveExtract(to destination: URL) {

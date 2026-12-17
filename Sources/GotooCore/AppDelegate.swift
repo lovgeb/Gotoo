@@ -1730,24 +1730,26 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         panel.nameFieldStringValue = DiagnosticsService.defaultExportFilename()
         panel.allowedContentTypes = [.json]
         panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
-        do {
-            try DiagnosticsService.exportDiagnosticsBundle(settings: state.settings, to: destinationURL)
-            NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
-            state.setStatus(
-                String(
-                    format: GotooL10n.text("diagnostics.status.exported", defaultValue: "Exported diagnostics: %@", comment: "Diagnostics exported status"),
-                    destinationURL.lastPathComponent
-                ),
-                severity: .success
-            )
-        } catch {
-            DiagnosticsService.diagnosticsLogger.error("Diagnostics export failed: \(error.localizedDescription, privacy: .public)")
-            let errText = error.localizedDescription
-            Task { @MainActor [weak self] in
-                let host = self?.activeController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
+        let hostWindow = activeController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
+        Task { @MainActor [weak self] in
+            guard let destinationURL = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            do {
+                try DiagnosticsService.exportDiagnosticsBundle(settings: self.state.settings, to: destinationURL)
+                NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text("diagnostics.status.exported", defaultValue: "Exported diagnostics: %@", comment: "Diagnostics exported status"),
+                        destinationURL.lastPathComponent
+                    ),
+                    severity: .success
+                )
+            } catch {
+                DiagnosticsService.diagnosticsLogger.error("Diagnostics export failed: \(error.localizedDescription, privacy: .public)")
+                let errText = error.localizedDescription
+                let alertHost = self.activeController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
                 _ = await WindowSheetCoordinator.confirm(
-                    in: host,
+                    in: alertHost,
                     title: GotooL10n.text(
                         "diagnostics.alert.exportFailed.title", defaultValue: "Failed to Export Diagnostics", comment: "Export diagnostics failed title"),
                     message: errText,

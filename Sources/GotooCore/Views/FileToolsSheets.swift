@@ -1376,10 +1376,16 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             panel.canChooseDirectories = false
             panel.showsHiddenFiles = true
             panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")
-            if panel.runModal() == .OK, let url = panel.url {
-                reloadSSHKeys(selecting: url.path)
-            } else {
-                reloadSSHKeys(selecting: selectedSSHKeyPath)
+            let previousPath = selectedSSHKeyPath
+            let hostWindow = window
+            Task { @MainActor [weak self] in
+                let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow)
+                guard let self else { return }
+                if let url {
+                    self.reloadSSHKeys(selecting: url.path)
+                } else {
+                    self.reloadSSHKeys(selecting: self.selectedSSHKeyPath ?? previousPath)
+                }
             }
             return
         }

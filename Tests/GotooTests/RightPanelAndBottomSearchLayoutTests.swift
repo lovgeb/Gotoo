@@ -14,7 +14,7 @@ struct RightPanelAndBottomSearchLayoutTests {
 
         func activeLocalDirectory() -> URL? { activeDir }
         func activeSelectedEntries() -> [FileEntry] { selectedEntries }
-        func chooseFolder(defaultDirectory: URL?, title: String?) -> URL? { nil }
+        func chooseFolder(defaultDirectory: URL?, title: String?) async -> URL? { nil }
         func revealFileInMiddlePane(at fileURL: URL) {}
         func showStatus(message: String, severity: StatusSeverity) {}
         func writeClipboardText(_ text: String) {}

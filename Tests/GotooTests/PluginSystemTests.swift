@@ -28,6 +28,7 @@ struct PluginSystemTests {
         var activeDir: URL?
         var selectedEntries: [FileEntry] = []
         var chosenFolderToReturn: URL?
+        var chooseFolderAsyncDelayNanoseconds: UInt64 = 0
         var lastChooseFolderDefault: URL?
         var lastChooseFolderTitle: String?
         var revealedURLs: [URL] = []
@@ -39,9 +40,12 @@ struct PluginSystemTests {
 
         func activeSelectedEntries() -> [FileEntry] { selectedEntries }
 
-        func chooseFolder(defaultDirectory: URL?, title: String?) -> URL? {
+        func chooseFolder(defaultDirectory: URL?, title: String?) async -> URL? {
             lastChooseFolderDefault = defaultDirectory
             lastChooseFolderTitle = title
+            if chooseFolderAsyncDelayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: chooseFolderAsyncDelayNanoseconds)
+            }
             return chosenFolderToReturn
         }
 
@@ -685,8 +689,9 @@ struct PluginSystemTests {
             Issue.record("Expected storage_limit_exceeded for > 4 MB payload")
         }
 
-        // 2.5) workspace.chooseFolder 正常选择与取消
+        // 2.5) workspace.chooseFolder 正常选择（含异步挂起）与取消
         hostContext.chosenFolderToReturn = saveDir
+        hostContext.chooseFolderAsyncDelayNanoseconds = 1_000_000
         let chosenRes = try await bridge.handleRequest(
             method: "workspace.chooseFolder",
             params: ["defaultPath": saveDir.path, "title": "选择保存目录"]
@@ -696,6 +701,7 @@ struct PluginSystemTests {
         #expect(hostContext.lastChooseFolderTitle == "选择保存目录")
 
         hostContext.chosenFolderToReturn = nil
+        hostContext.chooseFolderAsyncDelayNanoseconds = 0
         let cancelledRes = try await bridge.handleRequest(method: "workspace.chooseFolder", params: [:]).get()
         #expect((cancelledRes["cancelled"] as? Bool) == true)
         #expect(cancelledRes["path"] is NSNull)
