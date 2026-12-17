@@ -301,11 +301,39 @@ public extension SyncEndpoint {
     }
 }
 
+struct LocalFileOperations: Sendable {
+    let trashItem: @Sendable (URL) throws -> URL?
+    let moveItem: @Sendable (URL, URL) throws -> Void
+
+    static let live = LocalFileOperations(
+        trashItem: { url in
+            var trashed: NSURL?
+            try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+            return trashed as URL?
+        },
+        moveItem: { src, dst in
+            try FileManager.default.moveItem(at: src, to: dst)
+        }
+    )
+}
+
+struct LocalSyncTrashRecord: Sendable {
+    let srcPath: String
+    let trashedPath: String
+    let replacedByOverwrite: Bool
+}
+
 public struct LocalSyncEndpoint: SyncEndpoint {
     public let rootURL: URL
+    private let fileOps: LocalFileOperations
 
     public init(rootURL: URL) {
+        self.init(rootURL: rootURL, fileOps: .live)
+    }
+
+    init(rootURL: URL, fileOps: LocalFileOperations) {
         self.rootURL = rootURL.standardizedFileURL
+        self.fileOps = fileOps
     }
 
     public var displayName: String { rootURL.lastPathComponent }
@@ -341,6 +369,20 @@ public struct LocalSyncEndpoint: SyncEndpoint {
         snapshot: SyncFileSnapshot?,
         isCancelled: @escaping @Sendable () -> Bool
     ) async throws {
+        _ = try await writeFromLocalFileReturningTrashRecord(
+            localURL,
+            relativePath: relativePath,
+            snapshot: snapshot,
+            isCancelled: isCancelled
+        )
+    }
+
+    func writeFromLocalFileReturningTrashRecord(
+        _ localURL: URL,
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws -> LocalSyncTrashRecord? {
         _ = snapshot
         if isCancelled() || Task.isCancelled {
             throw FileOpError(message: "同步已取消")
@@ -357,14 +399,63 @@ public struct LocalSyncEndpoint: SyncEndpoint {
             try? fm.removeItem(at: stagingURL)
             throw err
         }
-        if FileService.itemExistsAtPath(targetURL.path, fm: fm) {
-            var trashed: NSURL?
-            try fm.trashItem(at: targetURL, resultingItemURL: &trashed)
+        do {
+            _ = try FolderSyncService.validateContainedPath(segments: segments, under: resolvedRoot, relativePath: relativePath).get()
+        } catch {
+            try? fm.removeItem(at: stagingURL)
+            throw error
         }
-        try fm.moveItem(at: stagingURL, to: targetURL)
+        let targetExists = FileService.itemExistsAtPath(targetURL.path, fm: fm)
+        var trashedURL: URL?
+        if targetExists {
+            do {
+                trashedURL = try fileOps.trashItem(targetURL)
+            } catch {
+                try? fm.removeItem(at: stagingURL)
+                throw error
+            }
+            do {
+                _ = try FolderSyncService.validateContainedPath(segments: segments, under: resolvedRoot, relativePath: relativePath).get()
+            } catch {
+                try? fm.removeItem(at: stagingURL)
+                if let trashed = trashedURL {
+                    try? fm.moveItem(at: trashed, to: targetURL)
+                }
+                throw error
+            }
+        }
+        do {
+            try fileOps.moveItem(stagingURL, targetURL)
+        } catch {
+            try? fm.removeItem(at: stagingURL)
+            if let trashed = trashedURL {
+                try? fm.moveItem(at: trashed, to: targetURL)
+            }
+            throw error
+        }
+        if targetExists, let trashedPath = trashedURL?.path {
+            return LocalSyncTrashRecord(
+                srcPath: targetURL.path,
+                trashedPath: trashedPath,
+                replacedByOverwrite: true
+            )
+        }
+        return nil
     }
 
     public func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws {
+        _ = try await deleteFileReturningTrashRecord(
+            relativePath: relativePath,
+            snapshot: snapshot,
+            isCancelled: isCancelled
+        )
+    }
+
+    func deleteFileReturningTrashRecord(
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws -> LocalSyncTrashRecord? {
         _ = snapshot
         if isCancelled() || Task.isCancelled {
             throw FileOpError(message: "同步已取消")
@@ -372,8 +463,15 @@ public struct LocalSyncEndpoint: SyncEndpoint {
         let segments = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
         let resolvedRoot = rootURL.resolvingSymlinksInPath().standardizedFileURL
         let targetURL = try FolderSyncService.validateContainedPath(segments: segments, under: resolvedRoot, relativePath: relativePath).get()
-        var trashed: NSURL?
-        try FileManager.default.trashItem(at: targetURL, resultingItemURL: &trashed)
+        let trashedURL = try fileOps.trashItem(targetURL)
+        if let trashedPath = trashedURL?.path {
+            return LocalSyncTrashRecord(
+                srcPath: targetURL.path,
+                trashedPath: trashedPath,
+                replacedByOverwrite: false
+            )
+        }
+        return nil
     }
 }
 
@@ -927,11 +1025,34 @@ public enum FolderSyncService {
         let modified: Date
     }
 
+    private struct SnapshotListingError: Error, Sendable {
+        let endpointName: String
+        let message: String
+    }
+
     private enum ItemExecutionOutcome: Sendable {
-        case succeeded
+        case succeeded(trashRecord: LocalSyncTrashRecord?)
         case failed(error: String, path: String)
         case cancelled
         case skipped
+    }
+
+    private static func fetchFallbackSnapshots(
+        endpoint: any SyncEndpoint,
+        needed: Bool,
+        options: FolderSyncOptions,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws -> [String: SyncFileSnapshot] {
+        guard needed else { return [:] }
+        do {
+            return try await endpoint.listSnapshots(options: options, isCancelled: isCancelled)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let err as FileOpError {
+            throw SnapshotListingError(endpointName: endpoint.displayName, message: err.message)
+        } catch {
+            throw SnapshotListingError(endpointName: endpoint.displayName, message: error.localizedDescription)
+        }
     }
 
     public static func scan(
@@ -1000,15 +1121,69 @@ public enum FolderSyncService {
         let rightFallbackSnaps: [String: SyncFileSnapshot]
         if needsLeftFallback || needsRightFallback {
             let fallbackOptions = FolderSyncOptions(includeHidden: true, excludePatterns: [])
-            async let leftFallbackTask: [String: SyncFileSnapshot] =
-                needsLeftFallback
-                ? ((try? await left.listSnapshots(options: fallbackOptions, isCancelled: isCancelled)) ?? [:])
-                : [:]
-            async let rightFallbackTask: [String: SyncFileSnapshot] =
-                needsRightFallback
-                ? ((try? await right.listSnapshots(options: fallbackOptions, isCancelled: isCancelled)) ?? [:])
-                : [:]
-            (leftFallbackSnaps, rightFallbackSnaps) = await (leftFallbackTask, rightFallbackTask)
+            do {
+                async let leftFallbackTask = fetchFallbackSnapshots(
+                    endpoint: left,
+                    needed: needsLeftFallback,
+                    options: fallbackOptions,
+                    isCancelled: isCancelled
+                )
+                async let rightFallbackTask = fetchFallbackSnapshots(
+                    endpoint: right,
+                    needed: needsRightFallback,
+                    options: fallbackOptions,
+                    isCancelled: isCancelled
+                )
+                (leftFallbackSnaps, rightFallbackSnaps) = try await (leftFallbackTask, rightFallbackTask)
+            } catch is CancellationError {
+                return FolderSyncExecutionResult(
+                    succeeded: 0,
+                    failed: 0,
+                    cancelled: true,
+                    errors: [],
+                    transactionID: nil,
+                    failedPaths: []
+                )
+            } catch let listingError as SnapshotListingError {
+                if isCancelled() || Task.isCancelled {
+                    return FolderSyncExecutionResult(
+                        succeeded: 0,
+                        failed: 0,
+                        cancelled: true,
+                        errors: [],
+                        transactionID: nil,
+                        failedPaths: []
+                    )
+                }
+                return FolderSyncExecutionResult(
+                    succeeded: 0,
+                    failed: active.count,
+                    cancelled: false,
+                    errors: ["\(listingError.endpointName): \(listingError.message)"],
+                    transactionID: nil,
+                    failedPaths: active.map(\.relativePath)
+                )
+            } catch {
+                if isCancelled() || Task.isCancelled {
+                    return FolderSyncExecutionResult(
+                        succeeded: 0,
+                        failed: 0,
+                        cancelled: true,
+                        errors: [],
+                        transactionID: nil,
+                        failedPaths: []
+                    )
+                }
+                let detail = (error as? FileOpError)?.message ?? error.localizedDescription
+                return FolderSyncExecutionResult(
+                    succeeded: 0,
+                    failed: active.count,
+                    cancelled: false,
+                    errors: [detail],
+                    transactionID: nil,
+                    failedPaths: active.map(\.relativePath)
+                )
+            }
         } else {
             leftFallbackSnaps = [:]
             rightFallbackSnaps = [:]
@@ -1099,6 +1274,8 @@ public enum FolderSyncService {
             return (collected, cancelledFlag)
         }
 
+        let txID = UUID()
+        var ops: [TransactionOpRecord] = []
         var succeeded = 0
         var failed = 0
         var wasCancelled = groupCancelled
@@ -1107,8 +1284,20 @@ public enum FolderSyncService {
 
         for (_, outcome) in rawOutcomes.sorted(by: { $0.0 < $1.0 }) {
             switch outcome {
-            case .succeeded:
+            case .succeeded(let trashRecord):
                 succeeded += 1
+                if let trashRecord {
+                    ops.append(
+                        TransactionOpRecord(
+                            txID: txID,
+                            seq: ops.count,
+                            kind: .moveToTrash,
+                            srcPath: trashRecord.srcPath,
+                            dstPath: nil,
+                            trashedPath: trashRecord.trashedPath,
+                            prevMetadataJSON: trashRecord.replacedByOverwrite ? "replaced_by_overwrite" : nil
+                        ))
+                }
             case .failed(let error, let path):
                 failed += 1
                 errors.append(error)
@@ -1120,12 +1309,24 @@ public enum FolderSyncService {
             }
         }
 
+        var recordedID: UUID?
+        if let journal, !ops.isEmpty {
+            if let rec = try? journal.recordTransaction(
+                id: txID,
+                origin: "folder_sync",
+                title: "文件夹同步：\(left.displayName) ⇄ \(right.displayName)",
+                ops: ops
+            ) {
+                recordedID = rec.id
+            }
+        }
+
         return FolderSyncExecutionResult(
             succeeded: succeeded,
             failed: failed,
             cancelled: wasCancelled,
             errors: errors,
-            transactionID: nil,
+            transactionID: recordedID,
             failedPaths: failedPaths
         )
     }
@@ -1156,14 +1357,25 @@ public enum FolderSyncService {
                     isCancelled: isCancelled
                 )
                 defer { try? FileManager.default.removeItem(at: tempFile.deletingLastPathComponent()) }
-                try await right.writeFromLocalFile(
-                    tempFile,
-                    relativePath: item.relativePath,
-                    snapshot: rightSnapshot,
-                    directoryCache: rightDirectoryCache,
-                    isCancelled: isCancelled
-                )
-                return .succeeded
+                let trashRecord: LocalSyncTrashRecord?
+                if let localRight = right as? LocalSyncEndpoint {
+                    trashRecord = try await localRight.writeFromLocalFileReturningTrashRecord(
+                        tempFile,
+                        relativePath: item.relativePath,
+                        snapshot: rightSnapshot,
+                        isCancelled: isCancelled
+                    )
+                } else {
+                    try await right.writeFromLocalFile(
+                        tempFile,
+                        relativePath: item.relativePath,
+                        snapshot: rightSnapshot,
+                        directoryCache: rightDirectoryCache,
+                        isCancelled: isCancelled
+                    )
+                    trashRecord = nil
+                }
+                return .succeeded(trashRecord: trashRecord)
 
             case .copyToLeft:
                 let tempFile = try await right.readToLocalTempFile(
@@ -1172,30 +1384,61 @@ public enum FolderSyncService {
                     isCancelled: isCancelled
                 )
                 defer { try? FileManager.default.removeItem(at: tempFile.deletingLastPathComponent()) }
-                try await left.writeFromLocalFile(
-                    tempFile,
-                    relativePath: item.relativePath,
-                    snapshot: leftSnapshot,
-                    directoryCache: leftDirectoryCache,
-                    isCancelled: isCancelled
-                )
-                return .succeeded
+                let trashRecord: LocalSyncTrashRecord?
+                if let localLeft = left as? LocalSyncEndpoint {
+                    trashRecord = try await localLeft.writeFromLocalFileReturningTrashRecord(
+                        tempFile,
+                        relativePath: item.relativePath,
+                        snapshot: leftSnapshot,
+                        isCancelled: isCancelled
+                    )
+                } else {
+                    try await left.writeFromLocalFile(
+                        tempFile,
+                        relativePath: item.relativePath,
+                        snapshot: leftSnapshot,
+                        directoryCache: leftDirectoryCache,
+                        isCancelled: isCancelled
+                    )
+                    trashRecord = nil
+                }
+                return .succeeded(trashRecord: trashRecord)
 
             case .trashRight:
-                try await right.deleteFile(
-                    relativePath: item.relativePath,
-                    snapshot: rightSnapshot,
-                    isCancelled: isCancelled
-                )
-                return .succeeded
+                let trashRecord: LocalSyncTrashRecord?
+                if let localRight = right as? LocalSyncEndpoint {
+                    trashRecord = try await localRight.deleteFileReturningTrashRecord(
+                        relativePath: item.relativePath,
+                        snapshot: rightSnapshot,
+                        isCancelled: isCancelled
+                    )
+                } else {
+                    try await right.deleteFile(
+                        relativePath: item.relativePath,
+                        snapshot: rightSnapshot,
+                        isCancelled: isCancelled
+                    )
+                    trashRecord = nil
+                }
+                return .succeeded(trashRecord: trashRecord)
 
             case .trashLeft:
-                try await left.deleteFile(
-                    relativePath: item.relativePath,
-                    snapshot: leftSnapshot,
-                    isCancelled: isCancelled
-                )
-                return .succeeded
+                let trashRecord: LocalSyncTrashRecord?
+                if let localLeft = left as? LocalSyncEndpoint {
+                    trashRecord = try await localLeft.deleteFileReturningTrashRecord(
+                        relativePath: item.relativePath,
+                        snapshot: leftSnapshot,
+                        isCancelled: isCancelled
+                    )
+                } else {
+                    try await left.deleteFile(
+                        relativePath: item.relativePath,
+                        snapshot: leftSnapshot,
+                        isCancelled: isCancelled
+                    )
+                    trashRecord = nil
+                }
+                return .succeeded(trashRecord: trashRecord)
 
             case .skip:
                 return .skipped

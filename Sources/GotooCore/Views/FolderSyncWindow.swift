@@ -35,6 +35,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     public var lastExecutionSummaryText: String { summaryLabel.stringValue }
     public var lastExecutionErrors: [String] { lastErrors }
     public var isErrorDrawerExpanded: Bool { isErrorDrawerOpen }
+    var retryFailedItemPathsForTesting: [String] { failedItemsForRetry.map(\.relativePath) }
 
     private let headerCard = GotooCardView(frame: .zero)
     private let listCard = GotooCardView(frame: .zero)
