@@ -1052,6 +1052,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         mcpHelpBtn.target = self
         mcpHelpBtn.action = #selector(openMCPHelpSummaryClicked)
 
+        let openSpecBtn = makeOpenPluginSpecButton()
+
         let exportDiagBtn = GotooPillButton(
             title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…"), symbol: "square.and.arrow.up", style: .neutral)
         exportDiagBtn.controlSize = .small
@@ -1075,7 +1077,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     subtitle: GotooL10n.text(
                         "prefs.serviceHub.row.diagBundleMcpHelpSub",
                         defaultValue: "Export app version, macOS environment, recent logs, redacted config summary, or view MCP setup help"),
-                    buttons: [mcpHelpBtn, exportDiagBtn]
+                    buttons: [openSpecBtn, mcpHelpBtn, exportDiagBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
@@ -3738,6 +3740,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         openDevBtn.target = self
         openDevBtn.action = #selector(openPluginsDeveloperPageClicked)
 
+        let openSpecBtn = makeOpenPluginSpecButton()
+
         y = addSettingGroup(
             [
                 .textField(
@@ -3751,7 +3755,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     subtitle: GotooL10n.text(
                         "prefs.plugins.registryActionsSub",
                         defaultValue: "Restore the official registry, open developer hot-reload debugging, or view the plugin spec"),
-                    buttons: [openDevBtn, resetRegBtn]
+                    buttons: [openSpecBtn, openDevBtn, resetRegBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
@@ -5304,6 +5308,41 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 String(
                     format: GotooL10n.text("prefs.status.diagnosticsExportFailed", defaultValue: "Failed to export diagnostics: %@"), error.localizedDescription
                 ), severity: .error)
+        }
+    }
+
+    private func makeOpenPluginSpecButton() -> GotooPillButton {
+        let btn = GotooPillButton(
+            title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec"),
+            symbol: "doc.text",
+            style: .neutral
+        )
+        btn.controlSize = .small
+        btn.target = self
+        btn.action = #selector(openPluginArchSpecClicked)
+        return btn
+    }
+
+    @objc private func openPluginArchSpecClicked() {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+        if let bundleSpec = Bundle.main.url(forResource: "plugin-architecture-spec", withExtension: "md") {
+            candidates.append(bundleSpec)
+        }
+        let repoRootFromFile = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        candidates.append(repoRootFromFile.appendingPathComponent("docs/plugin-architecture-spec.md"))
+        candidates.append(URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("docs/plugin-architecture-spec.md"))
+
+        if let existing = candidates.first(where: { fm.fileExists(atPath: $0.path) }) {
+            NSWorkspace.shared.open(existing)
+        } else {
+            AppState.shared.setStatus(
+                GotooL10n.text("prefs.status.specPathHint", defaultValue: "Specification is located at docs/plugin-architecture-spec.md in the repository"),
+                severity: .info)
         }
     }
 

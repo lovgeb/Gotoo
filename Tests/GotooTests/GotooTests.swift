@@ -254,10 +254,25 @@ struct GotooTests {
             }
         }
 
-        // Items from different parent directories must be rejected
+        // Items from different local parent directories succeed via staged multi-parent compression
         let mixedEntries = [FileService.makeEntry(for: normalFile), FileService.makeEntry(for: otherFile)]
-        if case .success = FileService.compress(mixedEntries, to: dir.appendingPathComponent("mixed.zip"), format: .zip) {
-            Issue.record("Expected compress to reject items from different parent directories")
+        let mixedZip = dir.appendingPathComponent("mixed.zip")
+        if case .failure(let err) = FileService.compress(mixedEntries, to: mixedZip, format: .zip) {
+            Issue.record("Expected multi-parent compression to succeed: \(err.message)")
+        } else {
+            let outMixed = dir.appendingPathComponent("out-mixed-zip")
+            if case .failure(let err) = FileService.extract(FileService.makeEntry(for: mixedZip), to: outMixed) {
+                Issue.record("Expected multi-parent zip extraction to succeed: \(err.message)")
+            } else {
+                #expect(FileManager.default.fileExists(atPath: outMixed.appendingPathComponent("normal.txt").path))
+                #expect(FileManager.default.fileExists(atPath: outMixed.appendingPathComponent("elsewhere.txt").path))
+            }
+        }
+
+        // Non-local remote URLs must still be rejected
+        let remoteEntry = FileEntry(url: URL(string: "sftp://example.com/remote.txt")!, name: "remote.txt", isDirectory: false, isRemote: true)
+        if case .success = FileService.compress([remoteEntry], to: dir.appendingPathComponent("remote.zip"), format: .zip) {
+            Issue.record("Expected compress to reject non-file URLs")
         }
 
         // Invalid zip exclude patterns must be rejected
