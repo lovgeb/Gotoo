@@ -239,4 +239,31 @@ struct UserFacingErrorMapperTests {
             #expect(!entry.subtitle.contains("stdio MCP"))
         }
     }
+
+    @Test("PreferenceSearchIndex indexes Global Text Scale on .interface, Diagnostics Export on .developer, and omits stale Service Hub diagnostics")
+    func preferenceSearchIndexConsolidation() {
+        let textScaleEnglishHits = PreferenceSearchIndex.search("text scale")
+        #expect(textScaleEnglishHits.contains { $0.pageID == .interface })
+
+        let textScaleChineseHits = PreferenceSearchIndex.search("文字缩放")
+        #expect(textScaleChineseHits.contains { $0.pageID == .interface })
+
+        let diagnosticsExportHits = PreferenceSearchIndex.search("diagnostics")
+        #expect(diagnosticsExportHits.contains { $0.pageID == .developer })
+        #expect(!diagnosticsExportHits.contains { $0.pageID == .serviceHub })
+
+        let diagnosticsLogHits = PreferenceSearchIndex.search("logs")
+        #expect(diagnosticsLogHits.contains { $0.pageID == .developer })
+
+        let diagnosticsChineseHits = PreferenceSearchIndex.search("诊断包")
+        #expect(diagnosticsChineseHits.contains { $0.pageID == .developer })
+        #expect(!diagnosticsChineseHits.contains { $0.pageID == .serviceHub })
+
+        let serviceHubEntries = PreferenceSearchIndex.entries.filter { $0.pageID == .serviceHub }
+        #expect(serviceHubEntries.count == 1)
+        let serviceHubKeywords = Set(serviceHubEntries.flatMap { $0.keywords.map { $0.lowercased() } })
+        #expect(!serviceHubKeywords.contains("diagnostics"))
+        #expect(!serviceHubKeywords.contains("application support"))
+        #expect(!serviceHubKeywords.contains("ghost-diff"))
+    }
 }

@@ -388,11 +388,11 @@ struct NotificationAndPluginGatingTests {
         #expect(!statusSummary.contains("插件预览"))
         #expect(!statusSummary.contains("P1 预览"))
 
-        // Service Hub renders active overview + live plugin status + diagnostics + bundled spec link
+        // Service Hub renders active overview + live plugin status + navigation links to AI and Developer
         prefs.showPage(.serviceHub)
         let hubTexts = prefs.renderedTextsInBodyForTesting
-        #expect(hubTexts.contains(GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics")))
         #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.plugins", defaultValue: "Plugin Runtime & Community")))
+        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.diagnosticsLink", defaultValue: "Data Folders & Diagnostics")))
         let expectedHubPluginPrefix = String(
             format: GotooL10n.text("prefs.serviceHub.pluginsEnabledCount", defaultValue: "%lld enabled · %lld discovered"),
             Int64(PluginManager.shared.enabledPlugins.count),
@@ -400,14 +400,14 @@ struct NotificationAndPluginGatingTests {
         )
         #expect(hubTexts.contains(where: { $0.contains(expectedHubPluginPrefix) }))
         #expect(!hubTexts.contains("P1 预览"))
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.openAI", defaultValue: "AI & Intelligence…")) == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.reloadPlugins", defaultValue: "Reload Plugins")) == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.openPlugins", defaultValue: "Plugins & Community…")) == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.configDir", defaultValue: "Config Folder")) == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.indexDir", defaultValue: "Semantic Index")) == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.mcpPending", defaultValue: "MCP Pending")) == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.copyMcp", defaultValue: "Copy MCP Config")) == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec")) == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.plugins.openDevBtn", defaultValue: "Developer Tools…")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.configDir", defaultValue: "Config Folder")) == nil)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.copyMcp", defaultValue: "Copy MCP Config")) == nil)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec")) == nil)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…")) == nil)
 
         // Plugins page renders built-in calculator card and live toggles (zero preview badges)
         prefs.showPage(.plugins)
@@ -527,9 +527,13 @@ struct NotificationAndPluginGatingTests {
                 accessibilityLabel: GotooL10n.text("prefs.developer.verboseLogTitle", defaultValue: "Verbose Plugin Runtime Logging")) == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.developer.addLocalDirBtn", defaultValue: "Add Local Folder…")) == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.developer.reloadAllBtn", defaultValue: "Reload All Now")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.configDir", defaultValue: "Config Folder")) == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.developer.btn.pluginsDir", defaultValue: "Plugins Folder")) == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.developer.btn.pluginDataDir", defaultValue: "Plugin Data")) == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.copyMcp", defaultValue: "Copy MCP Config")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.indexDir", defaultValue: "Semantic Index")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.mcpPending", defaultValue: "MCP Pending")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.openAI", defaultValue: "AI & Intelligence…")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.copyMcp", defaultValue: "Copy MCP Config")) == nil)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…")) == true)
 
         // Relocated VoiceOver toggle remains enabled on General

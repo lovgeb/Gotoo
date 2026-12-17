@@ -8677,26 +8677,7 @@ struct GotooTests {
         let appearanceTexts = prefs.renderedTextsInBodyForTesting
         #expect(appearanceTexts.contains(GotooL10n.text("prefs.section.themes.fonts", defaultValue: "Custom Fonts")))
         #expect(appearanceTexts.contains(uiFontTitle))
-        #expect(appearanceTexts.contains(terminalFontTitle))
-
-        func screenMidY(forLabel text: String, in root: NSView?) -> CGFloat? {
-            guard let root else { return nil }
-            if let tf = root as? NSTextField, tf.stringValue == text {
-                return tf.convert(tf.bounds, to: nil).midY
-            }
-            for sub in root.subviews {
-                if let hit = screenMidY(forLabel: text, in: sub) { return hit }
-            }
-            return nil
-        }
-        if let uiMidY = screenMidY(forLabel: uiFontTitle, in: prefs.window?.contentView),
-            let termMidY = screenMidY(forLabel: terminalFontTitle, in: prefs.window?.contentView)
-        {
-            // 窗口根坐标自底向上，界面字体应位于终端字体上方（midY 更大）
-            #expect(uiMidY > termMidY)
-        } else {
-            Issue.record("Expected both Interface Font and Terminal Font labels in Preferences window")
-        }
+        #expect(!appearanceTexts.contains(terminalFontTitle))
 
         prefs.showPage(.terminal)
         let behaviorTexts = prefs.renderedTextsInBodyForTesting
@@ -8823,32 +8804,33 @@ struct GotooTests {
         #expect(prefs.selectedPageID == .developer)
 
         prefs.applySettingsSearchForTesting("MCP")
-        #expect(prefs.searchResultPageIDsForTesting.first == .serviceHub)
+        #expect(prefs.searchResultPageIDsForTesting.first == .developer)
         prefs.selectSearchHitForTesting(at: 0)
-        #expect(prefs.selectedPageID == .serviceHub)
+        #expect(prefs.selectedPageID == .developer)
 
         prefs.applySettingsSearchForTesting(GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics"))
-        #expect(prefs.searchResultPageIDsForTesting.first == .serviceHub)
+        #expect(prefs.searchResultPageIDsForTesting.first == .developer)
         prefs.selectSearchHitForTesting(at: 0)
-        #expect(prefs.selectedPageID == .serviceHub)
+        #expect(prefs.selectedPageID == .developer)
 
         prefs.applySettingsSearchForTesting("")
         #expect(prefs.searchResultPageIDsForTesting.isEmpty)
 
-        // Verify Service Hub renders overview + live plugin status + diagnostics
+        // Verify Service Hub renders overview + live plugin status + link to Developer diagnostics
         prefs.showPage(.serviceHub)
         let hubTexts = prefs.renderedTextsInBodyForTesting
         #expect(hubTexts.contains(GotooL10n.text("prefs.section.serviceHub.overview", defaultValue: "Runtime Overview")))
         #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.ai", defaultValue: "Local AI & Semantic Index")))
         #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.plugins", defaultValue: "Plugin Runtime & Community")))
-        #expect(hubTexts.contains(GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics")))
-        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.dataDirs", defaultValue: "Config & Index Data Folders")))
-        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.mcpDiag", defaultValue: "MCP Pending Queue & CLI Diagnostics")))
-        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.diagBundle", defaultValue: "System & Log Diagnostic Bundle")))
+        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.diagnosticsLink", defaultValue: "Data Folders & Diagnostics")))
+        #expect(!hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.dataDirs", defaultValue: "Config & Index Data Folders")))
+        #expect(!hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.mcpDiag", defaultValue: "MCP Pending Queue & CLI Diagnostics")))
+        #expect(!hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.diagBundle", defaultValue: "System & Log Diagnostic Bundle")))
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.reloadPlugins", defaultValue: "Reload Plugins")) == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.openPlugins", defaultValue: "Plugins & Community…")) == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec")) == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.plugins.openDevBtn", defaultValue: "Developer Tools…")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec")) == nil)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…")) == nil)
 
         // Verify live Plugins page renders built-in calculator without preview labels
         prefs.showPage(.plugins)
