@@ -5,6 +5,7 @@ import AppKit
 @MainActor
 public final class TabBarView: GotooFocusableView {
 
+    public weak var stateOverride: AppState?
     public var onSelectTab: ((UUID) -> Void)?
     public var onCloseTab: ((UUID) -> Void)?
     public var onDuplicateTab: ((UUID) -> Void)?
@@ -15,6 +16,12 @@ public final class TabBarView: GotooFocusableView {
     public var onRestoreTabGroup: ((UUID) -> Void)?
     public var onNewTab: (() -> Void)?
     public var onMoveTab: ((Int, Int) -> Void)?
+    public var onDetachTabToNewWindow: ((UUID) -> Void)?
+    public var onCombineTabIntoActivePane: ((UUID, PaneDropEdge) -> Void)?
+    public var onBeginTabDrag: ((WindowTab, Int, String, String, NSRect, NSPoint, NSPoint) -> Void)?
+    public var onUpdateTabDrag: ((NSPoint) -> Void)?
+    public var onEndTabDrag: ((NSPoint) -> Void)?
+    public var onCancelTabDrag: (() -> Void)?
     public var onDropURLsToTab: ((UUID, [URL], Bool) -> Void)?
 
     public enum KeyboardFocusTarget: Equatable, Sendable {
@@ -26,6 +33,11 @@ public final class TabBarView: GotooFocusableView {
         case move(from: Int, to: Int)
     }
 
+    private struct TabCombineMenuPayload {
+        let tabID: UUID
+        let edge: PaneDropEdge
+    }
+
     private var tabs: [WindowTab] = []
     private var activeID: UUID?
     private var tabRects: [(id: UUID, rect: NSRect)] = []
@@ -33,10 +45,18 @@ public final class TabBarView: GotooFocusableView {
     private var hoverPoint: NSPoint?
     private var hoveredKey: String = ""
     private var dragStartIndex: Int?
+    private var pendingDragTabID: UUID?
+    private var pendingDragTabIndex: Int?
+    private var pendingDragDownPoint: NSPoint = .zero
+    private var isInteractiveTabDragging = false
+    private var draggedTabID: UUID?
+    private var dropInsertionIndex: Int?
     private var dropTargetTabID: UUID?
     public private(set) var focusedActionTarget: KeyboardFocusTarget?
     public private(set) var focusedSlotIndex: Int?
     public private(set) var typographyTier: TypographyTier = .standard
+    public var renderedTabIDsForTesting: [UUID] { tabs.map(\.id) }
+    public var renderedActiveTabIDForTesting: UUID? { activeID }
 
     public static func allowedMoveRange(forIndex index: Int, in tabs: [WindowTab]) -> ClosedRange<Int>? {
         guard tabs.indices.contains(index) else { return nil }
@@ -50,6 +70,54 @@ public final class TabBarView: GotooFocusableView {
             upper += 1
         }
         return lower...upper
+    }
+
+    public func setTabDragFeedback(draggingTabID: UUID?, insertionIndex: Int?) {
+        let clampedInsertion: Int? = insertionIndex.map { min(max(0, $0), tabs.count) }
+        if draggedTabID != draggingTabID || dropInsertionIndex != clampedInsertion {
+            draggedTabID = draggingTabID
+            dropInsertionIndex = clampedInsertion
+            needsDisplay = true
+        }
+    }
+
+    public func clearTabDragFeedback() {
+        setTabDragFeedback(draggingTabID: nil, insertionIndex: nil)
+    }
+
+    public func hitTestInsertionIndex(
+        at point: NSPoint,
+        movingTab: WindowTab,
+        sameWindow: Bool
+    ) -> Int {
+        recomputeRects()
+        guard !tabs.isEmpty, !tabRects.isEmpty else { return 0 }
+
+        if sameWindow {
+            let currentIdx = tabs.firstIndex(where: { $0.id == movingTab.id }) ?? 0
+            let range = Self.allowedMoveRange(forIndex: currentIdx, in: tabs) ?? currentIdx...currentIdx
+            for k in range where k < currentIdx {
+                if let rect = tabRects[safe: k]?.rect, point.x < rect.midX {
+                    return k
+                }
+            }
+            for k in range.reversed() where k > currentIdx {
+                if let rect = tabRects[safe: k]?.rect, point.x > rect.midX {
+                    return k
+                }
+            }
+            return currentIdx
+        }
+
+        let pinnedCount = tabs.prefix(while: \.isPinned).count
+        let minIdx = movingTab.isPinned ? 0 : pinnedCount
+        let maxIdx = movingTab.isPinned ? pinnedCount : tabs.count
+        for k in minIdx..<maxIdx {
+            if let rect = tabRects[safe: k]?.rect, point.x < rect.midX {
+                return k
+            }
+        }
+        return maxIdx
     }
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -365,7 +433,7 @@ public final class TabBarView: GotooFocusableView {
     }
 
     public override func draw(_ dirtyRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
+        let theme = (stateOverride ?? AppState.activeWindowState).resolvedTheme
         theme.tabBarBackground.setFill()
         bounds.fill()
 
@@ -383,9 +451,19 @@ public final class TabBarView: GotooFocusableView {
             let isActive = (tab.id == activeID)
             let isHovered = hoverPoint.map { rect.contains($0) } ?? false
             let isDropTarget = (tab.id == dropTargetTabID)
+            let isDraggingSource = (tab.id == draggedTabID)
 
             let pill = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
-            if isDropTarget {
+            if isDraggingSource {
+                theme.accent.withAlphaComponent(theme.isDark ? 0.16 : 0.08).setFill()
+                pill.fill()
+                let dashed = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
+                let pattern: [CGFloat] = [3, 3]
+                dashed.setLineDash(pattern, count: 2, phase: 0)
+                dashed.lineWidth = 1.0
+                theme.accent.withAlphaComponent(0.6).setStroke()
+                dashed.stroke()
+            } else if isDropTarget {
                 theme.accent.withAlphaComponent(0.18).setFill()
                 pill.fill()
                 theme.accent.setStroke()
@@ -415,22 +493,36 @@ public final class TabBarView: GotooFocusableView {
             let iconLeadingX = rect.minX + 10
             var textStartX = iconLeadingX
             var layoutIconW: CGFloat = 0
+            let isMultiPaneTab = tab.isMultiPane
+            let multiLayoutSymbol =
+                tab.customSplitTree != nil
+                ? (tab.effectiveSplitTree.matchingPresetLayout()?.symbol ?? "rectangle.split.3x1")
+                : tab.layout.symbol
+            let multiLayoutDesc = tab.customSplitTree != nil ? "自由组合布局" : tab.layout.localizedTitle
             if tab.isPinned {
                 textStartX += 13
-            } else if tab.layout != .single,
-                let styled = GotooSymbolMetrics.configuredImage(tab.layout.symbol, pointSize: 10, weight: .medium)
+            } else if isMultiPaneTab,
+                let styled = GotooSymbolMetrics.configuredImage(multiLayoutSymbol, pointSize: 10, weight: .medium)
             {
-                layoutIconW = max(10, GotooSymbolMetrics.inkBounds(for: tab.layout.symbol, pointSize: 10, weight: .medium, image: styled).width)
+                layoutIconW = max(10, GotooSymbolMetrics.inkBounds(for: multiLayoutSymbol, pointSize: 10, weight: .medium, image: styled).width)
                 textStartX += layoutIconW + 5
             }
 
-            let showClose = (isActive || isHovered) && !tab.isPinned && tabs.count > 1
+            let showClose = (isActive || isHovered) && !tab.isPinned && tabs.count > 1 && !isDraggingSource
             let trailingReserve: CGFloat = showClose ? DesignTokens.minPointerTarget : 8
             let textEndX = rect.maxX - trailingReserve
             let typeScale = DesignTokens.typography(for: typographyTier)
+            let textColor: NSColor
+            if isDraggingSource {
+                textColor = theme.inkSecondary
+            } else if isActive {
+                textColor = theme.inkPrimary
+            } else {
+                textColor = theme.inkSecondary
+            }
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: isActive ? typeScale.chromeTabMediumFont : typeScale.chromeTabRegularFont,
-                .foregroundColor: isActive ? theme.inkPrimary : theme.inkSecondary,
+                .foregroundColor: textColor,
             ]
             let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
                 tab.displayTitle,
@@ -452,15 +544,15 @@ public final class TabBarView: GotooFocusableView {
                     backingScale: scale,
                     isFlipped: false
                 )
-            } else if tab.layout != .single, layoutIconW > 0 {
+            } else if isMultiPaneTab, layoutIconW > 0 {
                 let layoutRect = NSRect(x: iconLeadingX, y: textMidY - rect.height / 2, width: layoutIconW, height: rect.height)
                 GotooSymbolMetrics.drawCenteredSymbol(
-                    tab.layout.symbol,
+                    multiLayoutSymbol,
                     pointSize: 10,
                     weight: .medium,
                     tint: isActive ? theme.accent : theme.inkTertiary,
                     in: layoutRect,
-                    accessibilityDescription: tab.layout.localizedTitle,
+                    accessibilityDescription: multiLayoutDesc,
                     backingScale: scale,
                     isFlipped: false
                 )
@@ -504,6 +596,24 @@ public final class TabBarView: GotooFocusableView {
             isFlipped: false
         )
 
+        if let insertionIndex = dropInsertionIndex {
+            let insertX: CGFloat
+            if tabRects.isEmpty || insertionIndex <= 0 {
+                insertX = (tabRects.first?.rect.minX ?? (trackRect.minX + 6)) - 2
+            } else if insertionIndex >= tabRects.count {
+                insertX = (tabRects.last?.rect.maxX ?? (trackRect.minX + 6)) + 2
+            } else {
+                insertX = 0.5 * (tabRects[insertionIndex - 1].rect.maxX + tabRects[insertionIndex].rect.minX)
+            }
+            let barRect = NSRect(x: insertX - 1.25, y: trackRect.minY + 4, width: 2.5, height: max(10, trackRect.height - 8))
+            theme.accent.setFill()
+            NSBezierPath(roundedRect: barRect, xRadius: 1.25, yRadius: 1.25).fill()
+            let topCap = NSRect(x: insertX - 2.5, y: barRect.maxY - 2, width: 5, height: 5)
+            let bottomCap = NSRect(x: insertX - 2.5, y: barRect.minY - 3, width: 5, height: 5)
+            NSBezierPath(ovalIn: topCap).fill()
+            NSBezierPath(ovalIn: bottomCap).fill()
+        }
+
         if isKeyboardFocused {
             let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
             if let item = tabRects[safe: idx] {
@@ -534,9 +644,53 @@ public final class TabBarView: GotooFocusableView {
                 return
             }
             dragStartIndex = index
-            onSelectTab?(tab.id)
+            pendingDragTabID = tab.id
+            pendingDragTabIndex = index
+            pendingDragDownPoint = pt
+            isInteractiveTabDragging = false
             return
         }
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        guard let tabID = pendingDragTabID else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+
+        if !isInteractiveTabDragging {
+            let distance = hypot(pt.x - pendingDragDownPoint.x, pt.y - pendingDragDownPoint.y)
+            guard distance >= TabDragGeometry.dragThreshold else { return }
+            guard let tabIdx = tabs.firstIndex(where: { $0.id == tabID }),
+                let tab = tabs[safe: tabIdx]
+            else {
+                pendingDragTabID = nil
+                pendingDragTabIndex = nil
+                return
+            }
+            recomputeRects()
+            guard let item = tabRects[safe: tabIdx] else { return }
+            isInteractiveTabDragging = true
+            let tabRectInWindow = convert(item.rect, to: nil)
+            let screenPoint = window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+            let symbol =
+                tab.isMultiPane
+                ? (tab.customSplitTree != nil
+                    ? (tab.effectiveSplitTree.matchingPresetLayout()?.symbol ?? "rectangle.split.3x1")
+                    : tab.layout.symbol)
+                : "folder.fill"
+            onBeginTabDrag?(
+                tab,
+                tabIdx,
+                tab.displayTitle,
+                symbol,
+                tabRectInWindow,
+                event.locationInWindow,
+                screenPoint
+            )
+            return
+        }
+
+        let screenPoint = window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+        onUpdateTabDrag?(screenPoint)
     }
 
     public override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
@@ -601,8 +755,40 @@ public final class TabBarView: GotooFocusableView {
     }
 
     public override func mouseUp(with event: NSEvent) {
-        defer { dragStartIndex = nil }
-        guard let fromIdx = dragStartIndex else { return }
+        defer {
+            dragStartIndex = nil
+            pendingDragTabID = nil
+            pendingDragTabIndex = nil
+            isInteractiveTabDragging = false
+        }
+        let wasDragging = isInteractiveTabDragging
+        let clickedID = pendingDragTabID
+        let fromIdx = dragStartIndex ?? pendingDragTabIndex
+        let screenPoint = window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+
+        if wasDragging {
+            if let onEndTabDrag {
+                onEndTabDrag(screenPoint)
+                return
+            }
+            if let fromIdx {
+                let pt = convert(event.locationInWindow, from: nil)
+                for (idx, item) in tabRects.enumerated() where item.rect.contains(pt) && idx != fromIdx {
+                    onMoveTab?(fromIdx, idx)
+                    return
+                }
+            }
+            return
+        }
+
+        if let clickedID {
+            if clickedID != activeID {
+                onSelectTab?(clickedID)
+            }
+            return
+        }
+
+        guard let fromIdx else { return }
         let pt = convert(event.locationInWindow, from: nil)
         for (idx, item) in tabRects.enumerated() where item.rect.contains(pt) && idx != fromIdx {
             onMoveTab?(fromIdx, idx)
@@ -626,6 +812,33 @@ public final class TabBarView: GotooFocusableView {
             menu.addItem(.separator())
             menu.addItem(makeItem("复制标签页", #selector(actDuplicate(_:)), targetID: tab.id))
             menu.addItem(makeItem(tab.isPinned ? "取消固定标签页" : "固定标签页", #selector(actPin(_:)), targetID: tab.id))
+            let detachItem = makeItem("移至新窗口", #selector(actDetachToNewWindow(_:)), targetID: tab.id)
+            detachItem.isEnabled = tabs.count > 1
+            detachItem.toolTip = tabs.count > 1 ? "将此标签页拆出为独立窗口" : "当前窗口仅有一个标签页"
+            menu.addItem(detachItem)
+
+            let activeTab = activeID.flatMap { aid in tabs.first(where: { $0.id == aid }) }
+            let canCombineWithActive =
+                tab.id != activeID
+                && ((activeTab?.visiblePaneCount ?? 0) + tab.visiblePaneCount <= WindowTab.maxFreeLayoutPaneCount)
+            if canCombineWithActive {
+                let combineItem = NSMenuItem(title: "与当前窗格分屏组合", action: nil, keyEquivalent: "")
+                let sub = NSMenu()
+                sub.autoenablesItems = false
+                for edge in [PaneDropEdge.left, .right, .top, .bottom] {
+                    let edgeItem = NSMenuItem(
+                        title: edge.displayName,
+                        action: #selector(actCombineWithActivePane(_:)),
+                        keyEquivalent: ""
+                    )
+                    edgeItem.target = self
+                    edgeItem.representedObject = TabCombineMenuPayload(tabID: tab.id, edge: edge)
+                    edgeItem.toolTip = "将「\(tab.displayTitle)」合并到当前活动标签页的\(edge.displayName)"
+                    sub.addItem(edgeItem)
+                }
+                combineItem.submenu = sub
+                menu.addItem(combineItem)
+            }
             if let tabIndex = tabs.firstIndex(where: { $0.id == tab.id }) {
                 menu.addItem(.separator())
                 addReorderMenuItems(to: menu, forTabAt: tabIndex)
@@ -637,7 +850,7 @@ public final class TabBarView: GotooFocusableView {
         }
         menu.addItem(.separator())
         menu.addItem(makeItem("保存当前为标签页组…", #selector(actSaveGroup), targetID: nil))
-        let groups = AppState.shared.settings.tabGroups
+        let groups = (stateOverride ?? AppState.activeWindowState).settings.tabGroups
         if !groups.isEmpty {
             let restoreItem = NSMenuItem(title: "恢复标签页组", action: nil, keyEquivalent: "")
             let sub = NSMenu()
@@ -725,6 +938,11 @@ public final class TabBarView: GotooFocusableView {
     @objc private func actNewTab() { onNewTab?() }
     @objc private func actDuplicate(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDuplicateTab?(id) } }
     @objc private func actPin(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onPinTab?(id) } }
+    @objc private func actDetachToNewWindow(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDetachTabToNewWindow?(id) } }
+    @objc private func actCombineWithActivePane(_ s: NSMenuItem) {
+        guard let payload = s.representedObject as? TabCombineMenuPayload else { return }
+        onCombineTabIntoActivePane?(payload.tabID, payload.edge)
+    }
     @objc private func actClose(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onCloseTab?(id) } }
     @objc private func actCloseOthers(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onCloseOtherTabs?(id) } }
     @objc private func actCloseRight(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onCloseTabsToRight?(id) } }

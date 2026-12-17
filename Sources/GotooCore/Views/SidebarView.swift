@@ -4,6 +4,9 @@ import AppKit
 @MainActor
 public final class SidebarView: NSView, NSTextFieldDelegate {
 
+    public weak var stateOverride: AppState?
+    private var windowState: AppState { stateOverride ?? AppState.activeWindowState }
+
     public var onSelectNode: ((SidebarNode) -> Void)?
     public var onSaveWorkspace: (() -> Void)?
     public var onDeleteWorkspace: ((UUID) -> Void)?
@@ -168,7 +171,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     }
 
     private var hasActiveFilter: Bool {
-        !AppState.shared.sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !windowState.sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func isSectionCollapsedInCompactRail(_ node: SidebarNode) -> Bool {
@@ -374,7 +377,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if filterField.currentEditor() != nil {
             return filterField.stringValue
         }
-        return AppState.shared.sidebarFilter
+        return windowState.sidebarFilter
     }
 
     private func matchedSelectableCount() -> Int {
@@ -501,7 +504,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         pop.onQueryChanged = { [weak self] q in
             guard let self else { return }
             self.filterField.stringValue = q
-            AppState.shared.sidebarFilter = q
+            self.windowState.sidebarFilter = q
             self.refreshFilterUIState()
             self.needsLayout = true
         }
@@ -534,7 +537,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private func openCompactFilterPopover() {
         let pop = ensureCompactFilterPopover()
         pop.setTypographyTier(typographyTier)
-        let query = AppState.shared.sidebarFilter
+        let query = windowState.sidebarFilter
         if filterField.stringValue != query {
             filterField.stringValue = query
         }
@@ -553,7 +556,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private func handleInlineFilterClearClicked() {
         if hasActiveFilter && isFilterFocused {
             filterField.stringValue = ""
-            AppState.shared.sidebarFilter = ""
+            windowState.sidebarFilter = ""
             refreshFilterUIState()
             needsLayout = true
             layoutSubtreeIfNeeded()
@@ -570,8 +573,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if !filterField.stringValue.isEmpty {
             filterField.stringValue = ""
         }
-        if !AppState.shared.sidebarFilter.isEmpty {
-            AppState.shared.sidebarFilter = ""
+        if !windowState.sidebarFilter.isEmpty {
+            windowState.sidebarFilter = ""
         }
         if closePopover {
             compactFilterPopover?.closePopover()
@@ -584,8 +587,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if !filterField.stringValue.isEmpty {
             filterField.stringValue = ""
         }
-        if !AppState.shared.sidebarFilter.isEmpty {
-            AppState.shared.sidebarFilter = ""
+        if !windowState.sidebarFilter.isEmpty {
+            windowState.sidebarFilter = ""
         }
         isFilterVisible = false
         isFilterFocused = false
@@ -866,7 +869,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             if wasPopoverOpen {
                 compactFilterPopover?.closePopover()
             }
-            let stateQuery = AppState.shared.sidebarFilter
+            let stateQuery = windowState.sidebarFilter
             if filterField.stringValue != stateQuery {
                 filterField.stringValue = stateQuery
             }
@@ -1267,8 +1270,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         isSuppressingSelectionCallback = true
         defer { isSuppressingSelectionCallback = false }
         nodes = newNodes
-        nodesFilterQuery = AppState.shared.sidebarFilter
-        let stateFilter = AppState.shared.sidebarFilter
+        nodesFilterQuery = windowState.sidebarFilter
+        let stateFilter = windowState.sidebarFilter
         if filterField.currentEditor() == nil && filterField.stringValue != stateFilter {
             filterField.stringValue = stateFilter
         }
@@ -1468,7 +1471,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     public func controlTextDidChange(_ obj: Notification) {
         let q = filterField.stringValue
-        AppState.shared.sidebarFilter = q
+        windowState.sidebarFilter = q
         refreshFilterUIState()
         needsLayout = true
     }
@@ -2522,7 +2525,7 @@ extension SidebarView: NSMenuDelegate {
         if let onOpenInNewTab {
             onOpenInNewTab(node)
         } else if node.kind == .volume, let path = node.path {
-            AppState.shared.addTab(url: URL(fileURLWithPath: path))
+            windowState.addTab(url: URL(fileURLWithPath: path))
         } else if node.kind == .cloudAccount, let accID = node.cloudAccountID {
             onSelectCloudAccount?(accID)
         }

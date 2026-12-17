@@ -75,6 +75,9 @@ public final class FileContextMenu: NSObject {
         case saveCurrentSortAsDefault
         case resetFolderSortToDefault
         case toggleDualPane
+        case detachPaneToTab
+        case detachPaneToNewWindow
+        case closePane
         case aiOrganizeFolder
         case aiFindSimilar
         case aiDedupeStudio
@@ -157,6 +160,9 @@ public final class FileContextMenu: NSObject {
             add(menu, "上传文件到此云端文件夹…", #selector(actCloudUpload), enabled: true)
             add(menu, "新建云端文件夹…", #selector(actCloudNewFolder), enabled: true)
             add(menu, "刷新", #selector(actRefresh), enabled: true, actionID: .refresh)
+            if !hasSel {
+                addMultiPaneBlankAreaItems(to: menu, hasOtherPane: hasOtherPane)
+            }
             sanitizeSeparators(in: menu)
             return menu
         }
@@ -177,6 +183,9 @@ public final class FileContextMenu: NSObject {
             add(menu, "上传本地文件到此远程目录…", #selector(actRemoteUpload), enabled: true)
             add(menu, "新建远程文件夹…", #selector(actRemoteNewFolder), enabled: true)
             add(menu, "刷新", #selector(actRefresh), enabled: true, actionID: .refresh)
+            if !hasSel {
+                addMultiPaneBlankAreaItems(to: menu, hasOtherPane: hasOtherPane)
+            }
             sanitizeSeparators(in: menu)
             return menu
         }
@@ -215,6 +224,7 @@ public final class FileContextMenu: NSObject {
                 add(menu, "解压全部到指定文件夹…", #selector(actArchiveExtractToFolder), enabled: true)
                 menu.addItem(.separator())
                 add(menu, "刷新", #selector(actRefresh), enabled: true, actionID: .refresh)
+                addMultiPaneBlankAreaItems(to: menu, hasOtherPane: hasOtherPane)
             }
             sanitizeSeparators(in: menu)
             return menu
@@ -330,6 +340,8 @@ public final class FileContextMenu: NSObject {
             addSortSubmenu(to: menu, directory: directory, pane: pane)
             add(menu, "刷新", #selector(actRefresh), enabled: true, actionID: .refresh)
             add(menu, "切换多窗格布局", #selector(actToggleDualPane), enabled: true, actionID: .cycleLayout)
+            addMultiPaneBlankAreaItems(to: menu, hasOtherPane: hasOtherPane)
+            menu.addItem(.separator())
             add(menu, "反向选择", #selector(actInvertSelection), enabled: directory != nil, actionID: .invertSelection)
             add(menu, "添加当前目录到书签", #selector(actAddBookmark), enabled: directory != nil)
 
@@ -666,7 +678,7 @@ public final class FileContextMenu: NSObject {
     }
 
     private func addSortSubmenu(to menu: NSMenu, directory: URL?, pane: PaneState?) {
-        let activePane = pane ?? AppState.shared.activePane
+        let activePane = pane ?? AppState.activeWindowState.activePane
         let settings = AppState.shared.settings
         let currentSort = activePane?.sortKey ?? settings.defaultSortKey
         let currentAsc = activePane?.sortAscending ?? settings.defaultSortAscending
@@ -919,6 +931,17 @@ public final class FileContextMenu: NSObject {
     @objc private func actRefresh() { onAction?(.refresh) }
     @objc private func actAddBookmark() { onAction?(.addBookmark) }
     @objc private func actToggleDualPane() { onAction?(.toggleDualPane) }
+    @objc private func actDetachPaneToTab() { onAction?(.detachPaneToTab) }
+    @objc private func actDetachPaneToNewWindow() { onAction?(.detachPaneToNewWindow) }
+    @objc private func actClosePane() { onAction?(.closePane) }
+
+    private func addMultiPaneBlankAreaItems(to menu: NSMenu, hasOtherPane: Bool) {
+        guard hasOtherPane else { return }
+        menu.addItem(.separator())
+        add(menu, "拆分为独立标签页", #selector(actDetachPaneToTab), enabled: true)
+        add(menu, "移至新窗口", #selector(actDetachPaneToNewWindow), enabled: true)
+        add(menu, "关闭当前窗格", #selector(actClosePane), enabled: true, actionID: .closeTab)
+    }
     @objc private func actAIOrganize() { onAction?(.aiOrganizeFolder) }
     @objc private func actAIFindSimilar() { onAction?(.aiFindSimilar) }
     @objc private func actAIDedupe() { onAction?(.aiDedupeStudio) }
@@ -933,7 +956,7 @@ public final class FileContextMenu: NSObject {
         onAction?(.setSortAscending(sender.tag == 1))
     }
     @objc private func actSortReverseDirection() {
-        let asc = !(AppState.shared.activePane?.sortAscending ?? true)
+        let asc = !(AppState.activeWindowState.activePane?.sortAscending ?? true)
         onAction?(.setSortAscending(asc))
     }
     @objc private func actGroupBy(_ sender: NSMenuItem) {

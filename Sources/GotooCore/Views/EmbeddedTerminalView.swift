@@ -1899,6 +1899,38 @@ public final class EmbeddedTerminalPanelView: NSView {
         activeSession?.isRunning == true
     }
 
+    internal var runningTaskDescriptionsForTestingOverride: [String]?
+
+    public var hasRunningTasks: Bool {
+        !runningTaskDescriptions.isEmpty
+    }
+
+    public var runningTaskDescriptions: [String] {
+        if let runningTaskDescriptionsForTestingOverride {
+            return runningTaskDescriptionsForTestingOverride
+        }
+        var descriptions: [String] = []
+        for session in sessions where session.isRunning && !session.isExited {
+            switch session.kind {
+            case .local:
+                let hasForegroundChild = session.pty?.isShellIdleAtPrompt == false
+                let isBusy = hasForegroundChild || session.buffer.usingAlternateScreen || session.buffer.osc133CommandRunning
+                guard isBusy else { continue }
+                if let procName = session.pty?.foregroundProcessName {
+                    descriptions.append("\(session.title)（\(procName)）")
+                } else if let cmd = session.lastExecutedCommand?.command.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
+                    let preview = cmd.count > 36 ? String(cmd.prefix(36)) + "…" : cmd
+                    descriptions.append("\(session.title)（\(preview)）")
+                } else {
+                    descriptions.append("\(session.title)（运行中）")
+                }
+            case .ssh(let spec, _):
+                descriptions.append("SSH · \(spec.displayTitle)")
+            }
+        }
+        return descriptions
+    }
+
     public var statusIndicatorAccessibilityLabelForTesting: String? { statusDot.accessibilityLabel() }
 
     public var currentDirectoryPath: String? {

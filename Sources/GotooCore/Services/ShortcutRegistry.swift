@@ -4,6 +4,7 @@ import Foundation
 /// 可用户自定义绑定的核心快捷命令枚举（对应主菜单项与命令面板）。
 public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case openPreferences
+    case newWindow
     case newTab
     case reopenClosedTab
     case closeTab
@@ -214,9 +215,10 @@ public enum ShortcutRegistry {
 
     public static let allDescriptors: [ShortcutDescriptor] = [
         // 文件与新建
+        ShortcutDescriptor(action: .newWindow, title: "新建窗口", category: "文件", defaultBinding: KeyBinding(key: "n", modifiers: [.command])),
         ShortcutDescriptor(action: .newTab, title: "新建标签页", category: "文件", defaultBinding: KeyBinding(key: "t", modifiers: [.command])),
         ShortcutDescriptor(action: .reopenClosedTab, title: "重新打开关闭的标签页", category: "文件", defaultBinding: KeyBinding(key: "t", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .closeTab, title: "关闭标签页", category: "文件", defaultBinding: KeyBinding(key: "w", modifiers: [.command])),
+        ShortcutDescriptor(action: .closeTab, title: "关闭当前窗格 / 标签页", category: "文件", defaultBinding: KeyBinding(key: "w", modifiers: [.command])),
         ShortcutDescriptor(action: .nextTab, title: "下一个标签页", category: "文件", defaultBinding: KeyBinding(key: "]", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .previousTab, title: "上一个标签页", category: "文件", defaultBinding: KeyBinding(key: "[", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .newFolder, title: "新建文件夹", category: "文件", defaultBinding: KeyBinding(key: "n", modifiers: [.command, .shift])),

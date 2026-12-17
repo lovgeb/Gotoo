@@ -44,6 +44,22 @@ public final class TerminalPTYSession: @unchecked Sendable {
         return count <= 0
     }
 
+    public var foregroundProcessName: String? {
+        let snapshot: (fd: Int32, pid: pid_t) = lock.withLock {
+            guard _isRunning, masterFD >= 0, childPID > 0 else { return (-1, -1) }
+            return (masterFD, childPID)
+        }
+        guard snapshot.fd >= 0, snapshot.pid > 0 else { return nil }
+        let fg = tcgetpgrp(snapshot.fd)
+        guard fg > 0, fg != snapshot.pid else { return nil }
+        var nameBuf = [CChar](repeating: 0, count: 256)
+        let len = proc_name(fg, &nameBuf, UInt32(nameBuf.count))
+        guard len > 0 else { return nil }
+        let bytes = nameBuf.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }
+        let raw = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? nil : raw
+    }
+
     public func start(shell: String, workingDirectory: URL, cols: Int, rows: Int) throws {
         let shellURL = URL(fileURLWithPath: shell)
         let shellName = shellURL.lastPathComponent

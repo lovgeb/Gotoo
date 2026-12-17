@@ -4622,7 +4622,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if let onRebuildSemanticIndex {
             onRebuildSemanticIndex()
         } else {
-            let root = AppState.shared.activePane?.currentURL ?? FileManager.default.homeDirectoryForCurrentUser
+            let root = AppState.activeWindowState.activePane?.currentURL ?? FileManager.default.homeDirectoryForCurrentUser
             AppState.shared.aiCoordinator.scheduleBackgroundIndex(for: root, settings: AppState.shared.settings.ai, force: true)
         }
     }
