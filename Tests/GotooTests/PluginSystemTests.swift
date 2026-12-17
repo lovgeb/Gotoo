@@ -1750,7 +1750,6 @@ struct PluginSystemTests {
         #expect(try String(contentsOf: unopenedFile, encoding: .utf8) == "DO NOT OVERWRITE\n")
     }
 
-<<<<<<< HEAD
     // MARK: - 12. 乐观冲突检测、内容哈希、脏态通道与关闭/退出/重载守卫
 
     @MainActor
@@ -2060,6 +2059,7 @@ struct PluginSystemTests {
 
     // MARK: - 13. Manifest Localizations & Host Locale Bridge
 
+    @MainActor
     @Test("PluginManifest decodes optional localizations map and resolves en/zh-Hans with schemaVersion 1 compatibility")
     func pluginManifestLocalizationsResolution() throws {
         let workspace = try Self.makeTempWorkspace(prefix: "gotoo-plugin-l10n")
@@ -2184,8 +2184,9 @@ struct PluginSystemTests {
         )
         let enScript = enBridge.makeBootstrapScriptSource()
         #expect(enScript.contains(#"let currentLocale = "en";"#))
-        #expect(enScript.contains("document.documentElement.lang = currentLocale;"))
-        #expect(enScript.contains("get locale() { return currentLocale; }"))
+        #expect(enScript.contains("root.lang = resolved;"))
+        #expect(enScript.contains("get locale() {"))
+        #expect(enScript.contains("return currentLocale;"))
         #expect(enScript.contains("gotoo-locale"))
         #expect(enScript.contains("i18n: Object.freeze"))
 

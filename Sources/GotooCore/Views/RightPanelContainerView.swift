@@ -173,7 +173,8 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
                     message: String(
                         format: GotooL10n.text(
                             "plugin.dirtyGuard.sync.message",
-                            defaultValue: "The following files have unsaved changes: %@. Choose whether to save or discard changes before reloading or disabling the plugin."
+                            defaultValue:
+                                "The following files have unsaved changes: %@. Choose whether to save or discard changes before reloading or disabling the plugin."
                         ),
                         summary
                     )

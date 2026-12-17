@@ -306,15 +306,15 @@ struct LocalizationAndEnumCompatibilityTests {
         #expect(GotooL10n.resolvedAppLocaleIdentifier(preferredLanguages: ["fr-FR"]) == "en")
 
         let pairs: [(key: String, en: String, zhHans: String)] = [
-            ("common.ok", "OK", "确定"),
+            ("common.ok", "OK", "好"),
             ("common.cancel", "Cancel", "取消"),
             ("plugin.source.builtIn", "Built-in", "内置"),
             ("plugin.source.installed", "Installed", "已安装"),
             ("plugin.source.localDev", "Local Dev", "本地开发"),
-            ("plugin.permission.themeRead", "Read app theme & colors", "读取应用主题配色"),
-            ("plugin.permission.workspaceSaveFile", "Save files to chosen folder", "向选定目录保存文件"),
-            ("plugin.scheme.error.invalidURL", "Invalid plugin resource URL", "无效的插件资源 URL"),
-            ("plugin.bridge.error.invalidMessage", "Invalid bridge message payload", "无效的桥接消息体"),
+            ("plugin.permission.themeRead", "Read theme appearance", "读取主题外观"),
+            ("plugin.permission.workspaceSaveFile", "Save documents to selected folder", "保存文稿到选定目录"),
+            ("plugin.scheme.error.missingRequestURL", "Missing plugin request URL", "缺少插件请求 URL"),
+            ("plugin.bridge.error.emptyFileName", "File name cannot be empty", "文件名不能为空"),
         ]
 
         for pair in pairs {

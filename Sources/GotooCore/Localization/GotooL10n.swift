@@ -36,8 +36,13 @@ public enum GotooL10n: Sendable {
     }
 
     /// Resolves the active app locale identifier (`"en"` or `"zh-Hans"`) from preferred language tags.
+    public static func resolvedAppLocaleIdentifier() -> String {
+        resolvedAppLocaleIdentifier(preferredLanguages: Bundle.module.preferredLocalizations)
+    }
+
+    /// Resolves the active app locale identifier (`"en"` or `"zh-Hans"`) from preferred language tags.
     public static func resolvedAppLocaleIdentifier(
-        preferredLanguages: [String] = Bundle.module.preferredLocalizations
+        preferredLanguages: [String]
     ) -> String {
         for tag in preferredLanguages {
             let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)

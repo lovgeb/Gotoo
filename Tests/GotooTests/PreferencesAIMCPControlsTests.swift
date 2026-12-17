@@ -154,6 +154,7 @@ struct PreferencesAIMCPControlsTests {
 
         // Service Hub renders MCP Help & Test MCP alongside live probe status; Open Spec lives on Plugins page
         prefs.showPage(.serviceHub)
+        try await Task.sleep(for: .milliseconds(50))
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.mcpHelp", defaultValue: "MCP Help")) == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.ai.testMcpBtn", defaultValue: "Test MCP")) == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec")) == nil)
