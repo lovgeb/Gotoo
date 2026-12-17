@@ -8449,6 +8449,22 @@
         }
       }
     },
+    "folderSync.journal.transactionTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Folder Sync: %@ ⇄ %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件夹同步：%@ ⇄ %@"
+          }
+        }
+      }
+    },
     "list.disclosure.collapse": {
       "localizations": {
         "en": {

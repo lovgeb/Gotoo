@@ -1475,7 +1475,14 @@ public enum FolderSyncService {
             if let rec = try? journal.recordTransaction(
                 id: txID,
                 origin: "folder_sync",
-                title: "文件夹同步：\(left.displayName) ⇄ \(right.displayName)",
+                title: String(
+                    format: GotooL10n.text(
+                        "folderSync.journal.transactionTitle",
+                        defaultValue: "Folder Sync: %@ ⇄ %@"
+                    ),
+                    left.displayName,
+                    right.displayName
+                ),
                 ops: ops
             ) {
                 recordedID = rec.id

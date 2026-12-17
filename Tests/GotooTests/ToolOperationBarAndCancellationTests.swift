@@ -85,7 +85,7 @@ struct ToolOperationBarAndCancellationTests {
             Issue.record("Expected mid-stream cancelled computeHashes to fail")
         }
         #expect(recordedBytes.values.count == 1)
-        #expect(recordedBytes.values.first == 256 * 1024)
+        #expect(recordedBytes.values.first == Int64(256 * 1024))
 
         // 3. Full run emits monotonically increasing progress and computes valid hashes
         let fullProgress = LockedTestArray<Int64>()
