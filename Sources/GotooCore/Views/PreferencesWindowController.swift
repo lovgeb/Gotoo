@@ -5329,12 +5329,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if let bundleSpec = Bundle.main.url(forResource: "plugin-architecture-spec", withExtension: "md") {
             candidates.append(bundleSpec)
         }
-        let repoRootFromFile = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        candidates.append(repoRootFromFile.appendingPathComponent("docs/plugin-architecture-spec.md"))
         candidates.append(URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("docs/plugin-architecture-spec.md"))
 
         if let existing = candidates.first(where: { fm.fileExists(atPath: $0.path) }) {
