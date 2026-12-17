@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GotooAI
 import UniformTypeIdentifiers
 
 // MARK: - 1. 增强版文件简介窗口 (⌘I)
@@ -1292,7 +1293,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
 // MARK: - 3. 图像格式转换与缩放窗口
 
 @MainActor
-public final class ConvertImageWindowController: GotooAccessibleWindowController, GotooThemeable {
+public final class ConvertImageWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
 
     private let entries: [FileEntry]
     public var onFinished: ((Int, [String]) -> Void)?
@@ -1308,11 +1309,16 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
     private let maxDimLbl = NSTextField(labelWithString: "最大边长 (px)")
     private let maxDimField = GotooCapsuleTextField(frame: .zero)
     private let progressText = NSTextField(labelWithString: "")
+    private let operationBar = ToolOperationBar(frame: .zero)
     private let convertBtn = GotooPillButton(title: "开始转换", style: .accent)
     private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
     private let footerDivider = HairlineView(frame: .zero)
     private let noteLabel = NSTextField(wrappingLabelWithString: "转换后的文件将保存在原目录并自动避免重名覆盖。")
     private var formSecondaryLabels: [NSTextField] = []
+    private var convertTask: Task<Void, Never>?
+    private var convertCancelToken: ToolOperationCancelToken?
+    private var convertGeneration: UInt64 = 0
+    private var isConverting = false
 
     public init(entries: [FileEntry]) {
         self.entries = entries.filter { $0.isImage && !$0.isRemote }
@@ -1325,6 +1331,7 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         win.title = "图像格式转换与缩放"
         win.isReleasedWhenClosed = false
         super.init(window: win)
+        win.delegate = self
         buildUI()
         registerForThemeUpdates()
         applyTheme()
@@ -1357,6 +1364,7 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         resizeSwitch.needsDisplay = true
         cancelBtn.needsDisplay = true
         convertBtn.needsDisplay = true
+        operationBar.applyTheme()
     }
 
     private func buildUI() {
@@ -1463,6 +1471,12 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         progressText.frame = NSRect(x: 18, y: 20, width: W - 210, height: 16)
         content.addSubview(progressText)
 
+        operationBar.frame = NSRect(x: 16, y: 14, width: W - 128, height: 28)
+        operationBar.onCancel = { [weak self] in
+            self?.cancelActiveConversion()
+        }
+        content.addSubview(operationBar)
+
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
         cancelBtn.frame = NSRect(x: W - 190, y: 14, width: 80, height: 28)
@@ -1498,40 +1512,113 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         formatPopUp.selectedCase(from: ImageOutputFormat.allCases) ?? .png
     }
 
-    public override func cancelOperation(_ sender: Any?) { cancel() }
+    public func windowWillClose(_ notification: Notification) {
+        stopConversionTask()
+    }
 
-    @objc private func cancel() { window?.close() }
+    public override func cancelOperation(_ sender: Any?) {
+        if isConverting {
+            cancelActiveConversion()
+        } else {
+            window?.close()
+        }
+    }
+
+    @objc private func cancel() {
+        if isConverting {
+            cancelActiveConversion()
+        } else {
+            window?.close()
+        }
+    }
+
+    private func stopConversionTask() {
+        convertCancelToken?.cancel()
+        convertCancelToken = nil
+        convertTask?.cancel()
+        convertTask = nil
+        convertGeneration &+= 1
+        isConverting = false
+        operationBar.stop(hide: true)
+        cancelBtn.isHidden = false
+        convertBtn.isEnabled = true
+        progressText.isHidden = false
+    }
+
+    public func cancelActiveConversion() {
+        guard isConverting || convertTask != nil else { return }
+        convertCancelToken?.cancel()
+        convertTask?.cancel()
+    }
+
+    internal var operationBarForTesting: ToolOperationBar { operationBar }
+    internal var isConvertingForTesting: Bool { isConverting }
 
     @objc private func startConvert() {
-        guard !entries.isEmpty else { return }
+        guard !entries.isEmpty, !isConverting else { return }
         let fmt = selectedFormat
         let quality = qualitySlider.doubleValue / 100.0
         let maxDim: Int? = resizeSwitch.isOn ? max(16, Int(maxDimField.stringValue) ?? 1920) : nil
         let targets = entries
+        let total = targets.count
 
+        stopConversionTask()
+        let generation = convertGeneration
+        let token = ToolOperationCancelToken()
+        let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
+        convertCancelToken = token
+        isConverting = true
         convertBtn.isEnabled = false
-        progressText.stringValue = "正在转换…"
+        cancelBtn.isHidden = true
+        progressText.isHidden = true
+        operationBar.startDeterminate(status: "0 / \(total)", fraction: 0.0)
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            var okCount = 0
-            var failures: [String] = []
-            for entry in targets {
-                let stem = entry.url.deletingPathExtension().lastPathComponent
-                let dir = entry.url.deletingLastPathComponent()
-                let outURL = FileService.uniqueTarget(dir, "\(stem).\(fmt.fileExtension)")
-                switch ImageToolsService.convertImage(at: entry.url, to: outURL, format: fmt, maxDimension: maxDim, quality: quality) {
-                case .success:
-                    okCount += 1
-                case .failure(let err):
-                    failures.append(err.message)
+        convertTask = Task { @MainActor [weak self] in
+            let outcome: (okCount: Int, failures: [String], cancelled: Bool) = await BlockingIOExecutor.run(qos: .userInitiated) {
+                var okCount = 0
+                var failures: [String] = []
+                var wasCancelled = false
+                for (index, entry) in targets.enumerated() {
+                    if token.isCancelled || Task.isCancelled {
+                        wasCancelled = true
+                        break
+                    }
+                    let stem = entry.url.deletingPathExtension().lastPathComponent
+                    let dir = entry.url.deletingLastPathComponent()
+                    let outURL = FileService.uniqueTarget(dir, "\(stem).\(fmt.fileExtension)")
+                    switch ImageToolsService.convertImage(at: entry.url, to: outURL, format: fmt, maxDimension: maxDim, quality: quality) {
+                    case .success:
+                        okCount += 1
+                    case .failure(let err):
+                        failures.append(err.message)
+                    }
+                    let completed = index + 1
+                    let snapshot = ToolOperationProgress.determinate(
+                        completed: Int64(completed),
+                        total: Int64(total),
+                        message: "\(completed) / \(total)"
+                    )
+                    throttler.emit(snapshot) { progress in
+                        guard let self, !token.isCancelled, self.convertGeneration == generation else { return }
+                        self.operationBar.update(progress: progress)
+                    }
                 }
+                return (okCount, failures, wasCancelled || token.isCancelled || Task.isCancelled)
             }
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.convertBtn.isEnabled = true
-                self.onFinished?(okCount, failures)
-                self.window?.close()
+            guard let self, self.convertGeneration == generation else { return }
+            self.convertTask = nil
+            self.convertCancelToken = nil
+            self.isConverting = false
+            self.operationBar.stop(hide: true)
+            self.cancelBtn.isHidden = false
+            self.convertBtn.isEnabled = true
+            self.progressText.isHidden = false
+            if outcome.cancelled {
+                self.progressText.stringValue = "已取消（已完成 \(outcome.okCount) / \(total) 张）"
+                return
             }
+            self.onFinished?(outcome.okCount, outcome.failures)
+            self.window?.close()
         }
     }
 }

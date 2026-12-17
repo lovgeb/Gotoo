@@ -11895,6 +11895,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func hideBottomAIPanel() {
         guard bottomAIPanelVisible else { return }
+        dedupeWindow?.cancelActiveScan()
         cancelBottomAIPanelAnimation()
         pendingBottomAICollapse = false
         bottomAIPanel.setCollapsePreviewActive(false)

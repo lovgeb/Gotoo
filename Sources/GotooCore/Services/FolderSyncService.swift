@@ -1047,6 +1047,30 @@ public enum FolderSyncService {
         rightSnapshots: [String: SyncFileSnapshot] = [:],
         journal: TransactionJournal? = nil,
         isCancelled: @escaping @Sendable () -> Bool = { false },
+        onProgress: @escaping @Sendable (_ completed: Int, _ total: Int) -> Void
+    ) async -> FolderSyncExecutionResult {
+        await execute(
+            items: items,
+            left: left,
+            right: right,
+            leftSnapshots: leftSnapshots,
+            rightSnapshots: rightSnapshots,
+            journal: journal,
+            isCancelled: isCancelled,
+            onProgress: { (progress: FolderSyncProgress) in
+                onProgress(progress.completedCount, progress.totalCount)
+            }
+        )
+    }
+
+    public static func execute(
+        items: [FolderSyncItem],
+        left: any SyncEndpoint,
+        right: any SyncEndpoint,
+        leftSnapshots: [String: SyncFileSnapshot] = [:],
+        rightSnapshots: [String: SyncFileSnapshot] = [:],
+        journal: TransactionJournal? = nil,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
         onProgress: (@Sendable (FolderSyncProgress) -> Void)? = nil
     ) async -> FolderSyncExecutionResult {
         if let leftURL = left.localRootURL, let rightURL = right.localRootURL {
@@ -1588,6 +1612,26 @@ public enum FolderSyncService {
         rightRoot: URL,
         journal: TransactionJournal? = nil,
         isCancelled: @Sendable () -> Bool = { false },
+        onProgress: @escaping @Sendable (_ completed: Int, _ total: Int) -> Void
+    ) -> FolderSyncExecutionResult {
+        execute(
+            items: items,
+            leftRoot: leftRoot,
+            rightRoot: rightRoot,
+            journal: journal,
+            isCancelled: isCancelled,
+            onProgress: { (progress: FolderSyncProgress) in
+                onProgress(progress.completedCount, progress.totalCount)
+            }
+        )
+    }
+
+    public static func execute(
+        items: [FolderSyncItem],
+        leftRoot: URL,
+        rightRoot: URL,
+        journal: TransactionJournal? = nil,
+        isCancelled: @Sendable () -> Bool = { false },
         onProgress: (@Sendable (FolderSyncProgress) -> Void)? = nil
     ) -> FolderSyncExecutionResult {
         let fm = FileManager.default
@@ -1617,7 +1661,7 @@ public enum FolderSyncService {
         }
 
         for item in active {
-            if isCancelled() {
+            if isCancelled() || Task.isCancelled {
                 wasCancelled = true
                 break
             }

@@ -23,6 +23,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     private var previewGeneration: UInt64 = 0
 
     private var extractTask: Task<Void, Never>?
+    private var extractGeneration: UInt64 = 0
     private var isExtracting = false
 
     private let mainCard = GotooCardView(frame: .zero)
@@ -41,6 +42,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     private let previewImageView = NSImageView(frame: .zero)
 
     private let footerDivider = HairlineView(frame: .zero)
+    private let operationBar = ToolOperationBar(frame: .zero)
     private let selectionSummaryLabel = NSTextField(labelWithString: "")
     private let extractPrimaryBtn = GotooPillButton(title: "全部解压", symbol: "archivebox", style: .accent)
     private let extractToBtn = GotooPillButton(title: "解压到…", symbol: "folder.badge.plus", style: .neutral)
@@ -69,13 +71,13 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public override func close() {
-        cancelReadOnlyTasks()
+        cancelAllTasks()
         passwordStore.clearSession(passwordSessionID)
         super.close()
     }
 
     public func windowWillClose(_ notification: Notification) {
-        cancelReadOnlyTasks()
+        cancelAllTasks()
         passwordStore.clearSession(passwordSessionID)
     }
 
@@ -114,7 +116,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         return .failure(FileOpError(message: "操作已取消"))
     }
 
-    private func cancelReadOnlyTasks() {
+    private func cancelAllTasks() {
         loadTask?.cancel()
         loadTask = nil
         loadGeneration &+= 1
@@ -122,6 +124,40 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         previewTask?.cancel()
         previewTask = nil
         previewGeneration &+= 1
+        extractTask?.cancel()
+        extractTask = nil
+        extractGeneration &+= 1
+        isExtracting = false
+        operationBar.stop(hide: true)
+        selectionSummaryLabel.isHidden = false
+    }
+
+    public func cancelActiveOperation() {
+        if isExtracting || extractTask != nil {
+            extractTask?.cancel()
+            extractTask = nil
+            extractGeneration &+= 1
+            isExtracting = false
+            operationBar.stop(hide: true)
+            selectionSummaryLabel.isHidden = false
+            updateActionButtons()
+            statsLabel.stringValue = "已取消提取"
+            return
+        }
+        if isLoadingEntries || loadTask != nil {
+            loadTask?.cancel()
+            loadTask = nil
+            loadGeneration &+= 1
+            isLoadingEntries = false
+            previewTask?.cancel()
+            previewTask = nil
+            previewGeneration &+= 1
+            operationBar.stop(hide: true)
+            selectionSummaryLabel.isHidden = false
+            updateActionButtons()
+            statsLabel.stringValue = "已取消读取归档"
+            showPreviewMessage("已取消读取归档")
+        }
     }
 
     public func loadArchive() {
@@ -144,6 +180,8 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         tableView.reloadData()
         updateActionButtons()
         showPreviewMessage("正在读取归档目录…")
+        selectionSummaryLabel.isHidden = true
+        operationBar.startIndeterminate(status: "正在读取归档目录…")
 
         let url = archiveURL
         loadTask = Task { [weak self] in
@@ -154,6 +192,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             guard !Task.isCancelled, self.loadGeneration == generation else { return }
             self.isLoadingEntries = false
             self.loadTask = nil
+            if !self.isExtracting {
+                self.operationBar.stop(hide: true)
+                self.selectionSummaryLabel.isHidden = false
+            }
             switch result {
             case .success(let list):
                 self.allEntries = list
@@ -244,6 +286,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         previewHeaderDivider.lineColor = theme.hairline.scalingAlpha(by: 0.7)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         searchField.applyTheme()
+        operationBar.applyTheme()
         mainCard.needsDisplay = true
         upBtn.needsDisplay = true
         extractPrimaryBtn.needsDisplay = true
@@ -353,6 +396,12 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         extractToBtn.target = self
         extractToBtn.action = #selector(extractSelectedTo)
 
+        operationBar.onCancel = { [weak self] in
+            self?.cancelActiveOperation()
+        }
+        operationBar.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(operationBar)
+
         NSLayoutConstraint.activate([
             upBtn.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
             upBtn.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
@@ -412,6 +461,11 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             selectionSummaryLabel.centerYAnchor.constraint(equalTo: extractPrimaryBtn.centerYAnchor),
             selectionSummaryLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             selectionSummaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: extractToBtn.leadingAnchor, constant: -12),
+
+            operationBar.centerYAnchor.constraint(equalTo: extractPrimaryBtn.centerYAnchor),
+            operationBar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            operationBar.trailingAnchor.constraint(lessThanOrEqualTo: extractToBtn.leadingAnchor, constant: -12),
+            operationBar.heightAnchor.constraint(equalToConstant: 28),
 
             extractPrimaryBtn.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
             extractPrimaryBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
@@ -572,9 +626,13 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         guard !isExtracting else { return }
         let paths = selectedArchiveEntries().map(\.path)
         guard !paths.isEmpty else { return }
+        extractGeneration &+= 1
+        let generation = extractGeneration
         isExtracting = true
         updateActionButtons()
         statsLabel.stringValue = "正在提取 \(paths.count) 项至 \(destination.lastPathComponent)…"
+        selectionSummaryLabel.isHidden = true
+        operationBar.startIndeterminate(status: "正在提取 \(paths.count) 项…")
 
         let url = archiveURL
         extractTask = Task { [weak self] in
@@ -587,8 +645,11 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                     password: password
                 )
             }
+            guard !Task.isCancelled, self.extractGeneration == generation else { return }
             self.isExtracting = false
             self.extractTask = nil
+            self.operationBar.stop(hide: true)
+            self.selectionSummaryLabel.isHidden = false
             self.updateActionButtons()
             switch result {
             case .success(let count):
@@ -638,6 +699,9 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     internal var hasStoredPasswordForTesting: Bool {
         passwordStore.password(for: archiveURL, sessionID: passwordSessionID) != nil
     }
+    internal var operationBarForTesting: ToolOperationBar { operationBar }
+    internal var hasActiveExtractTaskForTesting: Bool { extractTask != nil }
+    internal var hasActiveLoadTaskForTesting: Bool { loadTask != nil }
     internal var displayedEntryNamesForTesting: [String] { displayedEntries.map(\.name) }
     internal var statsTextForTesting: String { statsLabel.stringValue }
     internal var previewTextForTesting: String { previewTextLabel.stringValue }
