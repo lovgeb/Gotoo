@@ -53,6 +53,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     public var isSyncOperationActive: Bool { isBusy }
     public var currentLeftEndpoint: any SyncEndpoint { leftEndpoint }
     public var currentRightEndpoint: any SyncEndpoint { rightEndpoint }
+    var retryFailedItemPathsForTesting: [String] { failedItemsForRetry.map(\.relativePath) }
 
     private let headerCard = GotooCardView(frame: .zero)
     private let listCard = GotooCardView(frame: .zero)
