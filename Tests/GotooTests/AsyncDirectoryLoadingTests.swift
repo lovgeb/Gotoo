@@ -543,7 +543,7 @@ struct AsyncDirectoryLoadingTests {
     }
 
     @MainActor
-    @Test("DirectoryErrorOverlayView covers all five view modes on chmod 000, supports Retry, Privacy Settings, and Go Up")
+    @Test("PaneLoadStateOverlayView covers all five view modes on chmod 000, supports Retry, Privacy Settings, and Go Up")
     func fileBrowserRecoveryOverlayAcrossAllViewModes() async throws {
         _ = NSApplication.shared
         let root = try makeTempDir()
@@ -600,11 +600,12 @@ struct AsyncDirectoryLoadingTests {
 
         let paneView = try #require(controller.workspaceGrid.paneView(for: paneID))
         let browser = paneView.browserView
-        let overlay = browser.errorOverlayView
+        let overlay = browser.loadStateOverlay
 
         for mode in [ViewMode.list, .icons, .gallery, .columns, .spatial] {
             controller.setViewMode(mode, paneID: paneID)
             #expect(!overlay.isHidden)
+            #expect(overlay.presentationStyle == .fullPaneError)
             #expect(browser.listView.isHidden)
             #expect(browser.iconsView.isHidden)
             #expect(browser.galleryView.isHidden)
@@ -612,20 +613,23 @@ struct AsyncDirectoryLoadingTests {
             #expect(browser.spatialView.isHidden)
         }
 
-        #expect(!overlay.retryButton.isHidden)
-        #expect(!overlay.openPrivacySettingsButton.isHidden)
-        #expect(!overlay.goUpButton.isHidden)
-        #expect(overlay.retryButton.accessibilityLabel() == "重试读取此文件夹")
-        #expect(overlay.openPrivacySettingsButton.accessibilityLabel() == "打开系统设置中的隐私与安全性")
-        #expect(overlay.goUpButton.accessibilityLabel() == "返回上一级文件夹")
+        let retryButton = try #require(overlay.actionButton(for: .retry))
+        let openSettingsButton = try #require(overlay.actionButton(for: .openSystemSettings))
+        let goUpButton = try #require(overlay.actionButton(for: .goUp))
+        #expect(!retryButton.isHidden)
+        #expect(!openSettingsButton.isHidden)
+        #expect(!goUpButton.isHidden)
+        #expect(retryButton.accessibilityLabel() == "重试读取此文件夹")
+        #expect(openSettingsButton.accessibilityLabel() == "打开系统设置中的隐私与安全性")
+        #expect(goUpButton.accessibilityLabel() == "返回上一级文件夹")
 
         // Clicking Open Privacy Settings invokes system preferences URL
-        overlay.openPrivacySettingsButton.performClick(nil)
+        openSettingsButton.performClick(nil)
         #expect(openedSettingsURLs.first?.absoluteString.contains("Privacy_AllFiles") == true)
 
         // Restore permissions and click Retry -> entries load, localReadError clears, overlay hides
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: restricted.path)
-        overlay.retryButton.performClick(nil)
+        retryButton.performClick(nil)
         await controller.waitForPendingDirectoryLoads()
 
         #expect(state.activePane?.localLoadError == nil)
@@ -638,11 +642,119 @@ struct AsyncDirectoryLoadingTests {
         await controller.waitForPendingDirectoryLoads()
         #expect(!overlay.isHidden)
 
-        overlay.goUpButton.performClick(nil)
+        let goUpAfterRelock = try #require(overlay.actionButton(for: .goUp))
+        goUpAfterRelock.performClick(nil)
         await controller.waitForPendingDirectoryLoads()
         #expect(state.activePane?.currentURL.standardizedFileURL.path == root.standardizedFileURL.path)
         #expect(state.activePane?.localLoadError == nil)
         #expect(overlay.isHidden)
+    }
+
+    @MainActor
+    private func walkKeyViewLoop(in window: NSWindow, limit: Int = 512) -> (visited: [NSView], closed: Bool) {
+        guard let start = window.initialFirstResponder else {
+            return ([], false)
+        }
+        var visited: [NSView] = [start]
+        var cursor: NSView? = start.nextKeyView
+        var steps = 0
+        while let current = cursor, steps < limit {
+            if current === start {
+                return (visited, true)
+            }
+            if visited.contains(where: { $0 === current }) {
+                return (visited, false)
+            }
+            visited.append(current)
+            cursor = current.nextKeyView
+            steps += 1
+        }
+        return (visited, false)
+    }
+
+    @MainActor
+    @Test("Async chmod 000 error overlay participates in window key-view loop and restores focus on retry recovery")
+    func fileBrowserErrorOverlayKeyViewLoopAndFocusRecovery() async throws {
+        guard geteuid() != 0 else { return }
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let restricted = root.appendingPathComponent("LockedForKeyLoop", isDirectory: true)
+        try FileManager.default.createDirectory(at: restricted, withIntermediateDirectories: true)
+        try Data("ok".utf8).write(to: restricted.appendingPathComponent("recovered.txt"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: restricted.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: restricted.path)
+        }
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        await controller.waitForPendingDirectoryLoads()
+
+        let win = try #require(controller.window)
+        let paneID = try #require(state.activePane?.id)
+        controller.navigatePane(paneID, to: restricted)
+        await controller.waitForPendingDirectoryLoads()
+
+        let paneView = try #require(controller.workspaceGrid.paneView(for: paneID))
+        let browser = paneView.browserView
+        let overlay = browser.loadStateOverlay
+        #expect(!overlay.isHidden)
+        #expect(overlay.presentationStyle == .fullPaneError)
+
+        let openSettingsBtn = try #require(overlay.actionButton(for: .openSystemSettings))
+        let retryBtn = try #require(overlay.actionButton(for: .retry))
+        let goUpBtn = try #require(overlay.actionButton(for: .goUp))
+
+        // Window key-view loop includes overlay buttons and allows Tab / Shift-Tab exit
+        let errorLoop = walkKeyViewLoop(in: win)
+        #expect(errorLoop.closed)
+        #expect(win.initialFirstResponder === openSettingsBtn)
+        #expect(errorLoop.visited.contains(where: { $0 === openSettingsBtn }))
+        #expect(errorLoop.visited.contains(where: { $0 === retryBtn }))
+        #expect(errorLoop.visited.contains(where: { $0 === goUpBtn }))
+        let nextAfterOverlay = try #require(goUpBtn.nextKeyView)
+        #expect(!nextAfterOverlay.isDescendant(of: overlay))
+        let firstIdx = try #require(errorLoop.visited.firstIndex(where: { $0 === openSettingsBtn }))
+        let prevBeforeOverlay = errorLoop.visited[(firstIdx - 1 + errorLoop.visited.count) % errorLoop.visited.count]
+        #expect(!prevBeforeOverlay.isDescendant(of: overlay))
+
+        // Focus primary action, restore permissions, click Retry -> overlay hides and focus moves to recovered content
+        browser.focusContentView()
+        #expect(win.firstResponder === openSettingsBtn)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: restricted.path)
+        retryBtn.performClick(nil)
+        await controller.waitForPendingDirectoryLoads()
+
+        #expect(overlay.isHidden)
+        #expect(state.activePane?.localLoadError == nil)
+        let recoveredLoop = walkKeyViewLoop(in: win)
+        #expect(recoveredLoop.closed)
+        #expect(!recoveredLoop.visited.contains(where: { $0 === retryBtn }))
+        if let responderView = win.firstResponder as? NSView {
+            #expect(!responderView.isDescendant(of: overlay))
+        }
     }
 
     @MainActor
@@ -692,10 +804,11 @@ struct AsyncDirectoryLoadingTests {
         } else {
             Issue.record("Expected notFound error after deleting open folder, got \(String(describing: state.activePane?.localLoadError))")
         }
-        let overlay = try #require(controller.workspaceGrid.paneView(for: paneID)?.browserView.errorOverlayView)
+        let overlay = try #require(controller.workspaceGrid.paneView(for: paneID)?.browserView.loadStateOverlay)
         #expect(!overlay.isHidden)
-        #expect(overlay.openPrivacySettingsButton.isHidden)
-        #expect(!overlay.goUpButton.isHidden)
+        #expect(overlay.presentationStyle == .fullPaneError)
+        #expect(overlay.actionButton(for: .openSystemSettings) == nil)
+        #expect(overlay.actionButton(for: .goUp) != nil)
     }
 
     @MainActor
@@ -777,6 +890,6 @@ struct AsyncDirectoryLoadingTests {
         #expect(menu.items.count == 1)
         let item = try #require(menu.items.first)
         #expect(!item.isEnabled)
-        #expect(item.title.contains("没有权限"))
+        #expect(item.title.contains(GotooL10n.text("dirLoad.error.permissionDenied.short", defaultValue: "No permission to read this folder")))
     }
 }

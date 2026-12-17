@@ -20,7 +20,20 @@ public final class FileListView: NSView {
     public var onRequestQuickFilter: (() -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
 
-    public var currentDirectory: URL?
+    public var currentDirectory: URL? {
+        didSet {
+            updateDraggingSourceOperationMasks()
+        }
+    }
+    private func updateDraggingSourceOperationMasks() {
+        if FileDragDrop.isRemoteOrArchiveDirectory(currentDirectory) {
+            table.setDraggingSourceOperationMask(FileDragDrop.remoteSourceOperationMask, forLocal: true)
+            table.setDraggingSourceOperationMask(FileDragDrop.remoteSourceOperationMask, forLocal: false)
+        } else {
+            table.setDraggingSourceOperationMask(FileDragDrop.localSourceOperationMask, forLocal: true)
+            table.setDraggingSourceOperationMask(FileDragDrop.externalSourceOperationMask, forLocal: false)
+        }
+    }
     public var cutPaths: Set<String> = [] {
         didSet {
             if cutPaths != oldValue {
@@ -41,6 +54,8 @@ public final class FileListView: NSView {
     private let emptyView = EmptyFolderView(frame: .zero)
     private var entries: [FileEntry] = []
     private var displayRows: [DisplayRow] = []
+    private var entryRowIndices: [Int] = []
+    private var rowToEntryIndex: [Int?] = []
     private var sortKey: SortKey = .name
     private var sortAscending: Bool = true
     public private(set) var typographyTier: TypographyTier = .standard
@@ -374,6 +389,8 @@ public final class FileListView: NSView {
         if groupBy == .none {
             self.entries = newEntries
             self.displayRows = newEntries.map { .entry($0) }
+            self.entryRowIndices = Array(newEntries.indices)
+            self.rowToEntryIndex = newEntries.indices.map(Optional.some)
         } else {
             let groups = FileService.groupEntries(
                 newEntries,
@@ -384,15 +401,28 @@ public final class FileListView: NSView {
             )
             var flatEntries: [FileEntry] = []
             var rows: [DisplayRow] = []
+            var entryRows: [Int] = []
+            var rowMap: [Int?] = []
+            flatEntries.reserveCapacity(newEntries.count)
+            rows.reserveCapacity(newEntries.count + groups.count)
+            entryRows.reserveCapacity(newEntries.count)
+            rowMap.reserveCapacity(newEntries.count + groups.count)
             for grp in groups {
                 rows.append(.groupHeader(title: grp.title, count: grp.entries.count, groupID: grp.id))
+                rowMap.append(nil)
                 for item in grp.entries {
+                    let entryIdx = flatEntries.count
+                    let rowIdx = rows.count
                     flatEntries.append(item)
                     rows.append(.entry(item))
+                    entryRows.append(rowIdx)
+                    rowMap.append(entryIdx)
                 }
             }
             self.entries = flatEntries
             self.displayRows = rows
+            self.entryRowIndices = entryRows
+            self.rowToEntryIndex = rowMap
         }
 
         syncColumnsAndLayout()
@@ -500,6 +530,10 @@ public final class FileListView: NSView {
 
     internal func forwardKeyDown(_ event: NSEvent) {
         table.keyDown(with: event)
+    }
+
+    internal func handleKeyEventForTesting(_ event: NSEvent) -> Bool {
+        handleKeyEvent(event)
     }
 
     public func simulateClickSelection(row: Int, modifiers: NSEvent.ModifierFlags) {
@@ -680,16 +714,17 @@ public final class FileListView: NSView {
         }
 
         // 无修饰键或仅 Shift 的可打印字符触发 Type-Ahead 快速跳转
-        let rowToEntry: [(rowIndex: Int, entry: FileEntry)] = displayRows.enumerated().compactMap { idx, item in
-            guard case .entry(let e) = item else { return nil }
-            return (idx, e)
+        guard let character = TypeAheadMatcher.extractCharacter(from: event) else {
+            return false
         }
-        let currentEntryIdx =
-            table.selectedRow >= 0
-            ? rowToEntry.firstIndex(where: { $0.rowIndex == table.selectedRow })
+        let selectedRow = table.selectedRow
+        let currentEntryIdx: Int? =
+            selectedRow >= 0 && selectedRow < rowToEntryIndex.count
+            ? rowToEntryIndex[selectedRow]
             : nil
-        if let matchedIdx = typeAheadMatcher.feed(event: event, entries: rowToEntry.map(\.entry), currentIndex: currentEntryIdx) {
-            let rowIdx = rowToEntry[matchedIdx].rowIndex
+        if let matchedIdx = typeAheadMatcher.feed(character: character, entries: entries, currentIndex: currentEntryIdx),
+            let rowIdx = entryRowIndices[safe: matchedIdx]
+        {
             table.selectRowIndexes(IndexSet(integer: rowIdx), byExtendingSelection: false)
             table.scrollRowToVisible(rowIdx)
             refreshRowStates()

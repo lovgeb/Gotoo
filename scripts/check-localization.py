@@ -3,10 +3,11 @@
 
 Checks:
 1. No String-backed Codable / LegacyRawValueDecodable enum declares Chinese raw values.
-2. No unlocalized Chinese string literals appear in files listed in
-   scripts/localization-migrated-files.txt.
-3. Localizable.xcstrings catalogs in GotooAI and GotooCore are valid JSON and have
-   non-empty 'en' and 'zh-Hans' translations for every key.
+2. No unlocalized Chinese string literals (single-line or multiline) appear in files
+   listed in scripts/localization-migrated-files.txt.
+3. Localizable.xcstrings catalogs in GotooAI and GotooCore are valid JSON, have
+   non-empty 'en' and 'zh-Hans' translations for every key, and maintain matching
+   String(format:) placeholder specifiers between 'en' and 'zh-Hans'.
 4. Every GotooAIL10n.text("key", ...) and GotooL10n.text("key", ...) key used in
    Sources/ exists in its corresponding Localizable.xcstrings catalog.
 """
@@ -23,13 +24,15 @@ SOURCES = ROOT / "Sources"
 MANIFEST = ROOT / "scripts" / "localization-migrated-files.txt"
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-STRING_LITERAL_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 ENUM_HEADER_RE = re.compile(r"^\s*(?:public|internal|private|fileprivate)?\s*enum\s+(\w+)\s*:\s*([^{]+)\{")
 CASE_RAW_RE = re.compile(r'^\s*case\s+\w+\s*=\s*"([^"]*)"')
 L10N_CALL_RE = re.compile(
-    r'(GotooAIL10n|GotooL10n)\.text\(\s*"([^"]+)"\s*,\s*defaultValue:\s*"((?:[^"\\]|\\.)*)"'
-    r'(?:\s*,\s*comment:\s*"((?:[^"\\]|\\.)*)")?\s*\)',
+    r'(GotooAIL10n|GotooL10n)\.text\(\s*"([^"]+)"\s*,\s*defaultValue:\s*(?:"""(?:[\s\S]*?)"""|"(?:[^"\\]|\\.)*")'
+    r'(?:\s*,\s*comment:\s*"(?:[^"\\]|\\.)*")?\s*\)',
     re.S,
+)
+FORMAT_SPEC_RE = re.compile(
+    r"%(?:%|(?:(\d+)\$)?[-+#0 ]*(?:\*|\d+)?(?:\.(?:\*|\d+))?(hh|h|ll|l|q|L|z|t|j)?([@dDuUxXoOfeEgGcCsSpFaA]))"
 )
 
 
@@ -49,6 +52,150 @@ def strip_line_comment(line: str) -> str:
         if not in_string and ch == "/" and idx + 1 < len(line) and line[idx + 1] == "/":
             return line[:idx]
     return line
+
+
+def iter_swift_string_literals(text: str) -> list[tuple[int, str]]:
+    """Extract all single-line and multiline Swift string literals with 1-based line numbers.
+
+    Skips // line comments and nested /* ... */ block comments, and handles raw
+    strings (#"..."#, #\"\"\"...\"\"\"#), escape sequences, and string interpolations.
+    """
+    literals: list[tuple[int, str]] = []
+    n = len(text)
+    i = 0
+    line = 1
+    block_comment_depth = 0
+
+    while i < n:
+        ch = text[i]
+
+        if block_comment_depth > 0:
+            if ch == "\n":
+                line += 1
+                i += 1
+            elif ch == "/" and i + 1 < n and text[i + 1] == "*":
+                block_comment_depth += 1
+                i += 2
+            elif ch == "*" and i + 1 < n and text[i + 1] == "/":
+                block_comment_depth -= 1
+                i += 2
+            else:
+                i += 1
+            continue
+
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+
+        # Line comment
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            if nl == -1:
+                break
+            line += 1
+            i = nl + 1
+            continue
+
+        # Block comment
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            block_comment_depth = 1
+            i += 2
+            continue
+
+        # Potential raw string prefix (#+"..."#+) or standard string ("..." / """...""")
+        if ch == "#" or ch == '"':
+            hash_count = 0
+            j = i
+            while j < n and text[j] == "#":
+                hash_count += 1
+                j += 1
+            if j < n and text[j] == '"':
+                start_line = line
+                is_multiline = text[j : j + 3] == '"""'
+                if is_multiline:
+                    j += 3
+                else:
+                    j += 1
+                buf: list[str] = []
+                close_delim = ('"""' if is_multiline else '"') + ("#" * hash_count)
+                escape_prefix = "\\" + ("#" * hash_count)
+
+                while j < n:
+                    if text.startswith(close_delim, j):
+                        j += len(close_delim)
+                        break
+                    c = text[j]
+                    if c == "\n":
+                        line += 1
+                        buf.append(c)
+                        j += 1
+                        continue
+                    if text.startswith(escape_prefix, j) and j + len(escape_prefix) < n:
+                        next_c = text[j + len(escape_prefix)]
+                        if next_c == "(":
+                            # String interpolation: scan nested parens so any inner string
+                            # literals are also inspected recursively.
+                            interp_start = j + len(escape_prefix) + 1
+                            depth = 1
+                            k = interp_start
+                            interp_line = line
+                            while k < n and depth > 0:
+                                ic = text[k]
+                                if ic == "\n":
+                                    line += 1
+                                elif ic == "(":
+                                    depth += 1
+                                elif ic == ")":
+                                    depth -= 1
+                                    if depth == 0:
+                                        break
+                                elif ic == '"':
+                                    # Skip nested single-line string inside interpolation
+                                    k += 1
+                                    while k < n and text[k] != '"':
+                                        if text[k] == "\\" and k + 1 < n:
+                                            k += 2
+                                        else:
+                                            if text[k] == "\n":
+                                                line += 1
+                                            k += 1
+                                k += 1
+                            interp_expr = text[interp_start:k]
+                            for sub_line, sub_lit in iter_swift_string_literals(interp_expr):
+                                literals.append((interp_line + sub_line - 1, sub_lit))
+                            j = k + 1
+                            continue
+                        buf.append(text[j : j + len(escape_prefix) + 1])
+                        if next_c == "\n":
+                            line += 1
+                        j += len(escape_prefix) + 1
+                        continue
+                    buf.append(c)
+                    j += 1
+
+                literals.append((start_line, "".join(buf)))
+                i = j
+                continue
+
+        i += 1
+
+    return literals
+
+
+def extract_format_placeholders(value: str) -> dict[int, str]:
+    """Extract normalized printf-style placeholder map {1-based-index: length+spec}."""
+    placeholders: dict[int, str] = {}
+    auto_idx = 1
+    for m in FORMAT_SPEC_RE.finditer(value):
+        if m.group(0) == "%%":
+            continue
+        pos_str, length_mod, conv = m.group(1), m.group(2) or "", m.group(3)
+        idx = int(pos_str) if pos_str else auto_idx
+        if not pos_str:
+            auto_idx += 1
+        placeholders[idx] = f"{length_mod}{conv}"
+    return placeholders
 
 
 def check_codable_enum_raw_values() -> list[str]:
@@ -101,14 +248,19 @@ def check_migrated_files_no_chinese_literals() -> list[str]:
         if not path.exists():
             errors.append(f"Manifest entry does not exist: {entry}")
             continue
-        for lineno, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            code = strip_line_comment(raw_line)
-            for match in STRING_LITERAL_RE.finditer(code):
-                literal = match.group(1)
-                if CJK_RE.search(literal):
-                    errors.append(
-                        f"{entry}:{lineno}: unlocalized Chinese string literal \"{literal}\" in migrated file."
-                    )
+        text = path.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        for lineno, literal in iter_swift_string_literals(text):
+            if CJK_RE.search(literal):
+                line_text = lines[lineno - 1] if 0 < lineno <= len(lines) else ""
+                if "// l10n-ignore:" in line_text:
+                    continue
+                preview = literal.replace("\n", "\\n")
+                if len(preview) > 80:
+                    preview = preview[:77] + "..."
+                errors.append(
+                    f'{entry}:{lineno}: unlocalized Chinese string literal "{preview}" in migrated file.'
+                )
     return errors
 
 
@@ -137,11 +289,21 @@ def load_catalog(path: pathlib.Path, errors: list[str]) -> set[str]:
     for key, entry in strings.items():
         keys.add(key)
         locs = entry.get("localizations", {}) if isinstance(entry, dict) else {}
+        lang_values: dict[str, str] = {}
         for lang in ("en", "zh-Hans"):
             unit = locs.get(lang, {}).get("stringUnit", {}) if isinstance(locs, dict) else {}
             val = unit.get("value")
             if not isinstance(val, str) or not val:
                 errors.append(f"{rel}: key '{key}' is missing non-empty '{lang}' translation")
+            else:
+                lang_values[lang] = val
+        if "en" in lang_values and "zh-Hans" in lang_values:
+            en_ph = extract_format_placeholders(lang_values["en"])
+            zh_ph = extract_format_placeholders(lang_values["zh-Hans"])
+            if en_ph != zh_ph:
+                errors.append(
+                    f"{rel}: key '{key}' format placeholder mismatch between en ({en_ph}) and zh-Hans ({zh_ph})"
+                )
     return keys
 
 

@@ -35,13 +35,14 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onRetryRemoteLoad: (() -> Void)?
     public var onReconnectRemote: (() -> Void)?
     public var onLoadStateAction: ((PaneLoadAction) -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     public let listView = FileListView(frame: .zero)
     public let iconsView = FileIconsView(frame: .zero)
     public let galleryView = FileGalleryView(frame: .zero)
     public let columnsView = FileColumnsView(frame: .zero)
     public let spatialView = SpatialCanvasView(frame: .zero)
-    public let errorOverlayView = DirectoryErrorOverlayView(frame: .zero)
     public var cutPaths: Set<String> = [] {
         didSet {
             listView.cutPaths = cutPaths
@@ -55,7 +56,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     private let quickFilterBar = BackgroundView(frame: .zero)
     private let quickFilterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease.circle", pointSize: 13, weight: .medium, accessibilityLabel: "筛选")
-    private let quickFilterField = NSTextField(frame: .zero)
+    private let quickFilterField = GotooFocusAwareTextField(frame: .zero)
     private let quickFilterCount = NSTextField(labelWithString: "")
     private let quickFilterCloseBtn = GotooHoverButton(title: "", target: nil, action: nil)
 
@@ -68,9 +69,11 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var remoteReconnectButtonTitle: String {
         guard case .failed(let source, _, _, _) = loadStateOverlay.loadState else { return "" }
         switch source {
+        case .localDirectory:
+            return ""
         case .cloudDirectory, .cloudSearch:
             return "重新授权"
-        case .webdav, .sftp:
+        case .webdav, .sftp, .ftp:
             return "重新连接"
         }
     }
@@ -84,6 +87,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     private var isQuickFilterFocused = false
     private var isActivePane = true
     private var isMultiPane = false
+    private var isUpdatingPane = false
+    private var pendingKeyViewLoopRebuild = false
+    private var needsEntriesPushOnReveal = false
     public private(set) var typographyTier: TypographyTier = .standard
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -97,7 +103,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         columnsView.setTypographyTier(tier)
         iconsView.setTypographyTier(tier)
         galleryView.setTypographyTier(tier)
-        errorOverlayView.setTypographyTier(tier)
         searchFilterBar.setTypographyTier(tier)
         loadStateOverlay.setTypographyTier(tier)
         needsLayout = true
@@ -116,39 +121,20 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             v.isHidden = true
             addSubview(v)
         }
-        errorOverlayView.isHidden = true
-        errorOverlayView.onOpenSystemSettings = { [weak self] in
-            self?.onFocused?()
-            if let handler = self?.onOpenSystemSettings {
-                handler()
-            } else {
-                FileService.openFullDiskAccessSettings()
-            }
-        }
-        errorOverlayView.onRetry = { [weak self] in
-            self?.onFocused?()
-            self?.onRetryLoad?()
-        }
-        errorOverlayView.onGoUp = { [weak self] in
-            self?.onFocused?()
-            self?.onGoUp?()
-        }
-        addSubview(errorOverlayView)
 
         // 行内快速筛选条
         quickFilterBar.cornerRadius = DesignTokens.radiusNone
         quickFilterBar.isHidden = true
 
-        quickFilterField.cell = VerticallyCenteredTextFieldCell(textCell: "")
-        quickFilterField.isEditable = true
-        quickFilterField.isSelectable = true
-        quickFilterField.isBordered = false
-        quickFilterField.drawsBackground = false
-        quickFilterField.focusRingType = .none
         quickFilterField.font = DesignTokens.fontSmall(12)
         quickFilterField.cell?.lineBreakMode = .byTruncatingTail
         quickFilterField.placeholderString = "快速筛选当前目录 (Esc 清除)…"
         quickFilterField.delegate = self
+        quickFilterField.onFocusChanged = { [weak self] focused in
+            guard let self else { return }
+            self.isQuickFilterFocused = focused
+            self.applyQuickFilterTheme()
+        }
 
         let countCell = OpticallyCenteredTextFieldCell(textCell: "")
         countCell.alignment = .right
@@ -194,17 +180,37 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
         loadStateOverlay.onAction = { [weak self] action in
             guard let self else { return }
-            self.onLoadStateAction?(action)
+            if let onLoadStateAction = self.onLoadStateAction {
+                onLoadStateAction(action)
+                return
+            }
             switch action {
             case .retry:
-                self.onRetryRemoteLoad?()
+                if case .failed(let source, _, _, _) = self.loadStateOverlay.loadState,
+                    case .localDirectory = source
+                {
+                    self.onRetryLoad?()
+                } else {
+                    self.onRetryRemoteLoad?()
+                }
             case .reconnectCloud, .editServer:
                 self.onReconnectRemote?()
+            case .openSystemSettings:
+                if let handler = self.onOpenSystemSettings {
+                    handler()
+                } else {
+                    FileService.openFullDiskAccessSettings()
+                }
+            case .goUp:
+                self.onGoUp?()
             case .clearSearch, .goBack:
                 break
             }
         }
         loadStateOverlay.onFocused = { [weak self] in self?.onFocused?() }
+        loadStateOverlay.onKeyViewLoopNeedsRebuild = { [weak self] in
+            self?.notifyKeyViewLoopNeedsRebuild()
+        }
         addSubview(loadStateOverlay)
         listView.onOpen = { [weak self] e in self?.onOpen?(e) }
         listView.onOpenSelectedEntries = { [weak self] ents in self?.onOpenSelectedEntries?(ents) }
@@ -282,6 +288,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
                 FileService.openFullDiskAccessSettings()
             }
         }
+        columnsView.onKeyViewLoopNeedsRebuild = { [weak self] in
+            self?.notifyKeyViewLoopNeedsRebuild()
+        }
 
         spatialView.onOpen = { [weak self] e in self?.onOpen?(e) }
         spatialView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
@@ -340,34 +349,70 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             }
         }
         let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - searchBarH))
-        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, errorOverlayView] {
+        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, loadStateOverlay] {
             v.frame = contentFrame
         }
-        loadStateOverlay.frame = contentFrame
+    }
+
+    private var fileViews: [NSView] {
+        [listView, iconsView, galleryView, columnsView, spatialView]
+    }
+
+    private func isResponderInsideFileViews(_ responder: NSResponder?) -> Bool {
+        guard let view = responder as? NSView else { return false }
+        return fileViews.contains { fileView in
+            view === fileView || view.isDescendant(of: fileView)
+        }
     }
 
     public func showMode(_ mode: ViewMode, pushEntries: Bool = true) {
         let modeChanged = (currentMode != mode)
         currentMode = mode
         let hasLocalError = (lastPane?.localLoadError != nil)
-        listView.isHidden = hasLocalError || (mode != .list)
-        iconsView.isHidden = hasLocalError || (mode != .icons)
-        galleryView.isHidden = hasLocalError || (mode != .gallery)
-        columnsView.isHidden = hasLocalError || (mode != .columns)
-        spatialView.isHidden = hasLocalError || (mode != .spatial)
-        if !hasLocalError && pushEntries && modeChanged {
+        let isCovered = hasLocalError || loadStateOverlay.isFullPaneOverlay
+        listView.isHidden = isCovered || (mode != .list)
+        iconsView.isHidden = isCovered || (mode != .icons)
+        galleryView.isHidden = isCovered || (mode != .gallery)
+        columnsView.isHidden = isCovered || (mode != .columns)
+        spatialView.isHidden = isCovered || (mode != .spatial)
+        if !isCovered && pushEntries && (modeChanged || needsEntriesPushOnReveal) {
+            needsEntriesPushOnReveal = false
             pushEntriesToActiveView()
         }
     }
 
+    private func notifyKeyViewLoopNeedsRebuild() {
+        if isUpdatingPane {
+            pendingKeyViewLoopRebuild = true
+            return
+        }
+        onKeyViewLoopNeedsRebuild?()
+    }
+
     public func update(pane: PaneState) {
+        let wasFullPaneOverlay = loadStateOverlay.isFullPaneOverlay
+        let previousDisplayedActions = loadStateOverlay.displayedActions
+        let hadFocusInLoadStateOverlay: Bool = {
+            guard wasFullPaneOverlay, let responder = window?.firstResponder as? NSView else { return false }
+            return responder === loadStateOverlay || responder.isDescendant(of: loadStateOverlay)
+        }()
+        let wasResponderInFileView = isResponderInsideFileViews(window?.firstResponder)
+        let wasResponderOnLoadStateOverlay = (window?.firstResponder as? NSView) === loadStateOverlay
+        isUpdatingPane = true
+        pendingKeyViewLoopRebuild = false
+        defer { isUpdatingPane = false }
+
         let newPath = pane.currentURL.isFileURL ? pane.currentURL.path : pane.currentURL.absoluteString
         if (newPath != lastDirectoryPath || pane.localLoadError != nil) && isQuickFilterOpen {
             lastDirectoryPath = newPath
             filterText = ""
             quickFilterField.stringValue = ""
             isQuickFilterOpen = false
+            announcementService.cancelPending(for: .quickFilter)
         } else {
+            if newPath != lastDirectoryPath {
+                announcementService.cancelPending(for: .quickFilter)
+            }
             lastDirectoryPath = newPath
         }
         lastPane = pane
@@ -387,14 +432,38 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             isReadOnlySmartFolder: isReadOnlySF
         )
         columnsView.currentArchiveAllEntries = pane.archiveAllEntries
-        let canGoUp = pane.currentURL.isFileURL && pane.currentURL.deletingLastPathComponent().path != pane.currentURL.path
-        errorOverlayView.configure(error: pane.localLoadError, canGoUp: canGoUp)
-        showMode(pane.viewMode, pushEntries: false)
-        if pane.localLoadError == nil {
-            pushEntriesToActiveView()
-        }
         loadStateOverlay.update(state: pane.loadState, hasEntries: !pane.entries.isEmpty)
+        showMode(pane.viewMode, pushEntries: false)
+        if pane.localLoadError == nil && !loadStateOverlay.isFullPaneOverlay {
+            needsEntriesPushOnReveal = false
+            pushEntriesToActiveView()
+        } else {
+            needsEntriesPushOnReveal = true
+        }
+        let overlayFocusStateChanged =
+            (wasFullPaneOverlay != loadStateOverlay.isFullPaneOverlay)
+            || (previousDisplayedActions != loadStateOverlay.displayedActions)
+        if overlayFocusStateChanged {
+            notifyKeyViewLoopNeedsRebuild()
+        }
+        if loadStateOverlay.isFullPaneOverlay {
+            if wasResponderInFileView
+                || isResponderInsideFileViews(window?.firstResponder)
+                || (wasResponderOnLoadStateOverlay && !loadStateOverlay.visibleActionButtons.isEmpty)
+            {
+                loadStateOverlay.focusPrimaryAction()
+            }
+        }
         needsLayout = true
+        isUpdatingPane = false
+        let needsRebuild = pendingKeyViewLoopRebuild
+        pendingKeyViewLoopRebuild = false
+        if needsRebuild {
+            onKeyViewLoopNeedsRebuild?()
+        }
+        if hadFocusInLoadStateOverlay && !loadStateOverlay.isFullPaneOverlay {
+            focusContentView()
+        }
     }
 
     private func pushEntriesToActiveView() {
@@ -408,7 +477,24 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             displayed = unfilteredEntries.filter { $0.name.localizedCaseInsensitiveContains(q) }
             emptyHint = "没有匹配「\(q)」的项目"
         }
-        quickFilterCount.stringValue = q.isEmpty ? "\(unfilteredEntries.count) 项" : "\(displayed.count)/\(unfilteredEntries.count)"
+        let countText = q.isEmpty ? "\(unfilteredEntries.count) 项" : "\(displayed.count)/\(unfilteredEntries.count)"
+        if isQuickFilterOpen && !q.isEmpty {
+            let announcementText =
+                displayed.isEmpty
+                ? (emptyHint ?? "没有匹配的项目")
+                : "已筛选 \(displayed.count) / \(unfilteredEntries.count) 项"
+            quickFilterCount.setAccessibleStatus(
+                countText,
+                priority: .low,
+                channel: .quickFilter,
+                service: announcementService,
+                element: window ?? self,
+                announcementMessage: announcementText
+            )
+        } else {
+            quickFilterCount.stringValue = countText
+            announcementService.cancelPending(for: .quickFilter)
+        }
 
         let settings = AppState.shared.settings
         let sortKey = lastPane?.sortKey ?? settings.defaultSortKey
@@ -455,7 +541,11 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         needsLayout = true
         layoutSubtreeIfNeeded()
         window?.makeFirstResponder(quickFilterField)
-        quickFilterField.selectText(nil)
+        if let editor = quickFilterField.currentEditor() {
+            editor.selectAll(nil)
+        } else {
+            quickFilterField.selectText(nil)
+        }
         pushEntriesToActiveView()
     }
 
@@ -463,9 +553,16 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         isQuickFilterOpen = false
         filterText = ""
         quickFilterField.stringValue = ""
+        announcementService.cancelPending(for: .quickFilter)
         pushEntriesToActiveView()
         needsLayout = true
         focusContentView()
+    }
+
+    internal func setQuickFilterQueryForTesting(_ query: String) {
+        quickFilterField.stringValue = query
+        filterText = query
+        pushEntriesToActiveView()
     }
 
     public func controlTextDidBeginEditing(_ obj: Notification) {
@@ -477,6 +574,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     public func controlTextDidEndEditing(_ obj: Notification) {
         if obj.object as? NSTextField === quickFilterField {
+            if quickFilterField.isUpdatingPlaceholder { return }
             isQuickFilterFocused = false
             applyQuickFilterTheme()
         }
@@ -578,8 +676,8 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     public func focusContentView(selectFirstIfEmpty: Bool = false) {
-        if !errorOverlayView.isHidden {
-            errorOverlayView.focusPrimaryAction()
+        if loadStateOverlay.isFullPaneOverlay {
+            loadStateOverlay.focusPrimaryAction()
             return
         }
         switch currentMode {
@@ -635,7 +733,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         galleryView.applyTheme()
         columnsView.applyTheme()
         spatialView.applyTheme()
-        errorOverlayView.applyTheme()
         searchFilterBar.applyTheme()
         loadStateOverlay.applyTheme()
         applyQuickFilterTheme()
@@ -654,6 +751,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             loadStateOverlay.triggerActionForTesting(action)
         }
     }
+
+    internal var quickFilterFieldForTesting: GotooFocusAwareTextField { quickFilterField }
+    internal var quickFilterBarForTesting: BackgroundView { quickFilterBar }
 
     private func applyQuickFilterTheme() {
         let theme = AppState.shared.resolvedTheme

@@ -4,7 +4,7 @@ import Foundation
 // MARK: - 1. 增强版文件简介窗口 (⌘I)
 
 @MainActor
-public final class FileInfoWindowController: NSWindowController, GotooThemeable {
+public final class FileInfoWindowController: GotooAccessibleWindowController, GotooThemeable {
 
     private var entries: [FileEntry]
     private var entry: FileEntry {
@@ -101,6 +101,7 @@ public final class FileInfoWindowController: NSWindowController, GotooThemeable 
             applyTheme()
             loadDetailsAsync()
         }
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -168,6 +169,7 @@ public final class FileInfoWindowController: NSWindowController, GotooThemeable 
         nameField.font = DesignTokens.fontTitle(14.5)
         nameField.isEditable = !entry.isRemote
         nameField.showsBorderOnlyWhenFocused = true
+        nameField.setAccessibilityLabel("文件名称")
         nameField.onSubmit = { [weak self] _ in self?.commitRename() }
         nameField.frame = NSRect(x: 78, y: y + 21, width: W - 98, height: 27)
         content.addSubview(nameField)
@@ -305,6 +307,7 @@ public final class FileInfoWindowController: NSWindowController, GotooThemeable 
             self?.window?.makeFirstResponder(nil)
         }
         commentField.frame = NSRect(x: 28, y: y + 2, width: W - 140, height: 26)
+        GotooAccessibilityHelpers.associateLabel(cmtTitle, with: commentField)
         content.addSubview(commentField)
 
         let saveCommentBtn = GotooPillButton(title: "保存备注", style: .neutral)
@@ -358,7 +361,7 @@ public final class FileInfoWindowController: NSWindowController, GotooThemeable 
 
             var rowChecks: [GotooPillButton] = []
             for (bIdx, bit) in bits.enumerated() {
-                let chip = GotooPillButton(title: bit.0, style: .neutral)
+                let chip = GotooPillButton(title: bit.0, style: .neutral, isToggleable: true)
                 chip.controlSize = .small
                 chip.font = DesignTokens.fontSmall(11)
                 let triad = (currentMode >> role.1) & 0b111
@@ -475,7 +478,7 @@ public final class FileInfoWindowController: NSWindowController, GotooThemeable 
         let initialSizeText =
             hasDir
             ? "正在统计总大小…"
-            : "\(ByteCountFormatter.string(fromByteCount: immediateFileBytes, countStyle: .file)) (\(immediateFileBytes) 字节)"
+            : "\(FileSizeFormatter.formatSystem(immediateFileBytes)) (\(immediateFileBytes) 字节)"
         var rowY = infoCardH - 30
         addMultiRow("总大小", sizeValLabel, rowY: rowY, text: initialSizeText)
 
@@ -584,7 +587,7 @@ public final class FileInfoWindowController: NSWindowController, GotooThemeable 
             let total = FileService.totalByteSize(of: localURLs)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                let str = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+                let str = FileSizeFormatter.formatSystem(total)
                 self.sizeValLabel.stringValue = "\(str) (\(total) 字节 · 共 \(count) 项)"
             }
         }
@@ -603,7 +606,7 @@ public final class FileInfoWindowController: NSWindowController, GotooThemeable 
                 let stats = FileService.calculateDirectorySize(at: targetURL)
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
-                    let str = ByteCountFormatter.string(fromByteCount: stats.bytes, countStyle: .file)
+                    let str = FileSizeFormatter.formatSystem(stats.bytes)
                     self.sizeValLabel.stringValue = "\(str) · 共 \(stats.itemCount) 个子项目"
                     self.subtitleLabel.stringValue = "\(self.entry.localizedKind) · \(str)"
                 }
@@ -825,7 +828,7 @@ public enum ConflictDecision: Sendable {
 }
 
 @MainActor
-public final class ConflictResolutionWindowController: NSWindowController, GotooThemeable {
+public final class ConflictResolutionWindowController: GotooAccessibleWindowController, GotooThemeable {
 
     private var decision: ConflictDecision = .skip
     private var didFinish = false
@@ -907,6 +910,7 @@ public final class ConflictResolutionWindowController: NSWindowController, Gotoo
         buildUI(sourceEntry: sourceEntry, existingEntry: existingEntry, remainingCount: remainingCount, allowMerge: allowMerge)
         registerForThemeUpdates()
         applyTheme()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1053,7 +1057,7 @@ public final class ConflictResolutionWindowController: NSWindowController, Gotoo
 // MARK: - 3. 图像格式转换与缩放窗口
 
 @MainActor
-public final class ConvertImageWindowController: NSWindowController, GotooThemeable {
+public final class ConvertImageWindowController: GotooAccessibleWindowController, GotooThemeable {
 
     private let entries: [FileEntry]
     public var onFinished: ((Int, [String]) -> Void)?
@@ -1089,6 +1093,7 @@ public final class ConvertImageWindowController: NSWindowController, GotooThemea
         buildUI()
         registerForThemeUpdates()
         applyTheme()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1158,6 +1163,7 @@ public final class ConvertImageWindowController: NSWindowController, GotooThemea
         formatPopUp.setCases(ImageOutputFormat.allCases, selected: .png, title: \.rawValue)
         formatPopUp.onSelect = { [weak self] _, _ in self?.formatChanged() }
         formatPopUp.frame = NSRect(x: 108, y: 205, width: W - 136, height: 26)
+        GotooAccessibilityHelpers.associateLabel(fmtLbl, with: formatPopUp)
         content.addSubview(formatPopUp)
 
         addLabel(qualityTitleLabel, y: 170)
@@ -1191,6 +1197,7 @@ public final class ConvertImageWindowController: NSWindowController, GotooThemea
             self?.maxDimField.isEnabled = on
             let theme = AppState.shared.resolvedTheme
             self?.maxDimLbl.textColor = on ? theme.inkPrimary : theme.inkTertiary
+            self?.rebuildKeyViewLoop()
         }
         content.addSubview(resizeSwitch)
 
@@ -1204,6 +1211,7 @@ public final class ConvertImageWindowController: NSWindowController, GotooThemea
         maxDimField.isEnabled = false
         maxDimField.frame = NSRect(x: W - 116, y: 128, width: 88, height: 25)
         maxDimField.onSubmit = { [weak self] _ in self?.startConvert() }
+        GotooAccessibilityHelpers.associateLabel(maxDimLbl, with: maxDimField)
         content.addSubview(maxDimField)
 
         noteLabel.font = DesignTokens.fontSmall(11)
@@ -1244,6 +1252,7 @@ public final class ConvertImageWindowController: NSWindowController, GotooThemea
         qualityTitleLabel.textColor = enabled ? theme.inkSecondary : theme.inkTertiary
         qualityValueLabel.isHidden = !enabled
         qualityHintLabel.isHidden = enabled
+        rebuildKeyViewLoop()
     }
 
     @objc private func sliderChanged() {

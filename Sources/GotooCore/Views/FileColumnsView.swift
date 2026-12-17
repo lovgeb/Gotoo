@@ -21,6 +21,7 @@ public final class FileColumnsView: NSView {
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
     public var onOpenSystemSettings: (() -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
     public override var acceptsFirstResponder: Bool { true }
 
@@ -48,7 +49,7 @@ public final class FileColumnsView: NSView {
     }
 
     private let scrollView = ColumnsHorizontalScrollView(frame: .zero)
-    private let columnsContainer = ColumnsContainerView(frame: .zero)
+    private let columnsContainer = FlippedView(frame: .zero)
     private let emptyView = EmptyFolderView(frame: .zero)
     private var isDropHighlighted = false
 
@@ -90,6 +91,14 @@ public final class FileColumnsView: NSView {
 
     internal func triggerColumnRetryForTesting(at depth: Int) {
         columnViews[safe: depth]?.triggerRetryForTesting()
+    }
+
+    internal func columnErrorOverlayForTesting(at depth: Int) -> DirectoryErrorOverlayView? {
+        columnViews[safe: depth]?.errorOverlayForTesting
+    }
+
+    internal func columnTableForTesting(at depth: Int) -> NSTableView? {
+        columnViews[safe: depth]?.tableForTesting
     }
 
     public var horizontalScrollOffset: CGFloat {
@@ -356,6 +365,10 @@ public final class FileColumnsView: NSView {
         return true
     }
 
+    internal func handleKeyEventForTesting(_ event: NSEvent) -> Bool {
+        (columnViews[safe: activeColumnDepth] ?? columnViews.first)?.handleKeyEvent(event) ?? false
+    }
+
     @discardableResult
     public func startInlineRename() -> Bool {
         let depth = activeColumnDepth
@@ -464,10 +477,11 @@ public final class FileColumnsView: NSView {
                     sortKey: self.sortKey,
                     ascending: self.sortAscending,
                     groupBy: self.groupBy,
-                    folderPlacement: self.folderPlacement
+                    folderPlacement: self.folderPlacement,
+                    clearLoadError: false
                 )
-                col.setLoadError(error)
                 self.clearColumns(from: depth + 1)
+                col.setLoadError(error)
                 self.selectedEntries = []
                 self.onSelectionChanged?([])
                 self.layoutColumns()
@@ -588,10 +602,11 @@ public final class FileColumnsView: NSView {
                     ascending: self.sortAscending,
                     groupBy: self.groupBy,
                     folderPlacement: self.folderPlacement,
-                    scrollToSelection: false
+                    scrollToSelection: false,
+                    clearLoadError: false
                 )
-                col.setLoadError(error)
                 self.clearColumns(from: depth + 1)
+                col.setLoadError(error)
                 if depth == self.activeColumnDepth {
                     self.selectedEntries = []
                     self.onSelectionChanged?([])
@@ -701,9 +716,16 @@ public final class FileColumnsView: NSView {
             watcher.stop()
             columnWatchers.removeValue(forKey: watchedDepth)
         }
+        var removedErroredColumn = false
         while columnViews.count > depth {
             let removed = columnViews.removeLast()
+            if removed.loadError != nil {
+                removedErroredColumn = true
+            }
             removed.removeFromSuperview()
+        }
+        if removedErroredColumn {
+            onKeyViewLoopNeedsRebuild?()
         }
     }
 
@@ -767,6 +789,9 @@ public final class FileColumnsView: NSView {
         col.onDropURLs = { [weak self] urls, dest, isCopy in
             self?.onDropURLs?(urls, dest, isCopy)
         }
+        col.onKeyViewLoopNeedsRebuild = { [weak self] in
+            self?.onKeyViewLoopNeedsRebuild?()
+        }
 
         columnViews.append(col)
         columnsContainer.addSubview(col)
@@ -779,6 +804,9 @@ public final class FileColumnsView: NSView {
             columnWatchers[depth] = watcher
         }
         layoutColumns()
+        if loadError != nil {
+            onKeyViewLoopNeedsRebuild?()
+        }
     }
 
     private func setActiveColumn(depth: Int) {
@@ -1009,10 +1037,6 @@ private final class VerticalPassthroughScrollView: GotooScrollView {
     }
 }
 
-private final class ColumnsContainerView: NSView {
-    override var isFlipped: Bool { true }
-}
-
 private final class MillerTableView: NSTableView {
     var onKeyAction: ((NSEvent) -> Bool)?
     var onBecameFirstResponder: (() -> Void)?
@@ -1100,7 +1124,21 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     var onDropURLs: (([URL], URL, Bool) -> Void)?
     var onOpenSystemSettings: (() -> Void)?
     var onRetryColumn: ((Int, URL) -> Void)?
-    var directoryURL: URL?
+    var onKeyViewLoopNeedsRebuild: (() -> Void)?
+    var directoryURL: URL? {
+        didSet {
+            updateDraggingSourceOperationMasks()
+        }
+    }
+    private func updateDraggingSourceOperationMasks() {
+        if FileDragDrop.isRemoteOrArchiveDirectory(directoryURL) {
+            table.setDraggingSourceOperationMask(FileDragDrop.remoteSourceOperationMask, forLocal: true)
+            table.setDraggingSourceOperationMask(FileDragDrop.remoteSourceOperationMask, forLocal: false)
+        } else {
+            table.setDraggingSourceOperationMask(FileDragDrop.localSourceOperationMask, forLocal: true)
+            table.setDraggingSourceOperationMask(FileDragDrop.externalSourceOperationMask, forLocal: false)
+        }
+    }
     private(set) var loadError: DirectoryLoadError?
     var columnDepth: Int { depth }
     var cutPaths: Set<String> = [] {
@@ -1141,6 +1179,8 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     private let depth: Int
     private(set) var entries: [FileEntry]
     private var displayRows: [DisplayRow] = []
+    private var entryRowIndices: [Int] = []
+    private var rowToEntryIndex: [Int?] = []
     private var sortKey: SortKey
     private var sortAscending: Bool
     private var groupBy: GroupByKey
@@ -1150,6 +1190,8 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
     private let rightHairline = HairlineView(frame: .zero)
     private let errorOverlay = DirectoryErrorOverlayView(frame: .zero, compact: true)
+    private var isUpdatingLoadError = false
+    private var pendingKeyViewLoopRebuild = false
     private var isSuppressingSelectCallback = false
     private var dropHighlightRow: Int?
     private var dropHighlightColumn: Bool = false
@@ -1269,6 +1311,8 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         if groupBy == .none {
             entries = newEntries
             displayRows = newEntries.map { .entry($0) }
+            entryRowIndices = Array(newEntries.indices)
+            rowToEntryIndex = newEntries.indices.map(Optional.some)
         } else {
             let groups = FileService.groupEntries(
                 newEntries,
@@ -1279,15 +1323,28 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             )
             var flatEntries: [FileEntry] = []
             var rows: [DisplayRow] = []
+            var entryRows: [Int] = []
+            var rowMap: [Int?] = []
+            flatEntries.reserveCapacity(newEntries.count)
+            rows.reserveCapacity(newEntries.count + groups.count)
+            entryRows.reserveCapacity(newEntries.count)
+            rowMap.reserveCapacity(newEntries.count + groups.count)
             for grp in groups {
                 rows.append(.groupHeader(title: grp.title, count: grp.entries.count, groupID: grp.id))
+                rowMap.append(nil)
                 for item in grp.entries {
+                    let entryIdx = flatEntries.count
+                    let rowIdx = rows.count
                     flatEntries.append(item)
                     rows.append(.entry(item))
+                    entryRows.append(rowIdx)
+                    rowMap.append(entryIdx)
                 }
             }
             entries = flatEntries
             displayRows = rows
+            entryRowIndices = entryRows
+            rowToEntryIndex = rowMap
         }
     }
 
@@ -1314,8 +1371,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         table.target = self
         table.doubleAction = #selector(actDouble)
         table.registerForDraggedTypes(FileDragDrop.acceptedDraggedTypes)
-        table.setDraggingSourceOperationMask(FileDragDrop.localSourceOperationMask, forLocal: true)
-        table.setDraggingSourceOperationMask(FileDragDrop.externalSourceOperationMask, forLocal: false)
+        updateDraggingSourceOperationMasks()
         table.onKeyAction = { [weak self] ev in
             self?.handleKeyEvent(ev) ?? false
         }
@@ -1371,6 +1427,9 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         errorOverlay.configure(error: loadError)
         errorOverlay.isHidden = (loadError == nil)
         scrollView.isHidden = (loadError != nil)
+        errorOverlay.onKeyViewLoopNeedsRebuild = { [weak self] in
+            self?.notifyKeyViewLoopNeedsRebuild()
+        }
         addSubview(errorOverlay)
         addSubview(rightHairline)
 
@@ -1379,7 +1438,26 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         bottomFadeScrim.refreshVisibility()
     }
 
+    private func notifyKeyViewLoopNeedsRebuild() {
+        if isUpdatingLoadError {
+            pendingKeyViewLoopRebuild = true
+            return
+        }
+        onKeyViewLoopNeedsRebuild?()
+    }
+
+    private func isWindowFirstResponderInErrorOverlay() -> Bool {
+        guard let responder = window?.firstResponder as? NSView else { return false }
+        return responder === errorOverlay || responder.isDescendant(of: errorOverlay)
+    }
+
     func setLoadError(_ error: DirectoryLoadError?) {
+        let wasOverlayVisible = !errorOverlay.isHidden
+        let hadFocusInOverlay = wasOverlayVisible && isWindowFirstResponderInErrorOverlay()
+        isUpdatingLoadError = true
+        pendingKeyViewLoopRebuild = false
+        defer { isUpdatingLoadError = false }
+
         loadError = error
         errorOverlay.configure(error: error)
         scrollView.isHidden = (error != nil)
@@ -1389,7 +1467,19 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             bottomFadeScrim.refreshVisibility()
         }
         needsLayout = true
+        isUpdatingLoadError = false
+        let needsRebuild = pendingKeyViewLoopRebuild
+        pendingKeyViewLoopRebuild = false
+        if needsRebuild {
+            onKeyViewLoopNeedsRebuild?()
+        }
+        if hadFocusInOverlay && errorOverlay.isHidden {
+            focusTable()
+        }
     }
+
+    var errorOverlayForTesting: DirectoryErrorOverlayView { errorOverlay }
+    var tableForTesting: NSTableView { table }
 
     func triggerRetryForTesting() {
         errorOverlay.retryButton.performClick(nil)
@@ -1451,11 +1541,15 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         ascending: Bool,
         groupBy: GroupByKey,
         folderPlacement: FolderPlacement,
-        scrollToSelection: Bool = true
+        scrollToSelection: Bool = true,
+        clearLoadError: Bool = true
     ) {
-        loadError = nil
-        errorOverlay.configure(error: nil)
-        scrollView.isHidden = false
+        if clearLoadError && (loadError != nil || !errorOverlay.isHidden) {
+            setLoadError(nil)
+        } else if clearLoadError {
+            loadError = nil
+            scrollView.isHidden = false
+        }
         self.sortKey = sortKey
         self.sortAscending = ascending
         self.groupBy = groupBy
@@ -1725,7 +1819,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
     }
 
-    private func handleKeyEvent(_ event: NSEvent) -> Bool {
+    func handleKeyEvent(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let charsLower = (event.charactersIgnoringModifiers ?? "").lowercased()
         switch event.keyCode {
@@ -1803,16 +1897,16 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
                 }
             }
         }
-        let rowToEntry: [(rowIndex: Int, entry: FileEntry)] = displayRows.enumerated().compactMap { idx, item in
-            guard case .entry(let e) = item else { return nil }
-            return (idx, e)
+        guard let character = TypeAheadMatcher.extractCharacter(from: event) else {
+            return false
         }
-        let curIdx =
-            table.selectedRow >= 0
-            ? rowToEntry.firstIndex(where: { $0.rowIndex == table.selectedRow })
+        let selectedRow = table.selectedRow
+        let curIdx: Int? =
+            selectedRow >= 0 && selectedRow < rowToEntryIndex.count
+            ? rowToEntryIndex[selectedRow]
             : nil
-        if let matched = typeAheadMatcher.feed(event: event, entries: rowToEntry.map(\.entry), currentIndex: curIdx),
-            let rowIdx = rowToEntry[safe: matched]?.rowIndex
+        if let matched = typeAheadMatcher.feed(character: character, entries: entries, currentIndex: curIdx),
+            let rowIdx = entryRowIndices[safe: matched]
         {
             table.selectRowIndexes(IndexSet(integer: rowIdx), byExtendingSelection: false)
             table.scrollRowToVisible(rowIdx)

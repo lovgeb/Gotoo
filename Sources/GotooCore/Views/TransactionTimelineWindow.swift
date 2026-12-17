@@ -13,7 +13,7 @@ private final class TimelineRootView: NSView {
 
 /// 工作区操作时间轴（Transaction Journal）：跨会话持久记录每次 AI / 手动文件变更批次，支持整批时间旅行撤回。
 @MainActor
-public final class TransactionTimelineWindowController: NSWindowController, GotooThemeable {
+public final class TransactionTimelineWindowController: NSWindowController, GotooThemeable, TextScaleResponsive {
 
     private let journal: TransactionJournal
     public let isEmbedded: Bool
@@ -22,8 +22,10 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     public let embeddedHeaderAccessoryView = NSView(frame: .zero)
     public var onRolledBack: ((String) -> Void)?
     public var onRequestClose: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
     private var records: [TransactionRecord] = []
     private var hasInitializedSplitPosition = false
+    private var announcementElement: Any { window ?? rootView.window ?? rootView }
     private var selectedRecord: TransactionRecord? {
         let row = txTable.selectedRow
         return records[safe: row]
@@ -31,6 +33,8 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
 
     public var isEdgeToEdgeEmbedded: Bool { isEmbedded }
     internal var splitViewForTesting: GotooCanvasSplitView { splitView }
+    internal var splitLayoutButtonForTesting: IconToolButton { splitLayoutBtn }
+    public func splitLayoutMenuForTesting() -> NSMenu { splitView.dividerActionMenu(forDividerAt: 0) }
 
     private let splitView: GotooCanvasSplitView
     private let txPane = NSView(frame: .zero)
@@ -44,6 +48,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     private let opsHeaderDivider = HairlineView(frame: .zero)
     private let summaryCountLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let inlineStatusLabel = NSTextField.gotooOpticallyCenteredLabel("", alignment: .right)
+    private let splitLayoutBtn = IconToolButton(symbol: "rectangle.split.2x1", tooltip: "调整分栏比例")
     private let refreshIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重新加载持久化事务日志")
     private let rollbackBtn = GotooPillButton(title: "回滚", symbol: "arrow.uturn.backward", style: .destructive)
 
@@ -106,9 +111,10 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         txTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         txTable.headerView = nil
         txTable.backgroundColor = .clear
-        txTable.rowHeight = 38
+        txTable.rowHeight = DesignTokens.scaledRowHeight(38)
         txTable.dataSource = self
         txTable.delegate = self
+        GotooAccessibilityHelpers.labelTable(txTable, label: "文件变更批次列表")
 
         let leftScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: txTable)
         emptyTxBox.isHidden = true
@@ -122,10 +128,11 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         opsTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         opsTable.headerView = nil
         opsTable.backgroundColor = .clear
-        opsTable.rowHeight = 38
+        opsTable.rowHeight = DesignTokens.scaledRowHeight(38)
         opsTable.selectionHighlightStyle = .none
         opsTable.dataSource = self
         opsTable.delegate = self
+        GotooAccessibilityHelpers.labelTable(opsTable, label: "批次操作明细列表")
 
         let rightScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: opsTable)
 
@@ -169,14 +176,31 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         inlineStatusLabel.translatesAutoresizingMaskIntoConstraints = false
         inlineStatusLabel.heightAnchor.constraint(equalToConstant: 22).isActive = true
 
+        let btnSize = DesignTokens.minPointerTargetSize
+
+        splitLayoutBtn.acceptsKeyboardFocus = true
+        splitLayoutBtn.symbolPointSize = 11.5
+        splitLayoutBtn.setAccessibilityLabel("调整分栏比例")
+        splitLayoutBtn.onClick = { [weak self] in
+            self?.presentSplitLayoutMenu()
+        }
+        splitLayoutBtn.onKeyboardOpenMenu = { [weak self] in
+            self?.presentSplitLayoutMenu()
+        }
+        splitLayoutBtn.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            splitLayoutBtn.widthAnchor.constraint(equalToConstant: btnSize),
+            splitLayoutBtn.heightAnchor.constraint(equalToConstant: btnSize),
+        ])
+
         refreshIconBtn.symbolPointSize = 11
         refreshIconBtn.onClick = { [weak self] in
             self?.reload()
         }
         refreshIconBtn.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            refreshIconBtn.widthAnchor.constraint(equalToConstant: 22),
-            refreshIconBtn.heightAnchor.constraint(equalToConstant: 22),
+            refreshIconBtn.widthAnchor.constraint(equalToConstant: btnSize),
+            refreshIconBtn.heightAnchor.constraint(equalToConstant: btnSize),
         ])
 
         rollbackBtn.title = "回滚"
@@ -187,12 +211,12 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         rollbackBtn.symbolPointSize = 9.5
         rollbackBtn.isHidden = true
         rollbackBtn.translatesAutoresizingMaskIntoConstraints = false
-        rollbackBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        rollbackBtn.heightAnchor.constraint(equalToConstant: btnSize).isActive = true
 
-        let rightStack = NSStackView(views: [inlineStatusLabel, refreshIconBtn, rollbackBtn])
+        let rightStack = NSStackView(views: [inlineStatusLabel, splitLayoutBtn, refreshIconBtn, rollbackBtn])
         rightStack.orientation = .horizontal
         rightStack.alignment = .centerY
-        rightStack.spacing = 4
+        rightStack.spacing = DesignTokens.compactControlGap
         rightStack.translatesAutoresizingMaskIntoConstraints = false
 
         embeddedHeaderAccessoryView.addSubview(summaryCountLabel)
@@ -267,8 +291,26 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         ])
     }
 
+    private func presentSplitLayoutMenu() {
+        let menu = splitView.dividerActionMenu(forDividerAt: 0)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: splitLayoutBtn.bounds.height + 2), in: splitLayoutBtn)
+    }
+
     public func rebuildKeyViewLoop() {
         DualHostWindowChrome.rebuildKeyViewLoop(window: window, rootView: timelineRoot, isEmbedded: isEmbedded)
+    }
+
+    public func applyTextScale() {
+        txTable.rowHeight = DesignTokens.scaledRowHeight(38)
+        opsTable.rowHeight = DesignTokens.scaledRowHeight(38)
+        if txTable.numberOfRows > 0 {
+            txTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<txTable.numberOfRows))
+        }
+        if opsTable.numberOfRows > 0 {
+            opsTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<opsTable.numberOfRows))
+        }
+        txTable.reloadData()
+        opsTable.reloadData()
     }
 
     public func applyTheme() {
@@ -287,10 +329,10 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         inlineStatusLabel.textColor = theme.inkSecondary
         emptyTxBox.applyTheme(theme)
         splitHairline.lineColor = theme.hairline
+        splitLayoutBtn.needsDisplay = true
         refreshIconBtn.needsDisplay = true
         rollbackBtn.needsDisplay = true
-        txTable.reloadData()
-        opsTable.reloadData()
+        applyTextScale()
     }
 
     public override func showWindow(_ sender: Any?) {
@@ -299,7 +341,12 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         ensureInitialSplitPosition()
     }
 
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .transactionTimeline)
+    }
+
     public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .transactionTimeline)
         DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }
 
@@ -342,7 +389,13 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         let journalRef = self.journal
         rollbackBtn.isEnabled = false
         refreshIconBtn.isEnabled = false
-        inlineStatusLabel.stringValue = "正在回滚…"
+        inlineStatusLabel.setAccessibleStatus(
+            "正在回滚…",
+            priority: .low,
+            channel: .transactionTimeline,
+            service: announcementService,
+            element: announcementElement
+        )
         inlineStatusLabel.isHidden = false
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = journalRef.rollback(transactionID: targetID)
@@ -352,15 +405,43 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
                 self.reloadSelecting(id: targetID)
                 switch result {
                 case .success(let msg):
-                    self.inlineStatusLabel.stringValue = msg
-                    self.inlineStatusLabel.isHidden = false
-                    self.onRolledBack?(msg)
+                    self.applyRollbackSuccess(msg)
                 case .failure(let err):
-                    self.inlineStatusLabel.stringValue = "回滚异常：\(err.message)"
-                    self.inlineStatusLabel.isHidden = false
+                    self.applyRollbackFailure(err.message)
                 }
             }
         }
+    }
+
+    private func applyRollbackSuccess(_ message: String) {
+        inlineStatusLabel.setAccessibleStatus(
+            message,
+            priority: .medium,
+            channel: .transactionTimeline,
+            service: announcementService,
+            element: announcementElement
+        )
+        inlineStatusLabel.isHidden = false
+        onRolledBack?(message)
+    }
+
+    private func applyRollbackFailure(_ errorMessage: String) {
+        inlineStatusLabel.setAccessibleStatus(
+            "回滚异常：\(errorMessage)",
+            priority: .high,
+            channel: .transactionTimeline,
+            service: announcementService,
+            element: announcementElement
+        )
+        inlineStatusLabel.isHidden = false
+    }
+
+    internal func applyRollbackSuccessForTesting(_ message: String) {
+        applyRollbackSuccess(message)
+    }
+
+    internal func applyRollbackFailureForTesting(_ errorMessage: String) {
+        applyRollbackFailure(errorMessage)
     }
 }
 

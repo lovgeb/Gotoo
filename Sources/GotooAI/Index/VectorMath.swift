@@ -1,6 +1,5 @@
 import Accelerate
 import Foundation
-import NaturalLanguage
 
 /// 向量数学工具（Accelerate vDSP SIMD 加速）与多语言零外部依赖本地文本嵌入器。
 public enum VectorMath {
@@ -37,6 +36,28 @@ public enum VectorMath {
         guard a.count == b.count, !a.isEmpty else { return 0 }
         var dot: Float = 0
         vDSP_dotpr(a, 1, b, 1, &dot, vDSP_Length(a.count))
+        guard dot.isFinite else { return 0 }
+        return max(-1, min(1, dot))
+    }
+
+    public static func dotProductNormalized(_ a: [Float], rawFloat32Bytes: UnsafeRawBufferPointer) -> Float {
+        let stride = MemoryLayout<Float>.stride
+        let expectedBytes = a.count * stride
+        guard !a.isEmpty, rawFloat32Bytes.count == expectedBytes, let baseAddress = rawFloat32Bytes.baseAddress else {
+            return 0
+        }
+        var dot: Float = 0
+        if Int(bitPattern: baseAddress) % MemoryLayout<Float>.alignment == 0 {
+            let bPtr = baseAddress.assumingMemoryBound(to: Float.self)
+            vDSP_dotpr(a, 1, bPtr, 1, &dot, vDSP_Length(a.count))
+        } else {
+            withUnsafeTemporaryAllocation(of: Float.self, capacity: a.count) { aligned in
+                if let dst = aligned.baseAddress {
+                    UnsafeMutableRawBufferPointer(aligned).copyMemory(from: rawFloat32Bytes)
+                    vDSP_dotpr(a, 1, dst, 1, &dot, vDSP_Length(a.count))
+                }
+            }
+        }
         guard dot.isFinite else { return 0 }
         return max(-1, min(1, dot))
     }
@@ -232,11 +253,5 @@ public enum SemanticEmbedder {
             hash &*= 1099511628211
         }
         return hash
-    }
-
-    /// 检查当前 macOS 环境是否已就绪原生 `NLContextualEmbedding` 英文资产。
-    public static func isAppleContextualEmbeddingAvailable() -> Bool {
-        guard let emb = NLContextualEmbedding(language: .english) else { return false }
-        return emb.hasAvailableAssets
     }
 }

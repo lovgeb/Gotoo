@@ -20,7 +20,20 @@ public final class FileGalleryView: NSView {
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
 
-    public var currentDirectory: URL?
+    public var currentDirectory: URL? {
+        didSet {
+            updateDraggingSourceOperationMasks()
+        }
+    }
+    private func updateDraggingSourceOperationMasks() {
+        if FileDragDrop.isRemoteOrArchiveDirectory(currentDirectory) {
+            stripCollection.setDraggingSourceOperationMask(FileDragDrop.remoteSourceOperationMask, forLocal: true)
+            stripCollection.setDraggingSourceOperationMask(FileDragDrop.remoteSourceOperationMask, forLocal: false)
+        } else {
+            stripCollection.setDraggingSourceOperationMask(FileDragDrop.localSourceOperationMask, forLocal: true)
+            stripCollection.setDraggingSourceOperationMask(FileDragDrop.externalSourceOperationMask, forLocal: false)
+        }
+    }
     public var cutPaths: Set<String> = [] {
         didSet {
             if cutPaths != oldValue {
@@ -33,7 +46,7 @@ public final class FileGalleryView: NSView {
     private let heroContainer = BackgroundView(frame: .zero)
     private let heroImageView = NSImageView()
     private let heroCodeScroll = GotooScrollView(frame: .zero)
-    private let heroCodeDocView = FlippedGalleryCodeDocView(frame: .zero)
+    private let heroCodeDocView = FlippedView(frame: .zero)
     private let heroCodeLabel = NSTextField(wrappingLabelWithString: "")
     private let heroTitleLabel = NSTextField(labelWithString: "画廊视图")
     private let heroMetaLabel = NSTextField(labelWithString: "")
@@ -955,10 +968,6 @@ public final class GalleryStripItem: NSCollectionViewItem {
             applySelectionAppearance()
         }
     }
-}
-
-private final class FlippedGalleryCodeDocView: NSView {
-    override var isFlipped: Bool { true }
 }
 
 @MainActor

@@ -150,8 +150,10 @@ struct SidebarAndResizeSyncOptimizationTests {
         #expect(button.toolTip == "Design · 已同步")
 
         // Clear dirty flags and re-apply identical inputs -> must be a no-op.
-        button.needsLayout = false
-        button.needsDisplay = false
+        button.layoutSubtreeIfNeeded()
+        button.layer?.displayIfNeeded()
+        #expect(button.needsLayout == false)
+        #expect(button.layer?.needsDisplay() == false)
         button.configure(
             title: "Design",
             iconName: "sparkles",
@@ -161,7 +163,7 @@ struct SidebarAndResizeSyncOptimizationTests {
         )
         #expect(button.configureApplyCountForTesting == 1)
         #expect(button.needsLayout == false)
-        #expect(button.needsDisplay == false)
+        #expect(button.layer?.needsDisplay() == false)
 
         // Changing isModified / changeHint triggers update.
         button.configure(
@@ -174,11 +176,11 @@ struct SidebarAndResizeSyncOptimizationTests {
         #expect(button.configureApplyCountForTesting == 2)
         #expect(button.toolTip == "Design · 1 项变动")
         #expect(button.needsLayout == true)
-        #expect(button.needsDisplay == true)
+        #expect(button.layer?.needsDisplay() == true)
 
         // Changing only changeHint (tooltip) triggers update.
-        button.needsLayout = false
-        button.needsDisplay = false
+        button.layoutSubtreeIfNeeded()
+        button.layer?.displayIfNeeded()
         button.configure(
             title: "Design",
             iconName: "sparkles",
@@ -190,8 +192,10 @@ struct SidebarAndResizeSyncOptimizationTests {
         #expect(button.toolTip == "Design · 2 项变动")
 
         // Identical call with same changeHint is a no-op again.
-        button.needsLayout = false
-        button.needsDisplay = false
+        button.layoutSubtreeIfNeeded()
+        button.layer?.displayIfNeeded()
+        #expect(button.needsLayout == false)
+        #expect(button.layer?.needsDisplay() == false)
         button.configure(
             title: "Design",
             iconName: "sparkles",
@@ -201,7 +205,7 @@ struct SidebarAndResizeSyncOptimizationTests {
         )
         #expect(button.configureApplyCountForTesting == 3)
         #expect(button.needsLayout == false)
-        #expect(button.needsDisplay == false)
+        #expect(button.layer?.needsDisplay() == false)
 
         // Changing iconName triggers update.
         button.configure(
@@ -364,5 +368,139 @@ struct SidebarAndResizeSyncOptimizationTests {
         #expect(elapsed < 2.0)
 
         controller.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window))
+    }
+
+    @MainActor
+    @Test("SidebarView.preferredFullWidth excludes sec-recent and .recent children")
+    func sidebarPreferredFullWidthExcludesRecentItems() {
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 240, height: 520))
+
+        let favSection = SidebarNode(
+            id: "sec-fav",
+            kind: .section,
+            title: "个人收藏",
+            children: [
+                SidebarNode(id: "fav-home", kind: .location, title: "主目录", iconName: "house.fill", path: "/Users/test"),
+                SidebarNode(id: "fav-docs", kind: .location, title: "文稿", iconName: "doc.fill", path: "/Users/test/Documents"),
+            ]
+        )
+        let volSection = SidebarNode(
+            id: "sec-vol",
+            kind: .section,
+            title: "磁盘卷",
+            children: [
+                SidebarNode(id: "vol-root", kind: .volume, title: "Macintosh HD", iconName: "internaldrive", subtitle: "可用 135 GB")
+            ]
+        )
+
+        sidebar.setNodes([favSection, volSection])
+        let baseWidth = sidebar.preferredFullWidth()
+        #expect(baseWidth < DesignTokens.sidebarMaxWidth)
+
+        let recentSection = SidebarNode(
+            id: "sec-recent",
+            kind: .section,
+            title: "最近访问",
+            children: [
+                SidebarNode(
+                    id: "recent-1",
+                    kind: .recent,
+                    title: "gotoo-test-151599FD-91E1-47F8-B872-0D07898015CE",
+                    iconName: "clock.arrow.circlepath",
+                    path: "/tmp/gotoo-test-151599FD-91E1-47F8-B872-0D07898015CE"
+                ),
+                SidebarNode(
+                    id: "recent-2",
+                    kind: .recent,
+                    title: "gotoo-test-61CC91D4-CF8D-47EB-9EC5-863B0A6C6A98",
+                    iconName: "clock.arrow.circlepath",
+                    path: "/tmp/gotoo-test-61CC91D4-CF8D-47EB-9EC5-863B0A6C6A98"
+                ),
+            ]
+        )
+        sidebar.setNodes([favSection, volSection, recentSection])
+        #expect(sidebar.preferredFullWidth() == baseWidth)
+
+        // Any .recent node in another section is also excluded.
+        let mixedSection = SidebarNode(
+            id: "sec-custom",
+            kind: .section,
+            title: "个人收藏",
+            children: [
+                SidebarNode(id: "fav-home-2", kind: .location, title: "主目录", iconName: "house.fill", path: "/Users/test"),
+                SidebarNode(
+                    id: "recent-inline",
+                    kind: .recent,
+                    title: "VeryLongRecentDirectoryName-151599FD-91E1-47F8-B872-0D07898015CE",
+                    iconName: "clock.arrow.circlepath",
+                    path: "/tmp/VeryLongRecentDirectoryName-151599FD-91E1-47F8-B872-0D07898015CE"
+                ),
+            ]
+        )
+        sidebar.setNodes([mixedSection, volSection])
+        #expect(sidebar.preferredFullWidth() == baseWidth)
+    }
+
+    @MainActor
+    @Test("MainWindowController launches at optimal sidebar width, auto-syncs, ignores recent items, and preserves manual overrides")
+    func mainWindowControllerStartsAtOptimalWidthAndAutoSyncsWithoutOverride() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-sidebar-opt-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        var initialSettings = UserSettings()
+        initialSettings.showSidebar = true
+        initialSettings.sidebarWidth = Double(DesignTokens.sidebarMaxWidth)
+        initialSettings.sidebarCompactRail = false
+        initialSettings.showPreview = true
+        initialSettings.previewWidth = Double(DesignTokens.previewDefaultWidth)
+        initialSettings.motionSpeed = .off
+        initialSettings.recentLocations = [
+            "/tmp/gotoo-test-151599FD-91E1-47F8-B872-0D07898015CE",
+            "/tmp/gotoo-test-61CC91D4-CF8D-47EB-9EC5-863B0A6C6A98",
+        ]
+
+        let isolatedState = AppState(
+            settingsURL: tempDir.appendingPathComponent("settings.json"),
+            initialSettings: initialSettings,
+            monitorVolumes: false
+        )
+        defer { isolatedState.detachFromSharedParent() }
+
+        let controller = MainWindowController(state: isolatedState)
+        let window = try #require(controller.window)
+        window.layoutIfNeeded()
+        controller.layoutWindowSubtree()
+        defer { controller.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window)) }
+
+        let initialOptimalW = controller.sidebarView.preferredFullWidth()
+        #expect(initialOptimalW < DesignTokens.sidebarMaxWidth)
+        #expect(abs(controller.sidebarView.frame.width - initialOptimalW) <= 1.5)
+        #expect(controller.sidebarZoomButton.toolTip?.hasPrefix("收起侧栏") == true)
+
+        // Adding another long recent location must not widen the sidebar.
+        isolatedState.updateSettings {
+            $0.recentLocations.insert("/tmp/gotoo-test-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", at: 0)
+        }
+        isolatedState.rebuildSidebarNodes()
+        #expect(abs(controller.sidebarView.frame.width - initialOptimalW) <= 1.5)
+
+        // Adding a wider non-recent item auto-syncs the sidebar to the new optimal width.
+        let longBookmarkDir = tempDir.appendingPathComponent("ExtremelyLongBookmarkFolderForOptimalWidthCheck", isDirectory: true)
+        try FileManager.default.createDirectory(at: longBookmarkDir, withIntermediateDirectories: true)
+        isolatedState.addBookmark(url: longBookmarkDir)
+        let expandedOptimalW = controller.sidebarView.preferredFullWidth()
+        #expect(expandedOptimalW > initialOptimalW + 4)
+        #expect(abs(controller.sidebarView.frame.width - expandedOptimalW) <= 1.5)
+
+        // Explicit manual split step sets override so subsequent sidebar node updates preserve manual width.
+        controller.stepSidebarSplit(delta: -24)
+        let manualW = controller.sidebarView.frame.width
+        #expect(abs(manualW - (expandedOptimalW - 24)) <= 2.0)
+
+        let longerBookmarkDir = tempDir.appendingPathComponent("EvenLongerBookmarkFolderTitleThatExceedsPreviousWidth", isDirectory: true)
+        try FileManager.default.createDirectory(at: longerBookmarkDir, withIntermediateDirectories: true)
+        isolatedState.addBookmark(url: longerBookmarkDir)
+        #expect(abs(controller.sidebarView.frame.width - manualW) <= 2.0)
     }
 }

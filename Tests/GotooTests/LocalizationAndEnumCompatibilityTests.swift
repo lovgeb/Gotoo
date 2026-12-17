@@ -244,6 +244,74 @@ struct LocalizationAndEnumCompatibilityTests {
         #expect(GotooL10n.text("enum.themePreset.nordic", localeIdentifier: "zh-Hans") == "北欧岩灰")
     }
 
+    @Test("Wave 2 GotooCore surfaces resolve English and Simplified Chinese translations")
+    func wave2GotooL10nResolvesBothLocales() {
+        let pairs: [(key: String, en: String, zhHans: String)] = [
+            ("errorMapper.fallback.operationIncomplete", "The operation could not be completed", "操作未能完成"),
+            ("onboarding.fullDiskAccess.title", "Enable Full Disk Access", "开启完全磁盘访问权限"),
+            ("shortcuts.category.file", "File", "文件"),
+            ("prefs.page.serviceHub.title", "Service Hub", "服务中枢"),
+            ("contextMenu.open", "Open", "打开"),
+            ("sidebar.filter.tooltip", "Filter Sidebar", "筛选侧栏"),
+            ("dirLoad.error.permissionDenied.title", "Unable to Access This Folder", "无法访问此文件夹"),
+            ("prefs.shortcuts.resetAll", "Reset All", "全部恢复默认"),
+        ]
+
+        for pair in pairs {
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "en") == pair.en)
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "zh-Hans") == pair.zhHans)
+        }
+    }
+
+    @Test("Wave 2 PreferenceSearchIndex populates localized entries and matches localized queries")
+    func wave2PreferenceSearchIndexLocalizedQueries() {
+        #expect(PreferencesPageID.allCases.count == 12)
+        for page in PreferencesPageID.allCases {
+            #expect(!page.title.isEmpty)
+            #expect(!page.subtitle.isEmpty)
+        }
+
+        #expect(!PreferenceSearchIndex.entries.isEmpty)
+        for entry in PreferenceSearchIndex.entries {
+            #expect(!entry.itemTitle.isEmpty)
+            #expect(!entry.sectionTitle.isEmpty)
+            #expect(!entry.subtitle.isEmpty)
+            #expect(!entry.keywords.isEmpty)
+        }
+
+        let generalQuery = GotooL10n.text("prefs.page.general.title", defaultValue: "General")
+        let generalResults = PreferenceSearchIndex.search(generalQuery)
+        #expect(generalResults.contains { $0.pageID == .general })
+
+        let serviceHubQuery = GotooL10n.text("prefs.page.serviceHub.title", defaultValue: "Service Hub")
+        let serviceHubResults = PreferenceSearchIndex.search(serviceHubQuery)
+        #expect(serviceHubResults.contains { $0.pageID == .serviceHub })
+    }
+
+    @Test("Wave 2 ShortcutRegistry actions and categories expose non-empty localized titles")
+    func wave2ShortcutRegistryLocalizedMetadata() {
+        #expect(ShortcutRegistry.allDescriptors.count == ShortcutActionID.allCases.count)
+        for descriptor in ShortcutRegistry.allDescriptors {
+            #expect(!descriptor.title.isEmpty)
+            #expect(!descriptor.category.isEmpty)
+        }
+    }
+
+    @MainActor
+    @Test("Wave 2 PermissionOnboardingSheet lays out without clipping controls")
+    func wave2PermissionOnboardingSheetDoesNotClip() {
+        let sheet = PermissionOnboardingSheetController()
+        sheet.window?.contentView?.layoutSubtreeIfNeeded()
+        if let content = sheet.window?.contentView {
+            let buttons = findSubviews(of: GotooPillButton.self, in: content)
+            #expect(buttons.count == 2)
+            for button in buttons {
+                #expect(button.frame.width >= button.fittingSize.width - 1)
+                #expect(button.frame.maxX <= content.bounds.maxX + 1)
+            }
+        }
+    }
+
     @MainActor
     private func findSubviews<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
         var result: [T] = []

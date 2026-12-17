@@ -4,6 +4,9 @@ import AppKit
 @MainActor
 public final class SidebarView: NSView, NSTextFieldDelegate {
 
+    public weak var stateOverride: AppState?
+    private var windowState: AppState { stateOverride ?? AppState.activeWindowState }
+
     public var onSelectNode: ((SidebarNode) -> Void)?
     public var onSaveWorkspace: (() -> Void)?
     public var onDeleteWorkspace: ((UUID) -> Void)?
@@ -44,58 +47,64 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public var onShowVolumeInfo: ((URL) -> Void)?
     public var onEmptyTrash: (() -> Void)?
     public var onNavigateRight: (() -> Void)?
+    public var onSearch: ((String, SearchScope) -> Void)?
+    public var onExitSearch: (() -> Void)?
+    public var onSearchFocusChanged: ((Bool) -> Void)?
+    public var onSearchScopeChanged: ((SearchScope) -> Void)?
+    public var onSearchMatchContentChanged: ((Bool) -> Void)?
 
     public var outlineView: NSOutlineView { outline }
     public private(set) var isOutlineFocused: Bool = false
 
-    private let filterTriggerBtn = GotooPillButton(
+    private let searchTriggerBtn = GotooPillButton(
         title: "",
-        symbol: "line.3.horizontal.decrease",
+        symbol: "magnifyingglass",
         style: .ghost,
         compactIconOnly: true,
-        tooltip: "筛选侧栏"
+        tooltip: GotooL10n.text("sidebar.search.tooltip", defaultValue: "Search Files"),
+        isToggleable: true
     )
     private let addIntegrationBtn = GotooPillButton(
         title: "",
         symbol: "plus",
         style: .ghost,
         compactIconOnly: true,
-        tooltip: "添加工作区、云盘或远程连接"
+        tooltip: GotooL10n.text("sidebar.addIntegration.tooltip", defaultValue: "Add Workspace, Cloud Drive, or Remote Connection")
     )
-    private let filterContainer = BackgroundView(frame: .zero)
-    private let filterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease", pointSize: 10.5, weight: .medium)
-    private let filterField = SidebarFilterTextField(frame: .zero)
-    private let filterCountLabel = NSTextField.gotooOpticallyCenteredLabel(
-        "",
-        font: DesignTokens.fontMonoDigits(10, weight: .medium),
-        alignment: .right
-    )
-    private let filterClearBtn = SidebarFilterClearButton(
+    private let searchContainer = BackgroundView(frame: .zero)
+    private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 10.5, weight: .medium)
+    private let searchField = GotooFocusAwareTextField(frame: .zero)
+    private let searchClearBtn = SidebarSearchClearButton(
         symbol: "xmark",
         pointSize: 9.5,
         weight: .semibold,
-        tooltip: "关闭筛选 (Esc)"
+        tooltip: GotooL10n.text("sidebar.search.closeTooltip", defaultValue: "Close Search (Esc)")
     )
-    private let compactFilterClearBtn = SidebarFilterClearButton(
+    private let compactSearchClearBtn = SidebarSearchClearButton(
         symbol: "xmark.circle.fill",
         pointSize: 10.5,
         weight: .medium,
-        tooltip: "清除筛选"
+        tooltip: GotooL10n.text("sidebar.search.clear", defaultValue: "Clear Search")
     )
-    private let filterEmptyStateView = SidebarFilterEmptyStateView(frame: .zero)
-    private var compactFilterPopover: SidebarCompactFilterPopoverController?
+    private var compactSearchPopover: CompactSearchPopoverController?
     private let scrollView = GotooScrollView(frame: .zero)
     private let outline = SidebarOutlineView(frame: .zero)
     private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
 
     private var nodes: [SidebarNode] = []
-    private var nodesFilterQuery: String = ""
     private var selectedPath: String?
     private var isSuppressingSelectionCallback = false
     private var isApplyingExpandState = false
     private var hasTemporaryFocusSelection = false
-    private var isFilterVisible = false
-    private var isFilterFocused = false
+    private var isSearchExpanded = false
+    public private(set) var isSearchFocused = false
+    private var currentSearchQuery = ""
+    private var currentSearchScope: SearchScope = .currentFolder
+    private var currentIsSearching = false
+    private var currentSearchMatchContent = false
+    private var currentHasActiveSmartFolder = false
+    private var currentIsRemotePane = false
+    private var isUpdatingSearchFieldProgrammatically = false
     private var lastPlaceholderText: String?
     private var lastPlaceholderFont: NSFont?
     private var lastPlaceholderColor: NSColor?
@@ -104,6 +113,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private var pendingHoverExpandSectionID: String?
     private var hoverExpandTask: Task<Void, Never>?
     private var hoverCollapseTask: Task<Void, Never>?
+    private var searchDebounceWorkItem: DispatchWorkItem?
+    private var pendingDebouncedSearch: (query: String, scope: SearchScope)?
+    internal var searchDebounceInterval: TimeInterval = AppState.isRunningUnitTests ? 0 : 0.25
     private var isContextMenuOpen = false
     private var pendingContextMenuRow: Int?
     public private(set) var isCompactRail: Bool = false
@@ -120,22 +132,24 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public private(set) var typographyTier: TypographyTier = .standard
 
     // MARK: - Testing Accessors
-    internal var isFilterBarVisibleForTesting: Bool { isFilterVisible }
-    internal var isFilterFocusedForTesting: Bool { isFilterFocused }
-    internal var filterContainerForTesting: NSView { filterContainer }
-    internal var filterFieldForTesting: NSTextField { filterField }
-    internal var filterIconForTesting: NSView { filterIcon }
-    internal var filterClearButtonForTesting: NSView { filterClearBtn }
-    internal var filterTriggerButtonForTesting: NSView { filterTriggerBtn }
+    internal var isSearchExpandedForTesting: Bool { isSearchExpanded }
+    internal var isSearchFocusedForTesting: Bool { isSearchFocused }
+    internal var searchContainerForTesting: BackgroundView { searchContainer }
+    internal var searchFieldForTesting: GotooFocusAwareTextField { searchField }
+    internal var searchIconForTesting: NSView { searchIcon }
+    internal var searchClearButtonForTesting: SidebarSearchClearButton { searchClearBtn }
+    internal var searchTriggerButtonForTesting: GotooPillButton { searchTriggerBtn }
     internal var addIntegrationButtonForTesting: NSView { addIntegrationBtn }
-    internal var filterCountLabelForTesting: NSTextField { filterCountLabel }
-    internal var filterEmptyStateViewForTesting: NSView { filterEmptyStateView }
-    internal var compactFilterClearButtonForTesting: NSView { compactFilterClearBtn }
-    internal var compactFilterPopoverForTesting: SidebarCompactFilterPopoverController? { compactFilterPopover }
-    internal var isCompactFilterPopoverShownForTesting: Bool { compactFilterPopover?.isShown == true }
+    internal var compactSearchClearButtonForTesting: SidebarSearchClearButton { compactSearchClearBtn }
+    internal var compactSearchPopoverForTesting: CompactSearchPopoverController? { compactSearchPopover }
+    internal var isCompactSearchPopoverShownForTesting: Bool { compactSearchPopover?.isShown == true }
 
-    internal func openFilterFromTriggerForTesting() {
-        filterTriggerClicked()
+    internal func openSearchFromTriggerForTesting() {
+        searchTriggerClicked()
+    }
+
+    internal func triggerSearchExitForTesting() {
+        exitSearchFromSidebar()
     }
 
     internal func buildAddIntegrationMenuForTesting() -> NSMenu {
@@ -165,14 +179,12 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         typographyTier = tier
         invalidatePreferredFullWidthCache()
         let scale = DesignTokens.typography(for: tier)
-        filterTriggerBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.sectionSize)
-        filterTriggerBtn.needsDisplay = true
+        searchTriggerBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.sectionSize)
+        searchTriggerBtn.needsDisplay = true
         addIntegrationBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.sectionSize)
         addIntegrationBtn.needsDisplay = true
-        filterField.font = scale.controlFont
-        filterCountLabel.font = scale.microMonoFont
-        filterEmptyStateView.setTypographyTier(tier)
-        compactFilterPopover?.setTypographyTier(tier)
+        searchField.font = scale.controlFont
+        compactSearchPopover?.setTypographyTier(tier)
         applyTheme()
     }
 
@@ -180,14 +192,16 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         isCompactRail ? nodes.filter { !$0.children.isEmpty } : nodes
     }
 
-    private var hasActiveFilter: Bool {
-        !AppState.shared.sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var hasActiveSearch: Bool {
+        !activeSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || currentIsSearching
+            || currentSearchMatchContent
+            || currentHasActiveSmartFolder
     }
 
     private func isSectionCollapsedInCompactRail(_ node: SidebarNode) -> Bool {
         isCompactRail
             && node.kind == .section
-            && !hasActiveFilter
             && collapsedSectionIDs.contains(node.id)
             && hoverExpandedSectionID != node.id
     }
@@ -214,14 +228,17 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         wantsLayer = true
         clipsToBounds = true
 
-        filterTriggerBtn.font = DesignTokens.fontMicro(10.5)
-        filterTriggerBtn.compactIconOnly = true
-        filterTriggerBtn.symbolPointSize = 10.5
-        filterTriggerBtn.cornerRadius = DesignTokens.radiusControl
-        filterTriggerBtn.horizontalPadding = 5
-        filterTriggerBtn.verticalPadding = 2
-        filterTriggerBtn.target = self
-        filterTriggerBtn.action = #selector(filterTriggerClicked)
+        searchTriggerBtn.font = DesignTokens.fontMicro(10.5)
+        searchTriggerBtn.compactIconOnly = true
+        searchTriggerBtn.symbolPointSize = 10.5
+        searchTriggerBtn.cornerRadius = DesignTokens.radiusControl
+        searchTriggerBtn.horizontalPadding = 5
+        searchTriggerBtn.verticalPadding = 2
+        searchTriggerBtn.setAccessibilityLabel(
+            GotooL10n.text("sidebar.search.accessibilityLabel", defaultValue: "Search Files")
+        )
+        searchTriggerBtn.target = self
+        searchTriggerBtn.action = #selector(searchTriggerClicked)
 
         addIntegrationBtn.font = DesignTokens.fontMicro(10.5)
         addIntegrationBtn.compactIconOnly = true
@@ -229,37 +246,35 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         addIntegrationBtn.cornerRadius = 5
         addIntegrationBtn.horizontalPadding = 5
         addIntegrationBtn.verticalPadding = 2
-        addIntegrationBtn.setAccessibilityLabel("添加侧栏集成")
+        addIntegrationBtn.setAccessibilityLabel(
+            GotooL10n.text("sidebar.addIntegration.title", defaultValue: "Add Sidebar Integration")
+        )
         addIntegrationBtn.target = self
         addIntegrationBtn.action = #selector(addIntegrationClicked)
 
-        filterContainer.cornerRadius = DesignTokens.radiusControl
-        filterContainer.borderWidth = DesignTokens.strokeHairline
-        filterContainer.isHidden = true
+        searchContainer.cornerRadius = DesignTokens.radiusControl
+        searchContainer.borderWidth = DesignTokens.strokeHairline
+        searchContainer.isHidden = true
 
-        filterField.font = DesignTokens.typography(for: typographyTier).controlFont
-        filterField.delegate = self
-        filterField.onFocusChanged = { [weak self] focused in
-            self?.handleFilterFieldFocusChanged(focused)
+        searchField.font = DesignTokens.typography(for: typographyTier).controlFont
+        searchField.delegate = self
+        searchField.setAccessibilityLabel(
+            GotooL10n.text("sidebar.search.accessibilityLabel", defaultValue: "Search Files")
+        )
+        searchField.onFocusChanged = { [weak self] focused in
+            self?.handleSearchFieldFocusChanged(focused)
         }
 
-        filterCountLabel.isHidden = true
-
-        filterClearBtn.onClick = { [weak self] in
-            self?.handleInlineFilterClearClicked()
+        searchClearBtn.onClick = { [weak self] in
+            self?.exitSearchFromSidebar()
         }
-        for v: NSView in [filterIcon, filterField, filterCountLabel, filterClearBtn] {
-            filterContainer.addSubview(v)
+        for v: NSView in [searchIcon, searchField, searchClearBtn] {
+            searchContainer.addSubview(v)
         }
 
-        compactFilterClearBtn.isHidden = true
-        compactFilterClearBtn.onClick = { [weak self] in
-            self?.clearCompactFilter()
-        }
-
-        filterEmptyStateView.isHidden = true
-        filterEmptyStateView.onClearFilter = { [weak self] in
-            self?.clearAndCollapseFilter()
+        compactSearchClearBtn.isHidden = true
+        compactSearchClearBtn.onClick = { [weak self] in
+            self?.exitSearchFromSidebar()
         }
 
         outline.style = .plain
@@ -366,7 +381,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             guard let self, self.outline.numberOfRows > 0 else { return nil }
             return self.outline.rect(ofRow: self.outline.numberOfRows - 1).maxY + 12
         }
-        for v: NSView in [scrollView, filterEmptyStateView, bottomFadeScrim, filterTriggerBtn, addIntegrationBtn, compactFilterClearBtn, filterContainer] {
+        for v: NSView in [scrollView, bottomFadeScrim, searchTriggerBtn, addIntegrationBtn, compactSearchClearBtn, searchContainer] {
             addSubview(v)
         }
         applyTheme()
@@ -383,65 +398,29 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
     }
 
-    private var activeFilterQuery: String {
-        if filterField.currentEditor() != nil {
-            return filterField.stringValue
+    private var activeSearchQuery: String {
+        if searchField.currentEditor() != nil {
+            return searchField.stringValue
         }
-        return AppState.shared.sidebarFilter
+        return currentSearchQuery
     }
 
-    private func matchedSelectableCount() -> Int {
-        let q = activeFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let shouldFilterLocally = !q.isEmpty && (nodesFilterQuery != activeFilterQuery)
-        var count = 0
-        for section in nodes {
-            if section.kind == .section {
-                for child in section.children where child.isSelectable {
-                    if !shouldFilterLocally || Self.nodeMatchesQuery(child, query: q) {
-                        count += 1
-                    }
-                }
-            } else if section.isSelectable {
-                if !shouldFilterLocally || Self.nodeMatchesQuery(section, query: q) {
-                    count += 1
-                }
-            }
-        }
-        return count
-    }
-
-    private static func nodeMatchesQuery(_ node: SidebarNode, query: String) -> Bool {
-        if node.title.localizedCaseInsensitiveContains(query) {
-            return true
-        }
-        if let sub = node.subtitle, sub.localizedCaseInsensitiveContains(query) {
-            return true
-        }
-        if let path = node.path {
-            let last = URL(fileURLWithPath: path).lastPathComponent
-            if !last.isEmpty && last.localizedCaseInsensitiveContains(query) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private var usesCompactFilterChrome: Bool {
+    private var usesCompactSearchChrome: Bool {
         isCompactRail || (bounds.width > 0 && bounds.width < DesignTokens.sidebarCompactRailSwitchThreshold)
     }
 
-    @objc private func filterTriggerClicked() {
-        if usesCompactFilterChrome {
-            if compactFilterPopover?.isShown == true {
-                compactFilterPopover?.closePopover()
+    @objc private func searchTriggerClicked() {
+        if usesCompactSearchChrome {
+            if compactSearchPopover?.isShown == true {
+                compactSearchPopover?.closePopover(reason: .userKeyboard)
                 return
             }
-            if compactFilterPopover?.recentlyDismissed == true {
+            if compactSearchPopover?.recentlyDismissed == true {
                 return
             }
-            openCompactFilterPopover()
+            openCompactSearchPopover()
         } else {
-            openFilterBar()
+            focusSearch()
         }
     }
 
@@ -451,12 +430,28 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     }
 
     private func buildAddIntegrationMenu() -> NSMenu {
-        let menu = NSMenu(title: "添加侧栏集成")
+        let menu = NSMenu(title: GotooL10n.text("sidebar.addIntegration.title", defaultValue: "Add Sidebar Integration"))
         let entries: [(title: String, symbol: String, action: Selector)] = [
-            ("新建工作区…", "square.stack.3d.up", #selector(footerAddWorkspace)),
-            ("添加云端存储…", "icloud.and.arrow.up", #selector(footerAddCloudDrive)),
-            ("连接远程服务器…", "server.rack", #selector(footerAddRemoteServer)),
-            ("配置 Tailscale…", "bolt.horizontal.circle", #selector(footerAddTailscale)),
+            (
+                GotooL10n.text("sidebar.addIntegration.newWorkspace", defaultValue: "New Workspace…"),
+                "square.stack.3d.up",
+                #selector(footerAddWorkspace)
+            ),
+            (
+                GotooL10n.text("sidebar.addIntegration.addCloudDrive", defaultValue: "Add Cloud Storage…"),
+                "icloud.and.arrow.up",
+                #selector(footerAddCloudDrive)
+            ),
+            (
+                GotooL10n.text("sidebar.addIntegration.connectServer", defaultValue: "Connect Remote Server…"),
+                "server.rack",
+                #selector(footerAddRemoteServer)
+            ),
+            (
+                GotooL10n.text("sidebar.addIntegration.configureTailscale", defaultValue: "Configure Tailscale…"),
+                "bolt.horizontal.circle",
+                #selector(footerAddTailscale)
+            ),
         ]
         for entry in entries {
             let item = NSMenuItem(title: entry.title, action: entry.action, keyEquivalent: "")
@@ -486,204 +481,361 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         activateFooterIntegration(.tailscale)
     }
 
-    private func openFilterBar() {
-        guard !usesCompactFilterChrome else {
-            openCompactFilterPopover()
-            return
+    public func syncSearchState(
+        query: String,
+        scope: SearchScope,
+        isSearching: Bool,
+        matchContent: Bool,
+        hasActiveSmartFolder: Bool,
+        isRemotePane: Bool
+    ) {
+        currentSearchQuery = query
+        currentSearchScope = scope
+        currentIsSearching = isSearching
+        currentSearchMatchContent = matchContent
+        currentHasActiveSmartFolder = hasActiveSmartFolder
+        currentIsRemotePane = isRemotePane
+
+        if searchField.currentEditor() == nil && searchField.stringValue != query {
+            isUpdatingSearchFieldProgrammatically = true
+            searchField.isSuppressingResignFocus = true
+            searchField.stringValue = query
+            searchField.isSuppressingResignFocus = false
+            isUpdatingSearchFieldProgrammatically = false
         }
-        isFilterVisible = true
-        filterTriggerBtn.isHidden = true
-        addIntegrationBtn.isHidden = true
-        filterContainer.isHidden = false
-        refreshFilterUIState()
+
+        if !usesCompactSearchChrome {
+            if hasActiveSearch {
+                isSearchExpanded = true
+            } else if !isSearchFocused {
+                isSearchExpanded = false
+            }
+        }
+
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.updateState(
+                query: query,
+                scope: scope,
+                matchContent: matchContent,
+                isRemotePane: isRemotePane
+            )
+        }
+        refreshSearchUIState()
         needsLayout = true
-        layoutSubtreeIfNeeded()
-        window?.makeFirstResponder(filterField)
-        if !filterField.stringValue.isEmpty, let editor = filterField.currentEditor() as? NSTextView {
-            editor.selectedRange = NSRange(location: editor.string.utf16.count, length: 0)
-        }
-        filterField.recenterEditorIfNeeded()
     }
 
-    private func ensureCompactFilterPopover() -> SidebarCompactFilterPopoverController {
-        if let existing = compactFilterPopover {
+    public func setSearchQueryText(_ text: String, scope: SearchScope? = nil) {
+        cancelPendingSearchDebounce()
+        currentSearchQuery = text
+        if let scope {
+            currentSearchScope = scope
+        }
+        isUpdatingSearchFieldProgrammatically = true
+        searchField.isSuppressingResignFocus = true
+        if searchField.stringValue != text {
+            searchField.stringValue = text
+        }
+        searchField.isSuppressingResignFocus = false
+        isUpdatingSearchFieldProgrammatically = false
+
+        if !usesCompactSearchChrome && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            isSearchExpanded = true
+        }
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.updateState(
+                query: text,
+                scope: currentSearchScope,
+                matchContent: currentSearchMatchContent,
+                isRemotePane: currentIsRemotePane
+            )
+        }
+        refreshSearchUIState()
+        needsLayout = true
+    }
+
+    public func focusSearch() {
+        guard !usesCompactSearchChrome else {
+            openCompactSearchPopover()
+            return
+        }
+        isSearchExpanded = true
+        searchTriggerBtn.isHidden = true
+        addIntegrationBtn.isHidden = true
+        searchContainer.isHidden = false
+        refreshSearchUIState()
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        if let win = window {
+            if win.firstResponder === searchField || win.firstResponder === searchField.currentEditor() {
+                if !searchField.stringValue.isEmpty {
+                    searchField.currentEditor()?.selectAll(nil)
+                }
+                handleSearchFieldFocusChanged(true)
+            } else if win.makeFirstResponder(searchField) {
+                if !searchField.stringValue.isEmpty {
+                    searchField.currentEditor()?.selectAll(nil)
+                }
+                handleSearchFieldFocusChanged(true)
+            }
+        }
+        searchField.recenterEditorIfNeeded()
+    }
+
+    public func resignSearchFocusIfNeeded() {
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.closePopover(reason: .hostWindowEvent)
+        }
+        let fieldFocused =
+            isSearchFocused
+            || window?.firstResponder === searchField
+            || window?.firstResponder === searchField.currentEditor()
+        guard fieldFocused else { return }
+        cancelPendingSearchDebounce()
+        isSearchFocused = false
+        if !hasActiveSearch {
+            isSearchExpanded = false
+            searchContainer.isHidden = true
+            searchTriggerBtn.isHidden = false
+            addIntegrationBtn.isHidden = false
+        }
+        refreshSearchUIState()
+        if let win = window,
+            win.firstResponder === searchField || win.firstResponder === searchField.currentEditor()
+        {
+            win.makeFirstResponder(nil)
+        }
+        needsLayout = true
+    }
+
+    public func dismissCompactSearchPopoverIfNeeded() {
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.closePopover(reason: .hostWindowEvent)
+        }
+    }
+
+    private func ensureCompactSearchPopover() -> CompactSearchPopoverController {
+        if let existing = compactSearchPopover {
             return existing
         }
-        let pop = SidebarCompactFilterPopoverController()
+        let pop = CompactSearchPopoverController()
         pop.setTypographyTier(typographyTier)
-        pop.onQueryChanged = { [weak self] q in
+        pop.searchDebounceInterval = searchDebounceInterval
+        pop.onQueryChanged = { [weak self] q, scope in
             guard let self else { return }
-            self.filterField.stringValue = q
-            AppState.shared.sidebarFilter = q
-            self.refreshFilterUIState()
-            self.needsLayout = true
+            self.setSearchQueryText(q, scope: scope)
+            self.onSearch?(q, scope)
         }
-        pop.onSelectNode = { [weak self] node in
+        pop.onSubmitSearch = { [weak self] q, scope in
             guard let self else { return }
-            let row = self.outline.row(forItem: node)
-            if row >= 0 {
-                self.isSuppressingSelectionCallback = true
-                self.outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-                self.isSuppressingSelectionCallback = false
-                self.outline.scrollRowToVisible(row)
-                self.refreshRowSelectionAppearance()
-            } else if let path = node.path {
-                self.highlightMatching(path: path)
-            }
-            self.activateNode(node)
+            self.setSearchQueryText(q, scope: scope)
+            self.onSearch?(q, scope)
         }
-        pop.onClearFilter = { [weak self] in
-            self?.clearCompactFilter(closePopover: false)
+        pop.onExitSearch = { [weak self] in
+            self?.exitSearchFromSidebar()
+        }
+        pop.onScopeChanged = { [weak self] scope in
+            guard let self else { return }
+            self.currentSearchScope = scope
+            self.onSearchScopeChanged?(scope)
+        }
+        pop.onMatchContentChanged = { [weak self] matchContent in
+            guard let self else { return }
+            self.currentSearchMatchContent = matchContent
+            self.onSearchMatchContentChanged?(matchContent)
+        }
+        pop.onFocusChanged = { [weak self] focused in
+            guard let self else { return }
+            if !self.isCompactRail { return }
+            self.onSearchFocusChanged?(focused)
         }
         pop.onPopoverClosed = { [weak self] in
             guard let self else { return }
-            self.refreshFilterUIState()
+            self.refreshSearchUIState()
             self.needsLayout = true
         }
-        compactFilterPopover = pop
+        compactSearchPopover = pop
         return pop
     }
 
-    private func openCompactFilterPopover() {
-        let pop = ensureCompactFilterPopover()
+    private func openCompactSearchPopover() {
+        let pop = ensureCompactSearchPopover()
         pop.setTypographyTier(typographyTier)
-        let query = AppState.shared.sidebarFilter
-        if filterField.stringValue != query {
-            filterField.stringValue = query
+        pop.searchDebounceInterval = searchDebounceInterval
+        let query = activeSearchQuery
+        if searchField.stringValue != query {
+            isUpdatingSearchFieldProgrammatically = true
+            searchField.isSuppressingResignFocus = true
+            searchField.stringValue = query
+            searchField.isSuppressingResignFocus = false
+            isUpdatingSearchFieldProgrammatically = false
         }
         let sidebarFrameInWindow = convert(bounds, to: nil)
         pop.present(
-            from: filterTriggerBtn,
-            sidebarFrameInWindow: sidebarFrameInWindow,
-            sections: nodes,
+            from: searchTriggerBtn,
+            placement: .beside(sidebarFrameInWindow: sidebarFrameInWindow),
             query: query,
-            filterLocally: nodesFilterQuery != query
+            scope: currentSearchScope,
+            matchContent: currentSearchMatchContent,
+            isRemotePane: currentIsRemotePane
         )
-        refreshFilterUIState()
+        refreshSearchUIState()
         needsLayout = true
     }
 
-    private func handleInlineFilterClearClicked() {
-        if hasActiveFilter && isFilterFocused {
-            filterField.stringValue = ""
-            AppState.shared.sidebarFilter = ""
-            refreshFilterUIState()
-            needsLayout = true
-            layoutSubtreeIfNeeded()
-            if window?.firstResponder !== filterField.currentEditor() {
-                window?.makeFirstResponder(filterField)
+    private func scheduleDebouncedSearch(_ query: String, scope: SearchScope) {
+        cancelPendingSearchDebounce()
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searchDebounceInterval <= 0 {
+            onSearch?(query, scope)
+            return
+        }
+        pendingDebouncedSearch = (query: query, scope: scope)
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.searchDebounceWorkItem = nil
+                let pending = self.pendingDebouncedSearch ?? (query: query, scope: scope)
+                self.pendingDebouncedSearch = nil
+                self.onSearch?(pending.query, pending.scope)
             }
-            filterField.recenterEditorIfNeeded()
-        } else {
-            clearAndCollapseFilter()
         }
-    }
-
-    private func clearCompactFilter(closePopover: Bool = true) {
-        if !filterField.stringValue.isEmpty {
-            filterField.stringValue = ""
-        }
-        if !AppState.shared.sidebarFilter.isEmpty {
-            AppState.shared.sidebarFilter = ""
-        }
-        if closePopover {
-            compactFilterPopover?.closePopover()
-        }
-        refreshFilterUIState()
+        searchDebounceWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + searchDebounceInterval, execute: work)
+        refreshSearchUIState()
         needsLayout = true
     }
 
-    private func clearAndCollapseFilter() {
-        if !filterField.stringValue.isEmpty {
-            filterField.stringValue = ""
-        }
-        if !AppState.shared.sidebarFilter.isEmpty {
-            AppState.shared.sidebarFilter = ""
-        }
-        isFilterVisible = false
-        isFilterFocused = false
-        filterContainer.isHidden = true
-        filterTriggerBtn.isHidden = false
+    private func cancelPendingSearchDebounce() {
+        searchDebounceWorkItem?.cancel()
+        searchDebounceWorkItem = nil
+        pendingDebouncedSearch = nil
+    }
+
+    private func flushPendingSearchDebounce() {
+        guard let pending = pendingDebouncedSearch else { return }
+        cancelPendingSearchDebounce()
+        onSearch?(pending.query, pending.scope)
+    }
+
+    private func exitSearchFromSidebar() {
+        cancelPendingSearchDebounce()
+        isUpdatingSearchFieldProgrammatically = true
+        searchField.isSuppressingResignFocus = true
+        searchField.stringValue = ""
+        searchField.isSuppressingResignFocus = false
+        isUpdatingSearchFieldProgrammatically = false
+        currentSearchQuery = ""
+        currentIsSearching = false
+        currentSearchMatchContent = false
+        currentHasActiveSmartFolder = false
+        isSearchExpanded = false
+        isSearchFocused = false
+        searchContainer.isHidden = true
+        searchTriggerBtn.isHidden = false
         addIntegrationBtn.isHidden = false
-        if filterField.currentEditor() != nil {
-            window?.makeFirstResponder(outline)
+        if compactSearchPopover?.isShown == true {
+            compactSearchPopover?.closePopover(reason: .userKeyboard)
         }
-        refreshFilterUIState()
+        if let win = window,
+            win.firstResponder === searchField || win.firstResponder === searchField.currentEditor()
+        {
+            win.makeFirstResponder(nil)
+        }
+        refreshSearchUIState()
         needsLayout = true
+        if let onExitSearch {
+            onExitSearch()
+        } else {
+            onSearch?("", currentSearchScope)
+        }
     }
 
-    private func handleFilterFieldFocusChanged(_ focused: Bool) {
-        isFilterFocused = focused
-        if !focused && !usesCompactFilterChrome && isFilterVisible && !hasActiveFilter {
-            isFilterVisible = false
-            filterContainer.isHidden = true
-            filterTriggerBtn.isHidden = false
+    private func handleSearchFieldFocusChanged(_ focused: Bool) {
+        if !focused {
+            flushPendingSearchDebounce()
+        }
+        let didChange = (isSearchFocused != focused)
+        isSearchFocused = focused
+        if !focused && !usesCompactSearchChrome && isSearchExpanded && !hasActiveSearch {
+            isSearchExpanded = false
+            searchContainer.isHidden = true
+            searchTriggerBtn.isHidden = false
             addIntegrationBtn.isHidden = false
         }
-        refreshFilterUIState()
+        refreshSearchUIState()
         needsLayout = true
+        if didChange {
+            onSearchFocusChanged?(focused)
+        }
     }
 
-    private func refreshFilterUIState() {
+    private func refreshSearchUIState() {
         let theme = AppState.shared.resolvedTheme
-        let query = activeFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let active = !query.isEmpty
-        let matchCount = active ? matchedSelectableCount() : 0
+        let query = activeSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let active = hasActiveSearch
 
-        filterIcon.tintColor = active ? theme.accent : theme.inkTertiary
+        searchIcon.tintColor = active ? theme.accent : theme.inkTertiary
+
+        let focusSC = AppState.shared.binding(for: .focusSearch).displayString
+        let syntaxBase = GotooL10n.text("sidebar.search.syntaxTooltip", defaultValue: "Supports ext: kind: -exclude")
+        searchField.toolTip = focusSC.isEmpty ? syntaxBase : "\(syntaxBase) (\(focusSC))"
 
         if active {
-            filterClearBtn.symbolName = "xmark.circle.fill"
-            filterClearBtn.symbolPointSize = 11
-            filterClearBtn.symbolWeight = .medium
-            filterClearBtn.toolTip = "清除筛选 (Esc)"
-            filterCountLabel.stringValue = "\(matchCount)"
-            filterCountLabel.textColor = matchCount == 0 ? theme.warning : theme.inkTertiary
+            searchClearBtn.symbolName = "xmark.circle.fill"
+            searchClearBtn.symbolPointSize = 11
+            searchClearBtn.symbolWeight = .medium
+            searchClearBtn.toolTip = GotooL10n.text("sidebar.search.clearTooltip", defaultValue: "Clear Search (Esc)")
         } else {
-            filterClearBtn.symbolName = "xmark"
-            filterClearBtn.symbolPointSize = 9.5
-            filterClearBtn.symbolWeight = .semibold
-            filterClearBtn.toolTip = "关闭筛选 (Esc)"
-            filterCountLabel.stringValue = ""
+            searchClearBtn.symbolName = "xmark"
+            searchClearBtn.symbolPointSize = 9.5
+            searchClearBtn.symbolWeight = .semibold
+            searchClearBtn.toolTip = GotooL10n.text("sidebar.search.closeTooltip", defaultValue: "Close Search (Esc)")
         }
-        filterClearBtn.needsDisplay = true
+        searchClearBtn.needsDisplay = true
 
-        if usesCompactFilterChrome {
-            filterTriggerBtn.isToggledOn = active || (compactFilterPopover?.isShown == true)
-            filterTriggerBtn.toolTip =
-                active
-                ? "筛选中：「\(query)」（\(matchCount) 项）· 点击编辑"
-                : "筛选侧栏"
-            compactFilterClearBtn.isHidden = !active
-            compactFilterClearBtn.needsDisplay = true
+        let baseTooltip = GotooL10n.text("sidebar.search.tooltip", defaultValue: "Search Files")
+        if usesCompactSearchChrome {
+            searchTriggerBtn.isToggledOn = active || (compactSearchPopover?.isShown == true)
+            if !query.isEmpty {
+                let activeFmt = GotooL10n.text("sidebar.search.activeTooltip", defaultValue: "Searching: \"%@\" · Click to edit")
+                searchTriggerBtn.toolTip = String(format: activeFmt, query)
+            } else {
+                searchTriggerBtn.toolTip = GotooTooltipController.tooltipText(baseTooltip, action: .focusSearch)
+            }
+            compactSearchClearBtn.isHidden = !active
+            compactSearchClearBtn.needsDisplay = true
         } else {
-            filterTriggerBtn.isToggledOn = false
-            filterTriggerBtn.toolTip = "筛选侧栏"
-            compactFilterClearBtn.isHidden = true
+            searchTriggerBtn.isToggledOn = active
+            searchTriggerBtn.toolTip = GotooTooltipController.tooltipText(baseTooltip, action: .focusSearch)
+            compactSearchClearBtn.isHidden = true
         }
-        filterTriggerBtn.needsDisplay = true
-        updateFilterContainerAppearance(theme: theme)
+        searchTriggerBtn.needsDisplay = true
+        updateSearchContainerAppearance(theme: theme)
     }
 
-    private func updateFilterPlaceholder(forFieldWidth fieldW: CGFloat, force: Bool = false) {
-        if !force && filterField.currentEditor() != nil && lastPlaceholderText != nil {
+    private func updateSearchPlaceholder(forFieldWidth fieldW: CGFloat, force: Bool = false) {
+        if !force && searchField.currentEditor() != nil && lastPlaceholderText != nil {
             return
         }
         let theme = AppState.shared.resolvedTheme
-        let filterFont = DesignTokens.typography(for: typographyTier).controlFont
-        let text = fieldW >= 132 ? "筛选位置、工作区、标签…" : "筛选侧栏…"
+        let searchFont = DesignTokens.typography(for: typographyTier).controlFont
+        let text =
+            fieldW >= 132
+            ? GotooL10n.text("sidebar.search.placeholderLong", defaultValue: "Search files… (ext: kind: -exclude)")
+            : GotooL10n.text("sidebar.search.placeholderShort", defaultValue: "Search files…")
         let color = theme.inkTertiary
         if !force,
             lastPlaceholderText == text,
-            lastPlaceholderFont == filterFont,
+            lastPlaceholderFont == searchFont,
             lastPlaceholderColor == color
         {
             return
         }
         lastPlaceholderText = text
-        lastPlaceholderFont = filterFont
+        lastPlaceholderFont = searchFont
         lastPlaceholderColor = color
-        filterField.setTruncatedPlaceholder(text, font: filterFont, color: color)
+        searchField.isSuppressingResignFocus = true
+        searchField.setTruncatedPlaceholder(text, font: searchFont, color: color)
+        searchField.isSuppressingResignFocus = false
     }
 
     public func setWindowActive(_ active: Bool) {
@@ -723,12 +875,13 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     public func refreshShortcutTooltips() {
         isSuppressingSelectionCallback = true
-        defer { isSuppressingSelectionCallback = false }
         outline.reloadData()
         expandAllSections()
         if let selectedPath {
             highlightMatching(path: selectedPath)
         }
+        isSuppressingSelectionCallback = false
+        refreshSearchUIState()
     }
 
     private func clearTemporaryFocusSelectionIfNeeded() {
@@ -789,21 +942,19 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         layer?.backgroundColor = bg.cgColor
         bottomFadeScrim.baseColor = bg
         let scale = DesignTokens.typography(for: typographyTier)
-        filterField.font = scale.controlFont
-        filterField.textColor = theme.inkPrimary
-        filterField.recenterEditorIfNeeded()
-        filterCountLabel.font = scale.microMonoFont
-        updateFilterPlaceholder(forFieldWidth: max(80, filterField.bounds.width), force: true)
-        filterTriggerBtn.applyTheme()
+        searchField.font = scale.controlFont
+        searchField.textColor = theme.inkPrimary
+        searchField.recenterEditorIfNeeded()
+        updateSearchPlaceholder(forFieldWidth: max(80, searchField.bounds.width), force: true)
+        searchTriggerBtn.applyTheme()
         addIntegrationBtn.applyTheme()
-        filterEmptyStateView.applyTheme()
-        if let pop = compactFilterPopover {
+        if let pop = compactSearchPopover {
             pop.applyTheme()
             if let popView = pop.viewIfLoaded {
                 DesignTokens.refreshFonts(in: popView)
             }
         }
-        refreshFilterUIState()
+        refreshSearchUIState()
         scrollView.applyThemeToScrollers()
         outline.rowHeight = AppState.shared.settings.density.scaledSidebarRowHeight(for: typographyTier)
         if outline.numberOfRows > 0 {
@@ -816,19 +967,19 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         needsDisplay = true
     }
 
-    private func updateFilterContainerAppearance(theme: ResolvedTheme = AppState.shared.resolvedTheme) {
-        if isFilterFocused {
-            filterContainer.backgroundColor = theme.surfaceRaised
-            filterContainer.borderColor = theme.accent.withAlphaComponent(0.82)
-            filterContainer.borderWidth = 1.25
-        } else if hasActiveFilter {
-            filterContainer.backgroundColor = theme.controlBg
-            filterContainer.borderColor = theme.accent.withAlphaComponent(0.35)
-            filterContainer.borderWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+    private func updateSearchContainerAppearance(theme: ResolvedTheme = AppState.shared.resolvedTheme) {
+        if isSearchFocused {
+            searchContainer.backgroundColor = theme.surfaceRaised
+            searchContainer.borderColor = theme.accent.withAlphaComponent(0.85)
+            searchContainer.borderWidth = 1.5
+        } else if hasActiveSearch {
+            searchContainer.backgroundColor = theme.controlBg
+            searchContainer.borderColor = theme.accent.withAlphaComponent(0.35)
+            searchContainer.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         } else {
-            filterContainer.backgroundColor = theme.controlBg
-            filterContainer.borderColor = theme.hairline
-            filterContainer.borderWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+            searchContainer.backgroundColor = theme.controlBg
+            searchContainer.borderColor = theme.hairline
+            searchContainer.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         }
     }
 
@@ -857,8 +1008,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     public func setCompactRail(_ compact: Bool) {
         guard isCompactRail != compact else { return }
-        let wasPopoverOpen = compactFilterPopover?.isShown == true
-        let wasInlineFocused = filterField.currentEditor() != nil
+        let wasPopoverOpen = compactSearchPopover?.isShown == true
+        let wasInlineFocused = searchField.currentEditor() != nil
 
         isCompactRail = compact
         outline.isCompactRail = compact
@@ -871,20 +1022,23 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             if wasInlineFocused {
                 window?.makeFirstResponder(outline)
             }
-            isFilterVisible = false
-            isFilterFocused = false
-            filterContainer.isHidden = true
+            isSearchExpanded = false
+            isSearchFocused = false
+            searchContainer.isHidden = true
         } else {
             hideCompactRailFocusTooltip()
             if wasPopoverOpen {
-                compactFilterPopover?.closePopover()
+                compactSearchPopover?.closePopover()
             }
-            let stateQuery = AppState.shared.sidebarFilter
-            if filterField.stringValue != stateQuery {
-                filterField.stringValue = stateQuery
+            if searchField.currentEditor() == nil && searchField.stringValue != currentSearchQuery {
+                isUpdatingSearchFieldProgrammatically = true
+                searchField.isSuppressingResignFocus = true
+                searchField.stringValue = currentSearchQuery
+                searchField.isSuppressingResignFocus = false
+                isUpdatingSearchFieldProgrammatically = false
             }
-            if wasPopoverOpen || hasActiveFilter {
-                isFilterVisible = true
+            if wasPopoverOpen || hasActiveSearch {
+                isSearchExpanded = true
             }
         }
 
@@ -895,23 +1049,23 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if let selectedPath {
             highlightMatching(path: selectedPath)
         }
-        refreshFilterUIState()
+        refreshSearchUIState()
         needsLayout = true
         layoutSubtreeIfNeeded()
 
         if !compact && wasPopoverOpen {
-            window?.makeFirstResponder(filterField)
-            if !filterField.stringValue.isEmpty, let editor = filterField.currentEditor() as? NSTextView {
+            window?.makeFirstResponder(searchField)
+            if !searchField.stringValue.isEmpty, let editor = searchField.currentEditor() as? NSTextView {
                 editor.selectedRange = NSRange(location: editor.string.utf16.count, length: 0)
             }
-            filterField.recenterEditorIfNeeded()
+            searchField.recenterEditorIfNeeded()
         }
     }
 
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
-            compactFilterPopover?.closePopover()
+            compactSearchPopover?.closePopover()
             cancelHoverTimers()
             pendingHoverExpandSectionID = nil
             if hoverExpandedSectionID != nil {
@@ -922,7 +1076,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     public override func viewDidHide() {
         super.viewDidHide()
-        compactFilterPopover?.closePopover()
+        compactSearchPopover?.closePopover()
     }
 
     public override func layout() {
@@ -934,90 +1088,76 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         let target = max(DesignTokens.minPointerTarget, min(footerH - 4, ceil(DesignTokens.minPointerTarget * DesignTokens.activeTextScale)))
         let btnY = floor((footerH - target) / 2)
 
-        if usesCompactFilterChrome {
-            filterContainer.isHidden = true
-            filterEmptyStateView.isHidden = true
-            let active = hasActiveFilter
+        if usesCompactSearchChrome {
+            searchContainer.isHidden = true
+            let active = hasActiveSearch
             let trigW = target
-            filterTriggerBtn.isHidden = false
-            filterTriggerBtn.compactIconOnly = true
-            filterTriggerBtn.horizontalPadding = 5
-            filterTriggerBtn.isToggledOn = active || (compactFilterPopover?.isShown == true)
+            searchTriggerBtn.isHidden = false
+            searchTriggerBtn.compactIconOnly = true
+            searchTriggerBtn.horizontalPadding = 5
+            searchTriggerBtn.isToggledOn = active || (compactSearchPopover?.isShown == true)
 
             if active {
                 let clearW = target
                 let gap: CGFloat = 4
                 let totalW = trigW + gap + clearW
                 let startX = floor((w - totalW) / 2)
-                filterTriggerBtn.frame = NSRect(x: startX, y: btnY, width: trigW, height: target)
-                compactFilterClearBtn.isHidden = false
-                compactFilterClearBtn.frame = NSRect(x: startX + trigW + gap, y: btnY, width: clearW, height: target)
+                searchTriggerBtn.frame = NSRect(x: startX, y: btnY, width: trigW, height: target)
+                compactSearchClearBtn.isHidden = false
+                compactSearchClearBtn.frame = NSRect(x: startX + trigW + gap, y: btnY, width: clearW, height: target)
                 addIntegrationBtn.isHidden = true
                 addIntegrationBtn.frame = .zero
             } else {
-                compactFilterClearBtn.isHidden = true
-                compactFilterClearBtn.frame = .zero
+                compactSearchClearBtn.isHidden = true
+                compactSearchClearBtn.frame = .zero
                 let gap: CGFloat = 4
                 if w >= trigW + gap + target + 4 {
                     let totalW = trigW + gap + target
                     let startX = floor((w - totalW) / 2)
-                    filterTriggerBtn.frame = NSRect(x: startX, y: btnY, width: trigW, height: target)
+                    searchTriggerBtn.frame = NSRect(x: startX, y: btnY, width: trigW, height: target)
                     addIntegrationBtn.isHidden = false
                     addIntegrationBtn.frame = NSRect(x: startX + trigW + gap, y: btnY, width: target, height: target)
                 } else {
-                    filterTriggerBtn.frame = NSRect(x: floor((w - trigW) / 2), y: btnY, width: trigW, height: target)
+                    searchTriggerBtn.frame = NSRect(x: floor((w - trigW) / 2), y: btnY, width: trigW, height: target)
                     addIntegrationBtn.isHidden = true
                     addIntegrationBtn.frame = .zero
                 }
             }
         } else {
-            compactFilterClearBtn.isHidden = true
-            compactFilterClearBtn.frame = .zero
-            filterTriggerBtn.isToggledOn = false
+            compactSearchClearBtn.isHidden = true
+            compactSearchClearBtn.frame = .zero
 
-            let showFilter = isFilterVisible || hasActiveFilter
-            filterTriggerBtn.isHidden = showFilter
-            addIntegrationBtn.isHidden = showFilter
-            filterContainer.isHidden = !showFilter
-            filterIcon.isHidden = !showFilter
+            let showSearch = isSearchExpanded || isSearchFocused || hasActiveSearch
+            searchTriggerBtn.isHidden = showSearch
+            addIntegrationBtn.isHidden = showSearch
+            searchContainer.isHidden = !showSearch
+            searchIcon.isHidden = !showSearch
 
-            if showFilter {
+            if showSearch {
                 addIntegrationBtn.frame = .zero
                 let pad = DesignTokens.sidebarPillInset
-                let filterH = target
-                let fy: CGFloat = floor((footerH - filterH) / 2)
-                let fw = max(80, w - pad * 2)
-                filterContainer.cornerRadius = DesignTokens.radiusControl
-                filterContainer.frame = NSRect(x: pad, y: fy, width: fw, height: filterH)
-                filterIcon.frame = NSRect(x: 7, y: 0, width: 13, height: filterH)
-                filterClearBtn.frame = NSRect(x: fw - target, y: floor((filterH - target) / 2), width: target, height: target)
+                let boxH = target
+                let by: CGFloat = floor((footerH - boxH) / 2)
+                let boxW = max(80, w - pad * 2)
+                searchContainer.cornerRadius = DesignTokens.radiusControl
+                searchContainer.frame = NSRect(x: pad, y: by, width: boxW, height: boxH)
+                searchIcon.frame = NSRect(x: 7, y: 0, width: 13, height: boxH)
+                searchClearBtn.frame = NSRect(x: boxW - target, y: floor((boxH - target) / 2), width: target, height: target)
 
-                let showCount = hasActiveFilter && fw >= 148
-                let fieldRight: CGFloat
-                if showCount {
-                    filterCountLabel.isHidden = false
-                    let countW = max(14, ceil(filterCountLabel.intrinsicContentSize.width) + 2)
-                    let countX = max(46, filterClearBtn.frame.minX - 3 - countW)
-                    filterCountLabel.frame = NSRect(x: countX, y: 0, width: countW, height: filterH)
-                    fieldRight = countX - 4
-                } else {
-                    filterCountLabel.isHidden = true
-                    filterCountLabel.frame = .zero
-                    fieldRight = filterClearBtn.frame.minX - 3
-                }
-
+                let fieldRight = searchClearBtn.frame.minX - 3
                 let fieldW = max(36, fieldRight - 24)
-                let targetFieldFrame = NSRect(x: 24, y: 0, width: fieldW, height: filterH)
-                if filterField.frame != targetFieldFrame {
-                    filterField.frame = targetFieldFrame
+                let targetFieldFrame = NSRect(x: 24, y: 0, width: fieldW, height: boxH)
+                if searchField.frame != targetFieldFrame {
+                    searchField.frame = targetFieldFrame
                 }
-                updateFilterPlaceholder(forFieldWidth: fieldW)
-                filterField.recenterEditorIfNeeded()
+                updateSearchPlaceholder(forFieldWidth: fieldW)
+                searchField.recenterEditorIfNeeded()
             } else {
-                filterTriggerBtn.compactIconOnly = true
-                filterTriggerBtn.horizontalPadding = 5
+                searchTriggerBtn.compactIconOnly = true
+                searchTriggerBtn.horizontalPadding = 5
+                searchTriggerBtn.isToggledOn = false
                 let pad = DesignTokens.sidebarPillInset
-                filterTriggerBtn.frame = NSRect(x: pad, y: btnY, width: target, height: target)
+                searchTriggerBtn.frame = NSRect(x: pad, y: btnY, width: target, height: target)
                 addIntegrationBtn.compactIconOnly = true
                 addIntegrationBtn.horizontalPadding = 5
                 addIntegrationBtn.frame = NSRect(x: max(pad + target + 4, w - pad - target), y: btnY, width: target, height: target)
@@ -1029,13 +1169,6 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         scrollView.frame = scrollFrame
         scrollView.layoutSubtreeIfNeeded()
         bottomFadeScrim.frame = NSRect(x: 0, y: scrollBottom, width: w, height: min(24, scrollView.frame.height))
-
-        let showEmpty = !usesCompactFilterChrome && hasActiveFilter && matchedSelectableCount() == 0
-        filterEmptyStateView.isHidden = !showEmpty
-        if showEmpty {
-            filterEmptyStateView.frame = scrollFrame
-            filterEmptyStateView.layoutSubtreeIfNeeded()
-        }
 
         let contentW = max(isCompactRail ? 44 : 80, floor(scrollView.contentSize.width))
         if let col = outline.tableColumns.first {
@@ -1152,7 +1285,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         hoverExpandTask?.cancel()
         pendingHoverExpandSectionID = section.id
         hoverExpandTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 120_000_000)
+            try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, let self else { return }
             self.hoverExpandTask = nil
             guard self.isCompactRail, self.pendingHoverExpandSectionID == section.id else { return }
@@ -1172,7 +1305,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             return
         }
         hoverCollapseTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 180_000_000)
+            try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, let self else { return }
             self.hoverCollapseTask = nil
             guard self.isCompactRail, !self.isContextMenuOpen, let expandedID = self.hoverExpandedSectionID else { return }
@@ -1281,11 +1414,6 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         defer { isSuppressingSelectionCallback = false }
         nodes = newNodes
         invalidatePreferredFullWidthCache()
-        nodesFilterQuery = AppState.shared.sidebarFilter
-        let stateFilter = AppState.shared.sidebarFilter
-        if filterField.currentEditor() == nil && filterField.stringValue != stateFilter {
-            filterField.stringValue = stateFilter
-        }
         if let hoverID = hoverExpandedSectionID,
             !newNodes.contains(where: { $0.id == hoverID && !$0.children.isEmpty })
         {
@@ -1303,14 +1431,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if let selectedPath {
             highlightMatching(path: selectedPath)
         }
-        if compactFilterPopover?.isShown == true {
-            compactFilterPopover?.updateResults(
-                sections: newNodes,
-                query: activeFilterQuery,
-                filterLocally: nodesFilterQuery != activeFilterQuery
-            )
-        }
-        refreshFilterUIState()
+        refreshSearchUIState()
         bottomFadeScrim.refreshVisibility()
         needsLayout = true
     }
@@ -1319,7 +1440,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         guard !nodes.isEmpty else {
             return DesignTokens.sidebarDefaultWidth
         }
-        let state = AppState.shared
+        let state = windowState
         let spaceMode = state.settings.volumeSpaceDisplay
         let cacheKey = PreferredFullWidthCacheKey(
             typographyTier: typographyTier,
@@ -1334,7 +1455,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         let sectionFont = scale.sectionFont
         let bodyFont = scale.sidebarItemFont
         let subFont = scale.microMonoFont
-        var requiredWidth = DesignTokens.sidebarMinWidth
+        var requiredWidth = DesignTokens.sidebarOptimalMinWidth
 
         for section in nodes {
             let sectionTitleW = ceil((section.title as NSString).size(withAttributes: [.font: sectionFont]).width)
@@ -1344,7 +1465,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             requiredWidth = max(requiredWidth, rail * 2 + sectionTitleW + trailingControlsW)
 
             guard !collapsedSectionIDs.contains(section.id) else { continue }
+            guard section.id != "sec-recent" else { continue }
             for child in section.children {
+                guard child.kind != .recent else { continue }
                 let titleW = ceil((child.title as NSString).size(withAttributes: [.font: bodyFont]).width)
                 let iconAndGapW: CGFloat = 15 + 8
                 let ejectW: CGFloat = (child.kind == .volume && child.isEjectable) ? 20 : 0
@@ -1368,7 +1491,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             }
         }
 
-        let width = min(DesignTokens.sidebarMaxWidth, max(DesignTokens.sidebarMinWidth, ceil(requiredWidth)))
+        let width = min(DesignTokens.sidebarMaxWidth, max(DesignTokens.sidebarOptimalMinWidth, ceil(requiredWidth)))
         cachedPreferredFullWidth = (key: cacheKey, width: width)
         return width
     }
@@ -1407,12 +1530,10 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private func expandAllSections() {
         isApplyingExpandState = true
         defer { isApplyingExpandState = false }
-        let filterActive = hasActiveFilter
         let visibleSections = displayedNodes
         for node in visibleSections {
             let shouldExpand =
-                filterActive
-                || !collapsedSectionIDs.contains(node.id)
+                !collapsedSectionIDs.contains(node.id)
                 || (isCompactRail && hoverExpandedSectionID == node.id)
             if shouldExpand {
                 outline.expandItem(node)
@@ -1472,60 +1593,42 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
     }
 
-    private func firstSelectableRow() -> Int? {
-        for row in 0..<outline.numberOfRows {
-            if let node = outline.item(atRow: row) as? SidebarNode, node.isSelectable {
-                return row
-            }
-        }
-        return nil
-    }
-
     public func controlTextDidBeginEditing(_ obj: Notification) {
-        handleFilterFieldFocusChanged(true)
+        if obj.object as? NSTextField === searchField {
+            handleSearchFieldFocusChanged(true)
+        }
     }
 
     public func controlTextDidEndEditing(_ obj: Notification) {
-        if filterField.isUpdatingPlaceholder { return }
-        handleFilterFieldFocusChanged(false)
+        if obj.object as? NSTextField === searchField {
+            if searchField.isUpdatingPlaceholder || searchField.isSuppressingResignFocus { return }
+            handleSearchFieldFocusChanged(false)
+        }
     }
 
     public func controlTextDidChange(_ obj: Notification) {
-        let q = filterField.stringValue
-        AppState.shared.sidebarFilter = q
-        refreshFilterUIState()
-        needsLayout = true
+        guard !isUpdatingSearchFieldProgrammatically else { return }
+        let txt = searchField.stringValue
+        currentSearchQuery = txt
+        if txt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            cancelPendingSearchDebounce()
+            onSearch?("", currentSearchScope)
+            refreshSearchUIState()
+            needsLayout = true
+            return
+        }
+        scheduleDebouncedSearch(txt, scope: currentSearchScope)
     }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-            clearAndCollapseFilter()
-            return true
-        }
-        if commandSelector == #selector(NSResponder.moveDown(_:)) {
-            if let firstRow = firstSelectableRow() {
-                isSuppressingSelectionCallback = true
-                outline.selectRowIndexes(IndexSet(integer: firstRow), byExtendingSelection: false)
-                isSuppressingSelectionCallback = false
-                hasTemporaryFocusSelection = true
-                outline.scrollRowToVisible(firstRow)
-            }
-            window?.makeFirstResponder(outline)
-            refreshRowSelectionAppearance()
-            return true
-        }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            if let row = firstSelectableRow(),
-                let node = outline.item(atRow: row) as? SidebarNode,
-                node.isSelectable
-            {
-                isSuppressingSelectionCallback = true
-                outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-                isSuppressingSelectionCallback = false
-                outline.scrollRowToVisible(row)
-                refreshRowSelectionAppearance()
-                activateNode(node)
-            }
+            cancelPendingSearchDebounce()
+            currentSearchQuery = searchField.stringValue
+            onSearch?(currentSearchQuery, currentSearchScope)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            exitSearchFromSidebar()
             return true
         }
         return false
@@ -1594,7 +1697,7 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
 
     public func outlineViewItemDidExpand(_ notification: Notification) {
         if let node = notification.userInfo?["NSObject"] as? SidebarNode {
-            if !isApplyingExpandState && !hasActiveFilter {
+            if !isApplyingExpandState {
                 collapsedSectionIDs.remove(node.id)
                 invalidatePreferredFullWidthCache()
                 if hoverExpandedSectionID == node.id {
@@ -1629,7 +1732,7 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
 
     public func outlineViewItemDidCollapse(_ notification: Notification) {
         if let node = notification.userInfo?["NSObject"] as? SidebarNode {
-            if !isApplyingExpandState && !hasActiveFilter {
+            if !isApplyingExpandState {
                 collapsedSectionIDs.insert(node.id)
                 invalidatePreferredFullWidthCache()
             }
@@ -1859,15 +1962,27 @@ extension SidebarView: NSMenuDelegate {
     internal func populateContextMenu(_ menu: NSMenu, for node: SidebarNode?) {
         menu.removeAllItems()
         guard let node else {
-            let addCloud = NSMenuItem(title: "连接云盘…", action: #selector(ctxAddCloudDrive), keyEquivalent: "")
+            let addCloud = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.connectCloud", defaultValue: "Connect Cloud Drive…"),
+                action: #selector(ctxAddCloudDrive),
+                keyEquivalent: ""
+            )
             addCloud.target = self
             addCloud.applyShortcut(.connectCloudDrive)
             menu.addItem(addCloud)
-            let addSrv = NSMenuItem(title: "连接服务器…", action: #selector(ctxAddServer), keyEquivalent: "")
+            let addSrv = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.connectServerEllipsis", defaultValue: "Connect Server…"),
+                action: #selector(ctxAddServer),
+                keyEquivalent: ""
+            )
             addSrv.target = self
             addSrv.applyShortcut(.connectServer)
             menu.addItem(addSrv)
-            let saveWs = NSMenuItem(title: "保存当前工作区…", action: #selector(ctxSaveWorkspace), keyEquivalent: "")
+            let saveWs = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.saveWorkspaceEllipsis", defaultValue: "Save Current Workspace…"),
+                action: #selector(ctxSaveWorkspace),
+                keyEquivalent: ""
+            )
             saveWs.target = self
             menu.addItem(saveWs)
             menu.addItem(.separator())
@@ -1882,31 +1997,51 @@ extension SidebarView: NSMenuDelegate {
         switch node.kind {
         case .bookmark:
             if let bid = node.bookmarkID {
-                let rm = NSMenuItem(title: "移除书签", action: #selector(ctxRemoveBookmark(_:)), keyEquivalent: "")
+                let rm = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.removeBookmark", defaultValue: "Remove Bookmark"),
+                    action: #selector(ctxRemoveBookmark(_:)),
+                    keyEquivalent: ""
+                )
                 rm.target = self
                 rm.representedObject = bid
                 menu.addItem(rm)
             }
             if let path = node.path {
-                let reveal = NSMenuItem(title: "在访达中显示", action: #selector(ctxRevealPath(_:)), keyEquivalent: "")
+                let reveal = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"),
+                    action: #selector(ctxRevealPath(_:)),
+                    keyEquivalent: ""
+                )
                 reveal.target = self
                 reveal.representedObject = path
                 menu.addItem(reveal)
             }
         case .workspace:
             if let wid = node.workspaceID {
-                let del = NSMenuItem(title: "删除工作区", action: #selector(ctxDeleteWorkspace(_:)), keyEquivalent: "")
+                let del = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.deleteWorkspace", defaultValue: "Delete Workspace"),
+                    action: #selector(ctxDeleteWorkspace(_:)),
+                    keyEquivalent: ""
+                )
                 del.target = self
                 del.representedObject = wid
                 menu.addItem(del)
             }
         case .smartFolder:
-            let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenNode(_:)), keyEquivalent: "")
+            let openItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.open", defaultValue: "Open"),
+                action: #selector(ctxOpenNode(_:)),
+                keyEquivalent: ""
+            )
             openItem.target = self
             openItem.representedObject = node
             menu.addItem(openItem)
 
-            let openTabItem = NSMenuItem(title: "在新标签页中打开", action: #selector(ctxOpenInNewTab(_:)), keyEquivalent: "")
+            let openTabItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"),
+                action: #selector(ctxOpenInNewTab(_:)),
+                keyEquivalent: ""
+            )
             openTabItem.target = self
             openTabItem.representedObject = node
             menu.addItem(openTabItem)
@@ -1914,58 +2049,98 @@ extension SidebarView: NSMenuDelegate {
             menu.addItem(.separator())
             if let sf = node.smartFolder {
                 if sf.isReadOnly {
-                    let dup = NSMenuItem(title: "复制为 Gotoo 智能文件夹", action: #selector(ctxDuplicateSmartFolder(_:)), keyEquivalent: "")
+                    let dup = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.duplicateAsGotooSmartFolder", defaultValue: "Duplicate as Gotoo Smart Folder"),
+                        action: #selector(ctxDuplicateSmartFolder(_:)),
+                        keyEquivalent: ""
+                    )
                     dup.target = self
                     dup.representedObject = sf
                     menu.addItem(dup)
                     if let sourcePath = sf.sourceFilePath ?? node.path {
-                        let reveal = NSMenuItem(title: "在访达中显示", action: #selector(ctxRevealPath(_:)), keyEquivalent: "")
+                        let reveal = NSMenuItem(
+                            title: GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"),
+                            action: #selector(ctxRevealPath(_:)),
+                            keyEquivalent: ""
+                        )
                         reveal.target = self
                         reveal.representedObject = sourcePath
                         menu.addItem(reveal)
                     }
                 } else {
-                    let rename = NSMenuItem(title: "重命名…", action: #selector(ctxRenameSmartFolder(_:)), keyEquivalent: "")
+                    let rename = NSMenuItem(
+                        title: GotooL10n.text("contextMenu.renameEllipsis", defaultValue: "Rename…"),
+                        action: #selector(ctxRenameSmartFolder(_:)),
+                        keyEquivalent: ""
+                    )
                     rename.target = self
                     rename.representedObject = sf.id
                     menu.addItem(rename)
 
-                    let edit = NSMenuItem(title: "编辑搜索条件…", action: #selector(ctxEditSmartFolder(_:)), keyEquivalent: "")
+                    let edit = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.editSearchCriteria", defaultValue: "Edit Search Criteria…"),
+                        action: #selector(ctxEditSmartFolder(_:)),
+                        keyEquivalent: ""
+                    )
                     edit.target = self
                     edit.representedObject = sf.id
                     menu.addItem(edit)
 
-                    let dup = NSMenuItem(title: "制作副本", action: #selector(ctxDuplicateSmartFolder(_:)), keyEquivalent: "")
+                    let dup = NSMenuItem(
+                        title: GotooL10n.text("contextMenu.duplicate", defaultValue: "Duplicate"),
+                        action: #selector(ctxDuplicateSmartFolder(_:)),
+                        keyEquivalent: ""
+                    )
                     dup.target = self
                     dup.representedObject = sf
                     menu.addItem(dup)
 
                     menu.addItem(.separator())
-                    let del = NSMenuItem(title: "删除智能文件夹", action: #selector(ctxDeleteSmartFolder(_:)), keyEquivalent: "")
+                    let del = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.deleteSmartFolder", defaultValue: "Delete Smart Folder"),
+                        action: #selector(ctxDeleteSmartFolder(_:)),
+                        keyEquivalent: ""
+                    )
                     del.target = self
                     del.representedObject = sf.id
                     menu.addItem(del)
                 }
             }
         case .volume:
-            let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenNode(_:)), keyEquivalent: "")
+            let openItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.open", defaultValue: "Open"),
+                action: #selector(ctxOpenNode(_:)),
+                keyEquivalent: ""
+            )
             openItem.target = self
             openItem.representedObject = node
             menu.addItem(openItem)
 
-            let openTabItem = NSMenuItem(title: "在新标签页中打开", action: #selector(ctxOpenInNewTab(_:)), keyEquivalent: "")
+            let openTabItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"),
+                action: #selector(ctxOpenInNewTab(_:)),
+                keyEquivalent: ""
+            )
             openTabItem.target = self
             openTabItem.representedObject = node
             menu.addItem(openTabItem)
 
             if node.isEjectable, let volURL = node.volumeInfo?.url ?? node.path.map({ URL(fileURLWithPath: $0) }) {
-                let ejectItem = NSMenuItem(title: "推出", action: #selector(ctxEjectVolume(_:)), keyEquivalent: "")
+                let ejectItem = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.eject", defaultValue: "Eject"),
+                    action: #selector(ctxEjectVolume(_:)),
+                    keyEquivalent: ""
+                )
                 ejectItem.target = self
                 ejectItem.representedObject = volURL
                 menu.addItem(ejectItem)
             }
 
-            let ejectAllItem = NSMenuItem(title: "推出临时磁盘", action: #selector(ctxEjectAllAppDiskImages), keyEquivalent: "")
+            let ejectAllItem = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.ejectTempDisks", defaultValue: "Eject Temporary Disks"),
+                action: #selector(ctxEjectAllAppDiskImages),
+                keyEquivalent: ""
+            )
             ejectAllItem.target = self
             ejectAllItem.applyShortcut(.ejectAllAppDiskImages)
             menu.addItem(ejectAllItem)
@@ -1977,7 +2152,11 @@ extension SidebarView: NSMenuDelegate {
 
             if let volURL = node.volumeInfo?.url ?? node.path.map({ URL(fileURLWithPath: $0) }) {
                 menu.addItem(.separator())
-                let infoItem = NSMenuItem(title: "显示简介", action: #selector(ctxShowVolumeInfo(_:)), keyEquivalent: "")
+                let infoItem = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.showInfo", defaultValue: "Get Info"),
+                    action: #selector(ctxShowVolumeInfo(_:)),
+                    keyEquivalent: ""
+                )
                 infoItem.target = self
                 infoItem.applyShortcut(.showInfo)
                 infoItem.representedObject = volURL
@@ -1992,24 +2171,40 @@ extension SidebarView: NSMenuDelegate {
 
         case .cloudAccount:
             guard let accID = node.cloudAccountID else { break }
-            let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenCloudAccount(_:)), keyEquivalent: "")
+            let openItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.open", defaultValue: "Open"),
+                action: #selector(ctxOpenCloudAccount(_:)),
+                keyEquivalent: ""
+            )
             openItem.target = self
             openItem.representedObject = node
             menu.addItem(openItem)
 
-            let openTabItem = NSMenuItem(title: "在新标签页中打开", action: #selector(ctxOpenInNewTab(_:)), keyEquivalent: "")
+            let openTabItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"),
+                action: #selector(ctxOpenInNewTab(_:)),
+                keyEquivalent: ""
+            )
             openTabItem.target = self
             openTabItem.representedObject = node
             menu.addItem(openTabItem)
 
             menu.addItem(.separator())
 
-            let quotaItem = NSMenuItem(title: "刷新配额", action: #selector(ctxRefreshCloudQuota(_:)), keyEquivalent: "")
+            let quotaItem = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.refreshQuota", defaultValue: "Refresh Quota"),
+                action: #selector(ctxRefreshCloudQuota(_:)),
+                keyEquivalent: ""
+            )
             quotaItem.target = self
             quotaItem.representedObject = accID
             menu.addItem(quotaItem)
 
-            let reconnectItem = NSMenuItem(title: "重新连接…", action: #selector(ctxReconnectCloudAccount(_:)), keyEquivalent: "")
+            let reconnectItem = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.reconnect", defaultValue: "Reconnect…"),
+                action: #selector(ctxReconnectCloudAccount(_:)),
+                keyEquivalent: ""
+            )
             reconnectItem.target = self
             reconnectItem.representedObject = accID
             menu.addItem(reconnectItem)
@@ -2019,7 +2214,11 @@ extension SidebarView: NSMenuDelegate {
             menu.addItem(makeLocationColorMenuItem(locationKey: locKey, currentHex: node.locationColorHex))
 
             menu.addItem(.separator())
-            let signOutItem = NSMenuItem(title: "退出并移除", action: #selector(ctxSignOutCloudAccount(_:)), keyEquivalent: "")
+            let signOutItem = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.signOutAndRemove", defaultValue: "Sign Out & Remove"),
+                action: #selector(ctxSignOutCloudAccount(_:)),
+                keyEquivalent: ""
+            )
             signOutItem.target = self
             signOutItem.representedObject = accID
             menu.addItem(signOutItem)
@@ -2035,33 +2234,57 @@ extension SidebarView: NSMenuDelegate {
             if let sid = node.serverID {
                 let srv = AppState.shared.settings.savedServers.first(where: { $0.id == sid })
                 if srv?.kind == .ssh {
-                    let sshItem = NSMenuItem(title: "在内置终端中 SSH 连接", action: #selector(ctxConnectServerSSH(_:)), keyEquivalent: "")
+                    let sshItem = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.sshInEmbeddedTerminal", defaultValue: "Connect SSH in Built-in Terminal"),
+                        action: #selector(ctxConnectServerSSH(_:)),
+                        keyEquivalent: ""
+                    )
                     sshItem.target = self
                     sshItem.representedObject = sid
                     menu.addItem(sshItem)
 
-                    let extItem = NSMenuItem(title: "在外部终端中 SSH 连接", action: #selector(ctxOpenExternalSSHForServer(_:)), keyEquivalent: "")
+                    let extItem = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.sshInExternalTerminal", defaultValue: "Connect SSH in External Terminal"),
+                        action: #selector(ctxOpenExternalSSHForServer(_:)),
+                        keyEquivalent: ""
+                    )
                     extItem.target = self
                     extItem.representedObject = sid
                     menu.addItem(extItem)
 
-                    let sftpItem = NSMenuItem(title: "以 SFTP 浏览文件", action: #selector(ctxConnectServerSFTP(_:)), keyEquivalent: "")
+                    let sftpItem = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.browseSFTP", defaultValue: "Browse Files via SFTP"),
+                        action: #selector(ctxConnectServerSFTP(_:)),
+                        keyEquivalent: ""
+                    )
                     sftpItem.target = self
                     sftpItem.representedObject = sid
                     menu.addItem(sftpItem)
                 } else {
-                    let conn = NSMenuItem(title: "连接服务器", action: #selector(ctxConnectServer(_:)), keyEquivalent: "")
+                    let conn = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.connectServer", defaultValue: "Connect Server"),
+                        action: #selector(ctxConnectServer(_:)),
+                        keyEquivalent: ""
+                    )
                     conn.target = self
                     conn.representedObject = sid
                     menu.addItem(conn)
 
                     if srv?.kind == .sftp {
-                        let sshItem = NSMenuItem(title: "在内置终端中 SSH 连接", action: #selector(ctxConnectServerSSH(_:)), keyEquivalent: "")
+                        let sshItem = NSMenuItem(
+                            title: GotooL10n.text("sidebar.menu.sshInEmbeddedTerminal", defaultValue: "Connect SSH in Built-in Terminal"),
+                            action: #selector(ctxConnectServerSSH(_:)),
+                            keyEquivalent: ""
+                        )
                         sshItem.target = self
                         sshItem.representedObject = sid
                         menu.addItem(sshItem)
 
-                        let extItem = NSMenuItem(title: "在外部终端中 SSH 连接", action: #selector(ctxOpenExternalSSHForServer(_:)), keyEquivalent: "")
+                        let extItem = NSMenuItem(
+                            title: GotooL10n.text("sidebar.menu.sshInExternalTerminal", defaultValue: "Connect SSH in External Terminal"),
+                            action: #selector(ctxOpenExternalSSHForServer(_:)),
+                            keyEquivalent: ""
+                        )
                         extItem.target = self
                         extItem.representedObject = sid
                         menu.addItem(extItem)
@@ -2072,7 +2295,11 @@ extension SidebarView: NSMenuDelegate {
                 menu.addItem(makeLocationColorMenuItem(locationKey: locKey, currentHex: node.locationColorHex))
 
                 menu.addItem(.separator())
-                let del = NSMenuItem(title: "删除服务器配置", action: #selector(ctxDeleteServer(_:)), keyEquivalent: "")
+                let del = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.deleteServer", defaultValue: "Delete Server Configuration"),
+                    action: #selector(ctxDeleteServer(_:)),
+                    keyEquivalent: ""
+                )
                 del.target = self
                 del.representedObject = sid
                 menu.addItem(del)
@@ -2085,18 +2312,30 @@ extension SidebarView: NSMenuDelegate {
             menu.addItem(makeSidebarSectionsSubmenu())
         case .sshConfigHost:
             if let alias = node.sshConfigAlias {
-                let sshItem = NSMenuItem(title: "在内置终端中 SSH 连接", action: #selector(ctxConnectSSHConfig(_:)), keyEquivalent: "")
+                let sshItem = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.sshInEmbeddedTerminal", defaultValue: "Connect SSH in Built-in Terminal"),
+                    action: #selector(ctxConnectSSHConfig(_:)),
+                    keyEquivalent: ""
+                )
                 sshItem.target = self
                 sshItem.representedObject = alias
                 menu.addItem(sshItem)
 
-                let sftpItem = NSMenuItem(title: "以 SFTP 浏览文件", action: #selector(ctxOpenSFTPForSSHConfig(_:)), keyEquivalent: "")
+                let sftpItem = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.browseSFTP", defaultValue: "Browse Files via SFTP"),
+                    action: #selector(ctxOpenSFTPForSSHConfig(_:)),
+                    keyEquivalent: ""
+                )
                 sftpItem.target = self
                 sftpItem.representedObject = alias
                 menu.addItem(sftpItem)
 
                 menu.addItem(.separator())
-                let copyItem = NSMenuItem(title: "复制主机别名", action: #selector(ctxCopyString(_:)), keyEquivalent: "")
+                let copyItem = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.copyHostAlias", defaultValue: "Copy Host Alias"),
+                    action: #selector(ctxCopyString(_:)),
+                    keyEquivalent: ""
+                )
                 copyItem.target = self
                 copyItem.representedObject = alias
                 menu.addItem(copyItem)
@@ -2112,23 +2351,38 @@ extension SidebarView: NSMenuDelegate {
                 let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid })
             {
                 if node.isLocalMachine {
-                    let openHome = NSMenuItem(title: "打开本地主目录", action: #selector(ctxOpenLocalForTailscaleNode(_:)), keyEquivalent: "")
+                    let openHome = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.openLocalHome", defaultValue: "Open Local Home Folder"),
+                        action: #selector(ctxOpenLocalForTailscaleNode(_:)),
+                        keyEquivalent: ""
+                    )
                     openHome.target = self
                     openHome.representedObject = tid
                     menu.addItem(openHome)
 
-                    let openTerm = NSMenuItem(title: "打开本地终端", action: #selector(ctxConnectTailscalePrimary(_:)), keyEquivalent: "")
+                    let openTerm = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.openLocalTerminal", defaultValue: "Open Local Terminal"),
+                        action: #selector(ctxConnectTailscalePrimary(_:)),
+                        keyEquivalent: ""
+                    )
                     openTerm.target = self
                     openTerm.representedObject = tid
                     menu.addItem(openTerm)
 
-                    let forceSSH = NSMenuItem(title: "仍通过 SSH 连接本机（调试）", action: #selector(ctxForceSSHTailscaleNode(_:)), keyEquivalent: "")
+                    let forceSSH = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.forceSSHLocal", defaultValue: "Still Connect via SSH to Local Machine (Debug)"),
+                        action: #selector(ctxForceSSHTailscaleNode(_:)),
+                        keyEquivalent: ""
+                    )
                     forceSSH.target = self
                     forceSSH.representedObject = tid
                     forceSSH.isEnabled = tsNode.isOnline
                     menu.addItem(forceSSH)
                 } else {
-                    let primaryTitle = tsNode.supportsTailscaleSSH ? "Tailscale SSH 终端连接" : "在内置终端中 SSH 连接"
+                    let primaryTitle =
+                        tsNode.supportsTailscaleSSH
+                        ? GotooL10n.text("sidebar.menu.tailscaleSSH", defaultValue: "Connect via Tailscale SSH Terminal")
+                        : GotooL10n.text("sidebar.menu.sshInEmbeddedTerminal", defaultValue: "Connect SSH in Built-in Terminal")
                     let primaryItem = NSMenuItem(title: primaryTitle, action: #selector(ctxConnectTailscalePrimary(_:)), keyEquivalent: "")
                     primaryItem.target = self
                     primaryItem.representedObject = tid
@@ -2136,14 +2390,22 @@ extension SidebarView: NSMenuDelegate {
                     menu.addItem(primaryItem)
 
                     if tsNode.supportsTailscaleSSH {
-                        let stdSSH = NSMenuItem(title: "使用标准 OpenSSH 连接", action: #selector(ctxConnectTailscaleOpenSSH(_:)), keyEquivalent: "")
+                        let stdSSH = NSMenuItem(
+                            title: GotooL10n.text("sidebar.menu.standardOpenSSH", defaultValue: "Connect via Standard OpenSSH"),
+                            action: #selector(ctxConnectTailscaleOpenSSH(_:)),
+                            keyEquivalent: ""
+                        )
                         stdSSH.target = self
                         stdSSH.representedObject = tid
                         stdSSH.isEnabled = tsNode.isOnline
                         menu.addItem(stdSSH)
                     }
 
-                    let sftpItem = NSMenuItem(title: "以 SFTP 浏览文件", action: #selector(ctxConnectTailscaleSFTP(_:)), keyEquivalent: "")
+                    let sftpItem = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.browseSFTP", defaultValue: "Browse Files via SFTP"),
+                        action: #selector(ctxConnectTailscaleSFTP(_:)),
+                        keyEquivalent: ""
+                    )
                     sftpItem.target = self
                     sftpItem.representedObject = tid
                     sftpItem.isEnabled = tsNode.isOnline
@@ -2151,7 +2413,11 @@ extension SidebarView: NSMenuDelegate {
 
                     let osLower = tsNode.os.lowercased()
                     if osLower.contains("mac") || osLower.contains("darwin") || osLower.contains("windows") {
-                        let smbItem = NSMenuItem(title: "以 SMB 挂载共享", action: #selector(ctxConnectTailscaleSMB(_:)), keyEquivalent: "")
+                        let smbItem = NSMenuItem(
+                            title: GotooL10n.text("sidebar.menu.mountSMB", defaultValue: "Mount Share via SMB"),
+                            action: #selector(ctxConnectTailscaleSMB(_:)),
+                            keyEquivalent: ""
+                        )
                         smbItem.target = self
                         smbItem.representedObject = tid
                         smbItem.isEnabled = tsNode.isOnline
@@ -2165,19 +2431,31 @@ extension SidebarView: NSMenuDelegate {
 
                 menu.addItem(.separator())
                 if let ip = tsNode.ipv4, !ip.isEmpty {
-                    let copyIP = NSMenuItem(title: "复制 Tailscale IP (\(ip))", action: #selector(ctxCopyString(_:)), keyEquivalent: "")
+                    let copyIP = NSMenuItem(
+                        title: String(format: GotooL10n.text("sidebar.menu.copyTailscaleIP", defaultValue: "Copy Tailscale IP (%@)"), ip),
+                        action: #selector(ctxCopyString(_:)),
+                        keyEquivalent: ""
+                    )
                     copyIP.target = self
                     copyIP.representedObject = ip
                     menu.addItem(copyIP)
                 }
                 if !tsNode.dnsName.isEmpty {
-                    let copyDNS = NSMenuItem(title: "复制 MagicDNS 域名", action: #selector(ctxCopyString(_:)), keyEquivalent: "")
+                    let copyDNS = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.copyMagicDNS", defaultValue: "Copy MagicDNS Domain"),
+                        action: #selector(ctxCopyString(_:)),
+                        keyEquivalent: ""
+                    )
                     copyDNS.target = self
                     copyDNS.representedObject = tsNode.dnsName
                     menu.addItem(copyDNS)
                 }
                 if !node.isLocalMachine {
-                    let saveItem = NSMenuItem(title: "保存为服务器配置…", action: #selector(ctxSaveTailscaleAsServer(_:)), keyEquivalent: "")
+                    let saveItem = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.saveAsServer", defaultValue: "Save as Server Configuration…"),
+                        action: #selector(ctxSaveTailscaleAsServer(_:)),
+                        keyEquivalent: ""
+                    )
                     saveItem.target = self
                     saveItem.representedObject = tid
                     menu.addItem(saveItem)
@@ -2190,16 +2468,28 @@ extension SidebarView: NSMenuDelegate {
             menu.addItem(makeHideSectionMenuItem(.tailscale))
             menu.addItem(makeSidebarSectionsSubmenu())
         case .tailscaleStatus:
-            let cfgTS = NSMenuItem(title: "Tailscale 设置…", action: #selector(ctxOpenTailscaleSettings), keyEquivalent: "")
+            let cfgTS = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.tailscaleSettings", defaultValue: "Tailscale Settings…"),
+                action: #selector(ctxOpenTailscaleSettings),
+                keyEquivalent: ""
+            )
             cfgTS.target = self
             menu.addItem(cfgTS)
-            let refreshTS = NSMenuItem(title: "刷新 Tailscale 状态", action: #selector(ctxRefreshTailscale), keyEquivalent: "")
+            let refreshTS = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.refreshTailscaleStatus", defaultValue: "Refresh Tailscale Status"),
+                action: #selector(ctxRefreshTailscale),
+                keyEquivalent: ""
+            )
             refreshTS.target = self
             menu.addItem(refreshTS)
             if TailscaleService.discoverCLIPath(
                 customPath: AppState.shared.settings.customTailscaleCLIPath.isEmpty ? nil : AppState.shared.settings.customTailscaleCLIPath) != nil
             {
-                let openTS = NSMenuItem(title: "打开系统 Tailscale 应用", action: #selector(ctxOpenTailscaleApp), keyEquivalent: "")
+                let openTS = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.openSystemTailscale", defaultValue: "Open System Tailscale App"),
+                    action: #selector(ctxOpenTailscaleApp),
+                    keyEquivalent: ""
+                )
                 openTS.target = self
                 menu.addItem(openTS)
             }
@@ -2211,18 +2501,30 @@ extension SidebarView: NSMenuDelegate {
             menu.addItem(makeHideSectionMenuItem(.tailscale))
             menu.addItem(makeSidebarSectionsSubmenu())
         case .trash:
-            let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenNode(_:)), keyEquivalent: "")
+            let openItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.open", defaultValue: "Open"),
+                action: #selector(ctxOpenNode(_:)),
+                keyEquivalent: ""
+            )
             openItem.target = self
             openItem.representedObject = node
             menu.addItem(openItem)
 
-            let openTabItem = NSMenuItem(title: "在新标签页中打开", action: #selector(ctxOpenInNewTab(_:)), keyEquivalent: "")
+            let openTabItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"),
+                action: #selector(ctxOpenInNewTab(_:)),
+                keyEquivalent: ""
+            )
             openTabItem.target = self
             openTabItem.representedObject = node
             menu.addItem(openTabItem)
 
             menu.addItem(.separator())
-            let emptyItem = NSMenuItem(title: "清倒废纸篓…", action: #selector(ctxEmptyTrash), keyEquivalent: "")
+            let emptyItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.emptyTrash", defaultValue: "Empty Trash…"),
+                action: #selector(ctxEmptyTrash),
+                keyEquivalent: ""
+            )
             emptyItem.target = self
             emptyItem.applyShortcut(.emptyTrash)
             emptyItem.isEnabled = FileService.hasTrashItems()
@@ -2230,12 +2532,20 @@ extension SidebarView: NSMenuDelegate {
 
         case .location, .cloud, .recent:
             if node.kind == .location {
-                let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenNode(_:)), keyEquivalent: "")
+                let openItem = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.open", defaultValue: "Open"),
+                    action: #selector(ctxOpenNode(_:)),
+                    keyEquivalent: ""
+                )
                 openItem.target = self
                 openItem.representedObject = node
                 menu.addItem(openItem)
 
-                let openTabItem = NSMenuItem(title: "在新标签页中打开", action: #selector(ctxOpenInNewTab(_:)), keyEquivalent: "")
+                let openTabItem = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"),
+                    action: #selector(ctxOpenInNewTab(_:)),
+                    keyEquivalent: ""
+                )
                 openTabItem.target = self
                 openTabItem.representedObject = node
                 menu.addItem(openTabItem)
@@ -2243,7 +2553,11 @@ extension SidebarView: NSMenuDelegate {
                 menu.addItem(.separator())
             }
             if let path = node.path {
-                let reveal = NSMenuItem(title: "在访达中显示", action: #selector(ctxRevealPath(_:)), keyEquivalent: "")
+                let reveal = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"),
+                    action: #selector(ctxRevealPath(_:)),
+                    keyEquivalent: ""
+                )
                 reveal.target = self
                 reveal.representedObject = path
                 menu.addItem(reveal)
@@ -2267,7 +2581,11 @@ extension SidebarView: NSMenuDelegate {
         case .section:
             switch node.id {
             case "sec-cloud":
-                let addCloud = NSMenuItem(title: "连接云盘…", action: #selector(ctxAddCloudDrive), keyEquivalent: "")
+                let addCloud = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.connectCloud", defaultValue: "Connect Cloud Drive…"),
+                    action: #selector(ctxAddCloudDrive),
+                    keyEquivalent: ""
+                )
                 addCloud.target = self
                 addCloud.applyShortcut(.connectCloudDrive)
                 menu.addItem(addCloud)
@@ -2276,7 +2594,11 @@ extension SidebarView: NSMenuDelegate {
                 if let restoreAll = makeUnhideAllMenuItem() { menu.addItem(restoreAll) }
                 menu.addItem(makeHideSectionMenuItem(.cloud))
             case "sec-vol":
-                let ejectAllItem = NSMenuItem(title: "推出临时磁盘", action: #selector(ctxEjectAllAppDiskImages), keyEquivalent: "")
+                let ejectAllItem = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.ejectTempDisks", defaultValue: "Eject Temporary Disks"),
+                    action: #selector(ctxEjectAllAppDiskImages),
+                    keyEquivalent: ""
+                )
                 ejectAllItem.target = self
                 ejectAllItem.applyShortcut(.ejectAllAppDiskImages)
                 menu.addItem(ejectAllItem)
@@ -2285,7 +2607,11 @@ extension SidebarView: NSMenuDelegate {
                 if let restoreAll = makeUnhideAllMenuItem() { menu.addItem(restoreAll) }
                 menu.addItem(makeHideSectionMenuItem(.volumes))
             case "sec-srv", "sec-loc":
-                let addSrv = NSMenuItem(title: "连接服务器…", action: #selector(ctxAddServer), keyEquivalent: "")
+                let addSrv = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.connectServerEllipsis", defaultValue: "Connect Server…"),
+                    action: #selector(ctxAddServer),
+                    keyEquivalent: ""
+                )
                 addSrv.target = self
                 addSrv.applyShortcut(.connectServer)
                 menu.addItem(addSrv)
@@ -2294,13 +2620,25 @@ extension SidebarView: NSMenuDelegate {
                 if let restoreAll = makeUnhideAllMenuItem() { menu.addItem(restoreAll) }
                 menu.addItem(makeHideSectionMenuItem(.remoteServers))
             case "sec-tailscale":
-                let cfgTS = NSMenuItem(title: "Tailscale 设置…", action: #selector(ctxOpenTailscaleSettings), keyEquivalent: "")
+                let cfgTS = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.tailscaleSettings", defaultValue: "Tailscale Settings…"),
+                    action: #selector(ctxOpenTailscaleSettings),
+                    keyEquivalent: ""
+                )
                 cfgTS.target = self
                 menu.addItem(cfgTS)
-                let refreshTS = NSMenuItem(title: "刷新 Tailscale 节点", action: #selector(ctxRefreshTailscale), keyEquivalent: "")
+                let refreshTS = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.refreshTailscaleNodes", defaultValue: "Refresh Tailscale Nodes"),
+                    action: #selector(ctxRefreshTailscale),
+                    keyEquivalent: ""
+                )
                 refreshTS.target = self
                 menu.addItem(refreshTS)
-                let openTS = NSMenuItem(title: "打开系统 Tailscale 应用", action: #selector(ctxOpenTailscaleApp), keyEquivalent: "")
+                let openTS = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.openSystemTailscale", defaultValue: "Open System Tailscale App"),
+                    action: #selector(ctxOpenTailscaleApp),
+                    keyEquivalent: ""
+                )
                 openTS.target = self
                 menu.addItem(openTS)
                 menu.addItem(.separator())
@@ -2322,7 +2660,9 @@ extension SidebarView: NSMenuDelegate {
         let payload = SidebarHideItemPayload(key: key, title: node.title)
         let isHidden = node.isHiddenItem || AppState.shared.isSidebarItemHidden(key: key)
         let item = NSMenuItem(
-            title: isHidden ? "取消隐藏「\(node.title)」" : "隐藏「\(node.title)」",
+            title: isHidden
+                ? String(format: GotooL10n.text("sidebar.menu.unhideItem", defaultValue: "Unhide \"%@\""), node.title)
+                : String(format: GotooL10n.text("sidebar.menu.hideItem", defaultValue: "Hide \"%@\""), node.title),
             action: isHidden ? #selector(ctxUnhideSidebarItem(_:)) : #selector(ctxHideSidebarItem(_:)),
             keyEquivalent: ""
         )
@@ -2333,7 +2673,10 @@ extension SidebarView: NSMenuDelegate {
 
     private func makeShowHiddenItemsMenuItem(in section: SidebarToggleableSection? = nil) -> NSMenuItem {
         let count = AppState.shared.hiddenSidebarItemCount(in: section)
-        let title = count > 0 ? "显示隐藏项 (\(count))" : "显示隐藏项"
+        let title =
+            count > 0
+            ? String(format: GotooL10n.text("sidebar.menu.showHiddenItemsCount", defaultValue: "Show Hidden Items (%lld)"), Int64(count))
+            : GotooL10n.text("sidebar.menu.showHiddenItems", defaultValue: "Show Hidden Items")
         let item = NSMenuItem(
             title: title,
             action: #selector(ctxToggleShowHiddenSidebarItems),
@@ -2348,7 +2691,7 @@ extension SidebarView: NSMenuDelegate {
         let total = AppState.shared.settings.hiddenSidebarItemIDs.count
         guard total > 0 else { return nil }
         let item = NSMenuItem(
-            title: "恢复全部隐藏项 (\(total))",
+            title: String(format: GotooL10n.text("sidebar.menu.restoreAllHidden", defaultValue: "Restore All Hidden Items (%lld)"), Int64(total)),
             action: #selector(ctxUnhideAllSidebarItems),
             keyEquivalent: ""
         )
@@ -2358,7 +2701,7 @@ extension SidebarView: NSMenuDelegate {
 
     private func makeHideSectionMenuItem(_ section: SidebarToggleableSection) -> NSMenuItem {
         let item = NSMenuItem(
-            title: "隐藏「\(section.displayTitle)」分组",
+            title: String(format: GotooL10n.text("sidebar.menu.hideSection", defaultValue: "Hide \"%@\" Section"), section.displayTitle),
             action: #selector(ctxHideSidebarSection(_:)),
             keyEquivalent: ""
         )
@@ -2368,8 +2711,9 @@ extension SidebarView: NSMenuDelegate {
     }
 
     private func makeSidebarSectionsSubmenu() -> NSMenuItem {
-        let root = NSMenuItem(title: "侧栏分组", action: nil, keyEquivalent: "")
-        let sub = NSMenu(title: "侧栏分组")
+        let sectionsTitle = GotooL10n.text("sidebar.menu.sections", defaultValue: "Sidebar Sections")
+        let root = NSMenuItem(title: sectionsTitle, action: nil, keyEquivalent: "")
+        let sub = NSMenu(title: sectionsTitle)
         for sec in SidebarToggleableSection.allCases {
             let item = NSMenuItem(
                 title: sec.displayTitle,
@@ -2391,8 +2735,9 @@ extension SidebarView: NSMenuDelegate {
     }
 
     private func makeLocationColorMenuItem(locationKey: String, currentHex: String?) -> NSMenuItem {
-        let root = NSMenuItem(title: "位置颜色", action: nil, keyEquivalent: "")
-        let sub = NSMenu(title: "位置颜色")
+        let colorTitle = GotooL10n.text("sidebar.menu.locationColor", defaultValue: "Location Color")
+        let root = NSMenuItem(title: colorTitle, action: nil, keyEquivalent: "")
+        let sub = NSMenu(title: colorTitle)
         for opt in LocationColorPalette.options {
             let item = NSMenuItem(title: opt.name, action: #selector(ctxPickLocationColor(_:)), keyEquivalent: "")
             item.target = self
@@ -2406,7 +2751,11 @@ extension SidebarView: NSMenuDelegate {
             sub.addItem(item)
         }
         sub.addItem(.separator())
-        let clearItem = NSMenuItem(title: "默认/清除", action: #selector(ctxPickLocationColor(_:)), keyEquivalent: "")
+        let clearItem = NSMenuItem(
+            title: GotooL10n.text("sidebar.menu.defaultClearColor", defaultValue: "Default / Clear"),
+            action: #selector(ctxPickLocationColor(_:)),
+            keyEquivalent: ""
+        )
         clearItem.target = self
         clearItem.representedObject = LocationColorPayload(locationKey: locationKey, hex: nil)
         if currentHex == nil {
@@ -2548,7 +2897,7 @@ extension SidebarView: NSMenuDelegate {
         if let onOpenInNewTab {
             onOpenInNewTab(node)
         } else if node.kind == .volume, let path = node.path {
-            AppState.shared.addTab(url: URL(fileURLWithPath: path))
+            windowState.addTab(url: URL(fileURLWithPath: path))
         } else if node.kind == .cloudAccount, let accID = node.cloudAccountID {
             onSelectCloudAccount?(accID)
         }
@@ -2621,7 +2970,16 @@ extension SidebarView: NSMenuDelegate {
             let section = SidebarToggleableSection(rawValue: raw)
         else { return }
         AppState.shared.setSidebarSectionVisible(section, visible: false)
-        AppState.shared.setStatus("已隐藏侧栏「\(section.displayTitle)」分组（可在「显示 › 侧栏分组」或侧栏右键重新开启）", severity: .info)
+        AppState.shared.setStatus(
+            String(
+                format: GotooL10n.text(
+                    "sidebar.status.sectionHiddenHint",
+                    defaultValue: "Hidden sidebar section \"%@\" (re-enable via View › Sidebar Sections or sidebar context menu)"
+                ),
+                section.displayTitle
+            ),
+            severity: .info
+        )
     }
 
     @objc private func ctxToggleSidebarSection(_ s: NSMenuItem) {
@@ -2629,8 +2987,11 @@ extension SidebarView: NSMenuDelegate {
             let section = SidebarToggleableSection(rawValue: raw)
         else { return }
         let visible = AppState.shared.toggleSidebarSection(section)
-        let actionWord = visible ? "已显示" : "已隐藏"
-        AppState.shared.setStatus("\(actionWord)侧栏「\(section.displayTitle)」分组", severity: .info)
+        let message =
+            visible
+            ? String(format: GotooL10n.text("sidebar.status.sectionShown", defaultValue: "Shown sidebar section \"%@\""), section.displayTitle)
+            : String(format: GotooL10n.text("sidebar.status.sectionHidden", defaultValue: "Hidden sidebar section \"%@\""), section.displayTitle)
+        AppState.shared.setStatus(message, severity: .info)
     }
 
     @objc private func ctxHideSidebarItem(_ s: NSMenuItem) {
@@ -2789,6 +3150,9 @@ public final class SidebarCellView: NSTableCellView {
     internal var usesStackedSubtitleLayoutForTesting: Bool { usesStackedSubtitleLayout }
     internal var actionButtonFrameForTesting: NSRect { actionBtn.frame }
     internal var ejectButtonFrameForTesting: NSRect { ejectBtn.frame }
+    internal var statusIndicatorHiddenForTesting: Bool { statusIndicatorView.isHidden }
+    internal var statusIndicatorTextForTesting: String { statusIndicatorView.badgeText }
+    internal var statusIndicatorToneForTesting: GotooIndicatorTone { statusIndicatorView.tone }
 
     private let iconView = SidebarNonInteractiveImageView()
     private let titleLabel = SidebarNonInteractiveTextField(labelWithString: "")
@@ -2796,6 +3160,7 @@ public final class SidebarCellView: NSTableCellView {
     private let actionBtn = GotooHoverButton(title: "", target: nil, action: nil)
     private let disclosureView = SidebarNonInteractiveImageView()
     private let ejectBtn = GotooHoverButton(frame: .zero)
+    private let statusIndicatorView = SidebarIndicatorBadgeView(frame: .zero)
     private let usageTrackView = NSView(frame: .zero)
     private let usageFillView = NSView(frame: .zero)
 
@@ -2828,7 +3193,10 @@ public final class SidebarCellView: NSTableCellView {
 
         actionBtn.isBordered = false
         actionBtn.title = ""
-        if let plusImg = NSImage(systemSymbolName: "plus", accessibilityDescription: "添加") {
+        if let plusImg = NSImage(
+            systemSymbolName: "plus",
+            accessibilityDescription: GotooL10n.text("sidebar.action.add", defaultValue: "Add")
+        ) {
             let cfg = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
             let styled = plusImg.withSymbolConfiguration(cfg) ?? plusImg
             styled.isTemplate = true
@@ -2845,9 +3213,10 @@ public final class SidebarCellView: NSTableCellView {
         ejectBtn.isBordered = false
         ejectBtn.target = self
         ejectBtn.action = #selector(ejectTapped)
-        ejectBtn.toolTip = "推出"
+        let ejectTitle = GotooL10n.text("sidebar.menu.eject", defaultValue: "Eject")
+        ejectBtn.toolTip = ejectTitle
         ejectBtn.isHidden = true
-        if let img = NSImage(systemSymbolName: "eject.fill", accessibilityDescription: "推出") {
+        if let img = NSImage(systemSymbolName: "eject.fill", accessibilityDescription: ejectTitle) {
             let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
             let styled = img.withSymbolConfiguration(cfg) ?? img
             styled.isTemplate = true
@@ -2862,7 +3231,7 @@ public final class SidebarCellView: NSTableCellView {
         usageFillView.layer?.cornerRadius = DesignTokens.radiusMicro / 2
         usageTrackView.addSubview(usageFillView)
 
-        for v: NSView in [iconView, titleLabel, subLabel, actionBtn, disclosureView, ejectBtn, usageTrackView] {
+        for v: NSView in [iconView, titleLabel, subLabel, actionBtn, disclosureView, ejectBtn, statusIndicatorView, usageTrackView] {
             addSubview(v)
         }
     }
@@ -2905,7 +3274,9 @@ public final class SidebarCellView: NSTableCellView {
             pointSize: 9.5,
             weight: .semibold,
             canvasSize: NSSize(width: 11, height: 11),
-            accessibilityDescription: expanded ? "收起分组" : "展开分组"
+            accessibilityDescription: expanded
+                ? GotooL10n.text("sidebar.section.collapse", defaultValue: "Collapse Section")
+                : GotooL10n.text("sidebar.section.expand", defaultValue: "Expand Section")
         )
         disclosureView.contentTintColor = AppState.shared.resolvedTheme.inkTertiary
     }
@@ -2983,7 +3354,11 @@ public final class SidebarCellView: NSTableCellView {
 
     private func compactTooltipText(for node: SidebarNode) -> String {
         if node.kind == .section {
-            return "\(node.title) · \(node.children.count) 项"
+            return String(
+                format: GotooL10n.text("sidebar.section.compactTooltip", defaultValue: "%@ · %lld items"),
+                node.title,
+                Int64(node.children.count)
+            )
         }
         if node.kind == .tag {
             return FileService.finderTagAccessibilityLabel(for: node.title)
@@ -3036,13 +3411,26 @@ public final class SidebarCellView: NSTableCellView {
                 let actY = max(0, min(max(0, h - target), round((titleMidY - target / 2) * 2) / 2))
                 actionBtn.frame = NSRect(x: ax, y: actY, width: target, height: target)
             }
-            let trailingLimit: CGFloat
+            let rightAnchorX: CGFloat
             if hasAction {
-                trailingLimit = actionBtn.frame.minX - 6
+                rightAnchorX = actionBtn.frame.minX - 6
             } else if hasDisclosure {
-                trailingLimit = disclosureView.frame.minX - 6
+                rightAnchorX = disclosureView.frame.minX - 6
             } else {
-                trailingLimit = w - rail
+                rightAnchorX = w - rail
+            }
+            let trailingLimit: CGFloat
+            if !statusIndicatorView.isHidden {
+                let indSize = statusIndicatorView.intrinsicContentSize
+                let indW = max(18, indSize.width)
+                let indH = max(14, indSize.height)
+                let indX = max(rail + 44, rightAnchorX - indW)
+                let indY = max(0, min(max(0, h - indH), round((titleMidY - indH / 2) * 2) / 2))
+                statusIndicatorView.frame = NSRect(x: indX, y: indY, width: indW, height: indH)
+                trailingLimit = indX - 5
+            } else {
+                statusIndicatorView.frame = .zero
+                trailingLimit = rightAnchorX
             }
             titleLabel.frame = NSRect(x: rail, y: titleY, width: max(40, trailingLimit - rail), height: titleH)
             return
@@ -3064,7 +3452,36 @@ public final class SidebarCellView: NSTableCellView {
             ejectBtn.frame = NSRect(x: ejectX, y: ejectY, width: ejectTarget, height: ejectTarget)
         }
 
-        let subAvailableRight = ejectBtn.isHidden ? rightEdge : (ejectX - 4)
+        let baseSubAvailableRight = ejectBtn.isHidden ? rightEdge : (ejectX - 4)
+        let subAvailableRight: CGFloat
+        if !statusIndicatorView.isHidden {
+            let indSize = statusIndicatorView.intrinsicContentSize
+            let indW = max(8, indSize.width)
+            let indH = max(8, indSize.height)
+            let indX = baseSubAvailableRight - indW
+            let indY: CGFloat
+            if usesUsageBarLayout {
+                let s = DesignTokens.activeTextScale
+                let titleH = max(15, ceil(15 * s))
+                let topY = max(14, h - titleH - 4)
+                indY = round((topY + titleH / 2 - indH / 2) * 2) / 2
+            } else if usesStackedSubtitleLayout && !subLabel.isHidden {
+                let s = DesignTokens.activeTextScale
+                let titleH: CGFloat = max(16, ceil(16 * s))
+                let subH: CGFloat = max(13, ceil(13 * s))
+                let blockH = titleH + 1 + subH
+                let blockBottom = round(((h - blockH) / 2) * 2) / 2
+                let titleMid = blockBottom + subH + 1 + titleH / 2
+                indY = round((titleMid - indH / 2) * 2) / 2
+            } else {
+                indY = round(((h - indH) / 2) * 2) / 2
+            }
+            statusIndicatorView.frame = NSRect(x: indX, y: indY, width: indW, height: indH)
+            subAvailableRight = indX - 5
+        } else {
+            statusIndicatorView.frame = .zero
+            subAvailableRight = baseSubAvailableRight
+        }
         let maxSubForTitle = max(0, subAvailableRight - textX - 72 - 4)
         let rawSubW = ceil(subLabel.intrinsicContentSize.width) + 6
         let subW: CGFloat = subLabel.isHidden ? 0 : min(min(110, max(40, rawSubW)), maxSubForTitle)
@@ -3132,6 +3549,7 @@ public final class SidebarCellView: NSTableCellView {
             toolTip = nil
             subLabel.isHidden = true
             ejectBtn.isHidden = true
+            statusIndicatorView.isHidden = true
             usageTrackView.isHidden = true
             actionBtn.isHidden = true
             disclosureView.isHidden = true
@@ -3156,7 +3574,13 @@ public final class SidebarCellView: NSTableCellView {
             } else {
                 iconView.isHidden = false
                 let resolvedIconName = (node.kind == .tag) ? FileService.finderTagSymbolName(for: node.title) : node.iconName
-                let a11yLabel = (node.kind == .tag) ? FileService.finderTagAccessibilityLabel(for: node.title) : node.title
+                let baseLabel = (node.kind == .tag) ? FileService.finderTagAccessibilityLabel(for: node.title) : node.title
+                let a11yLabel = GotooAccessibilityHelpers.sidebarItemLabel(
+                    baseTitle: baseLabel,
+                    isHiddenItem: node.isHiddenItem,
+                    isUnavailable: node.isUnavailable,
+                    isTailscaleRow: isTailscaleRow
+                )
                 if let img = NSImage(systemSymbolName: resolvedIconName, accessibilityDescription: a11yLabel) {
                     let cfg = NSImage.SymbolConfiguration(pointSize: node.kind == .tag ? 11 : 14, weight: .medium)
                     let configured = img.withSymbolConfiguration(cfg) ?? img
@@ -3201,62 +3625,80 @@ public final class SidebarCellView: NSTableCellView {
             actionBtn.contentTintColor = theme.inkTertiary
             switch node.id {
             case "sec-ws":
+                let saveWsTitle = GotooL10n.text("sidebar.action.saveWorkspace", defaultValue: "Save Workspace")
                 actionBtn.image = GotooSymbolMetrics.opticallyCenteredTemplateImage(
                     "plus",
                     pointSize: 10.5,
                     weight: .semibold,
                     canvasSize: NSSize(width: 14, height: 14),
-                    accessibilityDescription: "保存工作区"
+                    accessibilityDescription: saveWsTitle
                 )
-                actionBtn.toolTip = "保存工作区"
+                actionBtn.toolTip = saveWsTitle
             case "sec-cloud":
+                let addCloudTitle = GotooL10n.text("sidebar.action.addCloudDrive", defaultValue: "Add Cloud Drive")
                 actionBtn.image = GotooSymbolMetrics.opticallyCenteredTemplateImage(
                     "plus",
                     pointSize: 10.5,
                     weight: .semibold,
                     canvasSize: NSSize(width: 14, height: 14),
-                    accessibilityDescription: "添加云盘"
+                    accessibilityDescription: addCloudTitle
                 )
-                actionBtn.toolTip = GotooTooltipController.tooltipText("添加云盘", action: .connectCloudDrive)
+                actionBtn.toolTip = GotooTooltipController.tooltipText(addCloudTitle, action: .connectCloudDrive)
             case "sec-vol":
+                let ejectDisksTitle = GotooL10n.text("sidebar.menu.ejectTempDisks", defaultValue: "Eject Temporary Disks")
                 actionBtn.image = GotooSymbolMetrics.opticallyCenteredTemplateImage(
                     "eject.circle",
                     pointSize: 11.0,
                     weight: .medium,
                     canvasSize: NSSize(width: 14, height: 14),
-                    accessibilityDescription: "推出临时磁盘"
+                    accessibilityDescription: ejectDisksTitle
                 )
-                actionBtn.toolTip = GotooTooltipController.tooltipText("推出临时磁盘", action: .ejectAllAppDiskImages)
+                actionBtn.toolTip = GotooTooltipController.tooltipText(ejectDisksTitle, action: .ejectAllAppDiskImages)
             case "sec-tailscale":
+                let refreshNodesTitle = GotooL10n.text("sidebar.menu.refreshTailscaleNodes", defaultValue: "Refresh Tailscale Nodes")
                 actionBtn.image = GotooSymbolMetrics.opticallyCenteredTemplateImage(
                     "arrow.clockwise",
                     pointSize: 10.0,
                     weight: .medium,
                     canvasSize: NSSize(width: 14, height: 14),
-                    accessibilityDescription: "刷新 Tailscale 节点"
+                    accessibilityDescription: refreshNodesTitle
                 )
-                actionBtn.toolTip = "刷新 Tailscale 节点"
+                actionBtn.toolTip = refreshNodesTitle
             default:
+                let connectSrvTitle = GotooL10n.text("sidebar.menu.connectServer", defaultValue: "Connect Server")
                 actionBtn.image = GotooSymbolMetrics.opticallyCenteredTemplateImage(
                     "plus",
                     pointSize: 10.5,
                     weight: .semibold,
                     canvasSize: NSSize(width: 14, height: 14),
-                    accessibilityDescription: "连接服务器"
+                    accessibilityDescription: connectSrvTitle
                 )
-                actionBtn.toolTip = GotooTooltipController.tooltipText("连接服务器", action: .connectServer)
+                actionBtn.toolTip = GotooTooltipController.tooltipText(connectSrvTitle, action: .connectServer)
             }
             let showDisclosure = !node.children.isEmpty
             disclosureView.isHidden = !showDisclosure
             if showDisclosure {
                 setExpanded(isExpanded)
             }
+            statusIndicatorView.configure(
+                text: node.statusBadgeText,
+                tone: node.statusIndicatorTone,
+                symbolName: node.statusSymbolName,
+                isSection: true,
+                tooltip: node.statusTooltip
+            )
         } else {
             iconView.isHidden = false
             actionBtn.isHidden = true
             disclosureView.isHidden = true
             let resolvedIconName = (node.kind == .tag) ? FileService.finderTagSymbolName(for: node.title) : node.iconName
-            let a11yLabel = (node.kind == .tag) ? FileService.finderTagAccessibilityLabel(for: node.title) : node.title
+            let baseLabel = (node.kind == .tag) ? FileService.finderTagAccessibilityLabel(for: node.title) : node.title
+            let a11yLabel = GotooAccessibilityHelpers.sidebarItemLabel(
+                baseTitle: baseLabel,
+                isHiddenItem: node.isHiddenItem,
+                isUnavailable: node.isUnavailable,
+                isTailscaleRow: isTailscaleRow
+            )
             if let img = NSImage(systemSymbolName: resolvedIconName, accessibilityDescription: a11yLabel) {
                 let cfg = NSImage.SymbolConfiguration(pointSize: node.kind == .tag ? 10 : 13, weight: .medium)
                 let configured = img.withSymbolConfiguration(cfg) ?? img
@@ -3292,6 +3734,13 @@ public final class SidebarCellView: NSTableCellView {
             let isEject = (node.kind == .volume && node.isEjectable)
             ejectBtn.isHidden = !isEject
             ejectBtn.contentTintColor = theme.inkSecondary
+            statusIndicatorView.configure(
+                text: node.statusBadgeText,
+                tone: node.statusIndicatorTone,
+                symbolName: node.statusSymbolName,
+                isSection: false,
+                tooltip: node.statusTooltip
+            )
 
             let isCapacityNode = (node.kind == .volume || node.kind == .cloudAccount)
             let spaceMode = state.settings.volumeSpaceDisplay
@@ -3381,6 +3830,111 @@ public final class SidebarCellView: NSTableCellView {
         guard let currentNode else { return }
         if let url = currentNode.volumeInfo?.url ?? currentNode.path.map({ URL(fileURLWithPath: $0) }) {
             onEjectVolume?(url)
+        }
+    }
+}
+
+@MainActor
+private final class SidebarIndicatorBadgeView: NSView {
+    private(set) var badgeText: String = ""
+    private(set) var tone: GotooIndicatorTone = .none
+    private(set) var symbolName: String?
+    private var showsPillBackground: Bool = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(text: String?, tone: GotooIndicatorTone?, symbolName: String?, isSection: Bool, tooltip: String?) {
+        let cleanText = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedTone = tone ?? .none
+        let hasVisual = resolvedTone != .none && (!cleanText.isEmpty || symbolName != nil)
+        self.badgeText = cleanText
+        self.tone = resolvedTone
+        self.symbolName = symbolName
+        self.showsPillBackground = isSection && !cleanText.isEmpty
+        self.isHidden = !hasVisual
+        self.toolTip = tooltip
+        setAccessibilityElement(hasVisual)
+        setAccessibilityLabel(tooltip ?? (cleanText.isEmpty ? nil : cleanText))
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        guard !isHidden else { return .zero }
+        if showsPillBackground {
+            let font = DesignTokens.fontMonoDigits(9.5, weight: .semibold)
+            let textW = ceil((badgeText as NSString).size(withAttributes: [.font: font]).width)
+            let leadW: CGFloat = (symbolName != nil) ? 12 : 0
+            let h: CGFloat = max(16, ceil(16 * DesignTokens.activeTextScale))
+            return NSSize(width: max(22, ceil(12 + leadW + textW)), height: h)
+        }
+        if let symbolName, symbolName != "circle.fill" {
+            return NSSize(width: 14, height: 14)
+        }
+        return NSSize(width: 8, height: 8)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !isHidden, tone != .none else { return }
+        let theme = AppState.shared.resolvedTheme
+        let tint = theme.indicatorColor(for: tone)
+        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+
+        if showsPillBackground {
+            let pillRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+            let path = NSBezierPath(roundedRect: pillRect, xRadius: pillRect.height / 2, yRadius: pillRect.height / 2)
+            let rawBg = tint.withAlphaComponent(theme.isDark ? 0.22 : 0.14)
+            rawBg.setFill()
+            path.fill()
+
+            let effectiveSurface = rawBg.composited(over: theme.sidebarBackground)
+            let fg = tint.blendedToEnsureContrast(over: effectiveSurface, minimumRatio: 4.5, target: theme.inkPrimary)
+            let font = DesignTokens.fontMonoDigits(9.5, weight: .semibold)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fg]
+            let resolvedSymbolSize: CGFloat = (symbolName == "circle.fill") ? 5.5 : 9.0
+            GotooTextMetrics.drawOpticallyCenteredIconAndText(
+                symbolName: symbolName,
+                symbolPointSize: resolvedSymbolSize,
+                symbolWeight: .semibold,
+                title: badgeText,
+                attributes: attrs,
+                tint: (symbolName == "circle.fill") ? tint : fg,
+                in: bounds,
+                horizontalInset: 4,
+                spacing: 3,
+                accessibilityDescription: toolTip,
+                isFlipped: false,
+                backingScale: scale
+            )
+            return
+        }
+
+        if let symbolName, symbolName != "circle.fill" {
+            GotooSymbolMetrics.drawCenteredSymbol(
+                symbolName,
+                pointSize: 10.5,
+                weight: .semibold,
+                tint: tint,
+                in: bounds,
+                accessibilityDescription: toolTip,
+                backingScale: scale,
+                isFlipped: false
+            )
+        } else {
+            let dotSize: CGFloat = 6.0
+            let dotRect = NSRect(
+                x: floor((bounds.width - dotSize) / 2),
+                y: floor((bounds.height - dotSize) / 2),
+                width: dotSize,
+                height: dotSize
+            )
+            tint.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
         }
     }
 }
@@ -3637,78 +4191,6 @@ private final class SidebarOutlineView: NSOutlineView {
         {
             onReselectNode?(node)
         }
-    }
-}
-
-@MainActor
-private final class SidebarFilterEmptyStateView: NSView {
-    var onClearFilter: (() -> Void)?
-
-    private let iconView = GotooCenteredSymbolView(
-        symbol: "line.3.horizontal.decrease.circle",
-        pointSize: 22,
-        weight: .regular,
-        accessibilityLabel: "无匹配项"
-    )
-    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel(
-        "无匹配项",
-        font: DesignTokens.fontMedium(12),
-        alignment: .center
-    )
-    private let clearBtn = GotooPillButton(
-        title: "清除筛选",
-        style: .ghost,
-        tooltip: "清除筛选 (Esc)"
-    )
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        clearBtn.font = DesignTokens.fontSmall(11)
-        clearBtn.cornerRadius = DesignTokens.radiusControl
-        clearBtn.horizontalPadding = 10
-        clearBtn.verticalPadding = 3
-        clearBtn.target = self
-        clearBtn.action = #selector(clearTapped)
-        for v: NSView in [iconView, titleLabel, clearBtn] {
-            addSubview(v)
-        }
-        applyTheme()
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func setTypographyTier(_ tier: TypographyTier) {
-        let scale = DesignTokens.typography(for: tier)
-        titleLabel.font = scale.controlMediumFont
-        clearBtn.font = scale.metaFont
-        needsLayout = true
-    }
-
-    func applyTheme() {
-        let theme = AppState.shared.resolvedTheme
-        iconView.tintColor = theme.inkTertiary
-        titleLabel.textColor = theme.inkSecondary
-        clearBtn.applyTheme()
-    }
-
-    override func layout() {
-        super.layout()
-        let w = bounds.width
-        let h = bounds.height
-        let iconH: CGFloat = 24
-        let titleH: CGFloat = 18
-        let btnH: CGFloat = 22
-        let totalH = iconH + 6 + titleH + 8 + btnH
-        let topY = floor((h + totalH) / 2)
-        iconView.frame = NSRect(x: floor((w - 28) / 2), y: topY - iconH, width: 28, height: iconH)
-        titleLabel.frame = NSRect(x: 12, y: iconView.frame.minY - 6 - titleH, width: max(40, w - 24), height: titleH)
-        let btnW = min(max(72, ceil(clearBtn.intrinsicContentSize.width)), max(72, w - 24))
-        clearBtn.frame = NSRect(x: floor((w - btnW) / 2), y: titleLabel.frame.minY - 8 - btnH, width: btnW, height: btnH)
-    }
-
-    @objc private func clearTapped() {
-        onClearFilter?()
     }
 }
 

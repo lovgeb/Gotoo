@@ -23,6 +23,8 @@ public struct TailscaleDialRoute: Equatable, Hashable, Sendable {
     public let httpProxyPort: Int?
     public let socksProxyHost: String?
     public let socksProxyPort: Int?
+    public let proxyUsername: String?
+    public let proxyPassword: String?
 
     public init(
         helperPath: String,
@@ -30,7 +32,9 @@ public struct TailscaleDialRoute: Equatable, Hashable, Sendable {
         httpProxyHost: String? = nil,
         httpProxyPort: Int? = nil,
         socksProxyHost: String? = nil,
-        socksProxyPort: Int? = nil
+        socksProxyPort: Int? = nil,
+        proxyUsername: String? = nil,
+        proxyPassword: String? = nil
     ) {
         self.helperPath = helperPath
         self.socketPath = socketPath
@@ -38,6 +42,8 @@ public struct TailscaleDialRoute: Equatable, Hashable, Sendable {
         self.httpProxyPort = httpProxyPort
         self.socksProxyHost = socksProxyHost
         self.socksProxyPort = socksProxyPort
+        self.proxyUsername = proxyUsername
+        self.proxyPassword = proxyPassword
     }
 
     public var openSSHProxyCommand: String {
@@ -155,6 +161,8 @@ public struct TailscaleStatusSnapshot: Equatable, Sendable {
     public let outboundEnabled: Bool
     public let socksProxyAddress: String?
     public let httpProxyAddress: String?
+    public let proxyUsername: String?
+    public let proxyPassword: String?
     public let helperBinaryPath: String?
     public let socketPath: String?
     public let fetchedAt: Date
@@ -183,6 +191,8 @@ public struct TailscaleStatusSnapshot: Equatable, Sendable {
         outboundEnabled: Bool = false,
         socksProxyAddress: String? = nil,
         httpProxyAddress: String? = nil,
+        proxyUsername: String? = nil,
+        proxyPassword: String? = nil,
         helperBinaryPath: String? = nil,
         socketPath: String? = nil,
         fetchedAt: Date = Date()
@@ -199,6 +209,8 @@ public struct TailscaleStatusSnapshot: Equatable, Sendable {
         self.outboundEnabled = outboundEnabled
         self.socksProxyAddress = socksProxyAddress
         self.httpProxyAddress = httpProxyAddress
+        self.proxyUsername = proxyUsername
+        self.proxyPassword = proxyPassword
         self.helperBinaryPath = helperBinaryPath
         self.socketPath = socketPath
         self.fetchedAt = fetchedAt
@@ -225,7 +237,9 @@ public struct TailscaleStatusSnapshot: Equatable, Sendable {
             httpProxyHost: httpParsed?.0,
             httpProxyPort: httpParsed?.1,
             socksProxyHost: socksParsed?.0,
-            socksProxyPort: socksParsed?.1
+            socksProxyPort: socksParsed?.1,
+            proxyUsername: proxyUsername,
+            proxyPassword: proxyPassword
         )
     }
 
@@ -257,15 +271,57 @@ public enum TailscaleService {
         "/usr/bin/tailscale",
     ]
 
-    public static func discoverCLIPath(customPath: String? = nil) -> String? {
+    public static let allowedCustomCLIDirectoryPrefixes: [String] = [
+        "/Applications/",
+        "/opt/homebrew/bin/",
+        "/opt/homebrew/Cellar/",
+        "/opt/homebrew/opt/",
+        "/usr/local/bin/",
+        "/usr/local/Cellar/",
+        "/usr/local/opt/",
+        "/usr/bin/",
+        "/opt/local/bin/",
+    ]
+
+    public static func validateCustomCLIPath(_ rawPath: String) -> String? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\0") else { return nil }
+        guard trimmed.hasPrefix("/") || trimmed.hasPrefix("~/") else { return nil }
+
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        guard expanded.hasPrefix("/") else { return nil }
+
+        let resolvedPath = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
         let fm = FileManager.default
-        if let customPath {
-            let trimmed = (customPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-            if !trimmed.isEmpty && fm.isExecutableFile(atPath: trimmed) {
-                return trimmed
-            }
+        let homePath = fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath().standardizedFileURL.path
+        let allowedPrefixes =
+            allowedCustomCLIDirectoryPrefixes + [
+                homePath + "/Applications/",
+                homePath + "/bin/",
+                homePath + "/.local/bin/",
+                homePath + "/go/bin/",
+            ]
+        guard allowedPrefixes.contains(where: { resolvedPath.hasPrefix($0) }) else { return nil }
+        guard isExecutableRegularFile(atPath: resolvedPath) else { return nil }
+        return resolvedPath
+    }
+
+    private static func isExecutableRegularFile(atPath path: String) -> Bool {
+        let fm = FileManager.default
+        let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        guard let attrs = try? fm.attributesOfItem(atPath: resolvedPath),
+            (attrs[.type] as? FileAttributeType) == .typeRegular
+        else {
+            return false
         }
-        for path in standardCLIPaths where fm.isExecutableFile(atPath: path) {
+        return fm.isExecutableFile(atPath: resolvedPath)
+    }
+
+    public static func discoverCLIPath(customPath: String? = nil) -> String? {
+        if let customPath, let validated = validateCustomCLIPath(customPath) {
+            return validated
+        }
+        for path in standardCLIPaths where isExecutableRegularFile(atPath: path) {
             return path
         }
         return nil
@@ -313,6 +369,9 @@ public enum TailscaleService {
     }
 
     public static func isTailscaleAddress(_ rawHost: String, snapshot: TailscaleStatusSnapshot) -> Bool {
+        guard case .success = SSHConnectionService.validateHost(rawHost, fieldName: "Tailscale 主机") else {
+            return false
+        }
         var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if host.hasPrefix("[") && host.hasSuffix("]") && host.count >= 2 {
             host = String(host.dropFirst().dropLast())
@@ -382,48 +441,21 @@ public enum TailscaleService {
                 peers: []
             )
         }
-
-        return await Task.detached(priority: .utility) {
-            runStatusCommand(cliPath: cliPath, timeoutSeconds: timeoutSeconds)
-        }.value
+        return await fetchStatus(cliPath: cliPath, timeoutSeconds: timeoutSeconds)
     }
 
-    private static func runStatusCommand(cliPath: String, timeoutSeconds: TimeInterval) -> TailscaleStatusSnapshot {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: cliPath)
-        process.arguments = ["status", "--json"]
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
+    internal static func fetchStatus(
+        cliPath: String,
+        timeoutSeconds: TimeInterval = 5.0
+    ) async -> TailscaleStatusSnapshot {
+        let result = await AsyncProcessRunner.run(
+            executableURL: URL(fileURLWithPath: cliPath),
+            arguments: ["status", "--json"],
+            timeoutSeconds: max(1.0, timeoutSeconds),
+            terminationGraceSeconds: 0.5
+        )
 
-        let outBox = LockedDataBuffer()
-        let errBox = LockedDataBuffer()
-
-        outPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty { handle.readabilityHandler = nil } else { outBox.append(chunk) }
-        }
-        errPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty { handle.readabilityHandler = nil } else { errBox.append(chunk) }
-        }
-
-        defer {
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            try? outPipe.fileHandleForReading.close()
-            try? errPipe.fileHandleForReading.close()
-        }
-
-        let finishSem = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in
-            finishSem.signal()
-        }
-
-        do {
-            try process.run()
-        } catch {
+        if let error = result.launchError {
             return TailscaleStatusSnapshot(
                 state: .error(UserFacingErrorMapper.map(error, action: "启动 Tailscale").message),
                 source: .systemCLI,
@@ -435,15 +467,7 @@ public enum TailscaleService {
             )
         }
 
-        if finishSem.wait(timeout: .now() + max(1.0, timeoutSeconds)) == .timedOut {
-            process.terminate()
-            if finishSem.wait(timeout: .now() + 0.5) == .timedOut {
-                let pid = process.processIdentifier
-                if pid > 0 {
-                    _ = kill(pid, SIGKILL)
-                    _ = finishSem.wait(timeout: .now() + 0.3)
-                }
-            }
+        if result.timedOut {
             return TailscaleStatusSnapshot(
                 state: .error("获取 Tailscale 状态超时"),
                 source: .systemCLI,
@@ -455,21 +479,22 @@ public enum TailscaleService {
             )
         }
 
-        outPipe.fileHandleForReading.readabilityHandler = nil
-        errPipe.fileHandleForReading.readabilityHandler = nil
-        if let remainingOut = try? outPipe.fileHandleForReading.readToEnd(), !remainingOut.isEmpty {
-            outBox.append(remainingOut)
-        }
-        if let remainingErr = try? errPipe.fileHandleForReading.readToEnd(), !remainingErr.isEmpty {
-            errBox.append(remainingErr)
-        }
-
-        let outData = outBox.snapshot()
-        if !outData.isEmpty {
-            return parseStatusJSON(outData, cliPath: cliPath)
+        if result.cancelled {
+            return TailscaleStatusSnapshot(
+                state: .error("任务已取消"),
+                source: .systemCLI,
+                cliPath: cliPath,
+                tailnetName: nil,
+                magicDNSSuffix: nil,
+                selfNode: nil,
+                peers: []
+            )
         }
 
-        let errStr = (String(data: errBox.snapshot(), encoding: .utf8) ?? "")
+        if !result.stdout.isEmpty {
+            return parseStatusJSON(result.stdout, cliPath: cliPath)
+        }
+        let errStr = (String(data: result.stderr, encoding: .utf8) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerErr = errStr.lowercased()
         let inferredState: TailscaleBackendState
@@ -478,7 +503,7 @@ public enum TailscaleService {
         } else if lowerErr.contains("login") || lowerErr.contains("logged out") {
             inferredState = .needsLogin
         } else {
-            inferredState = .error(errStr.isEmpty ? "Tailscale 返回异常 (code \(process.terminationStatus))" : errStr)
+            inferredState = .error(errStr.isEmpty ? "Tailscale 返回异常 (code \(result.terminationStatus))" : errStr)
         }
         return TailscaleStatusSnapshot(
             state: inferredState,
@@ -489,6 +514,38 @@ public enum TailscaleService {
             selfNode: nil,
             peers: []
         )
+    }
+
+    public static func validatedAuthURL(_ raw: String?, allowedControlURL: String? = nil) -> URL? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmed.isEmpty,
+            let url = URL(string: trimmed),
+            let scheme = url.scheme?.lowercased(),
+            let host = url.host,
+            !host.isEmpty
+        else {
+            return nil
+        }
+        if scheme == "https" {
+            return url
+        }
+        if scheme == "http", allowsPlaintextHTTPControlURL(allowedControlURL) {
+            return url
+        }
+        return nil
+    }
+
+    private static func allowsPlaintextHTTPControlURL(_ raw: String?) -> Bool {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmed.isEmpty,
+            let url = URL(string: trimmed),
+            let scheme = url.scheme?.lowercased(),
+            let host = url.host,
+            !host.isEmpty
+        else {
+            return false
+        }
+        return scheme == "http"
     }
 
     public static func parseStatusJSON(_ data: Data, cliPath: String? = nil, now: Date = Date()) -> TailscaleStatusSnapshot {
@@ -512,7 +569,7 @@ public enum TailscaleService {
         let tailnetName = (tailnetDict?["Name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawSuffix = (root["MagicDNSSuffix"] as? String) ?? (tailnetDict?["MagicDNSSuffix"] as? String)
         let magicDNSSuffix = rawSuffix?.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n\r"))
-        let authURL = (root["AuthURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let authURL = validatedAuthURL(root["AuthURL"] as? String)?.absoluteString
 
         let selfNode = (root["Self"] as? [String: Any]).flatMap { parseNodeDict($0, fallbackID: "self") }
         var peers: [TailscaleNode] = []
@@ -539,7 +596,7 @@ public enum TailscaleService {
             magicDNSSuffix: magicDNSSuffix,
             selfNode: selfNode,
             peers: peers,
-            authURL: (authURL?.isEmpty == false) ? authURL : nil,
+            authURL: authURL,
             fetchedAt: now
         )
     }
@@ -591,13 +648,15 @@ public enum TailscaleService {
             ? mapBackendState(backendRaw, errorText: lastError)
             : .stopped
 
-        let authURL = (root["authURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let controlURL = (root["controlURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let authURL = validatedAuthURL(root["authURL"] as? String, allowedControlURL: controlURL)?.absoluteString
         let tailnetName = (root["tailnetName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let magicSuffix = (root["magicDNSSuffix"] as? String)?.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n\r"))
         let outboundEnabled = (root["outboundEnabled"] as? Bool) ?? false
         let socksAddr = (root["socksAddr"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let httpAddr = (root["httpProxyAddr"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let proxyUsername = (root["proxyUsername"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let proxyPassword = (root["proxyPassword"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let selfNode = (root["self"] as? [String: Any]).flatMap { parseNodeDict($0, fallbackID: "self") }
         var peers: [TailscaleNode] = []
@@ -622,11 +681,13 @@ public enum TailscaleService {
             magicDNSSuffix: (magicSuffix?.isEmpty == false) ? magicSuffix : nil,
             selfNode: selfNode,
             peers: peers,
-            authURL: (authURL?.isEmpty == false) ? authURL : nil,
+            authURL: authURL,
             controlURL: (controlURL?.isEmpty == false) ? controlURL : nil,
             outboundEnabled: outboundEnabled,
             socksProxyAddress: (socksAddr?.isEmpty == false) ? socksAddr : nil,
             httpProxyAddress: (httpAddr?.isEmpty == false) ? httpAddr : nil,
+            proxyUsername: (proxyUsername?.isEmpty == false) ? proxyUsername : nil,
+            proxyPassword: (proxyPassword?.isEmpty == false) ? proxyPassword : nil,
             helperBinaryPath: helperPath,
             socketPath: socketPath,
             fetchedAt: now
@@ -701,23 +762,8 @@ public enum TailscaleService {
         )
     }
 
-    private static let isoDateFormatterLock = NSLock()
-    nonisolated(unsafe) private static let isoFractionalFormatter: ISO8601DateFormatter = {
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fmt
-    }()
-    nonisolated(unsafe) private static let isoBasicFormatter: ISO8601DateFormatter = {
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime]
-        return fmt
-    }()
-
     static func parseISO8601Date(_ value: String) -> Date? {
-        guard !value.isEmpty else { return nil }
-        return isoDateFormatterLock.withLock {
-            isoFractionalFormatter.date(from: value) ?? isoBasicFormatter.date(from: value)
-        }
+        LockedISO8601DateParser.parse(value)
     }
 
     @MainActor

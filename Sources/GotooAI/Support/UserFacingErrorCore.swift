@@ -17,7 +17,11 @@ public struct UserFacingError: Equatable, Sendable {
         guard let recoverySuggestion, !recoverySuggestion.isEmpty else {
             return message
         }
-        return "\(message)。\(recoverySuggestion)"
+        return String(
+            format: GotooAIL10n.text("error.format.inlineSummary", defaultValue: "%@. %@"),
+            message,
+            recoverySuggestion
+        )
     }
 
     /// 适用于弹窗正文的易读文本。
@@ -25,7 +29,11 @@ public struct UserFacingError: Equatable, Sendable {
         guard let recoverySuggestion, !recoverySuggestion.isEmpty else {
             return message
         }
-        return "\(message)\n\n建议：\(recoverySuggestion)"
+        return String(
+            format: GotooAIL10n.text("error.format.alertInformative", defaultValue: "%@\n\nSuggestion: %@"),
+            message,
+            recoverySuggestion
+        )
     }
 }
 
@@ -48,13 +56,19 @@ public enum UserFacingErrorCore {
 
         let fallbackMessage: String
         if let action, !action.isEmpty {
-            fallbackMessage = "无法\(action)"
+            fallbackMessage = String(
+                format: GotooAIL10n.text("error.fallback.unableToAction", defaultValue: "Unable to %@"),
+                action
+            )
         } else {
-            fallbackMessage = "操作未能完成"
+            fallbackMessage = GotooAIL10n.text("error.fallback.operationIncomplete", defaultValue: "The operation could not be completed")
         }
         return UserFacingError(
             message: fallbackMessage,
-            recoverySuggestion: "请稍后重试，或展开技术详情查看具体原因。",
+            recoverySuggestion: GotooAIL10n.text(
+                "error.fallback.retryOrInspectDetails",
+                defaultValue: "Please try again later, or expand Technical Details to see the cause."
+            ),
             technicalDetail: detail
         )
     }
@@ -63,10 +77,21 @@ public enum UserFacingErrorCore {
         if let posixCode = POSIXErrorCode(rawValue: code) {
             return map(POSIXError(posixCode), action: action)
         }
-        let message = action.map { "无法\($0)" } ?? "系统操作未能完成"
+        let message: String
+        if let action, !action.isEmpty {
+            message = String(
+                format: GotooAIL10n.text("error.fallback.unableToAction", defaultValue: "Unable to %@"),
+                action
+            )
+        } else {
+            message = GotooAIL10n.text("error.fallback.systemOperationIncomplete", defaultValue: "The system operation could not be completed")
+        }
         return UserFacingError(
             message: message,
-            recoverySuggestion: "请稍后重试，或检查目标文件状态。",
+            recoverySuggestion: GotooAIL10n.text(
+                "error.fallback.retryOrCheckTarget",
+                defaultValue: "Please try again later or check the target file status."
+            ),
             technicalDetail: "NSPOSIXErrorDomain (\(code))"
         )
     }
@@ -122,62 +147,116 @@ public enum UserFacingErrorCore {
         switch code {
         case .fileReadNoPermission, .fileWriteNoPermission:
             return UserFacingError(
-                message: prefixed("没有访问或修改此项目的权限", action: action),
-                recoverySuggestion: "请在「显示简介」中检查读写权限，或在系统设置中授予 Gotoo 对应文件夹的访问权限。",
+                message: prefixed(
+                    GotooAIL10n.text("error.permissionDenied.message", defaultValue: "You do not have permission to access or modify this item"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.cocoa.permissionDenied.recovery",
+                    defaultValue: "Check read/write permissions in Get Info, or grant Gotoo folder access in System Settings."
+                ),
                 technicalDetail: detail
             )
         case .fileLocking:
             return UserFacingError(
-                message: prefixed("文件当前已被锁定或正在被其他应用占用", action: action),
-                recoverySuggestion: "请先在「显示简介」中取消勾选锁定，或关闭正在使用该文件的应用后重试。",
+                message: prefixed(
+                    GotooAIL10n.text("error.cocoa.fileLocked.message", defaultValue: "The file is currently locked or in use by another app"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.cocoa.fileLocked.recovery",
+                    defaultValue: "Unlock the item in Get Info or close the app using this file, then try again."
+                ),
                 technicalDetail: detail
             )
         case .fileWriteVolumeReadOnly:
             return UserFacingError(
-                message: prefixed("目标磁盘处于只读状态，无法写入更改", action: action),
-                recoverySuggestion: "请改存到本机可写文件夹，或检查外接磁盘的写保护与挂载权限。",
+                message: prefixed(
+                    GotooAIL10n.text("error.volumeReadOnly.message", defaultValue: "The destination volume is read-only and cannot be modified"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.cocoa.volumeReadOnly.recovery",
+                    defaultValue: "Save to a writable local folder, or check write protection and mount permissions on the external drive."
+                ),
                 technicalDetail: detail
             )
         case .fileWriteOutOfSpace:
             return UserFacingError(
-                message: prefixed("磁盘可用空间不足", action: action),
-                recoverySuggestion: "请清理废纸篓或释放部分存储空间后再重试。",
+                message: prefixed(
+                    GotooAIL10n.text("error.outOfSpace.message", defaultValue: "Not enough free disk space"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.outOfSpace.recovery",
+                    defaultValue: "Empty the Trash or free up some storage space, then try again."
+                ),
                 technicalDetail: detail
             )
         case .fileNoSuchFile, .fileReadNoSuchFile:
             return UserFacingError(
-                message: prefixed("找不到目标文件或文件夹", action: action),
-                recoverySuggestion: "该项目可能已被移动、重命名或删除，请刷新目录后重试。",
+                message: prefixed(
+                    GotooAIL10n.text("error.notFound.message", defaultValue: "The target file or folder could not be found"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.notFound.recovery",
+                    defaultValue: "The item may have been moved, renamed, or deleted. Refresh the folder and try again."
+                ),
                 technicalDetail: detail
             )
         case .fileWriteFileExists:
             return UserFacingError(
-                message: prefixed("目标位置已存在同名项目", action: action),
-                recoverySuggestion: "请更换名称或选择替换/保留两者后再继续。",
+                message: prefixed(
+                    GotooAIL10n.text("error.fileExists.message", defaultValue: "An item with the same name already exists at the destination"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.cocoa.fileExists.recovery",
+                    defaultValue: "Choose a different name, or select Replace / Keep Both to continue."
+                ),
                 technicalDetail: detail
             )
         case .fileWriteInvalidFileName, .fileReadInvalidFileName:
             return UserFacingError(
-                message: prefixed("文件名包含系统不支持的字符或格式无效", action: action),
-                recoverySuggestion: "请移除斜杠、冒号等特殊字符并缩短名称后重试。",
+                message: prefixed(
+                    GotooAIL10n.text("error.cocoa.invalidFileName.message", defaultValue: "The file name contains unsupported characters or is invalid"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.cocoa.invalidFileName.recovery",
+                    defaultValue: "Remove special characters such as slashes or colons and shorten the name, then try again."
+                ),
                 technicalDetail: detail
             )
         case .fileReadCorruptFile:
             return UserFacingError(
-                message: prefixed("文件已损坏或格式无法识别", action: action),
-                recoverySuggestion: "请确认文件完整无损，或尝试重新下载后再打开。",
+                message: prefixed(
+                    GotooAIL10n.text("error.cocoa.corruptFile.message", defaultValue: "The file is corrupted or in an unrecognized format"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.cocoa.corruptFile.recovery",
+                    defaultValue: "Verify that the file is intact, or download it again before opening."
+                ),
                 technicalDetail: detail
             )
         case .userCancelled:
             return UserFacingError(
-                message: "操作已取消",
+                message: GotooAIL10n.text("error.cancelled.message", defaultValue: "The operation was cancelled"),
                 recoverySuggestion: nil,
                 technicalDetail: detail
             )
         case .featureUnsupported:
             return UserFacingError(
-                message: prefixed("当前位置不支持此操作", action: action),
-                recoverySuggestion: "请尝试将文件移至本机文件夹后再执行该操作。",
+                message: prefixed(
+                    GotooAIL10n.text("error.cocoa.unsupported.message", defaultValue: "This operation is not supported at the current location"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.cocoa.unsupported.recovery",
+                    defaultValue: "Move the file to a local folder and try the operation again."
+                ),
                 technicalDetail: detail
             )
         default:
@@ -189,74 +268,140 @@ public enum UserFacingErrorCore {
         switch code {
         case .EACCES, .EPERM:
             return UserFacingError(
-                message: prefixed("没有访问或修改此项目的权限", action: action),
-                recoverySuggestion: "请检查文件权限设置，或在系统设置中授予 Gotoo 对应文件夹的访问权限。",
+                message: prefixed(
+                    GotooAIL10n.text("error.permissionDenied.message", defaultValue: "You do not have permission to access or modify this item"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.posix.permissionDenied.recovery",
+                    defaultValue: "Check file permissions, or grant Gotoo folder access in System Settings."
+                ),
                 technicalDetail: detail
             )
         case .EBUSY, .ETXTBSY, .ENOLCK:
             return UserFacingError(
-                message: prefixed("文件或磁盘正在被其他应用占用", action: action),
-                recoverySuggestion: "请关闭正在打开或使用该项目的应用程序后再重试。",
+                message: prefixed(
+                    GotooAIL10n.text("error.posix.busy.message", defaultValue: "The file or volume is in use by another app"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.posix.busy.recovery",
+                    defaultValue: "Close any apps currently using this item and try again."
+                ),
                 technicalDetail: detail
             )
         case .EROFS:
             return UserFacingError(
-                message: prefixed("目标磁盘处于只读状态，无法写入更改", action: action),
-                recoverySuggestion: "请改存到本机可写文件夹，或检查外接磁盘的写入权限。",
+                message: prefixed(
+                    GotooAIL10n.text("error.volumeReadOnly.message", defaultValue: "The destination volume is read-only and cannot be modified"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.posix.volumeReadOnly.recovery",
+                    defaultValue: "Save to a writable local folder, or check write permissions on the external drive."
+                ),
                 technicalDetail: detail
             )
         case .ENOSPC, .EDQUOT:
             return UserFacingError(
-                message: prefixed("磁盘可用空间不足", action: action),
-                recoverySuggestion: "请清理废纸篓或释放部分存储空间后再重试。",
+                message: prefixed(
+                    GotooAIL10n.text("error.outOfSpace.message", defaultValue: "Not enough free disk space"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.outOfSpace.recovery",
+                    defaultValue: "Empty the Trash or free up some storage space, then try again."
+                ),
                 technicalDetail: detail
             )
         case .ENOENT:
             return UserFacingError(
-                message: prefixed("找不到目标文件或文件夹", action: action),
-                recoverySuggestion: "该项目可能已被移动、重命名或删除，请刷新目录后重试。",
+                message: prefixed(
+                    GotooAIL10n.text("error.notFound.message", defaultValue: "The target file or folder could not be found"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.notFound.recovery",
+                    defaultValue: "The item may have been moved, renamed, or deleted. Refresh the folder and try again."
+                ),
                 technicalDetail: detail
             )
         case .EEXIST:
             return UserFacingError(
-                message: prefixed("目标位置已存在同名项目", action: action),
-                recoverySuggestion: "请更换名称后再重试。",
+                message: prefixed(
+                    GotooAIL10n.text("error.fileExists.message", defaultValue: "An item with the same name already exists at the destination"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.posix.fileExists.recovery",
+                    defaultValue: "Choose a different name and try again."
+                ),
                 technicalDetail: detail
             )
         case .ENOTEMPTY:
             return UserFacingError(
-                message: prefixed("文件夹不为空，无法直接移除", action: action),
-                recoverySuggestion: "请先清空文件夹内的项目后再重试。",
+                message: prefixed(
+                    GotooAIL10n.text("error.posix.notEmpty.message", defaultValue: "The folder is not empty and cannot be removed directly"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.posix.notEmpty.recovery",
+                    defaultValue: "Empty the items inside the folder first, then try again."
+                ),
                 technicalDetail: detail
             )
         case .EXDEV:
             return UserFacingError(
-                message: prefixed("无法跨磁盘直接移动该项目", action: action),
-                recoverySuggestion: "请改用复制操作，完成后再删除原文件。",
+                message: prefixed(
+                    GotooAIL10n.text("error.posix.crossDevice.message", defaultValue: "Cannot move this item directly across volumes"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.posix.crossDevice.recovery",
+                    defaultValue: "Copy the item instead, then delete the original after copying completes."
+                ),
                 technicalDetail: detail
             )
         case .ECANCELED:
             return UserFacingError(
-                message: "操作已取消",
+                message: GotooAIL10n.text("error.cancelled.message", defaultValue: "The operation was cancelled"),
                 recoverySuggestion: nil,
                 technicalDetail: detail
             )
         case .ENETUNREACH, .ENETDOWN, .EHOSTUNREACH:
             return UserFacingError(
-                message: prefixed("当前无法连接到网络或目标服务器", action: action),
-                recoverySuggestion: "请检查网络连接状态后重试。",
+                message: prefixed(
+                    GotooAIL10n.text("error.posix.networkUnreachable.message", defaultValue: "Unable to reach the network or target server"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.posix.networkUnreachable.recovery",
+                    defaultValue: "Check your network connection and try again."
+                ),
                 technicalDetail: detail
             )
         case .ECONNREFUSED, .ECONNRESET:
             return UserFacingError(
-                message: prefixed("目标服务器拒绝了连接或连接已中断", action: action),
-                recoverySuggestion: "请确认服务器已启动且地址、端口填写正确。",
+                message: prefixed(
+                    GotooAIL10n.text("error.posix.connectionRefused.message", defaultValue: "The target server refused or closed the connection"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.posix.connectionRefused.recovery",
+                    defaultValue: "Verify that the server is running and the host address and port are correct."
+                ),
                 technicalDetail: detail
             )
         case .ETIMEDOUT:
             return UserFacingError(
-                message: prefixed("连接超时，服务器未及时响应", action: action),
-                recoverySuggestion: "请检查网络连接或稍后重试。",
+                message: prefixed(
+                    GotooAIL10n.text("error.posix.timedOut.message", defaultValue: "Connection timed out; the server did not respond in time"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.posix.timedOut.recovery",
+                    defaultValue: "Check your network connection or try again later."
+                ),
                 technicalDetail: detail
             )
         default:
@@ -268,62 +413,116 @@ public enum UserFacingErrorCore {
         switch code {
         case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff:
             return UserFacingError(
-                message: prefixed("当前未连接到互联网", action: action),
-                recoverySuggestion: "请检查 Wi-Fi 或有线网络连接后再重试。",
+                message: prefixed(
+                    GotooAIL10n.text("error.url.offline.message", defaultValue: "Not connected to the internet"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.url.offline.recovery",
+                    defaultValue: "Check your Wi-Fi or wired network connection and try again."
+                ),
                 technicalDetail: detail
             )
         case .networkConnectionLost:
             return UserFacingError(
-                message: prefixed("网络连接在传输过程中意外中断", action: action),
-                recoverySuggestion: "请确认网络稳定后重新尝试。",
+                message: prefixed(
+                    GotooAIL10n.text("error.url.connectionLost.message", defaultValue: "The network connection was interrupted during transfer"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.url.connectionLost.recovery",
+                    defaultValue: "Make sure your network is stable and try again."
+                ),
                 technicalDetail: detail
             )
         case .timedOut:
             return UserFacingError(
-                message: prefixed("网络请求超时", action: action),
-                recoverySuggestion: "服务器响应较慢或网络不稳定，请稍后重试。",
+                message: prefixed(
+                    GotooAIL10n.text("error.url.timedOut.message", defaultValue: "The network request timed out"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.url.timedOut.recovery",
+                    defaultValue: "The server is responding slowly or the network is unstable. Please try again later."
+                ),
                 technicalDetail: detail
             )
         case .cannotFindHost, .dnsLookupFailed:
             return UserFacingError(
-                message: prefixed("无法解析或找到目标服务器地址", action: action),
-                recoverySuggestion: "请核对服务器地址拼写及当前网络设置。",
+                message: prefixed(
+                    GotooAIL10n.text("error.url.cannotFindHost.message", defaultValue: "Could not resolve or locate the server address"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.url.cannotFindHost.recovery",
+                    defaultValue: "Check the spelling of the server address and your network settings."
+                ),
                 technicalDetail: detail
             )
         case .cannotConnectToHost:
             return UserFacingError(
-                message: prefixed("无法连接到目标服务器", action: action),
-                recoverySuggestion: "请确认服务器在线、端口开放且网络未被防火墙拦截。",
+                message: prefixed(
+                    GotooAIL10n.text("error.url.cannotConnect.message", defaultValue: "Unable to connect to the target server"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.url.cannotConnect.recovery",
+                    defaultValue: "Confirm that the server is online, the port is open, and no firewall is blocking the connection."
+                ),
                 technicalDetail: detail
             )
         case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
             .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot:
             return UserFacingError(
-                message: prefixed("无法与服务器建立安全连接", action: action),
-                recoverySuggestion: "请检查本机系统时间是否正确，或确认服务器证书有效。",
+                message: prefixed(
+                    GotooAIL10n.text("error.url.secureConnectionFailed.message", defaultValue: "Could not establish a secure connection to the server"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.url.secureConnectionFailed.recovery",
+                    defaultValue: "Check that your system clock is accurate and that the server certificate is valid."
+                ),
                 technicalDetail: detail
             )
         case .userAuthenticationRequired:
             return UserFacingError(
-                message: prefixed("登录凭据已失效或需要重新验证", action: action),
-                recoverySuggestion: "请重新登录账号或核对用户名与密码。",
+                message: prefixed(
+                    GotooAIL10n.text("error.url.authRequired.message", defaultValue: "Sign-in credentials have expired or require re-authentication"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.url.authRequired.recovery",
+                    defaultValue: "Sign in again or verify your username and password."
+                ),
                 technicalDetail: detail
             )
         case .badURL:
             return UserFacingError(
-                message: prefixed("服务器地址格式无效", action: action),
-                recoverySuggestion: "请检查网址是否以 https:// 或 http:// 开头且没有多余空格。",
+                message: prefixed(
+                    GotooAIL10n.text("error.url.badURL.message", defaultValue: "The server address format is invalid"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.url.badURL.recovery",
+                    defaultValue: "Ensure the URL starts with https:// or http:// and contains no extra spaces."
+                ),
                 technicalDetail: detail
             )
         case .badServerResponse:
             return UserFacingError(
-                message: prefixed("服务器返回了异常响应", action: action),
-                recoverySuggestion: "请稍后重试，或检查服务端运行状态。",
+                message: prefixed(
+                    GotooAIL10n.text("error.url.badServerResponse.message", defaultValue: "The server returned an unexpected response"),
+                    action: action
+                ),
+                recoverySuggestion: GotooAIL10n.text(
+                    "error.url.badServerResponse.recovery",
+                    defaultValue: "Please try again later or check the server status."
+                ),
                 technicalDetail: detail
             )
         case .cancelled:
             return UserFacingError(
-                message: "操作已取消",
+                message: GotooAIL10n.text("error.cancelled.message", defaultValue: "The operation was cancelled"),
                 recoverySuggestion: nil,
                 technicalDetail: detail
             )
@@ -336,7 +535,11 @@ public enum UserFacingErrorCore {
         guard let action, !action.isEmpty else {
             return reason
         }
-        return "\(action)失败：\(reason)"
+        return String(
+            format: GotooAIL10n.text("error.format.actionFailedReason", defaultValue: "%@ failed: %@"),
+            action,
+            reason
+        )
     }
 
     private static func formatTechnicalDetail(for nsError: NSError) -> String {

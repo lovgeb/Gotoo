@@ -189,6 +189,7 @@ struct HTTPRedirectPolicyTests {
     @Test("CloudUploadTransferDelegate suppresses HTTP 308 and sanitizes 302/307 redirects")
     func cloudUploadDelegate308AndRedirects() async {
         let delegate = CloudUploadTransferDelegate(
+            dnsResolver: { _ in ["93.184.216.34"] },
             onProgress: { _, _, _ in },
             completion: { _ in }
         )
@@ -248,6 +249,7 @@ struct HTTPRedirectPolicyTests {
         let tempDest = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-dl-\(UUID().uuidString).bin")
         let delegate = CloudDownloadTransferDelegate(
             destinationURL: tempDest,
+            dnsResolver: { _ in ["93.184.216.34"] },
             onProgress: { _, _, _ in },
             completion: { _ in }
         )
@@ -347,5 +349,65 @@ struct HTTPRedirectPolicyTests {
         let transport = URLSessionCloudTransport()
         #expect(transport.sessionDelegate is HTTPRedirectPolicyDelegate)
         #expect(OpenAICompatibleProvider.httpSession.delegate is HTTPRedirectPolicyDelegate)
+    }
+
+    @Test("URLSessionCloudTransport session redirect delegate cancels redirects resolving to non-public IPs")
+    func cloudTransportSessionDelegateCancelsPrivateDNSRedirects() async throws {
+        let transport = URLSessionCloudTransport(
+            allowedDomainSuffixes: [".123pan.com"],
+            dnsResolver: { host in
+                switch host {
+                case "rebind.123pan.com":
+                    return ["127.0.0.1"]
+                case "mixed.123pan.com":
+                    return ["93.184.216.34", "10.0.0.1"]
+                case "edge.123pan.com":
+                    return ["93.184.216.34"]
+                default:
+                    return ["93.184.216.34"]
+                }
+            }
+        )
+        let delegate = try #require(transport.sessionDelegate as? HTTPRedirectPolicyDelegate)
+        var original = URLRequest(url: URL(string: "https://open-api.123pan.com/api/v1/user/info")!)
+        original.setValue("Bearer secret-tok", forHTTPHeaderField: "Authorization")
+        original.setValue("open_platform", forHTTPHeaderField: "Platform")
+
+        let rebindResult = await invokeRedirect(
+            delegate: delegate,
+            originalRequest: original,
+            statusCode: 302,
+            newRequest: URLRequest(url: URL(string: "https://rebind.123pan.com/secret")!)
+        )
+        #expect(rebindResult == nil)
+
+        let mixedResult = await invokeRedirect(
+            delegate: delegate,
+            originalRequest: original,
+            statusCode: 302,
+            newRequest: URLRequest(url: URL(string: "https://mixed.123pan.com/secret")!)
+        )
+        #expect(mixedResult == nil)
+
+        let disallowedHostResult = await invokeRedirect(
+            delegate: delegate,
+            originalRequest: original,
+            statusCode: 302,
+            newRequest: URLRequest(url: URL(string: "https://evil.example.com/secret")!)
+        )
+        #expect(disallowedHostResult == nil)
+
+        var allowedRedirect = URLRequest(url: URL(string: "https://edge.123pan.com/next")!)
+        allowedRedirect.setValue("Bearer secret-tok", forHTTPHeaderField: "Authorization")
+        allowedRedirect.setValue("open_platform", forHTTPHeaderField: "Platform")
+        let allowedResult = await invokeRedirect(
+            delegate: delegate,
+            originalRequest: original,
+            statusCode: 302,
+            newRequest: allowedRedirect
+        )
+        #expect(allowedResult?.url == allowedRedirect.url)
+        #expect(allowedResult?.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(allowedResult?.value(forHTTPHeaderField: "Platform") == nil)
     }
 }

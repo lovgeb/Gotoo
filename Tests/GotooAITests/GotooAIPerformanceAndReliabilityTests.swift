@@ -796,6 +796,358 @@ struct GotooAIPerformanceAndReliabilityTests {
         #expect(cachedCount <= 3)
     }
 
+    @Test("SemanticIndexStore embedding cache maintains FIFO eviction, re-index promotion, pruneMissingFiles, clearAll, and single-slot consistency")
+    func semanticIndexEmbeddingCacheDoublyLinkedListOrderAndConsistency() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let docA = dir.appendingPathComponent("doc_a.txt")
+        let docB = dir.appendingPathComponent("doc_b.txt")
+        let docC = dir.appendingPathComponent("doc_c.txt")
+        let docD = dir.appendingPathComponent("doc_d.txt")
+        try Data("alpha unique_token_a".utf8).write(to: docA)
+        try Data("beta unique_token_b".utf8).write(to: docB)
+        try Data("gamma unique_token_c".utf8).write(to: docC)
+        try Data("delta unique_token_d".utf8).write(to: docD)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("dll-order.sqlite"))
+        let store = SemanticIndexStore(database: db, maxCachedEmbeddings: 3)
+        var settings = AISettings()
+        settings.indexedRoots = [dir.path]
+
+        // Hydrate empty cache so subsequent indexSingleFile calls exercise post-hydration persistPayload.
+        _ = await store.search(query: "warmup", scopeDirectory: dir, limit: 5)
+        #expect(await store.cachedEmbeddingCount == 0)
+
+        #expect(await store.indexSingleFile(url: docA, settings: settings))
+        #expect(await store.indexSingleFile(url: docB, settings: settings))
+        #expect(await store.indexSingleFile(url: docC, settings: settings))
+
+        #expect(await store.cachedEmbeddingCount == 3)
+        #expect(await store.debugCachedEmbeddingFileNamesMostRecentFirst == ["doc_c.txt", "doc_b.txt", "doc_a.txt"])
+        #expect(await store.debugCachedEmbeddingFileNamesOldestFirst == ["doc_a.txt", "doc_b.txt", "doc_c.txt"])
+
+        // Re-index oldest entry (doc_a.txt) with changed size so it is promoted to head.
+        try Data("alpha unique_token_a updated content for promotion".utf8).write(to: docA)
+        #expect(await store.indexSingleFile(url: docA, settings: settings))
+        #expect(await store.cachedEmbeddingCount == 3)
+        #expect(await store.debugCachedEmbeddingFileNamesMostRecentFirst == ["doc_a.txt", "doc_c.txt", "doc_b.txt"])
+        #expect(await store.debugCachedEmbeddingFileNamesOldestFirst == ["doc_b.txt", "doc_c.txt", "doc_a.txt"])
+
+        // Insert 4th file: must evict tail (doc_b.txt), keeping promoted doc_a.txt.
+        #expect(await store.indexSingleFile(url: docD, settings: settings))
+        #expect(await store.cachedEmbeddingCount == 3)
+        #expect(await store.debugCachedEmbeddingFileNamesMostRecentFirst == ["doc_d.txt", "doc_a.txt", "doc_c.txt"])
+        #expect(await store.debugCachedEmbeddingFileNamesOldestFirst == ["doc_c.txt", "doc_a.txt", "doc_d.txt"])
+
+        // SQLite fallback still recalls evicted doc_b.txt.
+        let evictedHits = await store.search(query: "unique_token_b", scopeDirectory: dir, limit: 5)
+        #expect(evictedHits.contains { $0.fileName == "doc_b.txt" })
+
+        // Prune middle node (doc_a.txt) and verify O(1) unlinking preserves head/tail pointers.
+        try FileManager.default.removeItem(at: docA)
+        await store.pruneMissingFiles(in: dir, recursive: false)
+        #expect(await store.cachedEmbeddingCount == 2)
+        #expect(await store.debugCachedEmbeddingFileNamesMostRecentFirst == ["doc_d.txt", "doc_c.txt"])
+        #expect(await store.debugCachedEmbeddingFileNamesOldestFirst == ["doc_c.txt", "doc_d.txt"])
+
+        // Prune remaining head and tail nodes.
+        try FileManager.default.removeItem(at: docD)
+        try FileManager.default.removeItem(at: docC)
+        await store.pruneMissingFiles(in: dir, recursive: false)
+        #expect(await store.cachedEmbeddingCount == 0)
+        #expect(await store.debugCachedEmbeddingFileNamesMostRecentFirst.isEmpty)
+        #expect(await store.debugCachedEmbeddingFileNamesOldestFirst.isEmpty)
+
+        // clearAll resets cache and both list pointers.
+        let docE = dir.appendingPathComponent("doc_e.txt")
+        let docF = dir.appendingPathComponent("doc_f.txt")
+        try Data("epsilon clear check".utf8).write(to: docE)
+        try Data("zeta clear check".utf8).write(to: docF)
+        #expect(await store.indexSingleFile(url: docE, settings: settings))
+        #expect(await store.indexSingleFile(url: docF, settings: settings))
+        #expect(await store.cachedEmbeddingCount == 2)
+        try await store.clearAll()
+        #expect(await store.cachedEmbeddingCount == 0)
+        #expect(await store.debugCachedEmbeddingFileNamesMostRecentFirst.isEmpty)
+        #expect(await store.debugCachedEmbeddingFileNamesOldestFirst.isEmpty)
+
+        // Edge case: maxCachedEmbeddings == 1 where head and tail point to the same node.
+        let singleDir = dir.appendingPathComponent("SingleSlot", isDirectory: true)
+        try FileManager.default.createDirectory(at: singleDir, withIntermediateDirectories: true)
+        let single1 = singleDir.appendingPathComponent("single_1.txt")
+        let single2 = singleDir.appendingPathComponent("single_2.txt")
+        try Data("single_one_token initial".utf8).write(to: single1)
+        try Data("single_two_token initial".utf8).write(to: single2)
+
+        let singleDB = try SQLiteDatabase(url: dir.appendingPathComponent("dll-single.sqlite"))
+        let singleStore = SemanticIndexStore(database: singleDB, maxCachedEmbeddings: 1)
+        var singleSettings = AISettings()
+        singleSettings.indexedRoots = [singleDir.path]
+
+        _ = await singleStore.search(query: "warmup", scopeDirectory: singleDir, limit: 5)
+        #expect(await singleStore.indexSingleFile(url: single1, settings: singleSettings))
+        #expect(await singleStore.cachedEmbeddingCount == 1)
+        #expect(await singleStore.debugCachedEmbeddingFileNamesMostRecentFirst == ["single_1.txt"])
+        #expect(await singleStore.debugCachedEmbeddingFileNamesOldestFirst == ["single_1.txt"])
+
+        try Data("single_one_token updated longer body".utf8).write(to: single1)
+        #expect(await singleStore.indexSingleFile(url: single1, settings: singleSettings))
+        #expect(await singleStore.cachedEmbeddingCount == 1)
+        #expect(await singleStore.debugCachedEmbeddingFileNamesMostRecentFirst == ["single_1.txt"])
+        #expect(await singleStore.debugCachedEmbeddingFileNamesOldestFirst == ["single_1.txt"])
+
+        #expect(await singleStore.indexSingleFile(url: single2, settings: singleSettings))
+        #expect(await singleStore.cachedEmbeddingCount == 1)
+        #expect(await singleStore.debugCachedEmbeddingFileNamesMostRecentFirst == ["single_2.txt"])
+        #expect(await singleStore.debugCachedEmbeddingFileNamesOldestFirst == ["single_2.txt"])
+
+        let singleFallbackHits = await singleStore.search(query: "single_one_token", scopeDirectory: singleDir, limit: 5)
+        #expect(singleFallbackHits.contains { $0.fileName == "single_1.txt" })
+
+        try FileManager.default.removeItem(at: single2)
+        await singleStore.pruneMissingFiles(in: singleDir, recursive: false)
+        #expect(await singleStore.cachedEmbeddingCount == 0)
+        #expect(await singleStore.debugCachedEmbeddingFileNamesMostRecentFirst.isEmpty)
+        #expect(await singleStore.debugCachedEmbeddingFileNamesOldestFirst.isEmpty)
+    }
+
+    @Test("Benchmark: 16,384 hydrated embeddings with 1,200-file re-index and eviction batch scales in O(1)")
+    func semanticIndexEmbeddingCacheEvictionBenchmark() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let batchDir = dir.appendingPathComponent("Batch", isDirectory: true)
+        try FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
+
+        let totalHydrated = SemanticIndexStore.defaultMaxCachedEmbeddings
+        let reindexCount = 600
+        let newFileCount = 600
+        let syntheticCount = totalHydrated - reindexCount
+
+        let embedData = VectorMath.encodeFloat32(SemanticEmbedder.embed(text: "benchmark semantic embedding"))
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("bench-16384-embeddings.sqlite"))
+        let stdBatchDir = batchDir.standardizedFileURL
+        let baseTimestamp = 1_700_000_000.0
+
+        var reindexURLs: [URL] = []
+        reindexURLs.reserveCapacity(reindexCount)
+        for i in 0..<reindexCount {
+            let fileURL = stdBatchDir.appendingPathComponent(String(format: "reidx_%04d.txt", i)).standardizedFileURL
+            try Data("reindexed document \(i) updated semantic payload".utf8).write(to: fileURL)
+            reindexURLs.append(fileURL)
+        }
+
+        try db.inTransaction {
+            let insertFileSQL = """
+                INSERT INTO indexed_files
+                (path, inode, parent_path, file_name, ext, size_bytes, modified_at, ctime, content_hash, kind, ocr_text, summary_brief, indexed_at)
+                VALUES (?, ?, ?, ?, 'txt', ?, ?, ?, NULL, 'text', NULL, 'benchmark', ?);
+                """
+            let insertEmbedSQL = """
+                INSERT OR REPLACE INTO file_embeddings (file_id, chunk_index, model_id, dim, vector_blob)
+                VALUES (?, 0, ?, ?, ?);
+                """
+
+            for i in 0..<syntheticCount {
+                let fileName = String(format: "seed_%05d.txt", i)
+                let path = stdBatchDir.appendingPathComponent(fileName).path
+                let ts = baseTimestamp + Double(i)
+                let fileID = try db.execute(
+                    insertFileSQL,
+                    bindings: [
+                        .text(path),
+                        .int(Int64(100_000 + i)),
+                        .text(stdBatchDir.path),
+                        .text(fileName),
+                        .int(32),
+                        .double(ts),
+                        .double(ts),
+                        .double(ts),
+                    ]
+                )
+                try db.execute(
+                    insertEmbedSQL,
+                    bindings: [
+                        .int(fileID),
+                        .text(SemanticEmbedder.modelID),
+                        .int(Int64(SemanticEmbedder.dimension)),
+                        .blob(embedData),
+                    ]
+                )
+            }
+
+            // Seed the 600 real files with stale size_bytes = 0 so indexFiles re-indexes and promotes them.
+            for (i, fileURL) in reindexURLs.enumerated() {
+                let ts = baseTimestamp + Double(syntheticCount + i)
+                let fileID = try db.execute(
+                    insertFileSQL,
+                    bindings: [
+                        .text(fileURL.path),
+                        .int(Int64(200_000 + i)),
+                        .text(stdBatchDir.path),
+                        .text(fileURL.lastPathComponent),
+                        .int(0),
+                        .double(ts),
+                        .double(ts),
+                        .double(ts),
+                    ]
+                )
+                try db.execute(
+                    insertEmbedSQL,
+                    bindings: [
+                        .int(fileID),
+                        .text(SemanticEmbedder.modelID),
+                        .int(Int64(SemanticEmbedder.dimension)),
+                        .blob(embedData),
+                    ]
+                )
+            }
+        }
+
+        let store = SemanticIndexStore(database: db, maxCachedEmbeddings: totalHydrated)
+        var settings = AISettings()
+        settings.indexedRoots = [stdBatchDir.path]
+
+        // Hydrate all 16,384 cached embeddings into the doubly-linked list.
+        _ = await store.search(query: "benchmark", scopeDirectory: stdBatchDir, limit: 5)
+        #expect(await store.cachedEmbeddingCount == totalHydrated)
+
+        var newURLs: [URL] = []
+        newURLs.reserveCapacity(newFileCount)
+        for i in 0..<newFileCount {
+            let fileURL = stdBatchDir.appendingPathComponent(String(format: "new_%04d.txt", i)).standardizedFileURL
+            try Data("new document \(i) eviction trigger payload".utf8).write(to: fileURL)
+            newURLs.append(fileURL)
+        }
+        let batchURLs = reindexURLs + newURLs
+
+        let clock = ContinuousClock()
+        var batchStats = SemanticIndexStore.IndexStats(scanned: 0, indexed: 0, skippedUnchanged: 0)
+        let storeBatchDuration = await clock.measure {
+            batchStats = await store.indexFiles(urls: batchURLs, settings: settings)
+        }
+
+        #expect(batchStats.indexed == reindexCount + newFileCount)
+        #expect(await store.cachedEmbeddingCount == totalHydrated)
+        let mostRecent = await store.debugCachedEmbeddingFileNamesMostRecentFirst
+        let oldest = await store.debugCachedEmbeddingFileNamesOldestFirst
+        #expect(mostRecent.count == totalHydrated)
+        #expect(oldest.count == totalHydrated)
+        #expect(mostRecent.first == oldest.last)
+        #expect(mostRecent.last == oldest.first)
+        #expect(storeBatchDuration < .seconds(15), "1,200-file hydrated batch took \(storeBatchDuration)")
+
+        // Before-and-after order-maintenance microbenchmark on the exact 16,384-entry + 1,200-op workload.
+        var legacyOrder = Array(Int64(1)...Int64(totalHydrated))
+        var legacyCache = Dictionary(uniqueKeysWithValues: legacyOrder.map { ($0, $0) })
+        let legacyDuration = clock.measure {
+            for idx in 0..<reindexCount {
+                let targetID = Int64(syntheticCount + 1 + idx)
+                if legacyCache[targetID] != nil {
+                    legacyOrder.removeAll { $0 == targetID }
+                }
+                legacyCache[targetID] = targetID
+                legacyOrder.append(targetID)
+            }
+            for idx in 0..<newFileCount {
+                let newID = Int64(totalHydrated + 1 + idx)
+                legacyCache[newID] = newID
+                legacyOrder.append(newID)
+                while legacyCache.count > totalHydrated, !legacyOrder.isEmpty {
+                    let evicted = legacyOrder.removeFirst()
+                    legacyCache.removeValue(forKey: evicted)
+                }
+            }
+        }
+
+        final class BenchNode {
+            let id: Int64
+            weak var prev: BenchNode?
+            var next: BenchNode?
+
+            init(id: Int64) {
+                self.id = id
+            }
+        }
+        var dllCache: [Int64: BenchNode] = [:]
+        dllCache.reserveCapacity(totalHydrated)
+        var head: BenchNode?
+        var tail: BenchNode?
+        for id in Int64(1)...Int64(totalHydrated) {
+            let node = BenchNode(id: id)
+            node.next = head
+            head?.prev = node
+            head = node
+            if tail == nil {
+                tail = node
+            }
+            dllCache[id] = node
+        }
+        let dllDuration = clock.measure {
+            for idx in 0..<reindexCount {
+                let targetID = Int64(syntheticCount + 1 + idx)
+                if let node = dllCache[targetID], head !== node {
+                    let prev = node.prev
+                    let next = node.next
+                    if let prev {
+                        prev.next = next
+                    } else {
+                        head = next
+                    }
+                    if let next {
+                        next.prev = prev
+                    } else {
+                        tail = prev
+                    }
+                    node.prev = nil
+                    node.next = head
+                    head?.prev = node
+                    head = node
+                    if tail == nil {
+                        tail = node
+                    }
+                }
+            }
+            for idx in 0..<newFileCount {
+                let newID = Int64(totalHydrated + 1 + idx)
+                let node = BenchNode(id: newID)
+                node.next = head
+                head?.prev = node
+                head = node
+                if tail == nil {
+                    tail = node
+                }
+                dllCache[newID] = node
+                while dllCache.count > totalHydrated, let evicted = tail {
+                    let prev = evicted.prev
+                    if let prev {
+                        prev.next = nil
+                    } else {
+                        head = nil
+                    }
+                    tail = prev
+                    evicted.prev = nil
+                    evicted.next = nil
+                    dllCache.removeValue(forKey: evicted.id)
+                }
+            }
+        }
+        var cur = head
+        while let node = cur {
+            cur = node.next
+            node.prev = nil
+            node.next = nil
+        }
+
+        #expect(legacyCache.count == totalHydrated)
+        #expect(dllCache.count == totalHydrated)
+        #expect(
+            dllDuration < legacyDuration,
+            "Expected O(1) doubly-linked list (\(dllDuration)) to beat legacy O(N) array (\(legacyDuration))"
+        )
+    }
+
     // MARK: - 10. SQLite created_at Index Query Plans
 
     @Test("SQLiteDatabase created_at indexes satisfy ORDER BY queries without temporary B-tree sorts")
@@ -1962,5 +2314,289 @@ struct GotooAIPerformanceAndReliabilityTests {
         #expect(!didPersist)
         #expect(await store.indexedDocumentCount() == 0)
         #expect(await store.search(query: "INVOICE", scopeDirectory: dir, limit: 10).isEmpty)
+    }
+
+    // MARK: - 14. Indexed SQLite Query Plans, Single-Pass findRelatedFiles & 25,000-Row Streaming Vector Scan
+
+    @Test("SQLiteDatabase modified_at index and sargable path range queries avoid temp B-tree sorts and full scans")
+    func sqliteModifiedAtIndexAndPathRangeQueryPlans() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("semantic-plans.sqlite"))
+
+        func queryPlanDetails(for sql: String, bindings: [SQLiteDatabase.BindValue] = []) throws -> [String] {
+            try db.query("EXPLAIN QUERY PLAN \(sql)", bindings: bindings) { row in
+                row.text(3) ?? ""
+            }
+        }
+
+        let hydrationPlan = try queryPlanDetails(
+            for: """
+                SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
+                FROM indexed_files f
+                CROSS JOIN file_embeddings e ON e.file_id = f.file_id
+                WHERE e.model_id = ?
+                ORDER BY f.modified_at DESC
+                LIMIT ?;
+                """,
+            bindings: [.text(SemanticEmbedder.modelID), .int(Int64(SemanticIndexStore.defaultMaxCachedEmbeddings))]
+        )
+        #expect(hydrationPlan.contains { $0.contains("idx_indexed_files_modified_at") }, "Unexpected hydration plan: \(hydrationPlan)")
+        #expect(hydrationPlan.allSatisfy { !$0.uppercased().contains("TEMP B-TREE") }, "Unexpected temp B-tree sort: \(hydrationPlan)")
+
+        let scopeBindings: [SQLiteDatabase.BindValue] = [.text("/ws/sub"), .text("/ws/sub/"), .text("/ws/sub0")]
+
+        let prunePlan = try queryPlanDetails(
+            for: "SELECT file_id, path FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?);",
+            bindings: scopeBindings
+        )
+        #expect(
+            prunePlan.contains { $0.contains("MULTI-INDEX OR") || $0.contains("sqlite_autoindex_indexed_files_1") },
+            "Unexpected pruneMissingFiles plan: \(prunePlan)"
+        )
+
+        let preloadPlan = try queryPlanDetails(
+            for: "SELECT path, inode, size_bytes, modified_at, ctime FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?);",
+            bindings: scopeBindings
+        )
+        #expect(
+            preloadPlan.contains { $0.contains("MULTI-INDEX OR") || $0.contains("sqlite_autoindex_indexed_files_1") },
+            "Unexpected preloadDirectoryMeta plan: \(preloadPlan)"
+        )
+
+        let scopedVectorIDsPlan = try queryPlanDetails(
+            for: "SELECT file_id FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?);",
+            bindings: scopeBindings
+        )
+        #expect(
+            scopedVectorIDsPlan.contains { $0.contains("MULTI-INDEX OR") || $0.contains("sqlite_autoindex_indexed_files_1") },
+            "Unexpected scoped vector IDs plan: \(scopedVectorIDsPlan)"
+        )
+
+        let unscopedBatchPlan = try queryPlanDetails(
+            for: """
+                SELECT file_id
+                FROM file_embeddings
+                WHERE model_id = ? AND file_id > ?
+                ORDER BY file_id ASC
+                LIMIT ?;
+                """,
+            bindings: [.text(SemanticEmbedder.modelID), .int(0), .int(512)]
+        )
+        #expect(unscopedBatchPlan.contains { $0.contains("idx_file_embeddings_model") }, "Unexpected unscoped batch plan: \(unscopedBatchPlan)")
+        #expect(unscopedBatchPlan.allSatisfy { !$0.uppercased().contains("TEMP B-TREE") }, "Unexpected temp B-tree sort: \(unscopedBatchPlan)")
+
+        let ftsScopedPlan = try queryPlanDetails(
+            for: """
+                SELECT f.file_id, f.path, f.file_name, f.kind, f.ocr_text, f.summary_brief, bm25(files_fts) AS rank_score
+                FROM files_fts
+                JOIN indexed_files f ON f.file_id = files_fts.rowid
+                WHERE files_fts MATCH ? AND (f.path = ? OR (f.path >= ? AND f.path < ?))
+                ORDER BY rank_score ASC
+                LIMIT 200;
+                """,
+            bindings: [.text("\"invoice\"*"), .text("/ws/sub"), .text("/ws/sub/"), .text("/ws/sub0")]
+        )
+        #expect(ftsScopedPlan.contains { $0.contains("files_fts") }, "Unexpected FTS5 scoped plan: \(ftsScopedPlan)")
+        #expect(ftsScopedPlan.contains { $0.contains("INTEGER PRIMARY KEY") }, "Unexpected FTS5 join plan: \(ftsScopedPlan)")
+    }
+
+    @Test("findRelatedFiles resolves target vector first and runs one candidate scan for both indexed and unindexed files")
+    func findRelatedFilesSingleScanForIndexedAndUnindexedTargets() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let docsDir = dir.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        var indexedFiles: [URL] = []
+        for i in 0..<8 {
+            let fileURL = docsDir.appendingPathComponent("quarterly_finance_\(i).txt")
+            try Data("Quarterly invoice budget finance report section \(i)".utf8).write(to: fileURL)
+            indexedFiles.append(fileURL)
+        }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("related-single-scan.sqlite"))
+        let store = SemanticIndexStore(database: db, maxCachedEmbeddings: 3)
+        var settings = AISettings()
+        settings.indexedRoots = [docsDir.path]
+        _ = await store.indexDirectory(docsDir, settings: settings, recursive: false)
+
+        // Create an unindexed file on disk after indexing
+        let unindexedFile = docsDir.appendingPathComponent("new_unindexed_finance.txt")
+        try Data("Quarterly invoice budget finance summary new draft".utf8).write(to: unindexedFile)
+
+        // Indexed target: single candidate scan, reuses 3 cached vectors, streams 5 uncached vectors
+        await store.resetDebugVectorScanMetrics()
+        let indexedRelated = await store.findRelatedFiles(to: indexedFiles[0], inDirectory: docsDir, limit: 5)
+        let indexedMetrics = await store.debugVectorScanMetrics
+        #expect(!indexedRelated.isEmpty)
+        #expect(indexedMetrics.scanPasses == 1)
+        #expect(indexedMetrics.cachedVectorsScored == 3)
+        #expect(indexedMetrics.streamedBlobRowsRead == 5)
+        #expect(await store.cachedEmbeddingCount == 3)
+
+        // Unindexed target: resolves targetVec first and executes exactly one candidate scan
+        await store.resetDebugVectorScanMetrics()
+        let unindexedRelated = await store.findRelatedFiles(to: unindexedFile, inDirectory: docsDir, limit: 5)
+        let unindexedMetrics = await store.debugVectorScanMetrics
+        #expect(!unindexedRelated.isEmpty)
+        #expect(unindexedMetrics.scanPasses == 1)
+        #expect(unindexedMetrics.cachedVectorsScored == 3)
+        #expect(unindexedMetrics.streamedBlobRowsRead == 5)
+    }
+
+    @Test("Streaming zero-copy vector scan matches full-cache top-K parity and reduces BLOB reads across 25,000 rows")
+    func streamingZeroCopyVectorScan25kParityAndBenchmark() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let subA = dir.appendingPathComponent("subA", isDirectory: true)
+        let subB = dir.appendingPathComponent("subB", isDirectory: true)
+        try FileManager.default.createDirectory(at: subA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: subB, withIntermediateDirectories: true)
+
+        let totalRows = 25_000
+        let defaultCacheLimit = SemanticIndexStore.defaultMaxCachedEmbeddings
+        let uncachedCount = totalRows - defaultCacheLimit
+        let bytesPerVector = SemanticEmbedder.dimension * MemoryLayout<Float>.stride
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("bench-25k.sqlite"))
+
+        // Create real files for surviving hits split across both cached (high modified_at) and uncached (low modified_at) strata
+        var liveSpecs: [(index: Int, url: URL, text: String, modifiedAt: Double)] = []
+        for k in 0..<6 {
+            let urlA = subA.appendingPathComponent("invoice_acme_\(k).txt")
+            let textA = "Acme quarterly invoice reimbursement audit \(k) billing statement"
+            try Data(textA.utf8).write(to: urlA)
+            let isUncached = (k < 3)
+            liveSpecs.append((index: k, url: urlA, text: textA, modifiedAt: isUncached ? Double(k + 1) : Double(totalRows + k + 10)))
+
+            let urlB = subB.appendingPathComponent("architecture_design_\(k).txt")
+            let textB = "Distributed SQLite architecture vector streaming design \(k)"
+            try Data(textB.utf8).write(to: urlB)
+            liveSpecs.append((index: 6 + k, url: urlB, text: textB, modifiedAt: isUncached ? Double(k + 20) : Double(totalRows + k + 40)))
+        }
+
+        let fillerVec = SemanticEmbedder.embed(text: "generic workspace archive placeholder document")
+        let fillerBlob = VectorMath.encodeFloat32(fillerVec)
+        let liveByRowIndex = Dictionary(uniqueKeysWithValues: liveSpecs.map { ($0.index, $0) })
+
+        try db.inTransaction {
+            for i in 0..<totalRows {
+                let path: String
+                let parentPath: String
+                let fileName: String
+                let ext = "txt"
+                let modifiedAt: Double
+                let summaryBrief: String
+                let vecBlob: Data
+
+                if let live = liveByRowIndex[i] {
+                    let std = live.url.standardizedFileURL
+                    path = std.path
+                    parentPath = std.deletingLastPathComponent().path
+                    fileName = std.lastPathComponent
+                    modifiedAt = live.modifiedAt
+                    summaryBrief = live.text
+                    vecBlob = VectorMath.encodeFloat32(SemanticEmbedder.embed(text: fileName + "\n" + live.text))
+                } else {
+                    let bucket = i % 50
+                    parentPath = dir.appendingPathComponent("bulk_\(bucket)").standardizedFileURL.path
+                    fileName = "bulk_item_\(i).txt"
+                    path = parentPath + "/" + fileName
+                    modifiedAt = Double(100 + i)
+                    summaryBrief = "placeholder \(i)"
+                    vecBlob = fillerBlob
+                }
+
+                let fileID = try db.execute(
+                    """
+                    INSERT INTO indexed_files
+                    (path, inode, parent_path, file_name, ext, size_bytes, modified_at, ctime, content_hash, kind, ocr_text, summary_brief, indexed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'doc', NULL, ?, 1.0);
+                    """,
+                    bindings: [
+                        .text(path),
+                        .int(Int64(i + 1)),
+                        .text(parentPath),
+                        .text(fileName),
+                        .text(ext),
+                        .int(128),
+                        .double(modifiedAt),
+                        .double(modifiedAt),
+                        .text(summaryBrief),
+                    ]
+                )
+                try db.execute(
+                    """
+                    INSERT INTO file_embeddings (file_id, chunk_index, model_id, dim, vector_blob)
+                    VALUES (?, 0, ?, ?, ?);
+                    """,
+                    bindings: [
+                        .int(fileID),
+                        .text(SemanticEmbedder.modelID),
+                        .int(Int64(SemanticEmbedder.dimension)),
+                        .blob(vecBlob),
+                    ]
+                )
+                if let live = liveByRowIndex[i] {
+                    let std = live.url.standardizedFileURL
+                    try db.execute(
+                        "INSERT INTO files_fts (rowid, file_name, path_tokens, extracted_text, finder_comment) VALUES (?, ?, ?, ?, '');",
+                        bindings: [
+                            .int(fileID),
+                            .text(fileName),
+                            .text(SemanticEmbedder.searchTokensString(for: std)),
+                            .text(SemanticEmbedder.ftsSearchableText(from: live.text)),
+                        ]
+                    )
+                }
+            }
+        }
+
+        let fullCacheStore = SemanticIndexStore(database: db, maxCachedEmbeddings: totalRows + 100)
+        let boundedStore = SemanticIndexStore(database: db, maxCachedEmbeddings: defaultCacheLimit)
+
+        // 1. Unscoped search parity + BLOB read reduction
+        let fullUnscoped = await fullCacheStore.search(query: "Acme quarterly invoice reimbursement", scopeDirectory: nil, limit: 10)
+        let clock = ContinuousClock()
+        await boundedStore.resetDebugVectorScanMetrics()
+        var boundedUnscoped: [SearchHit] = []
+        let unscopedElapsed = await clock.measure {
+            boundedUnscoped = await boundedStore.search(query: "Acme quarterly invoice reimbursement", scopeDirectory: nil, limit: 10)
+        }
+        let unscopedMetrics = await boundedStore.debugVectorScanMetrics
+        #expect(!fullUnscoped.isEmpty)
+        #expect(boundedUnscoped == fullUnscoped)
+        #expect(await boundedStore.cachedEmbeddingCount == defaultCacheLimit)
+        #expect(unscopedMetrics.cachedVectorsScored == defaultCacheLimit)
+        #expect(unscopedMetrics.streamedBlobRowsRead == uncachedCount)
+        #expect(unscopedMetrics.streamedBlobBytesRead == uncachedCount * bytesPerVector)
+        #expect(unscopedElapsed < .seconds(2.0), "25k unscoped streaming search took \(unscopedElapsed)")
+
+        // 2. Scoped search parity + minimal BLOB reads inside subA
+        let fullScoped = await fullCacheStore.search(query: "Acme quarterly invoice", scopeDirectory: subA, limit: 10)
+        await boundedStore.resetDebugVectorScanMetrics()
+        let boundedScoped = await boundedStore.search(query: "Acme quarterly invoice", scopeDirectory: subA, limit: 10)
+        let scopedMetrics = await boundedStore.debugVectorScanMetrics
+        #expect(boundedScoped.count == 6)
+        #expect(boundedScoped == fullScoped)
+        #expect(scopedMetrics.cachedVectorsScored == 3)
+        #expect(scopedMetrics.streamedBlobRowsRead == 3)
+
+        // 3. findRelatedFiles parity for an unindexed target across 25,000 rows
+        let unindexedTarget = subA.appendingPathComponent("unindexed_invoice_target.txt")
+        try Data("Acme quarterly invoice reimbursement audit draft".utf8).write(to: unindexedTarget)
+        let fullRelated = await fullCacheStore.findRelatedFiles(to: unindexedTarget, inDirectory: nil, limit: 10)
+        await boundedStore.resetDebugVectorScanMetrics()
+        let boundedRelated = await boundedStore.findRelatedFiles(to: unindexedTarget, inDirectory: nil, limit: 10)
+        let relatedMetrics = await boundedStore.debugVectorScanMetrics
+        #expect(!fullRelated.isEmpty)
+        #expect(boundedRelated == fullRelated)
+        #expect(relatedMetrics.scanPasses == 1)
+        #expect(relatedMetrics.cachedVectorsScored == defaultCacheLimit)
+        #expect(relatedMetrics.streamedBlobRowsRead == uncachedCount)
     }
 }

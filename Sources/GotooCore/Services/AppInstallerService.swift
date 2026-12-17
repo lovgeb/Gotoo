@@ -99,7 +99,7 @@ public struct SystemAppInstallerBackend: AppInstallerBackend, Sendable {
         }
 
         // Spotlight 或 Finder 偶发短时占用刚挂载的卷，短暂等待后重试一次（不使用 -force 避免强行中断占用进程）
-        try? await Task.sleep(nanoseconds: 250_000_000)
+        try? await Task.sleep(for: .milliseconds(250))
         let retry = await Self.runProcess(
             executablePath: "/usr/bin/hdiutil",
             arguments: ["detach", mountPoint.path]
@@ -118,9 +118,26 @@ public struct SystemAppInstallerBackend: AppInstallerBackend, Sendable {
             throw AppInstallerError.unsafeArchive(err.message)
         }
 
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
+        } catch {
+            let mapped = UserFacingErrorMapper.map(error, action: "创建解压目录「\(destinationDirectory.lastPathComponent)」")
+            throw AppInstallerError.fileSystemError(mapped.message)
+        }
+
+        let stagingDir: URL
+        do {
+            stagingDir = try ArchiveBrowseService.makeStagingDirectory(appropriateFor: destinationDirectory)
+        } catch {
+            let mapped = UserFacingErrorMapper.map(error, action: "创建临时暂存目录")
+            throw AppInstallerError.fileSystemError(mapped.message)
+        }
+        defer { try? fm.removeItem(at: stagingDir) }
+
         let output = await Self.runProcess(
             executablePath: "/usr/bin/ditto",
-            arguments: ["-x", "-k", zipURL.path, destinationDirectory.path]
+            arguments: ["-x", "-k", zipURL.path, stagingDir.path]
         )
         guard output.status == 0 else {
             let detail = String(decoding: output.stderr, as: UTF8.self)
@@ -128,16 +145,24 @@ public struct SystemAppInstallerBackend: AppInstallerBackend, Sendable {
         }
 
         let containmentResult = await Task.detached(priority: .userInitiated) {
-            ArchiveBrowseService.verifyExtractedContainment(in: destinationDirectory)
+            ArchiveBrowseService.verifyExtractedContainment(in: stagingDir)
         }.value
         if case .failure(let err) = containmentResult {
-            let fm = FileManager.default
-            if let children = try? fm.contentsOfDirectory(at: destinationDirectory, includingPropertiesForKeys: nil, options: []) {
-                for child in children {
-                    try? fm.removeItem(at: child)
-                }
-            }
             throw AppInstallerError.unsafeArchive(err.message)
+        }
+
+        let quarantineResult = await Task.detached(priority: .userInitiated) {
+            FileQuarantine.propagate(from: zipURL, to: stagingDir)
+        }.value
+        if case .failure(let err) = quarantineResult {
+            throw AppInstallerError.fileSystemError(err.message)
+        }
+
+        do {
+            try ArchiveBrowseService.moveVerifiedContents(from: stagingDir, to: destinationDirectory)
+        } catch {
+            let mapped = UserFacingErrorMapper.map(error, action: "移动已解压文件")
+            throw AppInstallerError.fileSystemError(mapped.message)
         }
     }
 
@@ -203,75 +228,19 @@ public struct SystemAppInstallerBackend: AppInstallerBackend, Sendable {
         process.executableURL = URL(fileURLWithPath: executablePath)
         process.arguments = arguments
 
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-
-        let inPipe: Pipe?
-        if standardInputData != nil {
-            let pipe = Pipe()
-            process.standardInput = pipe
-            inPipe = pipe
-        } else {
-            process.standardInput = FileHandle.nullDevice
-            inPipe = nil
-        }
-
-        let outBox = LockedDataBuffer()
-        let errBox = LockedDataBuffer()
-        let outHandle = outPipe.fileHandleForReading
-        let errHandle = errPipe.fileHandleForReading
-        let drainGroup = DispatchGroup()
-
-        drainGroup.enter()
-        outHandle.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-                if outBox.finishOnce() {
-                    drainGroup.leave()
-                }
-            } else {
-                outBox.append(chunk)
-            }
-        }
-
-        drainGroup.enter()
-        errHandle.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-                if errBox.finishOnce() {
-                    drainGroup.leave()
-                }
-            } else {
-                errBox.append(chunk)
-            }
-        }
+        let standardInput: SubprocessRunner.StandardInput = standardInputData.map(SubprocessRunner.StandardInput.data) ?? .nullDevice
 
         do {
-            try process.run()
-            if let inPipe, let standardInputData {
-                try? inPipe.fileHandleForWriting.write(contentsOf: standardInputData)
-                try? inPipe.fileHandleForWriting.close()
-            }
-            process.waitUntilExit()
-            _ = drainGroup.wait(timeout: .now() + 2.0)
-            outHandle.readabilityHandler = nil
-            errHandle.readabilityHandler = nil
-            if outBox.finishOnce() { drainGroup.leave() }
-            if errBox.finishOnce() { drainGroup.leave() }
+            let result = try SubprocessRunner.run(
+                process,
+                options: SubprocessRunner.Options(standardInput: standardInput)
+            )
             return ProcessOutput(
-                status: process.terminationStatus,
-                stdout: outBox.snapshot(),
-                stderr: errBox.snapshot()
+                status: result.terminationStatus,
+                stdout: result.stdout,
+                stderr: result.stderr
             )
         } catch {
-            outHandle.readabilityHandler = nil
-            errHandle.readabilityHandler = nil
-            if outBox.finishOnce() { drainGroup.leave() }
-            if errBox.finishOnce() { drainGroup.leave() }
             return ProcessOutput(
                 status: -1,
                 stdout: Data(),

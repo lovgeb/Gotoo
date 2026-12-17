@@ -129,7 +129,13 @@ private final class InMemorySyncEndpoint: SyncEndpoint, @unchecked Sendable {
         return temp
     }
 
-    func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
+    func writeFromLocalFile(
+        _ localURL: URL,
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws {
+        _ = snapshot
         if isCancelled() {
             throw FileOpError(message: "写入已取消")
         }
@@ -149,6 +155,47 @@ private final class InMemorySyncEndpoint: SyncEndpoint, @unchecked Sendable {
         _ = lock.withLock {
             files.removeValue(forKey: relativePath)
         }
+    }
+}
+
+private final class MockGoogleDriveSyncStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var files: [(id: String, name: String, size: Int)] = [
+        (id: "orig-notes-id", name: "notes.txt", size: 5)
+    ]
+    private var nextID = 1
+
+    func snapshotJSON() -> [[String: Any]] {
+        lock.withLock {
+            files.map { file in
+                [
+                    "id": file.id,
+                    "name": file.name,
+                    "mimeType": "text/plain",
+                    "size": "\(file.size)",
+                    "modifiedTime": "2020-01-01T00:00:00.000Z",
+                ]
+            }
+        }
+    }
+
+    func applyUpload(method: String, path: String, name: String, size: Int) -> [String: Any] {
+        lock.withLock {
+            if method == "PATCH", let id = path.split(separator: "/").last.map(String.init),
+                let idx = files.firstIndex(where: { $0.id == id })
+            {
+                files[idx] = (id: id, name: name, size: size)
+                return ["id": id, "name": name, "mimeType": "text/plain", "size": "\(size)"]
+            }
+            let createdID = "created-\(nextID)"
+            nextID += 1
+            files.append((id: createdID, name: name, size: size))
+            return ["id": createdID, "name": name, "mimeType": "text/plain", "size": "\(size)"]
+        }
+    }
+
+    func allFiles() -> [(id: String, name: String, size: Int)] {
+        lock.withLock { files }
     }
 }
 
@@ -205,19 +252,27 @@ struct RemoteRecoveryAndSyncTests {
         #expect(browser.remoteReconnectButtonTitle == "重新连接")
     }
 
-    // MARK: - 3. Bundled Public PKCE Google Client ID & Collapsible Custom OAuth Credentials
+    // MARK: - 3. Bundled OAuth Config Resolution & Guided Onboarding Disclosure
 
     @MainActor
-    @Test("GoogleDriveClient provides a default public PKCE client ID and CloudDriveWindowController collapses custom fields by default")
+    @Test("GoogleDriveClient resolves bundled OAuth config and CloudDriveWindowController adapts between signed and unsigned builds")
     func bundledGoogleOAuthClientIDAndDisclosure() {
-        #expect(!GoogleDriveClient.defaultDesktopClientID.isEmpty)
-        #expect(GoogleDriveClient.defaultDesktopClientID.hasSuffix(".apps.googleusercontent.com"))
-        #expect(GoogleDriveClient.resolvedClientID(override: nil, account: nil) == GoogleDriveClient.defaultDesktopClientID)
-        #expect(GoogleDriveClient.resolvedClientID(override: "   ", account: nil) == GoogleDriveClient.defaultDesktopClientID)
+        let bundled = GoogleDriveClient.BundledOAuthConfiguration(
+            clientID: "registered-desktop.apps.googleusercontent.com",
+            clientSecret: "desktop-secret"
+        )
+        let unconfigured = GoogleDriveClient.BundledOAuthConfiguration(clientID: nil, clientSecret: nil)
+
+        #expect(bundled.isConfigured)
+        #expect(!unconfigured.isConfigured)
+        #expect(GoogleDriveClient.resolvedClientID(override: nil, account: nil, bundledConfig: bundled) == bundled.clientID)
+        #expect(GoogleDriveClient.resolvedClientID(override: "   ", account: nil, bundledConfig: bundled) == bundled.clientID)
+        #expect(GoogleDriveClient.resolvedClientID(override: nil, account: nil, bundledConfig: unconfigured) == nil)
         #expect(
             GoogleDriveClient.resolvedClientID(
                 override: "custom-client.apps.googleusercontent.com",
-                account: nil
+                account: nil,
+                bundledConfig: unconfigured
             ) == "custom-client.apps.googleusercontent.com"
         )
 
@@ -226,16 +281,34 @@ struct RemoteRecoveryAndSyncTests {
             displayName: "Work Drive",
             customClientID: "account-custom.apps.googleusercontent.com"
         )
-        #expect(GoogleDriveClient.resolvedClientID(override: nil, account: customAccount) == "account-custom.apps.googleusercontent.com")
+        #expect(
+            GoogleDriveClient.resolvedClientID(override: nil, account: customAccount, bundledConfig: bundled)
+                == "account-custom.apps.googleusercontent.com"
+        )
 
-        let ctrl = CloudDriveWindowController()
-        _ = ctrl.window
-        #expect(!ctrl.isGoogleCustomOAuthExpanded)
-        #expect(ctrl.effectiveGoogleClientID() == GoogleDriveClient.defaultDesktopClientID)
+        // Signed release build with bundled OAuth credentials: collapsed custom fields, one-click sign-in enabled
+        let signedCtrl = CloudDriveWindowController(bundledGoogleOAuthConfig: bundled)
+        _ = signedCtrl.window
+        #expect(signedCtrl.hasBundledGoogleOAuth)
+        #expect(!signedCtrl.isGoogleCustomOAuthExpanded)
+        #expect(!signedCtrl.isGoogleSetupGuideVisible)
+        #expect(signedCtrl.isGoogleOAuthButtonEnabled)
+        #expect(signedCtrl.effectiveGoogleClientID() == bundled.clientID)
+        #expect(signedCtrl.isPan123SetupGuideVisible)
 
-        ctrl.loadForEditing(customAccount)
-        #expect(ctrl.isGoogleCustomOAuthExpanded)
-        #expect(ctrl.effectiveGoogleClientID() == "account-custom.apps.googleusercontent.com")
+        // Unsigned/local build without bundled credentials: expanded custom fields, guide visible, one-click disabled
+        let unsignedCtrl = CloudDriveWindowController(bundledGoogleOAuthConfig: unconfigured)
+        _ = unsignedCtrl.window
+        #expect(!unsignedCtrl.hasBundledGoogleOAuth)
+        #expect(unsignedCtrl.isGoogleCustomOAuthExpanded)
+        #expect(unsignedCtrl.isGoogleSetupGuideVisible)
+        #expect(!unsignedCtrl.isGoogleOAuthButtonEnabled)
+        #expect(unsignedCtrl.effectiveGoogleClientID().isEmpty)
+
+        unsignedCtrl.loadForEditing(customAccount)
+        #expect(unsignedCtrl.isGoogleCustomOAuthExpanded)
+        #expect(unsignedCtrl.isGoogleOAuthButtonEnabled)
+        #expect(unsignedCtrl.effectiveGoogleClientID() == "account-custom.apps.googleusercontent.com")
     }
 
     // MARK: - 4 & 5. Path Traversal Sanitization & Recursive Cloud Download Planner
@@ -430,8 +503,10 @@ struct RemoteRecoveryAndSyncTests {
             isCloudDirectory: false
         )
         let remoteTitles = remoteMenu.items.map(\.title)
-        #expect(remoteTitles.contains("下载 2 项到本地…"))
-        #expect(remoteTitles.contains("删除 2 个远程项目…"))
+        #expect(
+            remoteTitles.contains(String(format: GotooL10n.text("contextMenu.remoteDownloadMultiple", defaultValue: "Download %lld Items to Local…"), Int64(2)))
+        )
+        #expect(remoteTitles.contains(String(format: GotooL10n.text("contextMenu.remoteDeleteMultiple", defaultValue: "Delete %lld Remote Items…"), Int64(2))))
 
         let cloudID = UUID()
         let cloudFolder = FileEntry(
@@ -450,8 +525,8 @@ struct RemoteRecoveryAndSyncTests {
             isCloudDirectory: true
         )
         let cloudTitles = cloudMenu.items.map(\.title)
-        #expect(cloudTitles.contains("立即下载到本地"))
-        #expect(cloudTitles.contains("制作副本"))
+        #expect(cloudTitles.contains(GotooL10n.text("contextMenu.cloudDownloadNow", defaultValue: "Download Now")))
+        #expect(cloudTitles.contains(GotooL10n.text("contextMenu.duplicate", defaultValue: "Duplicate")))
     }
 
     // MARK: - 8. Recursive SFTP Post-Order Directory Deletion
@@ -592,5 +667,663 @@ struct RemoteRecoveryAndSyncTests {
         #expect(ctrl.lastExecutionSummaryText.contains("失败 2"))
         #expect(ctrl.lastExecutionErrors.count == 2)
         #expect(ctrl.isErrorDrawerExpanded)
+    }
+
+    // MARK: - 11. FolderSyncService Snapshot Reuse, Directory Cache & Bounded Concurrency
+
+    @Test("FolderSyncService reuses scan snapshots during execute without rescanning endpoints")
+    func folderSyncReusesScanSnapshotsWithoutRescan() async throws {
+        let now = Date()
+        let left = InstrumentedSyncEndpoint(
+            name: "LeftRemote",
+            path: "cloud://left",
+            requiresSnapshotForReadOrDelete: true,
+            initialFiles: [
+                "docs/a.txt": (Data("alpha".utf8), now, "id-left-a"),
+                "docs/b.txt": (Data("beta".utf8), now, "id-left-b"),
+            ]
+        )
+        let right = InstrumentedSyncEndpoint(
+            name: "RightRemote",
+            path: "cloud://right",
+            requiresSnapshotForReadOrDelete: true,
+            initialFiles: [
+                "stale/old.txt": (Data("old".utf8), now, "id-right-old")
+            ]
+        )
+
+        let items = try await FolderSyncService.scan(
+            left: left,
+            right: right,
+            options: FolderSyncOptions(mode: .updateRight, deleteExtraneous: true)
+        )
+        #expect(items.count == 3)
+        #expect(left.listSnapshotsCallCount == 1)
+        #expect(right.listSnapshotsCallCount == 1)
+        for item in items where item.action == .copyToRight {
+            #expect(item.leftSnapshot?.remoteID != nil)
+        }
+        for item in items where item.action == .trashRight {
+            #expect(item.rightSnapshot?.remoteID == "id-right-old")
+        }
+
+        let result = await FolderSyncService.execute(items: items, left: left, right: right)
+        #expect(result.succeeded == 3)
+        #expect(result.failed == 0)
+        #expect(!result.cancelled)
+        #expect(left.listSnapshotsCallCount == 1)
+        #expect(right.listSnapshotsCallCount == 1)
+        #expect(right.data(for: "docs/a.txt") == Data("alpha".utf8))
+        #expect(right.data(for: "docs/b.txt") == Data("beta".utf8))
+        #expect(right.data(for: "stale/old.txt") == nil)
+    }
+
+    @Test("FolderSyncService lazily falls back to listSnapshots when snapshots are missing on metadata-requiring endpoints")
+    func folderSyncLazyFallbackWhenSnapshotsMissing() async throws {
+        let now = Date()
+        let left = InstrumentedSyncEndpoint(
+            name: "LeftCloud",
+            path: "cloud://left",
+            requiresSnapshotForReadOrDelete: true,
+            initialFiles: [
+                "notes/one.txt": (Data("one".utf8), now, "remote-1")
+            ]
+        )
+        let right = InstrumentedSyncEndpoint(
+            name: "RightCloud",
+            path: "cloud://right",
+            requiresSnapshotForReadOrDelete: true,
+            initialFiles: [
+                "notes/obsolete.txt": (Data("obsolete".utf8), now, "remote-2")
+            ]
+        )
+
+        // Construct items without carried snapshots (e.g. legacy caller or partial retry)
+        let manualItems = [
+            FolderSyncItem(
+                id: "notes/one.txt",
+                relativePath: "notes/one.txt",
+                status: .onlyLeft,
+                action: .copyToRight,
+                isIncluded: true,
+                leftSize: 3,
+                rightSize: nil,
+                leftModified: now,
+                rightModified: nil
+            ),
+            FolderSyncItem(
+                id: "notes/obsolete.txt",
+                relativePath: "notes/obsolete.txt",
+                status: .onlyRight,
+                action: .trashRight,
+                isIncluded: true,
+                leftSize: nil,
+                rightSize: 8,
+                leftModified: nil,
+                rightModified: now
+            ),
+        ]
+
+        let result = await FolderSyncService.execute(items: manualItems, left: left, right: right)
+        #expect(result.succeeded == 2)
+        #expect(result.failed == 0)
+        #expect(left.listSnapshotsCallCount == 1)
+        #expect(right.listSnapshotsCallCount == 1)
+        #expect(right.data(for: "notes/one.txt") == Data("one".utf8))
+        #expect(right.data(for: "notes/obsolete.txt") == nil)
+    }
+
+    @Test("SyncDirectoryCache coalesces concurrent directory creations and caches unique ancestors across nested uploads")
+    func folderSyncDirectoryCacheCoalescesAncestors() async throws {
+        let now = Date()
+        var initialLeft: [String: (Data, Date, String?)] = [:]
+        for i in 0..<12 {
+            initialLeft["a/b/c/file-\(i).txt"] = (Data("payload-\(i)".utf8), now, "left-\(i)")
+        }
+        let left = InstrumentedSyncEndpoint(
+            name: "Left",
+            path: "local://left",
+            maxConcurrentOperations: 6,
+            initialFiles: initialLeft
+        )
+        let right = InstrumentedSyncEndpoint(
+            name: "Right",
+            path: "webdav://right",
+            maxConcurrentOperations: 6,
+            perRPCSleepNanoseconds: 10_000_000
+        )
+
+        let items = try await FolderSyncService.scan(
+            left: left,
+            right: right,
+            options: FolderSyncOptions(mode: .updateRight)
+        )
+        let result = await FolderSyncService.execute(items: items, left: left, right: right)
+
+        #expect(result.succeeded == 12)
+        #expect(result.failed == 0)
+        let dirCounts = right.directoryCreateCounts()
+        #expect(dirCounts["a"] == 1)
+        #expect(dirCounts["a/b"] == 1)
+        #expect(dirCounts["a/b/c"] == 1)
+        #expect(dirCounts.values.reduce(0, +) == 3)
+    }
+
+    @MainActor
+    @Test("CloudSyncEndpoint caches resolved folder IDs across concurrent nested uploads")
+    func cloudSyncEndpointCachesFolderIDsUnderConcurrency() async throws {
+        let transport = RecoveryMockTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let account = CloudDriveAccount(provider: .googleDrive, displayName: "GDriveSync")
+        let folderCounterLock = NSLock()
+        let folderCounterBox = CounterBox()
+
+        transport.sendHandler = { request in
+            let url = request.url!
+            if request.httpMethod == "POST" {
+                let seq = folderCounterLock.withLock { () -> Int in
+                    folderCounterBox.value += 1
+                    return folderCounterBox.value
+                }
+                let bodyObj = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let folderName = (bodyObj?["name"] as? String) ?? "dir"
+                return try RecoveryMockTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "id": "folder-\(folderName)-\(seq)",
+                        "name": folderName,
+                        "mimeType": "application/vnd.google-apps.folder",
+                    ]
+                )
+            }
+            return try RecoveryMockTransport.jsonResponse(url: url, object: ["files": []])
+        }
+        transport.uploadHandler = { request, _, _ in
+            do {
+                let resp = try RecoveryMockTransport.jsonResponse(
+                    url: request.url!,
+                    object: [
+                        "id": "uploaded-\(UUID().uuidString)",
+                        "name": "file.txt",
+                        "mimeType": "text/plain",
+                        "size": "5",
+                    ]
+                )
+                return .success(resp)
+            } catch {
+                return .failure(FileOpError.from(error))
+            }
+        }
+
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-cloud-sync-cache-\(UUID().uuidString)", isDirectory: true)
+        let service = CloudDriveService(
+            transport: transport,
+            secretStore: secrets,
+            cacheManager: CloudCacheManager(rootDirectory: cacheDir),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        _ = service.googleClient.saveToken(
+            CloudOAuthToken(accessToken: "tok", refreshToken: "ref", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
+        )
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+
+        let now = Date()
+        var sourceFiles: [String: (Data, Date, String?)] = [:]
+        for i in 0..<6 {
+            sourceFiles["proj/src/deep/file-\(i).txt"] = (Data("hello".utf8), now, nil)
+        }
+        let left = InstrumentedSyncEndpoint(name: "Source", path: "local://src", initialFiles: sourceFiles)
+        let right = CloudSyncEndpoint(account: account, rootFolderID: "root", service: service)
+
+        let items = try await FolderSyncService.scan(
+            left: left,
+            right: right,
+            options: FolderSyncOptions(mode: .updateRight)
+        )
+        let listCallsAfterScan = transport.recorded.filter {
+            $0.method == "GET" && $0.url?.path == "/drive/v3/files"
+        }.count
+        #expect(listCallsAfterScan == 1)
+
+        let result = await FolderSyncService.execute(items: items, left: left, right: right)
+        #expect(result.succeeded == 6)
+        #expect(result.failed == 0)
+
+        let createFolderCalls = transport.recorded.filter { $0.method == "POST" && $0.url?.path == "/drive/v3/files" }
+        let uploadCalls = transport.recorded.filter { $0.method == "POST" && $0.url?.path == "/upload/drive/v3/files" }
+        let listCallsDuringExecute =
+            transport.recorded.filter {
+                $0.method == "GET" && $0.url?.path == "/drive/v3/files"
+            }.count - listCallsAfterScan
+        #expect(createFolderCalls.count == 3)
+        #expect(uploadCalls.count == 6)
+        #expect(listCallsDuringExecute == 3)
+    }
+
+    @Test("FolderSyncService cancellation halts pending concurrent transfers and reports accurate succeeded counts")
+    func folderSyncCancellationStopsPendingTransfers() async throws {
+        let now = Date()
+        var initialLeft: [String: (Data, Date, String?)] = [:]
+        for i in 0..<20 {
+            initialLeft["batch/item-\(String(format: "%02d", i)).txt"] = (Data("data-\(i)".utf8), now, nil)
+        }
+        let cancelFlag = CancelFlagBox()
+        let left = InstrumentedSyncEndpoint(
+            name: "Left",
+            path: "webdav://left",
+            maxConcurrentOperations: 2,
+            initialFiles: initialLeft
+        )
+        let right = InstrumentedSyncEndpoint(
+            name: "Right",
+            path: "webdav://right",
+            maxConcurrentOperations: 2,
+            perRPCSleepNanoseconds: 20_000_000,
+            onWriteCompleted: { completedCount in
+                if completedCount >= 2 {
+                    cancelFlag.cancel()
+                }
+            }
+        )
+
+        let items = try await FolderSyncService.scan(
+            left: left,
+            right: right,
+            options: FolderSyncOptions(mode: .updateRight)
+        )
+        let result = await FolderSyncService.execute(
+            items: items,
+            left: left,
+            right: right,
+            isCancelled: { cancelFlag.isCancelled }
+        )
+
+        #expect(result.cancelled)
+        #expect(result.failed == 0)
+        #expect(result.succeeded >= 2)
+        #expect(result.succeeded < 20)
+        #expect(right.writeCallCount == result.succeeded)
+    }
+
+    @Test("FolderSyncService nested tree sync reduces total RPC count and wall-clock time compared to serial uncached baseline")
+    func folderSyncNestedTreeRPCCountAndLatencyReduction() async throws {
+        let now = Date()
+        var initialLeft: [String: (Data, Date, String?)] = [:]
+        // 30 files across depth 4 (2 branches * 2 subs * 1 leaf = 10 unique ancestor dirs)
+        for i in 0..<30 {
+            let branch = "b\(i % 2)"
+            let sub = "s\((i / 2) % 2)"
+            let path = "\(branch)/\(sub)/leaf/file-\(String(format: "%02d", i)).txt"
+            initialLeft[path] = (Data("content-\(i)".utf8), now, "id-\(i)")
+        }
+
+        let rpcDelayNs: UInt64 = 10_000_000
+
+        // Optimized run: snapshot reuse + SyncDirectoryCache + concurrency 6
+        let optLeft = InstrumentedSyncEndpoint(
+            name: "OptLeft",
+            path: "webdav://opt-left",
+            maxConcurrentOperations: 6,
+            perRPCSleepNanoseconds: rpcDelayNs,
+            initialFiles: initialLeft
+        )
+        let optRight = InstrumentedSyncEndpoint(
+            name: "OptRight",
+            path: "webdav://opt-right",
+            maxConcurrentOperations: 6,
+            perRPCSleepNanoseconds: rpcDelayNs
+        )
+
+        let optStart = ContinuousClock.now
+        let optItems = try await FolderSyncService.scan(
+            left: optLeft,
+            right: optRight,
+            options: FolderSyncOptions(mode: .updateRight)
+        )
+        let optResult = await FolderSyncService.execute(items: optItems, left: optLeft, right: optRight)
+        let optDuration = ContinuousClock.now - optStart
+
+        #expect(optResult.succeeded == 30)
+        #expect(optResult.failed == 0)
+        #expect(optLeft.listSnapshotsCallCount == 1)
+        #expect(optRight.listSnapshotsCallCount == 1)
+        let optDirRPCs = optRight.directoryCreateCounts().values.reduce(0, +)
+        #expect(optDirRPCs == 10)
+        #expect(optRight.maxObservedConcurrency > 1)
+        #expect(optRight.maxObservedConcurrency <= 6)
+
+        // Serial uncached baseline (concurrency 1, ignoring directory cache)
+        let baseLeft = InstrumentedSyncEndpoint(
+            name: "BaseLeft",
+            path: "webdav://base-left",
+            maxConcurrentOperations: 1,
+            perRPCSleepNanoseconds: rpcDelayNs,
+            initialFiles: initialLeft
+        )
+        let baseRight = InstrumentedSyncEndpoint(
+            name: "BaseRight",
+            path: "webdav://base-right",
+            maxConcurrentOperations: 1,
+            perRPCSleepNanoseconds: rpcDelayNs,
+            ignoreDirectoryCache: true
+        )
+
+        let baseStart = ContinuousClock.now
+        let baseItems = try await FolderSyncService.scan(
+            left: baseLeft,
+            right: baseRight,
+            options: FolderSyncOptions(mode: .updateRight)
+        )
+        let baseResult = await FolderSyncService.execute(items: baseItems, left: baseLeft, right: baseRight)
+        let baseDuration = ContinuousClock.now - baseStart
+
+        #expect(baseResult.succeeded == 30)
+        let baseDirRPCs = baseRight.directoryCreateCounts().values.reduce(0, +)
+        #expect(baseDirRPCs == 90)
+        #expect(optDirRPCs < baseDirRPCs)
+        #expect(optDuration < baseDuration)
+    }
+}
+
+private final class CounterBox: @unchecked Sendable {
+    var value: Int = 0
+}
+
+private final class CancelFlagBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+
+    func cancel() {
+        lock.withLock { cancelled = true }
+    }
+}
+
+private final class InstrumentedSyncEndpoint: SyncEndpoint, @unchecked Sendable {
+    let displayName: String
+    let displayPath: String
+    var localRootURL: URL? { nil }
+    let requiresSnapshotForReadOrDelete: Bool
+    let maxConcurrentOperations: Int
+    private let perRPCSleepNanoseconds: UInt64
+    private let ignoreDirectoryCache: Bool
+    private let onWriteCompleted: (@Sendable (Int) -> Void)?
+
+    private let lock = NSLock()
+    private var files: [String: (data: Data, modified: Date, remoteID: String?)]
+    private var _listSnapshotsCallCount = 0
+    private var _writeCallCount = 0
+    private var _directoryCreateCounts: [String: Int] = [:]
+    private var _activeWrites = 0
+    private var _maxObservedConcurrency = 0
+
+    init(
+        name: String,
+        path: String,
+        requiresSnapshotForReadOrDelete: Bool = false,
+        maxConcurrentOperations: Int = 4,
+        perRPCSleepNanoseconds: UInt64 = 0,
+        ignoreDirectoryCache: Bool = false,
+        initialFiles: [String: (Data, Date, String?)] = [:],
+        onWriteCompleted: (@Sendable (Int) -> Void)? = nil
+    ) {
+        self.displayName = name
+        self.displayPath = path
+        self.requiresSnapshotForReadOrDelete = requiresSnapshotForReadOrDelete
+        self.maxConcurrentOperations = maxConcurrentOperations
+        self.perRPCSleepNanoseconds = perRPCSleepNanoseconds
+        self.ignoreDirectoryCache = ignoreDirectoryCache
+        self.files = initialFiles
+        self.onWriteCompleted = onWriteCompleted
+    }
+
+    var listSnapshotsCallCount: Int { lock.withLock { _listSnapshotsCallCount } }
+    var writeCallCount: Int { lock.withLock { _writeCallCount } }
+    var maxObservedConcurrency: Int { lock.withLock { _maxObservedConcurrency } }
+
+    func directoryCreateCounts() -> [String: Int] {
+        lock.withLock { _directoryCreateCounts }
+    }
+
+    func data(for relativePath: String) -> Data? {
+        lock.withLock { files[relativePath]?.data }
+    }
+
+    func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
+        _ = options
+        if isCancelled() || Task.isCancelled {
+            throw FileOpError(message: "同步已取消")
+        }
+        lock.withLock { _listSnapshotsCallCount += 1 }
+        if perRPCSleepNanoseconds > 0 {
+            try await Task.sleep(nanoseconds: perRPCSleepNanoseconds)
+        }
+        return lock.withLock {
+            var out: [String: SyncFileSnapshot] = [:]
+            for (path, entry) in files {
+                out[path] = SyncFileSnapshot(
+                    size: Int64(entry.data.count),
+                    modified: entry.modified,
+                    remoteID: entry.remoteID
+                )
+            }
+            return out
+        }
+    }
+
+    func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL {
+        if isCancelled() || Task.isCancelled {
+            throw FileOpError(message: "同步已取消")
+        }
+        if requiresSnapshotForReadOrDelete {
+            guard let remoteID = snapshot?.remoteID, !remoteID.isEmpty else {
+                throw FileOpError(message: "\(relativePath): 缺少远程文件 ID")
+            }
+        }
+        guard let data = lock.withLock({ files[relativePath]?.data }) else {
+            throw FileOpError(message: "文件不存在：\(relativePath)")
+        }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-inst-sync-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let tempFile = tempDir.appendingPathComponent((relativePath as NSString).lastPathComponent)
+        try data.write(to: tempFile, options: .atomic)
+        return tempFile
+    }
+
+    func writeFromLocalFile(
+        _ localURL: URL,
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws {
+        try await writeFromLocalFile(
+            localURL,
+            relativePath: relativePath,
+            snapshot: snapshot,
+            directoryCache: nil,
+            isCancelled: isCancelled
+        )
+    }
+
+    func writeFromLocalFile(
+        _ localURL: URL,
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        directoryCache: SyncDirectoryCache?,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws {
+        _ = snapshot
+        if isCancelled() || Task.isCancelled {
+            throw FileOpError(message: "同步已取消")
+        }
+        let segments = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
+        if segments.count > 1 {
+            var accum = ""
+            for dirSeg in segments.dropLast() {
+                if isCancelled() || Task.isCancelled {
+                    throw FileOpError(message: "同步已取消")
+                }
+                accum = accum.isEmpty ? dirSeg : "\(accum)/\(dirSeg)"
+                let dirPath = accum
+                let sleepNs = perRPCSleepNanoseconds
+                if let directoryCache, !ignoreDirectoryCache {
+                    try await directoryCache.ensurePath(dirPath) {
+                        if isCancelled() || Task.isCancelled {
+                            throw FileOpError(message: "同步已取消")
+                        }
+                        self.lock.withLock {
+                            self._directoryCreateCounts[dirPath, default: 0] += 1
+                        }
+                        if sleepNs > 0 {
+                            try await Task.sleep(nanoseconds: sleepNs)
+                        }
+                    }
+                } else {
+                    lock.withLock {
+                        _directoryCreateCounts[dirPath, default: 0] += 1
+                    }
+                    if sleepNs > 0 {
+                        try await Task.sleep(nanoseconds: sleepNs)
+                    }
+                }
+            }
+        }
+        if isCancelled() || Task.isCancelled {
+            throw FileOpError(message: "同步已取消")
+        }
+        lock.withLock {
+            _activeWrites += 1
+            if _activeWrites > _maxObservedConcurrency {
+                _maxObservedConcurrency = _activeWrites
+            }
+        }
+        defer {
+            lock.withLock { _activeWrites -= 1 }
+        }
+        if perRPCSleepNanoseconds > 0 {
+            try await Task.sleep(nanoseconds: perRPCSleepNanoseconds)
+        }
+        let data = try Data(contentsOf: localURL)
+        let completed = lock.withLock { () -> Int in
+            files[relativePath] = (data, Date(), "written-\(relativePath)")
+            _writeCallCount += 1
+            return _writeCallCount
+        }
+        onWriteCompleted?(completed)
+    }
+
+    func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws {
+        if isCancelled() || Task.isCancelled {
+            throw FileOpError(message: "同步已取消")
+        }
+        if requiresSnapshotForReadOrDelete {
+            guard let remoteID = snapshot?.remoteID, !remoteID.isEmpty else {
+                throw FileOpError(message: "\(relativePath): 缺少远程文件 ID")
+            }
+        }
+        _ = lock.withLock {
+            files.removeValue(forKey: relativePath)
+        }
+    }
+}
+
+extension RemoteRecoveryAndSyncTests {
+    // MARK: - 12. Google Drive Sync Overwrites In-Place via PATCH Without Duplicates
+
+    @MainActor
+    @Test("FolderSyncService.execute overwrites existing Google Drive files via PATCH on original remoteID with zero duplicates")
+    func folderSyncGoogleDriveOverwriteUsesPatchWithoutDuplicates() async throws {
+        let localDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-gdrive-sync-local-\(UUID().uuidString)", isDirectory: true)
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-gdrive-sync-cache-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: localDir)
+            try? FileManager.default.removeItem(at: cacheDir)
+        }
+
+        // Write a modified existing file and a brand-new file locally
+        let notesURL = localDir.appendingPathComponent("notes.txt")
+        try Data("updated-notes-content".utf8).write(to: notesURL)
+        let newFileURL = localDir.appendingPathComponent("fresh.txt")
+        try Data("brand-new-file".utf8).write(to: newFileURL)
+
+        let transport = RecoveryMockTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let service = CloudDriveService(
+            transport: transport,
+            secretStore: secrets,
+            cacheManager: CloudCacheManager(rootDirectory: cacheDir),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(provider: .googleDrive, displayName: "Sync Drive")
+        service.googleClient.saveToken(
+            CloudOAuthToken(
+                accessToken: "ya29.sync-valid",
+                refreshToken: nil,
+                expiresAt: Date().addingTimeInterval(3600),
+                tokenType: "Bearer"
+            ),
+            accountID: account.id
+        )
+
+        let store = MockGoogleDriveSyncStore()
+        transport.sendHandler = { request in
+            let url = request.url!
+            return try RecoveryMockTransport.jsonResponse(url: url, object: ["files": store.snapshotJSON()])
+        }
+        transport.uploadHandler = { request, bodyData, _ in
+            let method = request.httpMethod ?? "POST"
+            let path = request.url?.path ?? ""
+            var name = "unknown"
+            if let bodyData, let raw = String(data: bodyData, encoding: .utf8),
+                let jsonStart = raw.range(of: "Content-Type: application/json; charset=UTF-8\r\n\r\n")?.upperBound,
+                let jsonEnd = raw[jsonStart...].range(of: "\r\n--")?.lowerBound,
+                let obj = try? JSONSerialization.jsonObject(with: Data(raw[jsonStart..<jsonEnd].utf8)) as? [String: Any],
+                let parsedName = obj["name"] as? String
+            {
+                name = parsedName
+            }
+            let obj = store.applyUpload(method: method, path: path, name: name, size: bodyData?.count ?? 0)
+            do {
+                return .success(try RecoveryMockTransport.jsonResponse(url: request.url!, object: obj))
+            } catch {
+                return .failure(FileOpError.from(error))
+            }
+        }
+
+        let left = LocalSyncEndpoint(rootURL: localDir)
+        let right = CloudSyncEndpoint(account: account, rootFolderID: "root", service: service)
+
+        let items = try await FolderSyncService.scan(
+            left: left,
+            right: right,
+            options: FolderSyncOptions(mode: .updateRight)
+        )
+        let result = await FolderSyncService.execute(items: items, left: left, right: right)
+        #expect(result.succeeded == 2)
+        #expect(result.failed == 0)
+
+        let uploadRequests = transport.recorded.filter { ($0.url?.path ?? "").hasPrefix("/upload/drive/v3/files") }
+        #expect(uploadRequests.count == 2)
+        #expect(uploadRequests.contains { $0.method == "PATCH" && $0.url?.path == "/upload/drive/v3/files/orig-notes-id" })
+        #expect(uploadRequests.contains { $0.method == "POST" && $0.url?.path == "/upload/drive/v3/files" })
+
+        let finalFiles = store.allFiles()
+        #expect(finalFiles.count == 2)
+        #expect(finalFiles.filter { $0.name == "notes.txt" }.map(\.id) == ["orig-notes-id"])
+        #expect(finalFiles.filter { $0.name == "fresh.txt" }.count == 1)
+
+        // Fallback when snapshot is nil: CloudSyncEndpoint resolves existing remoteID by filename in parent folder
+        try await right.writeFromLocalFile(notesURL, relativePath: "notes.txt", snapshot: nil, isCancelled: { false })
+        let afterFallback = store.allFiles()
+        #expect(afterFallback.count == 2)
+        #expect(afterFallback.filter { $0.name == "notes.txt" }.map(\.id) == ["orig-notes-id"])
     }
 }

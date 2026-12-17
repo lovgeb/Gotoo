@@ -3,7 +3,7 @@ import GotooAI
 
 /// 文件夹同步工作室窗口（单向镜像更新 / 双向合并同步，预览差异并支持逐行勾选与操作覆写）。
 @MainActor
-public final class FolderSyncWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
+public final class FolderSyncWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     private final class CancelToken: @unchecked Sendable {
         private let lock = NSLock()
@@ -18,6 +18,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
     private var activeExecuteTask: Task<Void, Never>?
 
     public var onSyncCompleted: ((FolderSyncExecutionResult) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     private var leftEndpoint: any SyncEndpoint
     private var rightEndpoint: any SyncEndpoint
@@ -92,16 +93,10 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         registerForThemeUpdates()
         applyTheme()
         rescan()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    public func loadFolders(left: URL, right: URL) {
-        loadEndpoints(
-            left: LocalSyncEndpoint(rootURL: left.standardizedFileURL),
-            right: LocalSyncEndpoint(rootURL: right.standardizedFileURL)
-        )
-    }
 
     public func loadEndpoints(left: any SyncEndpoint, right: any SyncEndpoint) {
         self.leftEndpoint = left
@@ -133,7 +128,13 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         if let preservingSummary {
             summaryLabel.stringValue = preservingSummary
         } else {
-            summaryLabel.stringValue = "正在扫描目录差异…"
+            summaryLabel.setAccessibleStatus(
+                "正在扫描目录差异…",
+                priority: .low,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
         }
         executeBtn.isEnabled = false
 
@@ -148,23 +149,50 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
                 guard let self, !token.isCancelled, !Task.isCancelled else { return }
                 self.items = scanned
                 self.tableView.reloadData()
-                self.updateSummary(preservingSummary: preservingSummary)
+                self.updateSummary(preservingSummary: preservingSummary, announce: preservingSummary == nil)
             } catch {
                 guard let self, !token.isCancelled, !Task.isCancelled else { return }
                 let msg = "扫描失败：\(error.localizedDescription)"
                 self.items = []
                 self.tableView.reloadData()
-                self.summaryLabel.stringValue = preservingSummary ?? msg
+                self.summaryLabel.setAccessibleStatus(
+                    preservingSummary ?? msg,
+                    priority: .high,
+                    channel: .folderSync,
+                    service: self.announcementService,
+                    element: self.window,
+                    announcementMessage: msg
+                )
                 self.applyErrorDrawer(errors: [msg], failedItems: [], autoExpand: true)
             }
         }
     }
 
     public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .folderSync)
         activeScanToken?.cancel()
         activeExecuteToken?.cancel()
         activeScanTask?.cancel()
         activeExecuteTask?.cancel()
+    }
+
+    private var chooseLeftHeightConstraint: NSLayoutConstraint?
+    private var swapHeightConstraint: NSLayoutConstraint?
+    private var chooseRightHeightConstraint: NSLayoutConstraint?
+    private var excludeFieldHeightConstraint: NSLayoutConstraint?
+
+    public func applyTextScale() {
+        let controlH = DesignTokens.scaledDimension(26)
+        chooseLeftHeightConstraint?.constant = controlH
+        swapHeightConstraint?.constant = controlH
+        chooseRightHeightConstraint?.constant = controlH
+        excludeFieldHeightConstraint?.constant = controlH
+        tableView.rowHeight = DesignTokens.scaledRowHeight(46)
+        if tableView.numberOfRows > 0 {
+            tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<tableView.numberOfRows))
+        }
+        window?.contentView?.needsLayout = true
+        tableView.reloadData()
     }
 
     public func applyTheme() {
@@ -188,7 +216,8 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         ] {
             view.needsDisplay = true
         }
-        tableView.reloadData()
+        modeSeg.applyTheme()
+        applyTextScale()
     }
 
     private func buildUI() {
@@ -268,6 +297,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         excludeField.onEndEditing = { [weak self] _ in
             self?.rescan()
         }
+        GotooAccessibilityHelpers.associateLabel(excludeLabel, with: excludeField)
 
         rescanBtn.controlSize = .small
         rescanBtn.setContentHuggingPriority(.required, for: .horizontal)
@@ -285,10 +315,20 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
             hc.addSubview(v)
         }
 
+        let controlH = DesignTokens.scaledDimension(26)
+        let leftH = chooseLeftBtn.heightAnchor.constraint(equalToConstant: controlH)
+        let swapH = swapBtn.heightAnchor.constraint(equalToConstant: controlH)
+        let rightH = chooseRightBtn.heightAnchor.constraint(equalToConstant: controlH)
+        let exclH = excludeField.heightAnchor.constraint(equalToConstant: controlH)
+        chooseLeftHeightConstraint = leftH
+        swapHeightConstraint = swapH
+        chooseRightHeightConstraint = rightH
+        excludeFieldHeightConstraint = exclH
+
         NSLayoutConstraint.activate([
             chooseLeftBtn.topAnchor.constraint(equalTo: hc.topAnchor, constant: 12),
             chooseLeftBtn.leadingAnchor.constraint(equalTo: hc.leadingAnchor, constant: 14),
-            chooseLeftBtn.heightAnchor.constraint(equalToConstant: 26),
+            leftH,
 
             leftPathLabel.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
             leftPathLabel.leadingAnchor.constraint(equalTo: chooseLeftBtn.trailingAnchor, constant: 8),
@@ -296,11 +336,11 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
 
             swapBtn.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
             swapBtn.centerXAnchor.constraint(equalTo: hc.centerXAnchor),
-            swapBtn.heightAnchor.constraint(equalToConstant: 26),
+            swapH,
 
             chooseRightBtn.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
             chooseRightBtn.leadingAnchor.constraint(equalTo: swapBtn.trailingAnchor, constant: 10),
-            chooseRightBtn.heightAnchor.constraint(equalToConstant: 26),
+            rightH,
 
             rightPathLabel.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
             rightPathLabel.leadingAnchor.constraint(equalTo: chooseRightBtn.trailingAnchor, constant: 8),
@@ -327,7 +367,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
             excludeField.leadingAnchor.constraint(equalTo: excludeLabel.trailingAnchor, constant: 5),
             excludeField.trailingAnchor.constraint(equalTo: rescanBtn.leadingAnchor, constant: -8),
             excludeField.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
-            excludeField.heightAnchor.constraint(equalToConstant: 26),
+            exclH,
 
             rescanBtn.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
             rescanBtn.trailingAnchor.constraint(equalTo: hc.trailingAnchor, constant: -14),
@@ -340,10 +380,11 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         tableView.headerView = nil
         tableView.backgroundColor = .clear
-        tableView.rowHeight = 46
+        tableView.rowHeight = DesignTokens.scaledRowHeight(46)
         tableView.selectionHighlightStyle = .none
         tableView.dataSource = self
         tableView.delegate = self
+        GotooAccessibilityHelpers.labelTable(tableView, label: "文件夹同步计划列表")
 
         let scroll = GotooScrollView(frame: .zero)
         scroll.documentView = tableView
@@ -480,7 +521,15 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         ])
     }
 
-    @objc private func closeWin() { window?.close() }
+    public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .folderSync)
+        window?.close()
+    }
+
+    @objc private func closeWin() {
+        announcementService.cancelPending(for: .folderSync)
+        window?.close()
+    }
 
     private func updatePathLabels() {
         leftPathLabel.stringValue = leftEndpoint.displayName
@@ -489,16 +538,24 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         rightPathLabel.toolTip = rightEndpoint.displayPath
     }
 
-    private func updateSummary(preservingSummary: String? = nil) {
+    private func updateSummary(preservingSummary: String? = nil, announce: Bool = true) {
         let activeCount = items.filter { $0.isIncluded && $0.action != .skip }.count
         let skipCount = items.count - activeCount
         if let preservingSummary {
             summaryLabel.stringValue = preservingSummary
         } else {
-            summaryLabel.stringValue =
+            let summaryText =
                 items.isEmpty
                 ? "两侧文件夹内容一致，无需同步"
                 : "共发现 \(items.count) 项差异 · 将执行 \(activeCount) 项 · 跳过 \(skipCount) 项"
+            summaryLabel.setAccessibleStatus(
+                summaryText,
+                priority: .medium,
+                channel: .folderSync,
+                service: announcementService,
+                element: window,
+                announce: announce
+            )
         }
         executeBtn.isEnabled = activeCount > 0
     }
@@ -518,6 +575,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         }
         errorDrawerCard.isHidden = !isErrorDrawerOpen
         errorDrawerHeightConstraint?.constant = isErrorDrawerOpen ? 124 : 0
+        rebuildKeyViewLoop()
     }
 
     @objc private func toggleErrorDrawer() {
@@ -525,6 +583,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         isErrorDrawerOpen.toggle()
         errorDrawerCard.isHidden = !isErrorDrawerOpen
         errorDrawerHeightConstraint?.constant = isErrorDrawerOpen ? 124 : 0
+        rebuildKeyViewLoop()
     }
 
     @objc private func copyErrorLogClicked() {
@@ -532,7 +591,13 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(lastErrors.joined(separator: "\n"), forType: .string)
-        summaryLabel.stringValue = "已复制 \(lastErrors.count) 条错误日志到剪贴板"
+        summaryLabel.setAccessibleStatus(
+            "已复制 \(lastErrors.count) 条错误日志到剪贴板",
+            priority: .medium,
+            channel: .folderSync,
+            service: announcementService,
+            element: window
+        )
     }
 
     @objc private func retryFailedClicked() {
@@ -611,7 +676,13 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         let journal = AppState.shared.aiCoordinator.journal
         executeBtn.isEnabled = false
         retryFailedBtn.isEnabled = false
-        summaryLabel.stringValue = "正在同步文件…"
+        summaryLabel.setAccessibleStatus(
+            "正在同步文件…",
+            priority: .low,
+            channel: .folderSync,
+            service: announcementService,
+            element: window
+        )
 
         activeExecuteTask = Task { @MainActor [weak self] in
             let result = await FolderSyncService.execute(
@@ -632,7 +703,13 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         triggerRescan: Bool
     ) {
         if result.cancelled {
-            summaryLabel.stringValue = "同步已取消（已完成 \(result.succeeded) 项）"
+            summaryLabel.setAccessibleStatus(
+                "同步已取消（已完成 \(result.succeeded) 项）",
+                priority: .medium,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
             executeBtn.isEnabled = true
             return
         }
@@ -650,7 +727,14 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
             return result.errors.contains { $0.hasPrefix(item.relativePath) }
         }
         applyErrorDrawer(errors: result.errors, failedItems: retryItems, autoExpand: !result.errors.isEmpty)
-        summaryLabel.stringValue = summaryText
+        let completionPriority: NSAccessibilityPriorityLevel = result.failed > 0 ? .high : .medium
+        summaryLabel.setAccessibleStatus(
+            summaryText,
+            priority: completionPriority,
+            channel: .folderSync,
+            service: announcementService,
+            element: window
+        )
         onSyncCompleted?(result)
         if triggerRescan {
             rescan(preservingSummary: summaryText)
@@ -708,6 +792,7 @@ private final class FolderSyncRowCell: NSTableCellView {
             addSubview(v)
         }
         toggle.onToggle = { [weak self] on in self?.onToggleChanged?(on) }
+        actionPop.setAccessibilityLabel("同步操作")
         actionPop.onSelect = { [weak self] idx, _ in
             if let act = FolderSyncAction.allCases[safe: idx] {
                 self?.onActionChanged?(act)
@@ -731,12 +816,6 @@ private final class FolderSyncRowCell: NSTableCellView {
         divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 12), height: 0.5)
     }
 
-    private static func formatByteCount(_ bytes: Int64?) -> String {
-        guard let bytes else { return "—" }
-        if bytes < 1000 { return "\(bytes) B" }
-        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-    }
-
     func configure(
         item: FolderSyncItem,
         theme: ResolvedTheme,
@@ -752,8 +831,8 @@ private final class FolderSyncRowCell: NSTableCellView {
         pathLabel.stringValue = item.relativePath
         pathLabel.textColor = item.isIncluded ? theme.inkPrimary : theme.inkTertiary
 
-        let lTxt = Self.formatByteCount(item.leftSize)
-        let rTxt = Self.formatByteCount(item.rightSize)
+        let lTxt = FileSizeFormatter.formatCompact(item.leftSize)
+        let rTxt = FileSizeFormatter.formatCompact(item.rightSize)
         metaLabel.stringValue = "左：\(lTxt)  ·  右：\(rTxt)"
         metaLabel.textColor = theme.inkTertiary
 
@@ -767,6 +846,7 @@ private final class FolderSyncRowCell: NSTableCellView {
         statusBadge.configure(text: item.status.localizedTitle, tint: badgeColor)
 
         actionPop.setCases(FolderSyncAction.allCases, selected: item.action, title: \.localizedTitle)
+        GotooAccessibilityHelpers.associateLabel(pathLabel, with: actionPop, fallbackLabel: "\(item.relativePath) 同步操作")
         needsLayout = true
     }
 }

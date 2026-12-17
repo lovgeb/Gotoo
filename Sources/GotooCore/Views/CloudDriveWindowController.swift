@@ -2,11 +2,16 @@ import AppKit
 
 /// 连接云盘窗口（Google Drive 主推 + 123云盘 次选，凭据与令牌仅存 macOS Keychain）。
 @MainActor
-public final class CloudDriveWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
+public final class CloudDriveWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
 
     public var onAccountSaved: ((CloudDriveAccount) -> Void)?
     public var onUserDidMove: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
+    public static let googleOAuthSetupGuideURL = URL(string: "https://console.cloud.google.com/apis/credentials")!
+    public static let pan123SetupGuideURL = URL(string: "https://www.123pan.com/developer")!
+
+    private let bundledGoogleOAuthConfig: GoogleDriveClient.BundledOAuthConfiguration
     private var dockedMinHeight: CGFloat?
     private var isProgrammaticFrameUpdate = false
 
@@ -30,7 +35,12 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     // Google Drive 表单控件
     private let googleFormBox = NSView(frame: .zero)
     private let googleNameField = GotooCapsuleTextField(frame: .zero)
-    private let googleCustomOAuthToggleBtn = GotooPillButton(title: "自定义 OAuth 凭据（可选，默认使用内置 PKCE）", symbol: "chevron.right", style: .ghost)
+    private let googleCustomOAuthToggleBtn = GotooPillButton(title: "自定义 OAuth 凭据（可选，默认使用内置桌面 OAuth）", symbol: "chevron.right", style: .ghost)
+    private let googleOAuthGuideBox = NSView(frame: .zero)
+    private let googleOAuthGuideLabel = NSTextField(
+        wrappingLabelWithString: "当前构建未内置 Google OAuth 凭据。请前往 Google Cloud Console 创建「桌面应用」OAuth 凭据，并填入下方 Client ID 与 Client Secret："
+    )
+    private let googleOAuthGuideBtn = GotooPillButton(title: "打开 Google Cloud Console 创建凭据 ↗", symbol: "safari", style: .ghost)
     private let googleCustomOAuthBox = NSView(frame: .zero)
     private let googleClientIDField = GotooCapsuleTextField(frame: .zero)
     private let googleClientSecretField = GotooCapsuleTextField(secure: true, frame: .zero)
@@ -46,6 +56,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     private let panClientIDField = GotooCapsuleTextField(frame: .zero)
     private let panClientSecretField = GotooCapsuleTextField(secure: true, frame: .zero)
     private let panAuthBtn = GotooPillButton(title: "登录并测试连接", symbol: "checkmark.shield", style: .neutral)
+    private let panGuideBtn = GotooPillButton(title: "如何获取 123云盘开放平台凭据 ↗", symbol: "safari", style: .ghost)
     private let panManualToggleBtn = GotooPillButton(title: "手动填写访问凭证（高级）", symbol: "chevron.right", style: .ghost)
     private let panManualBox = NSView(frame: .zero)
     private let panAccessTokenField = GotooCapsuleTextField(secure: true, frame: .zero)
@@ -73,7 +84,9 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
     private let saveBtn = GotooPillButton(title: "保存并连接", style: .accent)
 
-    public init() {
+    public init(bundledGoogleOAuthConfig: GoogleDriveClient.BundledOAuthConfiguration = .fromBundle()) {
+        self.bundledGoogleOAuthConfig = bundledGoogleOAuthConfig
+        self.showGoogleCustomOAuthSection = !bundledGoogleOAuthConfig.isConfigured
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 540, height: 500),
             styleMask: [.titled, .closable],
@@ -87,11 +100,20 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         super.init(window: win)
         win.delegate = self
         buildUI()
+        updateGoogleOAuthButtonState()
         registerForThemeUpdates()
         applyTheme()
         relayout()
-        setStatus("请选择云盘服务并完成授权连接", kind: .info)
+        setStatus(
+            hasBundledGoogleOAuth ? "请选择云盘服务并完成授权连接" : "当前构建未内置 Google OAuth 凭据，请先填写自定义 Client ID",
+            kind: hasBundledGoogleOAuth ? .info : .warning,
+            announce: false
+        )
         focusPrimaryCredentialField()
+    }
+
+    public override func preferredInitialFirstResponder() -> NSView? {
+        (selectedProvider == .googleDrive) ? googleNameField.textField : panClientIDField.textField
     }
 
     public override func showWindow(_ sender: Any?) {
@@ -100,14 +122,36 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     private func focusPrimaryCredentialField() {
-        let target = (selectedProvider == .googleDrive) ? googleNameField.textField : panClientIDField.textField
+        let target: NSTextField
+        if selectedProvider == .googleDrive {
+            target = hasBundledGoogleOAuth ? googleNameField.textField : googleClientIDField.textField
+        } else {
+            target = panClientIDField.textField
+        }
         window?.makeFirstResponder(target)
     }
 
+    public var hasBundledGoogleOAuth: Bool { bundledGoogleOAuthConfig.isConfigured }
     public var isGoogleCustomOAuthExpanded: Bool { showGoogleCustomOAuthSection }
+    public var isGoogleOAuthButtonEnabled: Bool { googleOAuthBtn.isEnabled }
+    public var isGoogleSetupGuideVisible: Bool { !googleOAuthGuideBox.isHidden }
+    public var isPan123SetupGuideVisible: Bool { !panGuideBtn.isHidden }
+
+    internal func selectProviderForTesting(_ provider: CloudProviderKind) {
+        selectedProvider = provider
+        providerSegmented.selectedIndex = (provider == .googleDrive) ? 0 : 1
+        relayout()
+    }
 
     public func effectiveGoogleClientID() -> String {
-        GoogleDriveClient.resolvedClientID(override: googleClientIDField.stringValue)
+        GoogleDriveClient.resolvedClientID(
+            override: googleClientIDField.stringValue,
+            bundledConfig: bundledGoogleOAuthConfig
+        ) ?? ""
+    }
+
+    private func updateGoogleOAuthButtonState() {
+        googleOAuthBtn.isEnabled = !effectiveGoogleClientID().isEmpty
     }
 
     public func startGoogleOAuthIfReady() {
@@ -139,13 +183,17 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             googleClientIDField.stringValue = account.customClientID ?? ""
             let storedSecret = service.googleClient.loadClientSecret(accountID: account.id) ?? ""
             googleClientSecretField.stringValue = storedSecret
-            if !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !storedSecret.isEmpty {
+            if !hasBundledGoogleOAuth
+                || !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !storedSecret.isEmpty
+            {
                 showGoogleCustomOAuthSection = true
             }
             if let token = service.googleClient.loadToken(accountID: account.id) {
                 googleAccessTokenField.stringValue = token.accessToken
                 googleRefreshTokenField.stringValue = token.refreshToken ?? ""
             }
+            updateGoogleOAuthButtonState()
         case .cloud123:
             selectedProvider = .cloud123
             providerSegmented.selectedIndex = 1
@@ -188,7 +236,10 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         formCard.applyTheme()
         googleOAuthBtn.applyTheme()
         googleCustomOAuthToggleBtn.applyTheme()
+        googleOAuthGuideLabel.textColor = theme.inkSecondary
+        googleOAuthGuideBtn.applyTheme()
         panAuthBtn.applyTheme()
+        panGuideBtn.applyTheme()
         googleManualToggleBtn.applyTheme()
         panManualToggleBtn.applyTheme()
         advancedToggleBtn.applyTheme()
@@ -221,6 +272,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .cloudDrive)
         authTask?.cancel()
         authTask = nil
         authSpinner.stopAnimation(nil)
@@ -228,6 +280,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .cloudDrive)
         window?.close()
     }
 
@@ -293,8 +346,19 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     private func buildGoogleForm() {
         googleNameField.stringValue = "我的 Google Drive"
         googleNameField.placeholderString = "例如：我的 Google Drive"
-        googleClientIDField.placeholderString = "可选自定义 Client ID（留空使用内置桌面 PKCE）"
-        googleClientSecretField.placeholderString = "可选 OAuth Client Secret（存系统钥匙串）"
+        googleNameField.setAccessibilityLabel("显示名称")
+        if hasBundledGoogleOAuth {
+            googleClientIDField.placeholderString = "可选自定义 Client ID（留空使用内置桌面 OAuth）"
+            googleClientSecretField.placeholderString = "可选 OAuth Client Secret（存系统钥匙串）"
+            googleCustomOAuthToggleBtn.title = "自定义 OAuth 凭据（可选，默认使用内置桌面 OAuth）"
+        } else {
+            googleClientIDField.placeholderString = "必填：Google OAuth 桌面应用 Client ID"
+            googleClientSecretField.placeholderString = "建议填写：Google OAuth Client Secret（存系统钥匙串）"
+            googleCustomOAuthToggleBtn.title = "自定义 Google OAuth 凭据（当前构建需手动配置）"
+        }
+        googleClientIDField.onTextChanged = { [weak self] _ in
+            self?.updateGoogleOAuthButtonState()
+        }
 
         googleOAuthBtn.target = self
         googleOAuthBtn.action = #selector(startGoogleOAuthClicked)
@@ -307,9 +371,26 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         googleCustomOAuthToggleBtn.target = self
         googleCustomOAuthToggleBtn.action = #selector(toggleGoogleCustomOAuthSection)
 
-        googleCustomOAuthBox.addSubview(makeFormLabel("Client ID"))
+        googleOAuthGuideLabel.font = DesignTokens.fontSmall(11)
+        googleOAuthGuideLabel.lineBreakMode = .byWordWrapping
+        googleOAuthGuideLabel.maximumNumberOfLines = 0
+        googleOAuthGuideBtn.symbolPosition = .leading
+        googleOAuthGuideBtn.controlSize = .small
+        googleOAuthGuideBtn.font = DesignTokens.fontSmall(11.5)
+        googleOAuthGuideBtn.horizontalPadding = 8
+        googleOAuthGuideBtn.verticalPadding = 3
+        googleOAuthGuideBtn.target = self
+        googleOAuthGuideBtn.action = #selector(openGoogleOAuthSetupGuideClicked)
+        googleOAuthGuideBox.addSubview(googleOAuthGuideLabel)
+        googleOAuthGuideBox.addSubview(googleOAuthGuideBtn)
+
+        let googleClientIDLabel = makeFormLabel("Client ID")
+        let googleClientSecretLabel = makeFormLabel("Client Secret")
+        GotooAccessibilityHelpers.associateLabel(googleClientIDLabel, with: googleClientIDField)
+        GotooAccessibilityHelpers.associateLabel(googleClientSecretLabel, with: googleClientSecretField)
+        googleCustomOAuthBox.addSubview(googleClientIDLabel)
         googleCustomOAuthBox.addSubview(googleClientIDField)
-        googleCustomOAuthBox.addSubview(makeFormLabel("Client Secret"))
+        googleCustomOAuthBox.addSubview(googleClientSecretLabel)
         googleCustomOAuthBox.addSubview(googleClientSecretField)
 
         googleManualToggleBtn.symbolPosition = .leading
@@ -323,14 +404,18 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         googleAccessTokenField.placeholderString = "直接粘贴访问凭证"
         googleRefreshTokenField.placeholderString = "可选：长期刷新凭证"
 
-        googleManualBox.addSubview(makeFormLabel("访问凭证"))
+        let googleAccessTokenLabel = makeFormLabel("访问凭证")
+        let googleRefreshTokenLabel = makeFormLabel("刷新凭证")
+        GotooAccessibilityHelpers.associateLabel(googleAccessTokenLabel, with: googleAccessTokenField)
+        GotooAccessibilityHelpers.associateLabel(googleRefreshTokenLabel, with: googleRefreshTokenField)
+        googleManualBox.addSubview(googleAccessTokenLabel)
         googleManualBox.addSubview(googleAccessTokenField)
-        googleManualBox.addSubview(makeFormLabel("刷新凭证"))
+        googleManualBox.addSubview(googleRefreshTokenLabel)
         googleManualBox.addSubview(googleRefreshTokenField)
 
         for v: NSView in [
             googleNameField, googleOAuthBtn,
-            googleCustomOAuthToggleBtn, googleCustomOAuthBox,
+            googleCustomOAuthToggleBtn, googleOAuthGuideBox, googleCustomOAuthBox,
             googleManualToggleBtn, googleManualBox,
         ] {
             googleFormBox.addSubview(v)
@@ -340,11 +425,22 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     private func buildPanForm() {
         panNameField.stringValue = "我的 123云盘"
         panNameField.placeholderString = "例如：我的 123云盘"
+        panNameField.setAccessibilityLabel("显示名称")
         panClientIDField.placeholderString = "123云盘开放平台应用 ID"
+        panClientIDField.setAccessibilityLabel("Client ID")
         panClientSecretField.placeholderString = "123云盘开放平台应用密钥（安全保存在系统钥匙串）"
+        panClientSecretField.setAccessibilityLabel("Client Secret")
 
         panAuthBtn.target = self
         panAuthBtn.action = #selector(authenticatePan123Clicked)
+
+        panGuideBtn.symbolPosition = .leading
+        panGuideBtn.controlSize = .small
+        panGuideBtn.font = DesignTokens.fontSmall(11.5)
+        panGuideBtn.horizontalPadding = 8
+        panGuideBtn.verticalPadding = 3
+        panGuideBtn.target = self
+        panGuideBtn.action = #selector(openPan123SetupGuideClicked)
 
         panManualToggleBtn.symbolPosition = .leading
         panManualToggleBtn.controlSize = .small
@@ -355,12 +451,14 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         panManualToggleBtn.action = #selector(togglePanManualSection)
 
         panAccessTokenField.placeholderString = "可选：直接粘贴访问凭证"
-        panManualBox.addSubview(makeFormLabel("访问凭证"))
+        let panAccessTokenLabel = makeFormLabel("访问凭证")
+        GotooAccessibilityHelpers.associateLabel(panAccessTokenLabel, with: panAccessTokenField)
+        panManualBox.addSubview(panAccessTokenLabel)
         panManualBox.addSubview(panAccessTokenField)
 
         for v: NSView in [
             panNameField, panClientIDField, panClientSecretField,
-            panAuthBtn, panManualToggleBtn, panManualBox,
+            panAuthBtn, panGuideBtn, panManualToggleBtn, panManualBox,
         ] {
             panFormBox.addSubview(v)
         }
@@ -376,7 +474,9 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         advancedToggleBtn.action = #selector(toggleAdvancedSection)
 
         customBaseURLField.placeholderString = "可选自定义服务器地址（留空使用官方默认地址）"
-        advancedBox.addSubview(makeFormLabel("服务器地址"))
+        let customBaseURLLabel = makeFormLabel("服务器地址")
+        GotooAccessibilityHelpers.associateLabel(customBaseURLLabel, with: customBaseURLField)
+        advancedBox.addSubview(customBaseURLLabel)
         advancedBox.addSubview(customBaseURLField)
     }
 
@@ -387,7 +487,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         colorStack.spacing = 6
         colorStack.alignment = .centerY
 
-        let defaultBtn = GotooPillButton(title: "默认", style: .neutral)
+        let defaultBtn = GotooPillButton(title: "默认", style: .neutral, isToggleable: true)
         defaultBtn.controlSize = .mini
         defaultBtn.font = DesignTokens.fontMicro(10)
         defaultBtn.horizontalPadding = 8
@@ -453,19 +553,21 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         let fieldX: CGFloat = 124
         let fieldW: CGFloat = W - fieldX - 32
 
-        let googleCustomOAuthH: CGFloat = showGoogleCustomOAuthSection ? 72 : 0
-        let googleManualH: CGFloat = showGoogleManualSection ? 72 : 0
+        let showGoogleGuide = !hasBundledGoogleOAuth && showGoogleCustomOAuthSection
+        let googleGuideH: CGFloat = showGoogleGuide ? 46 : 0
+        let googleCustomOAuthH: CGFloat = showGoogleCustomOAuthSection ? 58 : 0
+        let googleManualH: CGFloat = showGoogleManualSection ? 58 : 0
         let panManualH: CGFloat = showPanManualSection ? 38 : 0
-        let advH: CGFloat = showAdvancedSection ? 40 : 0
+        let advH: CGFloat = showAdvancedSection ? 38 : 0
         let hasQuota = !quotaLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let statusCardH: CGFloat = hasQuota ? 52 : 36
+        let statusCardH: CGFloat = hasQuota ? 48 : 32
 
         let formH: CGFloat =
             (selectedProvider == .googleDrive)
-            ? (122 + googleCustomOAuthH + googleManualH)
-            : (164 + panManualH)
-        let cardContentH: CGFloat = 12 + formH + 26 + advH + 30 + 12
-        let contentH: CGFloat = 52 + (statusCardH + 8) + cardContentH + 54
+            ? (102 + googleGuideH + googleCustomOAuthH + googleManualH)
+            : (190 + panManualH)
+        let cardContentH: CGFloat = 8 + formH + 24 + advH + 24 + 8
+        let contentH: CGFloat = 48 + (statusCardH + 6) + cardContentH + 48
         let targetFrameSize = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: W, height: contentH)).size
 
         var frame = win.frame
@@ -479,14 +581,14 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         }
 
         let ch = content.bounds.height
-        var y = ch - 40
+        var y = ch - 38
 
         providerSegmented.frame = NSRect(x: 16, y: y, width: W - 32, height: 28)
         y -= 10
 
         let cardBottom = y - cardContentH
         formCard.frame = NSRect(x: 16, y: cardBottom, width: W - 32, height: cardContentH)
-        y -= 12
+        y -= 8
 
         // 表单区域
         googleFormBox.isHidden = (selectedProvider != .googleDrive)
@@ -505,14 +607,24 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
                 fieldW: fieldW,
                 theme: theme
             )
-            var gy = formH - 60
+            var gy = formH - 58
             googleOAuthBtn.frame = NSRect(x: fieldX, y: gy, width: 226, height: 26)
-            gy -= 30
+            gy -= 24
 
             googleCustomOAuthToggleBtn.symbolName = showGoogleCustomOAuthSection ? "chevron.down" : "chevron.right"
             googleCustomOAuthToggleBtn.horizontalPadding = 4
-            let gCustomW = ceil(googleCustomOAuthToggleBtn.intrinsicContentSize.width)
-            googleCustomOAuthToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gCustomW, height: 22)
+            let gCustomW = min(fieldW, ceil(googleCustomOAuthToggleBtn.intrinsicContentSize.width))
+            googleCustomOAuthToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gCustomW, height: 20)
+
+            googleOAuthGuideBox.isHidden = !showGoogleGuide
+            if showGoogleGuide {
+                gy -= googleGuideH
+                googleOAuthGuideBox.frame = NSRect(x: 0, y: gy, width: W, height: googleGuideH)
+                googleOAuthGuideLabel.frame = NSRect(x: fieldX, y: 20, width: fieldW, height: 26)
+                googleOAuthGuideBtn.horizontalPadding = 4
+                let gGuideW = min(fieldW, ceil(googleOAuthGuideBtn.intrinsicContentSize.width))
+                googleOAuthGuideBtn.frame = NSRect(x: fieldX - 4, y: 0, width: gGuideW, height: 20)
+            }
 
             googleCustomOAuthBox.isHidden = !showGoogleCustomOAuthSection
             if showGoogleCustomOAuthSection {
@@ -520,7 +632,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
                 googleCustomOAuthBox.frame = NSRect(x: 0, y: gy, width: W, height: googleCustomOAuthH)
                 layoutSubBoxRows(
                     in: googleCustomOAuthBox,
-                    fields: [(googleClientIDField, 38), (googleClientSecretField, 4)],
+                    fields: [(googleClientIDField, 30), (googleClientSecretField, 0)],
                     labelX: labelX,
                     labelW: labelW,
                     fieldX: fieldX,
@@ -528,19 +640,19 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
                     theme: theme
                 )
             }
-            gy -= 26
+            gy -= 20
 
             googleManualToggleBtn.symbolName = showGoogleManualSection ? "chevron.down" : "chevron.right"
             googleManualToggleBtn.horizontalPadding = 4
             let gManualW = ceil(googleManualToggleBtn.intrinsicContentSize.width)
-            googleManualToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gManualW, height: 22)
+            googleManualToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gManualW, height: 20)
 
             googleManualBox.isHidden = !showGoogleManualSection
             if showGoogleManualSection {
                 googleManualBox.frame = NSRect(x: 0, y: 0, width: W, height: googleManualH)
                 layoutSubBoxRows(
                     in: googleManualBox,
-                    fields: [(googleAccessTokenField, 38), (googleRefreshTokenField, 4)],
+                    fields: [(googleAccessTokenField, 30), (googleRefreshTokenField, 0)],
                     labelX: labelX,
                     labelW: labelW,
                     fieldX: fieldX,
@@ -565,10 +677,13 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             )
             let btnY = formH - 128
             panAuthBtn.frame = NSRect(x: fieldX, y: btnY, width: 196, height: 26)
+            panGuideBtn.horizontalPadding = 4
+            let pGuideW = min(fieldW, ceil(panGuideBtn.intrinsicContentSize.width))
+            panGuideBtn.frame = NSRect(x: fieldX - 4, y: btnY - 28, width: pGuideW, height: 22)
             panManualToggleBtn.symbolName = showPanManualSection ? "chevron.down" : "chevron.right"
             panManualToggleBtn.horizontalPadding = 4
             let pManualW = ceil(panManualToggleBtn.intrinsicContentSize.width)
-            panManualToggleBtn.frame = NSRect(x: fieldX - 4, y: btnY - 30, width: pManualW, height: 22)
+            panManualToggleBtn.frame = NSRect(x: fieldX - 4, y: btnY - 54, width: pManualW, height: 22)
 
             panManualBox.isHidden = !showPanManualSection
             if showPanManualSection {
@@ -585,13 +700,13 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             }
         }
 
-        y -= (formH - 2)
+        y -= formH
 
         advancedToggleBtn.symbolName = showAdvancedSection ? "chevron.down" : "chevron.right"
         advancedToggleBtn.horizontalPadding = 4
         let advW = ceil(advancedToggleBtn.intrinsicContentSize.width)
         advancedToggleBtn.frame = NSRect(x: fieldX - 4, y: y - 22, width: advW, height: 22)
-        y -= 26
+        y -= 24
 
         advancedBox.isHidden = !showAdvancedSection
         if showAdvancedSection {
@@ -608,7 +723,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             y -= advH
         }
 
-        y -= 8
+        y -= 4
         colorLabel.frame = NSRect(x: labelX, y: y - 18, width: labelW, height: 16)
         colorStack.frame = NSRect(x: fieldX, y: y - 19, width: fieldW, height: 18)
 
@@ -619,19 +734,20 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         statusIcon.frame = NSRect(x: 6, y: indicatorY, width: 15, height: 15)
         let textX: CGFloat = 27
         if hasQuota {
-            statusLabel.frame = NSRect(x: textX, y: 22, width: statusCard.bounds.width - textX - 8, height: 22)
+            statusLabel.frame = NSRect(x: textX, y: 20, width: statusCard.bounds.width - textX - 8, height: 22)
             quotaLabel.isHidden = false
-            quotaLabel.frame = NSRect(x: textX, y: 6, width: statusCard.bounds.width - textX - 8, height: 15)
+            quotaLabel.frame = NSRect(x: textX, y: 4, width: statusCard.bounds.width - textX - 8, height: 15)
         } else {
             statusLabel.frame = NSRect(x: textX, y: 0, width: statusCard.bounds.width - textX - 8, height: statusCardH)
             quotaLabel.isHidden = true
             quotaLabel.frame = .zero
         }
 
-        footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
-        testQuotaBtn.frame = NSRect(x: 16, y: 11, width: 170, height: 28)
-        cancelBtn.frame = NSRect(x: W - 196, y: 11, width: 76, height: 28)
-        saveBtn.frame = NSRect(x: W - 112, y: 11, width: 96, height: 28)
+        footerDivider.frame = NSRect(x: 0, y: 46, width: W, height: 0.5)
+        testQuotaBtn.frame = NSRect(x: 16, y: 9, width: 170, height: 28)
+        cancelBtn.frame = NSRect(x: W - 196, y: 9, width: 76, height: 28)
+        saveBtn.frame = NSRect(x: W - 112, y: 9, width: 96, height: 28)
+        rebuildKeyViewLoop()
     }
 
     private func layoutFormRows(
@@ -650,6 +766,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             lbl.textColor = theme.inkSecondary
             lbl.frame = NSRect(x: labelX, y: rowY + 4, width: labelW, height: 16)
             container.addSubview(lbl)
+            GotooAccessibilityHelpers.associateLabel(lbl, with: field, fallbackLabel: title)
             field.frame = NSRect(x: fieldX, y: rowY, width: fieldW, height: 26)
             rowY -= 34
         }
@@ -669,6 +786,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             if let lbl = labels[safe: idx] {
                 lbl.textColor = theme.inkSecondary
                 lbl.frame = NSRect(x: labelX, y: y + 4, width: labelW, height: 16)
+                GotooAccessibilityHelpers.associateLabel(lbl, with: field)
             }
             field.frame = NSRect(x: fieldX, y: y, width: fieldW, height: 26)
         }
@@ -676,33 +794,52 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
 
     // MARK: - 事件与状态
 
-    private enum StatusTone {
-        case info, success, warning, error
+    internal enum StatusTone {
+        case info
+        case success
+        case warning
+        case error
     }
 
-    private func setStatus(_ text: String, kind: StatusTone, spinning: Bool = false) {
+    internal func setStatusForTesting(_ text: String, kind: StatusTone, spinning: Bool = false) {
+        setStatus(text, kind: kind, spinning: spinning, announce: true)
+    }
+
+    private func setStatus(_ text: String, kind: StatusTone, spinning: Bool = false, announce: Bool = true) {
         let theme = AppState.shared.resolvedTheme
-        statusLabel.stringValue = text
         let symbolName: String
         let iconTint: NSColor
+        let priority: NSAccessibilityPriorityLevel
         switch kind {
         case .info:
             statusLabel.textColor = theme.inkSecondary
             symbolName = "checkmark.icloud"
             iconTint = theme.inkTertiary
+            priority = .low
         case .success:
             statusLabel.textColor = theme.success
             symbolName = "checkmark.circle.fill"
             iconTint = theme.success
+            priority = .medium
         case .warning:
             statusLabel.textColor = theme.warning
             symbolName = "exclamationmark.triangle.fill"
             iconTint = theme.warning
+            priority = .high
         case .error:
             statusLabel.textColor = theme.danger
             symbolName = "xmark.circle.fill"
             iconTint = theme.danger
+            priority = .high
         }
+        statusLabel.setAccessibleStatus(
+            text,
+            priority: priority,
+            channel: .cloudDrive,
+            service: announcementService,
+            element: window,
+            announce: announce
+        )
         statusIcon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
         statusIcon.contentTintColor = iconTint
         statusIcon.isHidden = spinning
@@ -720,8 +857,8 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     private func updateQuotaPreview(_ quota: CloudQuotaInfo) {
-        let usedStr = ByteCountFormatter.string(fromByteCount: quota.usedBytes, countStyle: .file)
-        let totalStr = quota.totalBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "未限制"
+        let usedStr = FileSizeFormatter.formatSystem(quota.usedBytes)
+        let totalStr = quota.totalBytes.map { FileSizeFormatter.formatSystem($0) } ?? "未限制"
         let who = (quota.accountEmailOrName?.isEmpty == false) ? "\(quota.accountEmailOrName!) · " : ""
         quotaLabel.stringValue = "\(who)已用 \(usedStr) / 总计 \(totalStr)"
         relayout()
@@ -779,6 +916,14 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         }
     }
 
+    @objc private func openGoogleOAuthSetupGuideClicked() {
+        NSWorkspace.shared.open(Self.googleOAuthSetupGuideURL)
+    }
+
+    @objc private func openPan123SetupGuideClicked() {
+        NSWorkspace.shared.open(Self.pan123SetupGuideURL)
+    }
+
     @objc private func toggleGoogleCustomOAuthSection() {
         showGoogleCustomOAuthSection.toggle()
         relayout()
@@ -806,6 +951,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     @objc private func cancelClicked() {
+        announcementService.cancelPending(for: .cloudDrive)
         authTask?.cancel()
         window?.close()
     }
@@ -813,6 +959,13 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     @objc private func startGoogleOAuthClicked() {
         guard validateCustomBaseURLIfPresent() else { return }
         let clientID = effectiveGoogleClientID()
+        guard !clientID.isEmpty else {
+            showGoogleCustomOAuthSection = true
+            updateGoogleOAuthButtonState()
+            relayout()
+            setStatus("请先填写自定义 Google OAuth Client ID（桌面应用凭据）", kind: .error)
+            return
+        }
         let accountID = editingAccountID ?? UUID()
         editingAccountID = accountID
         let secret = googleClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -859,7 +1012,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         let clientID = panClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let clientSecret = panClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clientID.isEmpty, !clientSecret.isEmpty else {
-            setStatus("请先填写 123云盘 Client ID 与 Client Secret", kind: .error)
+            setStatus("请先填写 123云盘 Client ID 与 Client Secret（可点击上方指南前往 123云盘开放平台申请）", kind: .error)
             return
         }
         let accountID = editingAccountID ?? UUID()

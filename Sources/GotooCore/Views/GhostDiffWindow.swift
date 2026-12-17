@@ -366,7 +366,7 @@ public enum AIPlanExecutor {
 /// Ghost-Diff Staging Canvas（Human-in-the-Loop 幽灵差异审阅画布）。
 /// 任何 AI 规划、视觉去重或外部 MCP Agent 提案，一律经由此界面逐条确认后再落盘。
 @MainActor
-public final class GhostDiffWindowController: NSWindowController, GotooThemeable {
+public final class GhostDiffWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
 
     private var plan: AIActionPlan
     public var onApprove: ((AIActionPlan) -> Void)?
@@ -585,7 +585,7 @@ public final class GhostDiffWindowController: NSWindowController, GotooThemeable
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         table.headerView = nil
         table.backgroundColor = .clear
-        table.rowHeight = 54
+        table.rowHeight = DesignTokens.scaledRowHeight(54)
         table.intercellSpacing = .zero
         table.allowsMultipleSelection = false
         table.selectionHighlightStyle = .none
@@ -716,6 +716,7 @@ public final class GhostDiffWindowController: NSWindowController, GotooThemeable
         safeOnlyBtn.isHidden = (conflicts == 0)
         applyBtn.title = "批准并执行 (\(approved))"
         applyBtn.isEnabled = approved > 0
+        rebuildKeyViewLoop()
         if reloadRows {
             table.reloadData()
         }
@@ -729,6 +730,15 @@ public final class GhostDiffWindowController: NSWindowController, GotooThemeable
                 element: window
             )
         }
+    }
+
+    public func applyTextScale() {
+        table.rowHeight = DesignTokens.scaledRowHeight(54)
+        if table.numberOfRows > 0 {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+        }
+        conflictBadge.applyTextScale()
+        table.reloadData()
     }
 
     public func applyTheme() {
@@ -763,6 +773,7 @@ public final class GhostDiffWindowController: NSWindowController, GotooThemeable
         for btn in [aiPrefsBtn, selectAllBtn, safeOnlyBtn, clearAllBtn, cancelBtn, applyBtn] {
             btn.applyTheme()
         }
+        applyTextScale()
         refreshUI()
     }
 
@@ -1075,7 +1086,7 @@ private final class GhostDiffRowCell: NSTableCellView {
 
 /// 精简执行错误恢复浮层：列出每项失败的文件名与原因，提供「复制错误」与「重试失败项」动作。
 @MainActor
-public final class AIExecutionErrorSheetController: NSWindowController {
+public final class AIExecutionErrorSheetController: GotooAccessibleWindowController {
 
     private let report: AIPlanExecutor.ExecutionReport
     private let originalPlan: AIActionPlan
@@ -1126,6 +1137,7 @@ public final class AIExecutionErrorSheetController: NSWindowController {
         super.init(window: window)
         buildUI()
         applyTheme()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
