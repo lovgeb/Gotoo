@@ -1044,7 +1044,7 @@ public enum FileService {
                 switch groupBy {
                 case .date: date = e.modificationDate
                 case .created: date = e.creationDate
-                case .dateAdded: date = e.addedDate
+                case .dateAdded: date = e.addedDate ?? e.modificationDate
                 default: date = nil
                 }
                 guard let d = date else {

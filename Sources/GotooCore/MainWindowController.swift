@@ -1830,14 +1830,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onSearchFilterScopeChanged = { [weak self] pid, scope in
             guard let self else { return }
             self.state.setActivePane(id: pid)
-            let currentQuery = self.state.activeTab?.panes.first(where: { $0.id == pid })?.searchQuery ?? ""
+            let targetPane = self.state.activeTab?.panes.first(where: { $0.id == pid })
+            let normalizedScope = (targetPane?.searchBackend ?? .local).normalizedScope(scope)
+            let currentQuery = targetPane?.searchQuery ?? ""
             self.state.updatePane(id: pid) { p in
-                p.searchScope = scope
+                p.searchScope = normalizedScope
                 p.isSearchFilterBarVisible = true
             }
-            self.syncSearchUI(query: currentQuery, scope: scope)
+            self.syncSearchUI(query: currentQuery, scope: normalizedScope)
             if !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                self.performSearch(query: currentQuery, scope: scope, paneID: pid)
+                self.performSearch(query: currentQuery, scope: normalizedScope, paneID: pid)
             } else {
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
@@ -2860,19 +2862,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             activeRightPanelPluginID: rightPanelContainer.activePluginID ?? state.settings.pluginSystem.activeRightPanelPluginID
         )
         if let pane {
+            let searchBackend = pane.searchBackend
             let searchQuery = pane.searchQuery
-            let searchScope = pane.searchScope
+            let searchScope = searchBackend.normalizedScope(pane.searchScope)
             let isSearching = pane.isSearching
-            let searchMatchContent = pane.searchMatchContent
+            let searchMatchContent = searchBackend.allowsMatchContent ? pane.searchMatchContent : false
             let hasActiveSmartFolder = pane.activeSmartFolderID != nil
-            let isRemotePane = pane.activeServerID != nil
             sidebarView.syncSearchState(
                 query: searchQuery,
                 scope: searchScope,
                 isSearching: isSearching,
                 matchContent: searchMatchContent,
                 hasActiveSmartFolder: hasActiveSmartFolder,
-                isRemotePane: isRemotePane
+                searchBackend: searchBackend
             )
             statusBar.syncSearchState(
                 query: searchQuery,
@@ -2880,7 +2882,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 isSearching: isSearching,
                 matchContent: searchMatchContent,
                 hasActiveSmartFolder: hasActiveSmartFolder,
-                isRemotePane: isRemotePane
+                searchBackend: searchBackend
             )
             let highlightKey = pane.currentURL.isFileURL ? pane.currentURL.path : pane.currentURL.absoluteString
             sidebarView.highlightMatching(path: highlightKey)
@@ -2892,7 +2894,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 isSearching: false,
                 matchContent: false,
                 hasActiveSmartFolder: false,
-                isRemotePane: false
+                searchBackend: .local
             )
             statusBar.syncSearchState(
                 query: "",
@@ -2900,7 +2902,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 isSearching: false,
                 matchContent: false,
                 hasActiveSmartFolder: false,
-                isRemotePane: false
+                searchBackend: .local
             )
             window?.title = "Gotoo"
         }
@@ -4871,15 +4873,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func handleSearchScopeChangedFromBar(_ scope: SearchScope) {
-        guard let pid = state.activePane?.id else { return }
-        let currentQuery = state.activeTab?.panes.first(where: { $0.id == pid })?.searchQuery ?? ""
+        guard let pane = state.activePane else { return }
+        let pid = pane.id
+        let normalizedScope = pane.searchBackend.normalizedScope(scope)
+        let currentQuery = pane.searchQuery
         state.updatePane(id: pid) { p in
-            p.searchScope = scope
+            p.searchScope = normalizedScope
             p.isSearchFilterBarVisible = true
         }
-        syncSearchUI(query: currentQuery, scope: scope)
+        syncSearchUI(query: currentQuery, scope: normalizedScope)
         if !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            performSearch(query: currentQuery, scope: scope, paneID: pid)
+            performSearch(query: currentQuery, scope: normalizedScope, paneID: pid)
         } else {
             syncWorkspace()
             syncToolbarAndStatus()
@@ -5027,7 +5031,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let pane = targetPane else { return }
         let pid = pane.id
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveScope: SearchScope = pane.activeServerID != nil ? .remote : scope
+        let effectiveScope = pane.searchBackend.normalizedScope(scope)
         let effectiveMatchContent = matchContent ?? pane.searchMatchContent
 
         if trimmed.isEmpty {

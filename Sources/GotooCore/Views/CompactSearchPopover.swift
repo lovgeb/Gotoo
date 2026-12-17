@@ -235,6 +235,10 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     var searchInputContainerForTesting: NSView { searchBox }
     var currentTypographyTier: TypographyTier { typographyTier }
     var searchDebounceInterval: TimeInterval = AppState.isRunningUnitTests ? 0 : 0.25
+    var visibleScopeTitlesForTesting: [String] {
+        [folderScopeBtn, spotlightScopeBtn, remoteScopeBtn].filter { !$0.isHidden }.map(\.title)
+    }
+    var isContentToggleHiddenForTesting: Bool { contentToggleBtn.isHidden }
 
     private let panelWidth: CGFloat = 288
     private let headerHeight: CGFloat = 42
@@ -251,7 +255,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     private var currentQuery = ""
     private var currentScope: SearchScope = .currentFolder
     private var currentMatchContent = false
-    private var isRemotePane = false
+    private var searchBackend: PaneSearchBackend = .local
     nonisolated(unsafe) private var searchDebounceWorkItem: DispatchWorkItem?
     private var pendingDebouncedSearch: (query: String, scope: SearchScope)?
 
@@ -420,16 +424,16 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         query: String,
         scope: SearchScope,
         matchContent: Bool,
-        isRemotePane: Bool
+        searchBackend: PaneSearchBackend
     ) {
         if !isViewLoaded { _ = view }
         guard let hostWin = anchorView.window else { return }
 
         cancelPendingSearchDebounce()
         currentQuery = query
-        currentScope = isRemotePane ? .remote : (scope == .remote ? .currentFolder : scope)
-        currentMatchContent = isRemotePane ? false : matchContent
-        self.isRemotePane = isRemotePane
+        currentScope = searchBackend.normalizedScope(scope)
+        currentMatchContent = searchBackend.allowsMatchContent ? matchContent : false
+        self.searchBackend = searchBackend
         searchField.stringValue = query
 
         let p = ensurePanel()
@@ -463,10 +467,28 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         layoutContent()
     }
 
-    func updateState(query: String, scope: SearchScope, matchContent: Bool, isRemotePane: Bool) {
-        self.isRemotePane = isRemotePane
-        currentScope = isRemotePane ? .remote : (scope == .remote ? .currentFolder : scope)
-        currentMatchContent = isRemotePane ? false : matchContent
+    func present(
+        from anchorView: NSView,
+        placement: Placement,
+        query: String,
+        scope: SearchScope,
+        matchContent: Bool,
+        isRemotePane: Bool
+    ) {
+        present(
+            from: anchorView,
+            placement: placement,
+            query: query,
+            scope: scope,
+            matchContent: matchContent,
+            searchBackend: isRemotePane ? .remote : .local
+        )
+    }
+
+    func updateState(query: String, scope: SearchScope, matchContent: Bool, searchBackend: PaneSearchBackend) {
+        self.searchBackend = searchBackend
+        currentScope = searchBackend.normalizedScope(scope)
+        currentMatchContent = searchBackend.allowsMatchContent ? matchContent : false
         if searchField.currentEditor() == nil || query != currentQuery {
             currentQuery = query
             if searchField.stringValue != query {
@@ -478,6 +500,15 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         updateScopeButtons()
         updateSearchBoxAppearance()
         layoutContent()
+    }
+
+    func updateState(query: String, scope: SearchScope, matchContent: Bool, isRemotePane: Bool) {
+        updateState(
+            query: query,
+            scope: scope,
+            matchContent: matchContent,
+            searchBackend: isRemotePane ? .remote : .local
+        )
     }
 
     func closePopover(
@@ -585,13 +616,26 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     }
 
     private func updateScopeButtons() {
-        if isRemotePane {
+        switch searchBackend {
+        case .remote:
             folderScopeBtn.isHidden = true
             spotlightScopeBtn.isHidden = true
             contentToggleBtn.isHidden = true
+            remoteScopeBtn.title = "远程目录"
+            remoteScopeBtn.toolTip = "搜索远程服务器当前目录"
+            remoteScopeBtn.setAccessibilityLabel("搜索范围 远程目录")
             remoteScopeBtn.isHidden = false
             remoteScopeBtn.isToggledOn = true
-        } else {
+        case .cloud:
+            folderScopeBtn.isHidden = true
+            spotlightScopeBtn.isHidden = true
+            contentToggleBtn.isHidden = true
+            remoteScopeBtn.title = "云盘"
+            remoteScopeBtn.toolTip = "搜索当前云盘"
+            remoteScopeBtn.setAccessibilityLabel("搜索范围 云盘")
+            remoteScopeBtn.isHidden = false
+            remoteScopeBtn.isToggledOn = true
+        case .local:
             remoteScopeBtn.isHidden = true
             folderScopeBtn.isHidden = false
             spotlightScopeBtn.isHidden = false
@@ -632,7 +676,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
 
         let scopeY = headerDivY - scopeRowHeight + floor((scopeRowHeight - 24) / 2)
         var sx: CGFloat = 8
-        if isRemotePane {
+        if !searchBackend.allowsScopeSelection {
             let rw = ceil(remoteScopeBtn.intrinsicContentSize.width)
             remoteScopeBtn.frame = NSRect(x: sx, y: scopeY, width: rw, height: 24)
         } else {
@@ -666,7 +710,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     }
 
     @objc private func contentToggleClicked() {
-        guard !isRemotePane else { return }
+        guard searchBackend.allowsMatchContent else { return }
         currentMatchContent.toggle()
         updateScopeButtons()
         onMatchContentChanged?(currentMatchContent)
@@ -678,7 +722,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     }
 
     private func selectScope(_ scope: SearchScope) {
-        guard !isRemotePane, currentScope != scope else { return }
+        guard searchBackend.allowsScopeSelection, currentScope != scope else { return }
         currentScope = scope
         updateScopeButtons()
         onScopeChanged?(scope)

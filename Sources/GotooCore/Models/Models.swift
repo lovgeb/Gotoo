@@ -247,7 +247,7 @@ public struct FolderSortPreference: Codable, Equatable, Sendable {
     public var sortAscending: Bool
     public var groupBy: GroupByKey
 
-    public init(sortKey: SortKey = .dateAdded, sortAscending: Bool = false, groupBy: GroupByKey = .date) {
+    public init(sortKey: SortKey = .dateAdded, sortAscending: Bool = false, groupBy: GroupByKey = .dateAdded) {
         self.sortKey = sortKey
         self.sortAscending = sortAscending
         self.groupBy = groupBy
@@ -257,7 +257,7 @@ public struct FolderSortPreference: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sortKey = try c.decodeIfPresent(SortKey.self, forKey: .sortKey) ?? .dateAdded
         sortAscending = try c.decodeIfPresent(Bool.self, forKey: .sortAscending) ?? sortKey.defaultAscending
-        groupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .groupBy) ?? .date
+        groupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .groupBy) ?? .dateAdded
     }
 }
 
@@ -634,6 +634,38 @@ public enum SearchScope: String, CaseIterable, LegacyRawValueDecodable {
         case .semantic: return "语义"
         case .spotlight: return "全盘"
         case .remote: return "远程"
+        }
+    }
+}
+
+public enum PaneSearchBackend: String, Equatable, Hashable, Sendable {
+    case local
+    case remote
+    case cloud
+
+    public var availableScopes: [SearchScope] {
+        switch self {
+        case .local:
+            return [.currentFolder, .spotlight, .semantic]
+        case .remote, .cloud:
+            return [.remote]
+        }
+    }
+
+    public var allowsScopeSelection: Bool {
+        self == .local
+    }
+
+    public var allowsMatchContent: Bool {
+        self == .local
+    }
+
+    public func normalizedScope(_ scope: SearchScope) -> SearchScope {
+        switch self {
+        case .local:
+            return scope == .remote ? .currentFolder : scope
+        case .remote, .cloud:
+            return .remote
         }
     }
 }
@@ -2067,7 +2099,7 @@ public struct PaneState: Identifiable, Sendable {
     public var viewMode: ViewMode
     public var sortKey: SortKey = .dateAdded
     public var sortAscending: Bool = false
-    public var groupBy: GroupByKey = .date
+    public var groupBy: GroupByKey = .dateAdded
     public var searchQuery: String = ""
     public var searchScope: SearchScope = .currentFolder
     public var searchMatchContent: Bool = false
@@ -2110,6 +2142,16 @@ public struct PaneState: Identifiable, Sendable {
 
     public var isBrowsingArchive: Bool {
         activeArchiveURL != nil || ArchiveLocationURL.isArchiveURL(currentURL)
+    }
+
+    public var searchBackend: PaneSearchBackend {
+        if activeCloudAccountID != nil {
+            return .cloud
+        }
+        if activeServerID != nil {
+            return .remote
+        }
+        return .local
     }
 
     public var localLoadError: DirectoryLoadError? {
@@ -2211,7 +2253,7 @@ public struct PaneState: Identifiable, Sendable {
         viewMode: ViewMode = .list,
         sortKey: SortKey = .dateAdded,
         sortAscending: Bool = false,
-        groupBy: GroupByKey = .date,
+        groupBy: GroupByKey = .dateAdded,
         activeServerID: UUID? = nil,
         remotePath: String? = nil,
         activeCloudAccountID: UUID? = nil,

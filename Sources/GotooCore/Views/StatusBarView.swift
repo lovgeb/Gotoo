@@ -634,7 +634,7 @@ public final class StatusBarView: NSView {
     private var currentIsSearching: Bool = false
     private var currentSearchMatchContent: Bool = false
     private var currentHasActiveSmartFolder: Bool = false
-    private var currentIsRemotePane: Bool = false
+    private var currentSearchBackend: PaneSearchBackend = .local
     private let summaryLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11))
     private let pathBarView = StatusBarPathView(frame: .zero)
     private let messageIconView = NSImageView(frame: .zero)
@@ -949,20 +949,20 @@ public final class StatusBarView: NSView {
         isSearching: Bool,
         matchContent: Bool,
         hasActiveSmartFolder: Bool,
-        isRemotePane: Bool
+        searchBackend: PaneSearchBackend
     ) {
         currentSearchQuery = query
-        currentSearchScope = scope
+        currentSearchScope = searchBackend.normalizedScope(scope)
         currentIsSearching = isSearching
-        currentSearchMatchContent = matchContent
+        currentSearchMatchContent = searchBackend.allowsMatchContent ? matchContent : false
         currentHasActiveSmartFolder = hasActiveSmartFolder
-        currentIsRemotePane = isRemotePane
+        currentSearchBackend = searchBackend
         if compactSearchPopover?.isShown == true {
             compactSearchPopover?.updateState(
                 query: query,
-                scope: scope,
-                matchContent: matchContent,
-                isRemotePane: isRemotePane
+                scope: currentSearchScope,
+                matchContent: currentSearchMatchContent,
+                searchBackend: searchBackend
             )
         }
         applyCompactButtonAppearance()
@@ -970,17 +970,35 @@ public final class StatusBarView: NSView {
         needsLayout = true
     }
 
+    public func syncSearchState(
+        query: String,
+        scope: SearchScope,
+        isSearching: Bool,
+        matchContent: Bool,
+        hasActiveSmartFolder: Bool,
+        isRemotePane: Bool
+    ) {
+        syncSearchState(
+            query: query,
+            scope: scope,
+            isSearching: isSearching,
+            matchContent: matchContent,
+            hasActiveSmartFolder: hasActiveSmartFolder,
+            searchBackend: isRemotePane ? .remote : .local
+        )
+    }
+
     public func setSearchQueryText(_ text: String, scope: SearchScope? = nil) {
         currentSearchQuery = text
         if let scope {
-            currentSearchScope = scope
+            currentSearchScope = currentSearchBackend.normalizedScope(scope)
         }
         if compactSearchPopover?.isShown == true {
             compactSearchPopover?.updateState(
                 query: text,
                 scope: currentSearchScope,
                 matchContent: currentSearchMatchContent,
-                isRemotePane: currentIsRemotePane
+                searchBackend: currentSearchBackend
             )
         }
         applyCompactButtonAppearance()
@@ -1061,7 +1079,7 @@ public final class StatusBarView: NSView {
             query: currentSearchQuery,
             scope: currentSearchScope,
             matchContent: currentSearchMatchContent,
-            isRemotePane: currentIsRemotePane
+            searchBackend: currentSearchBackend
         )
         applyCompactButtonAppearance()
         needsLayout = true

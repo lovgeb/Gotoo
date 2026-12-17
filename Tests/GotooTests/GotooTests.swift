@@ -3025,7 +3025,7 @@ struct GotooTests {
         #expect(decoded.foldersOnTop == false)
         #expect(decoded.defaultSortKey == .dateAdded)
         #expect(decoded.defaultSortAscending == false)
-        #expect(decoded.defaultGroupBy == .date)
+        #expect(decoded.defaultGroupBy == .dateAdded)
         #expect(decoded.rememberFolderSort == true)
 
         var settings = UserSettings()
@@ -10208,26 +10208,26 @@ struct GotooTests {
         #expect(abs(DesignTokens.activeTextScale - 1.0) < 0.001)
     }
 
-    @Test("App default sort is dateAdded descending grouped by date with mixed folders and v1->v2 migration preserves explicit choices")
+    @Test("App default sort is dateAdded descending grouped by dateAdded with mixed folders and v1/v2->v3 migration preserves explicit choices")
     func defaultSortAndMigrationTests() throws {
         let defaults = UserSettings()
         #expect(defaults.defaultSortKey == .dateAdded)
         #expect(defaults.defaultSortAscending == false)
-        #expect(defaults.defaultGroupBy == .date)
+        #expect(defaults.defaultGroupBy == .dateAdded)
         #expect(defaults.folderPlacement == .mixed)
-        #expect(defaults.sortDefaultsVersion == 2)
+        #expect(defaults.sortDefaultsVersion == 3)
 
         let pref = FolderSortPreference()
         #expect(pref.sortKey == .dateAdded)
         #expect(pref.sortAscending == false)
-        #expect(pref.groupBy == .date)
+        #expect(pref.groupBy == .dateAdded)
 
         let pane = PaneState(currentURL: URL(fileURLWithPath: "/tmp"))
         #expect(pane.sortKey == .dateAdded)
         #expect(pane.sortAscending == false)
-        #expect(pane.groupBy == .date)
+        #expect(pane.groupBy == .dateAdded)
 
-        // 1. v1 settings.json with untouched v1 defaults migrates to v2 defaults
+        // 1. v1 settings.json with untouched v1 defaults migrates to v3 defaults
         let v1UntouchedJSON = """
             {
                 "defaultSortKey": "名称",
@@ -10236,14 +10236,31 @@ struct GotooTests {
                 "folderPlacement": "文件夹置顶"
             }
             """
-        let migrated = try JSONDecoder().decode(UserSettings.self, from: Data(v1UntouchedJSON.utf8))
-        #expect(migrated.defaultSortKey == .dateAdded)
-        #expect(migrated.defaultSortAscending == false)
-        #expect(migrated.defaultGroupBy == .date)
-        #expect(migrated.folderPlacement == .mixed)
-        #expect(migrated.sortDefaultsVersion == 2)
+        let migratedV1 = try JSONDecoder().decode(UserSettings.self, from: Data(v1UntouchedJSON.utf8))
+        #expect(migratedV1.defaultSortKey == .dateAdded)
+        #expect(migratedV1.defaultSortAscending == false)
+        #expect(migratedV1.defaultGroupBy == .dateAdded)
+        #expect(migratedV1.folderPlacement == .mixed)
+        #expect(migratedV1.sortDefaultsVersion == 3)
 
-        // 2. v2 settings.json with explicit name/asc/none/top choice is preserved
+        // 2. v2 settings.json with untouched v2 defaults migrates defaultGroupBy to .dateAdded
+        let v2UntouchedJSON = """
+            {
+                "sortDefaultsVersion": 2,
+                "defaultSortKey": "dateAdded",
+                "defaultSortAscending": false,
+                "defaultGroupBy": "date",
+                "folderPlacement": "mixed"
+            }
+            """
+        let migratedV2 = try JSONDecoder().decode(UserSettings.self, from: Data(v2UntouchedJSON.utf8))
+        #expect(migratedV2.defaultSortKey == .dateAdded)
+        #expect(migratedV2.defaultSortAscending == false)
+        #expect(migratedV2.defaultGroupBy == .dateAdded)
+        #expect(migratedV2.folderPlacement == .mixed)
+        #expect(migratedV2.sortDefaultsVersion == 3)
+
+        // 3. v2 settings.json with explicit name/asc/none/top choice is preserved
         let v2ExplicitJSON = """
             {
                 "sortDefaultsVersion": 2,
@@ -10258,9 +10275,9 @@ struct GotooTests {
         #expect(preservedV2.defaultSortAscending == true)
         #expect(preservedV2.defaultGroupBy == .none)
         #expect(preservedV2.folderPlacement == .top)
-        #expect(preservedV2.sortDefaultsVersion == 2)
+        #expect(preservedV2.sortDefaultsVersion == 3)
 
-        // 3. v1 settings.json with custom sort key is preserved
+        // 4. v1 settings.json with custom sort key is preserved
         let v1CustomJSON = """
             {
                 "defaultSortKey": "大小",
@@ -10274,7 +10291,86 @@ struct GotooTests {
         #expect(preservedCustom.defaultSortAscending == false)
         #expect(preservedCustom.defaultGroupBy == .kind)
         #expect(preservedCustom.folderPlacement == .top)
-        #expect(preservedCustom.sortDefaultsVersion == 2)
+        #expect(preservedCustom.sortDefaultsVersion == 3)
+
+        // 5. v3 settings.json with explicit dateAdded + date grouping is preserved
+        let v3ExplicitJSON = """
+            {
+                "sortDefaultsVersion": 3,
+                "defaultSortKey": "dateAdded",
+                "defaultSortAscending": false,
+                "defaultGroupBy": "date",
+                "folderPlacement": "mixed"
+            }
+            """
+        let preservedV3 = try JSONDecoder().decode(UserSettings.self, from: Data(v3ExplicitJSON.utf8))
+        #expect(preservedV3.defaultSortKey == .dateAdded)
+        #expect(preservedV3.defaultSortAscending == false)
+        #expect(preservedV3.defaultGroupBy == .date)
+        #expect(preservedV3.folderPlacement == .mixed)
+        #expect(preservedV3.sortDefaultsVersion == 3)
+    }
+
+    @Test("FileService.groupEntries by dateAdded buckets newly added files in Today, falls back to modificationDate, and reverses on ascending")
+    func groupEntriesDateAddedFallbackAndReversal() {
+        let cal = Calendar.current
+        let refDate = cal.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 12)) ?? Date()
+        let today = refDate.addingTimeInterval(-3600)
+        let yesterday = refDate.addingTimeInterval(-24 * 3600)
+        let lastYear = cal.date(byAdding: .year, value: -1, to: refDate) ?? refDate.addingTimeInterval(-400 * 86400)
+        let base = URL(fileURLWithPath: "/tmp/date-added-group-test")
+
+        let newlyAddedOldMod = FileEntry(
+            url: base.appendingPathComponent("downloaded-archive.zip"),
+            isDirectory: false,
+            modificationDate: lastYear,
+            addedDate: today
+        )
+        let addedYesterday = FileEntry(
+            url: base.appendingPathComponent("notes.txt"),
+            isDirectory: false,
+            modificationDate: yesterday,
+            addedDate: yesterday
+        )
+        let remoteNoAddedDate = FileEntry(
+            url: base.appendingPathComponent("remote-report.pdf"),
+            isDirectory: false,
+            modificationDate: lastYear,
+            addedDate: nil,
+            isRemote: true
+        )
+        let undated = FileEntry(
+            url: base.appendingPathComponent("mystery.bin"),
+            isDirectory: false,
+            modificationDate: nil,
+            addedDate: nil
+        )
+
+        let entries = [undated, remoteNoAddedDate, addedYesterday, newlyAddedOldMod]
+
+        let descGroups = FileService.groupEntries(
+            entries,
+            by: .dateAdded,
+            sortKey: .dateAdded,
+            ascending: false,
+            folderPlacement: .mixed,
+            referenceDate: refDate
+        )
+        #expect(descGroups.map(\.id) == ["date:0", "date:1", "date:5", "date:7"])
+        #expect(descGroups[0].entries.map(\.name) == ["downloaded-archive.zip"])
+        #expect(descGroups[1].entries.map(\.name) == ["notes.txt"])
+        #expect(descGroups[2].entries.map(\.name) == ["remote-report.pdf"])
+        #expect(descGroups[3].entries.map(\.name) == ["mystery.bin"])
+
+        let ascGroups = FileService.groupEntries(
+            entries,
+            by: .dateAdded,
+            sortKey: .dateAdded,
+            ascending: true,
+            folderPlacement: .mixed,
+            referenceDate: refDate
+        )
+        #expect(ascGroups.map(\.id) == ["date:5", "date:1", "date:0", "date:7"])
     }
 
     @Test("FinderFavoritesService parses SFL bookmarks, skips hidden and non-directory entries, and deduplicates paths")

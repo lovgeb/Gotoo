@@ -299,12 +299,12 @@ public struct UserSettings: Codable, Sendable {
     public var uiFontFamily: String = ""
     public var terminalFontFamily: String = ""
 
-    public static let currentSortDefaultsVersion: Int = 2
+    public static let currentSortDefaultsVersion: Int = 3
 
     public var showHiddenFiles: Bool = false
     public var defaultSortKey: SortKey = .dateAdded
     public var defaultSortAscending: Bool = false
-    public var defaultGroupBy: GroupByKey = .date
+    public var defaultGroupBy: GroupByKey = .dateAdded
     public var folderPlacement: FolderPlacement = .mixed
     public var sortDefaultsVersion: Int = UserSettings.currentSortDefaultsVersion
     public var rememberFolderSort: Bool = true
@@ -456,22 +456,31 @@ public struct UserSettings: Codable, Sendable {
         let decodedSortDefaultsVersion = try c.decodeIfPresent(Int.self, forKey: .sortDefaultsVersion) ?? 1
         let decodedSortKey = try c.decodeIfPresent(SortKey.self, forKey: .defaultSortKey) ?? .dateAdded
         let decodedSortAscending = try c.decodeIfPresent(Bool.self, forKey: .defaultSortAscending) ?? decodedSortKey.defaultAscending
-        let decodedGroupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .defaultGroupBy) ?? .date
+        let decodedGroupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .defaultGroupBy) ?? .dateAdded
         let explicitFolderPlacement = try c.decodeIfPresent(FolderPlacement.self, forKey: .folderPlacement)
         let legacyFoldersOnTop = try legacyC.decodeIfPresent(Bool.self, forKey: .foldersOnTop)
         let decodedFolderPlacement: FolderPlacement =
             explicitFolderPlacement
             ?? (legacyFoldersOnTop.map { $0 ? .top : .mixed } ?? .mixed)
 
-        if decodedSortDefaultsVersion < Self.currentSortDefaultsVersion
+        if decodedSortDefaultsVersion < 2
             && decodedSortKey == .name
             && decodedSortAscending == true
             && decodedGroupBy == .none
         {
             defaultSortKey = .dateAdded
             defaultSortAscending = false
-            defaultGroupBy = .date
+            defaultGroupBy = .dateAdded
             folderPlacement = (legacyFoldersOnTop == nil && decodedFolderPlacement == .top) ? .mixed : decodedFolderPlacement
+        } else if decodedSortDefaultsVersion < Self.currentSortDefaultsVersion
+            && decodedSortKey == .dateAdded
+            && decodedSortAscending == false
+            && decodedGroupBy == .date
+        {
+            defaultSortKey = decodedSortKey
+            defaultSortAscending = decodedSortAscending
+            defaultGroupBy = .dateAdded
+            folderPlacement = decodedFolderPlacement
         } else {
             defaultSortKey = decodedSortKey
             defaultSortAscending = decodedSortAscending
