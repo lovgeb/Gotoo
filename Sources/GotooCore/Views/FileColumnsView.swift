@@ -2158,7 +2158,7 @@ private final class MillerCellView: NSTableCellView {
         titleLabel.stringValue = displayName
         titleLabel.toolTip = displayName
         if let shortTag = entry.tagNames.first(where: { !FileService.isStandardColorOnlyTag($0) }) {
-            let tint = FileService.finderTagColor(for: shortTag)
+            let tint = FileService.finderTagColor(for: shortTag, in: entry)
             tagBadge.configure(text: shortTag, tint: tint)
             let tw = (shortTag as NSString).size(withAttributes: [.font: DesignTokens.fontMicro(10)]).width
             tagBadgeWidth = min(68, max(28, ceil(tw) + 10))

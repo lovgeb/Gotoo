@@ -285,6 +285,7 @@ public enum FileService {
         .addedToDirectoryDateKey,
         .localizedTypeDescriptionKey,
         .tagNamesKey,
+        .hasHiddenExtensionKey,
         .isExecutableKey,
     ]
 
@@ -769,6 +770,10 @@ public enum FileService {
             sizeOnDisk = allocated.map { Int64($0) }
         }
 
+        let rawTagNames = values?.tagNames ?? []
+        let tagMeta: (names: [String], colorIndices: [String: Int]) = rawTagNames.isEmpty ? ([], [:]) : readFinderTagMetadata(for: url)
+        let resolvedTagNames = tagMeta.names.isEmpty ? rawTagNames : tagMeta.names
+
         return FileEntry(
             url: url,
             name: url.lastPathComponent,
@@ -781,7 +786,9 @@ public enum FileService {
             creationDate: values?.creationDate,
             addedDate: values?.addedToDirectoryDate,
             localizedKind: values?.localizedTypeDescription,
-            tagNames: values?.tagNames ?? [],
+            tagNames: resolvedTagNames,
+            tagColorIndices: tagMeta.colorIndices,
+            hasHiddenExtension: values?.hasHiddenExtension ?? false,
             isExecutable: values?.isExecutable ?? false,
             isRemote: false,
             cloudSyncState: syncState,
@@ -889,11 +896,22 @@ public enum FileService {
                 return compareOptional(lhs.addedDate, rhs.addedDate, lhs: lhs, rhs: rhs, ascending: ascending)
 
             case .tag:
-                let lTag = lhs.tagNames.first ?? ""
-                let rTag = rhs.tagNames.first ?? ""
-                let tagCmp = compareNonEmptyString(lTag, rTag, ascending: ascending)
-                if tagCmp != .orderedSame {
-                    return tagCmp == .orderedAscending
+                let lTags = lhs.tagNames.filter { !$0.isEmpty }
+                let rTags = rhs.tagNames.filter { !$0.isEmpty }
+                if lTags.isEmpty && rTags.isEmpty {
+                    return tieBreak(lhs, rhs)
+                }
+                if lTags.isEmpty { return false }
+                if rTags.isEmpty { return true }
+                let commonCount = min(lTags.count, rTags.count)
+                for idx in 0..<commonCount {
+                    let tagCmp = compareNonEmptyString(lTags[idx], rTags[idx], ascending: ascending)
+                    if tagCmp != .orderedSame {
+                        return tagCmp == .orderedAscending
+                    }
+                }
+                if lTags.count != rTags.count {
+                    return ascending ? (lTags.count < rTags.count) : (lTags.count > rTags.count)
                 }
                 return tieBreak(lhs, rhs)
             }
@@ -1149,10 +1167,16 @@ public enum FileService {
             var untagged: [FileEntry] = []
             var buckets: [String: [FileEntry]] = [:]
             for e in entries {
-                if let tag = e.tagNames.first, !tag.isEmpty {
-                    buckets[tag, default: []].append(e)
-                } else {
+                let validTags = e.tagNames.filter { !$0.isEmpty }
+                if validTags.isEmpty {
                     untagged.append(e)
+                } else {
+                    var seenForEntry: Set<String> = []
+                    for tag in validTags {
+                        let key = tag.lowercased()
+                        guard seenForEntry.insert(key).inserted else { continue }
+                        buckets[tag, default: []].append(e)
+                    }
                 }
             }
             let tagAsc = (sortKey == .tag) ? ascending : true
@@ -2369,18 +2393,107 @@ public enum FileService {
         }
     }
 
+    private static func isSymbolicLinkPath(_ path: String) -> Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFLNK
+    }
+
+    public static func setHiddenExtension(_ hidden: Bool, for url: URL) -> OpResult {
+        guard url.isFileURL else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("fileOp.error.localFileOnly", defaultValue: "Operation is only supported for local files")
+                )
+            )
+        }
+        do {
+            var mutableURL = url
+            var values = URLResourceValues()
+            values.hasHiddenExtension = hidden
+            try mutableURL.setResourceValues(values)
+            return .success(())
+        } catch {
+            return .failure(FileOpError.from(error))
+        }
+    }
+
     public static func readPOSIXPermissions(for url: URL) -> Int? {
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         return (attrs?[.posixPermissions] as? NSNumber)?.intValue
     }
 
-    public static func setPOSIXPermissions(_ mode: Int, for url: URL) -> OpResult {
-        do {
-            try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: mode & 0o777)], ofItemAtPath: url.path)
-            return .success(())
-        } catch {
-            return .failure(FileOpError.from(error))
+    public static func setPOSIXPermissions(_ mode: Int, for url: URL, recursive: Bool = false) -> OpResult {
+        let maskedMode = mode & 0o777
+        if !recursive {
+            do {
+                try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: maskedMode)], ofItemAtPath: url.path)
+                return .success(())
+            } catch {
+                return .failure(FileOpError.from(error))
+            }
         }
+
+        guard url.isFileURL else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("fileOp.error.localFileOnly", defaultValue: "Operation is only supported for local files")
+                )
+            )
+        }
+        if isSymbolicLinkPath(url.path) {
+            return .success(())
+        }
+
+        let fm = FileManager.default
+        var updatedCount = 0
+        var failures: [String] = []
+
+        do {
+            try fm.setAttributes([.posixPermissions: NSNumber(value: maskedMode)], ofItemAtPath: url.path)
+            updatedCount += 1
+        } catch {
+            failures.append("\(url.lastPathComponent): \(UserFacingErrorMapper.map(error).message)")
+        }
+
+        var isDir: ObjCBool = false
+        if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+            let enumerator = fm.enumerator(
+                at: url,
+                includingPropertiesForKeys: [.isSymbolicLinkKey],
+                options: [],
+                errorHandler: { failedURL, error in
+                    failures.append("\(failedURL.lastPathComponent): \(UserFacingErrorMapper.map(error).message)")
+                    return true
+                }
+            )
+            while let itemURL = enumerator?.nextObject() as? URL {
+                if isSymbolicLinkPath(itemURL.path) {
+                    enumerator?.skipDescendants()
+                    continue
+                }
+                do {
+                    try fm.setAttributes([.posixPermissions: NSNumber(value: maskedMode)], ofItemAtPath: itemURL.path)
+                    updatedCount += 1
+                } catch {
+                    failures.append("\(itemURL.lastPathComponent): \(UserFacingErrorMapper.map(error).message)")
+                }
+            }
+        }
+
+        if failures.isEmpty {
+            return .success(())
+        }
+        return .failure(
+            FileOpError(
+                message: String(
+                    format: GotooL10n.text("fileOp.error.partialPermissionsFailed", defaultValue: "Updated %d items, %d failed: %@"),
+                    updatedCount,
+                    failures.count,
+                    failures.first ?? ""
+                )
+            )
+        )
     }
 
     public static func formatPOSIXPermissions(_ mode: Int) -> String {
@@ -2615,6 +2728,31 @@ public enum FileService {
             }
         }
 
+        public var finderColorIndex: Int {
+            switch self {
+            case .gray: return 1
+            case .green: return 2
+            case .purple: return 3
+            case .blue: return 4
+            case .yellow: return 5
+            case .red: return 6
+            case .orange: return 7
+            }
+        }
+
+        public static func fromFinderColorIndex(_ index: Int) -> StandardFinderTagColor? {
+            switch index {
+            case 1: return .gray
+            case 2: return .green
+            case 3: return .purple
+            case 4: return .blue
+            case 5: return .yellow
+            case 6: return .red
+            case 7: return .orange
+            default: return nil
+            }
+        }
+
         public var symbolName: String {
             switch self {
             case .red: return "circle.fill"
@@ -2707,9 +2845,90 @@ public enum FileService {
         entries.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
     }
 
+    private static let finderUserTagsAttr = "com.apple.metadata:_kMDItemUserTags"
+
+    public static func parseFinderTagXattrEntries(_ rawEntries: [String]) -> (names: [String], colorIndices: [String: Int]) {
+        var names: [String] = []
+        var colorIndices: [String: Int] = [:]
+        for raw in rawEntries {
+            let parts = raw.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let rawName = parts.first, let name = normalizedTagName(String(rawName)) else { continue }
+            if !names.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+                names.append(name)
+            }
+            if parts.count > 1,
+                let idx = Int(parts[1].trimmingCharacters(in: .whitespacesAndNewlines)),
+                (0...7).contains(idx)
+            {
+                colorIndices[name] = idx
+            }
+        }
+        return (names, colorIndices)
+    }
+
+    public static func encodeFinderTagXattrEntries(names: [String], colorIndices: [String: Int]) -> [String] {
+        var result: [String] = []
+        for raw in names {
+            guard let name = normalizedTagName(raw) else { continue }
+            let matchedIndex: Int? = {
+                if let direct = colorIndices[name] { return direct }
+                let lower = name.lowercased()
+                for (key, value) in colorIndices where key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower {
+                    return value
+                }
+                return StandardFinderTagColor.match(name)?.finderColorIndex
+            }()
+            if let idx = matchedIndex, (1...7).contains(idx) {
+                result.append("\(name)\n\(idx)")
+            } else if matchedIndex == 0 {
+                result.append("\(name)\n0")
+            } else {
+                result.append(name)
+            }
+        }
+        return result
+    }
+
+    public static func readFinderTagMetadata(for url: URL) -> (names: [String], colorIndices: [String: Int]) {
+        guard url.isFileURL else { return ([], [:]) }
+        let len = getxattr(url.path, finderUserTagsAttr, nil, 0, 0, XATTR_NOFOLLOW)
+        if len > 0 {
+            var buf = Data(count: len)
+            let readLen = buf.withUnsafeMutableBytes { ptr -> Int in
+                guard let base = ptr.baseAddress else { return -1 }
+                return getxattr(url.path, finderUserTagsAttr, base, len, 0, XATTR_NOFOLLOW)
+            }
+            if readLen > 0,
+                let plist = try? PropertyListSerialization.propertyList(from: buf.prefix(readLen), options: [], format: nil),
+                let rawEntries = plist as? [String]
+            {
+                return parseFinderTagXattrEntries(rawEntries)
+            }
+        }
+        let fallbackNames = (try? url.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? []
+        return (fallbackNames, [:])
+    }
+
+    public static func writeFinderTagMetadata(names: [String], colorIndices: [String: Int], for url: URL) throws {
+        guard url.isFileURL else { return }
+        if names.isEmpty {
+            _ = removexattr(url.path, finderUserTagsAttr, XATTR_NOFOLLOW)
+            try (url as NSURL).setResourceValue([], forKey: .tagNamesKey)
+            return
+        }
+        let encoded = encodeFinderTagXattrEntries(names: names, colorIndices: colorIndices)
+        let data = try PropertyListSerialization.data(fromPropertyList: encoded, format: .binary, options: 0)
+        let rc = data.withUnsafeBytes { ptr -> Int32 in
+            guard let base = ptr.baseAddress else { return -1 }
+            return setxattr(url.path, finderUserTagsAttr, base, data.count, 0, XATTR_NOFOLLOW)
+        }
+        if rc != 0 {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+    }
+
     public static func readFinderTags(for url: URL) -> [String] {
-        guard url.isFileURL else { return [] }
-        return (try? url.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? []
+        readFinderTagMetadata(for: url).names
     }
 
     public static func tagState(for tagName: String, across urls: [URL]) -> FinderTagSelectionState {
@@ -2771,14 +2990,17 @@ public enum FileService {
             return FinderTagOperationReport(action: .added(normalized), affectedCount: 0, skippedCount: skipped)
         }
 
-        let currentTagsByURL: [(URL, [String])] = localURLs.map { ($0, readFinderTags(for: $0)) }
-        let allHaveTag = currentTagsByURL.allSatisfy { _, tags in
+        let currentMetaByURL: [(URL, [String], [String: Int])] = localURLs.map { url in
+            let meta = readFinderTagMetadata(for: url)
+            return (url, meta.names, meta.colorIndices)
+        }
+        let allHaveTag = currentMetaByURL.allSatisfy { _, tags, _ in
             tags.contains { tagsMatch($0, normalized) }
         }
 
         var affected = 0
         var failures: [String] = []
-        for (url, currentTags) in currentTagsByURL {
+        for (url, currentTags, currentColors) in currentMetaByURL {
             var updated = currentTags
             if allHaveTag {
                 updated.removeAll { tagsMatch($0, normalized) }
@@ -2789,10 +3011,10 @@ public enum FileService {
                 updated.append(normalized)
             }
             do {
-                try (url as NSURL).setResourceValue(updated, forKey: .tagNamesKey)
+                try writeFinderTagMetadata(names: updated, colorIndices: currentColors, for: url)
                 affected += 1
             } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
             }
         }
 
@@ -2817,17 +3039,18 @@ public enum FileService {
         var affected = 0
         var failures: [String] = []
         for url in localURLs {
-            var tags = readFinderTags(for: url)
+            let meta = readFinderTagMetadata(for: url)
+            var tags = meta.names
             if tags.contains(where: { tagsMatch($0, normalized) }) {
                 affected += 1
                 continue
             }
             tags.append(normalized)
             do {
-                try (url as NSURL).setResourceValue(tags, forKey: .tagNamesKey)
+                try writeFinderTagMetadata(names: tags, colorIndices: meta.colorIndices, for: url)
                 affected += 1
             } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
             }
         }
 
@@ -2869,11 +3092,12 @@ public enum FileService {
         var affected = 0
         var failures: [String] = []
         for url in localURLs {
+            let meta = readFinderTagMetadata(for: url)
             var updated: [String]
             if localURLs.count == 1 {
                 updated = dedupedNew
             } else {
-                updated = readFinderTags(for: url)
+                updated = meta.names
                 for removed in removedTags {
                     updated.removeAll { tagsMatch($0, removed) }
                 }
@@ -2884,10 +3108,10 @@ public enum FileService {
                 }
             }
             do {
-                try (url as NSURL).setResourceValue(updated, forKey: .tagNamesKey)
+                try writeFinderTagMetadata(names: updated, colorIndices: meta.colorIndices, for: url)
                 affected += 1
             } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
             }
         }
 
@@ -2910,10 +3134,10 @@ public enum FileService {
         var failures: [String] = []
         for url in localURLs {
             do {
-                try (url as NSURL).setResourceValue([], forKey: .tagNamesKey)
+                try writeFinderTagMetadata(names: [], colorIndices: [:], for: url)
                 affected += 1
             } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
             }
         }
 
@@ -2929,9 +3153,10 @@ public enum FileService {
         var failures: [String] = []
         for url in urls where url.isFileURL {
             do {
-                try (url as NSURL).setResourceValue(tags, forKey: .tagNamesKey)
+                let existingColors = readFinderTagMetadata(for: url).colorIndices
+                try writeFinderTagMetadata(names: tags, colorIndices: existingColors, for: url)
             } catch {
-                failures.append("\(url.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)")
+                failures.append("\(url.lastPathComponent): \(UserFacingErrorMapper.map(error).message)")
             }
         }
         return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
@@ -3014,7 +3239,18 @@ public enum FileService {
             : String(format: GotooL10n.text("fileService.tag.accessibilityNamed", defaultValue: "Tag: %@"), trimmed)
     }
 
+    public static func finderTagColor(for tagName: String, in entry: FileEntry) -> NSColor {
+        finderTagColor(for: tagName, colorIndex: entry.tagColorIndex(for: tagName))
+    }
+
     public static func finderTagColor(for tagName: String) -> NSColor {
+        finderTagColor(for: tagName, colorIndex: nil)
+    }
+
+    public static func finderTagColor(for tagName: String, colorIndex: Int?) -> NSColor {
+        if let colorIndex, let standard = StandardFinderTagColor.fromFinderColorIndex(colorIndex) {
+            return standard.color
+        }
         let lower = tagName.lowercased()
         if lower.contains("红") || lower.contains("red") || lower.contains("urgent") || lower.contains("重要") {  // l10n-ignore: Finder tag heuristic matching
             return .systemRed

@@ -3025,7 +3025,7 @@ struct GotooTests {
         #expect(decoded.foldersOnTop == false)
         #expect(decoded.defaultSortKey == .dateAdded)
         #expect(decoded.defaultSortAscending == false)
-        #expect(decoded.defaultGroupBy == .date)
+        #expect(decoded.defaultGroupBy == .dateAdded)
         #expect(decoded.rememberFolderSort == true)
 
         var settings = UserSettings()
@@ -10208,24 +10208,24 @@ struct GotooTests {
         #expect(abs(DesignTokens.activeTextScale - 1.0) < 0.001)
     }
 
-    @Test("App default sort is dateAdded descending grouped by date with mixed folders and v1->v2 migration preserves explicit choices")
+    @Test("App default sort is dateAdded descending grouped by dateAdded with mixed folders and v1->v2 migration preserves explicit choices")
     func defaultSortAndMigrationTests() throws {
         let defaults = UserSettings()
         #expect(defaults.defaultSortKey == .dateAdded)
         #expect(defaults.defaultSortAscending == false)
-        #expect(defaults.defaultGroupBy == .date)
+        #expect(defaults.defaultGroupBy == .dateAdded)
         #expect(defaults.folderPlacement == .mixed)
         #expect(defaults.sortDefaultsVersion == 2)
 
         let pref = FolderSortPreference()
         #expect(pref.sortKey == .dateAdded)
         #expect(pref.sortAscending == false)
-        #expect(pref.groupBy == .date)
+        #expect(pref.groupBy == .dateAdded)
 
         let pane = PaneState(currentURL: URL(fileURLWithPath: "/tmp"))
         #expect(pane.sortKey == .dateAdded)
         #expect(pane.sortAscending == false)
-        #expect(pane.groupBy == .date)
+        #expect(pane.groupBy == .dateAdded)
 
         // 1. v1 settings.json with untouched v1 defaults migrates to v2 defaults
         let v1UntouchedJSON = """
@@ -10239,7 +10239,7 @@ struct GotooTests {
         let migrated = try JSONDecoder().decode(UserSettings.self, from: Data(v1UntouchedJSON.utf8))
         #expect(migrated.defaultSortKey == .dateAdded)
         #expect(migrated.defaultSortAscending == false)
-        #expect(migrated.defaultGroupBy == .date)
+        #expect(migrated.defaultGroupBy == .dateAdded)
         #expect(migrated.folderPlacement == .mixed)
         #expect(migrated.sortDefaultsVersion == 2)
 
@@ -11550,5 +11550,218 @@ struct GotooTests {
         controller.handleSelectionChangedForTesting(paneID: paneID, entries: [calcEntry])
         #expect(controller.rightPanelContainer.isHidden == true)
         #expect(controller.rightPanelContainer.mode == .preview)
+    }
+
+    @MainActor
+    @Test("MainWindowController supports concurrent Get Info windows, cascades new windows, focuses existing, and cleans up on close")
+    func concurrentGetInfoWindowsLifecycle() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("alpha.txt")
+        let fileB = dir.appendingPathComponent("beta.txt")
+        try Data("a".utf8).write(to: fileA)
+        try Data("b".utf8).write(to: fileB)
+
+        let entryA = FileService.makeEntry(for: fileA)
+        let entryB = FileService.makeEntry(for: fileB)
+
+        let controller = MainWindowController()
+        defer {
+            controller.window?.close()
+        }
+
+        controller.showInfoDialog(for: entryA)
+        let winA = try #require(controller.currentFileInfoWindow)
+        #expect(controller.openFileInfoWindowCount == 1)
+
+        controller.showInfoDialog(for: entryB)
+        let winB = try #require(controller.currentFileInfoWindow)
+        #expect(controller.openFileInfoWindowCount == 2)
+        #expect(winA !== winB)
+        if let frameA = winA.window?.frame, let frameB = winB.window?.frame {
+            #expect(frameA.origin != frameB.origin)
+        }
+
+        // Re-invoking for entryA focuses existing window instead of opening a third
+        controller.showInfoDialog(for: entryA)
+        #expect(controller.openFileInfoWindowCount == 2)
+
+        winB.close()
+        #expect(controller.openFileInfoWindowCount == 1)
+        #expect(controller.currentFileInfoWindow === winA)
+
+        winA.close()
+        #expect(controller.openFileInfoWindowCount == 0)
+        #expect(controller.currentFileInfoWindow == nil)
+    }
+
+    @Test("Recursive setPOSIXPermissions updates enclosed items and skips symlinks safely")
+    func recursivePOSIXPermissionsSkipsSymlinks() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let targetFolder = dir.appendingPathComponent("folder", isDirectory: true)
+        let nestedDir = targetFolder.appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+
+        let innerFile = nestedDir.appendingPathComponent("script.sh")
+        try Data("#!/bin/sh\n".utf8).write(to: innerFile)
+
+        let outsideFile = dir.appendingPathComponent("outside.txt")
+        try Data("outside".utf8).write(to: outsideFile)
+        _ = FileService.setPOSIXPermissions(0o600, for: outsideFile)
+
+        let symlinkURL = targetFolder.appendingPathComponent("escape-link.txt")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: outsideFile)
+
+        let res = FileService.setPOSIXPermissions(0o755, for: targetFolder, recursive: true)
+        if case .failure(let err) = res {
+            Issue.record("Recursive setPOSIXPermissions failed: \(err.message)")
+        }
+
+        #expect(FileService.readPOSIXPermissions(for: targetFolder) == 0o755)
+        #expect(FileService.readPOSIXPermissions(for: nestedDir) == 0o755)
+        #expect(FileService.readPOSIXPermissions(for: innerFile) == 0o755)
+        // Symlink target outside folder must remain untouched
+        #expect(FileService.readPOSIXPermissions(for: outsideFile) == 0o600)
+    }
+
+    @MainActor
+    @Test("hasHiddenExtension hides file extension in displayName and FileInfoWindowController disables controls for remote/archive entries")
+    func hiddenExtensionAndInfoWindowControlStates() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let file = dir.appendingPathComponent("report.pdf")
+        try Data("pdf".utf8).write(to: file)
+
+        let res = FileService.setHiddenExtension(true, for: file)
+        if case .failure(let err) = res {
+            Issue.record("setHiddenExtension failed: \(err.message)")
+        }
+        let hiddenEntry = FileService.makeEntry(for: file)
+        #expect(hiddenEntry.hasHiddenExtension == true)
+        #expect(hiddenEntry.displayName(showExtension: true) == "report")
+        #expect(hiddenEntry.displayName(showExtension: false) == "report")
+
+        let fileInfo = FileInfoWindowController(entry: hiddenEntry)
+        defer { fileInfo.close() }
+        #expect(fileInfo.isHideExtensionEnabled == true)
+        #expect(fileInfo.isHideExtensionChecked == true)
+        #expect(fileInfo.isApplyEnclosedEnabled == false)
+
+        let folderEntry = FileService.makeEntry(for: dir)
+        let folderInfo = FileInfoWindowController(entry: folderEntry)
+        defer { folderInfo.close() }
+        #expect(folderInfo.isApplyEnclosedEnabled == true)
+        #expect(folderInfo.isOpenWithEnabled == false)
+        #expect(folderInfo.isHideExtensionEnabled == false)
+
+        let remoteEntry = FileEntry(
+            url: URL(string: "sftp://example.com/report.pdf")!,
+            name: "report.pdf",
+            isDirectory: false,
+            isRemote: true
+        )
+        let remoteInfo = FileInfoWindowController(entry: remoteEntry)
+        defer { remoteInfo.close() }
+        #expect(remoteInfo.isOpenWithEnabled == false)
+        #expect(remoteInfo.isChangeAllEnabled == false)
+        #expect(remoteInfo.isHideExtensionEnabled == false)
+        #expect(remoteInfo.isApplyEnclosedEnabled == false)
+
+        let archiveMember = FileEntry(
+            url: ArchiveLocationURL.make(archiveURL: dir.appendingPathComponent("pack.zip"), internalPath: "inner.txt"),
+            name: "inner.txt",
+            isDirectory: false
+        )
+        let archiveInfo = FileInfoWindowController(entry: archiveMember)
+        defer { archiveInfo.close() }
+        #expect(archiveInfo.isOpenWithEnabled == false)
+        #expect(archiveInfo.isChangeAllEnabled == false)
+        #expect(archiveInfo.isHideExtensionEnabled == false)
+        #expect(archiveInfo.isApplyEnclosedEnabled == false)
+    }
+
+    @MainActor
+    @Test("FileListView supports optional tags and comments columns with lazy Finder comment loading")
+    func fileListViewTagsAndCommentsColumns() throws {
+        _ = NSApplication.shared
+        #expect(SortKey.tag.listColumnID == "tags")
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let file = dir.appendingPathComponent("notes.txt")
+        try Data("hello".utf8).write(to: file)
+        try FileService.writeFinderTagMetadata(names: ["Project", "Urgent"], colorIndices: ["Project": 2, "Urgent": 4], for: file)
+        _ = FileService.writeFinderComment("Quarterly budget review", for: file)
+        let entry = FileService.makeEntry(for: file)
+
+        let prevCols = AppState.shared.settings.visibleListColumns
+        let prevAutoClose = AppState.shared.settings.autoCloseListColumns
+        defer {
+            AppState.shared.updateSettings { s in
+                s.visibleListColumns = prevCols
+                s.autoCloseListColumns = prevAutoClose
+            }
+        }
+
+        // Default columns omit tags and comments -> zero Finder comment reads
+        AppState.shared.updateSettings { s in
+            s.visibleListColumns = ["name", "size", "kind", "date"]
+            s.autoCloseListColumns = false
+        }
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 1080, height: 320))
+        listView.syncColumnsFromSettings()
+        listView.setEntries([entry], sortKey: .name, ascending: true)
+        listView.layoutSubtreeIfNeeded()
+        #expect(listView.cachedFinderCommentCountForTesting == 0)
+
+        // Enable tags and comments columns and verify cell rendering
+        AppState.shared.updateSettings { s in
+            s.visibleListColumns = ["name", "size", "kind", "date", "tags", "comments"]
+            s.autoCloseListColumns = false
+        }
+        listView.syncColumnsFromSettings()
+        listView.layoutSubtreeIfNeeded()
+
+        func collectSubviews<T: NSView>(ofType type: T.Type, in root: NSView) -> [T] {
+            var result: [T] = []
+            if let matched = root as? T {
+                result.append(matched)
+            }
+            for sub in root.subviews {
+                result.append(contentsOf: collectSubviews(ofType: type, in: sub))
+            }
+            return result
+        }
+
+        guard let table = collectSubviews(ofType: NSTableView.self, in: listView).first else {
+            Issue.record("Expected NSTableView inside FileListView")
+            return
+        }
+        let tagsCol = try #require(table.tableColumns.first { $0.identifier.rawValue == "tags" })
+        let commentsCol = try #require(table.tableColumns.first { $0.identifier.rawValue == "comments" })
+        #expect(tagsCol.isHidden == false)
+        #expect(commentsCol.isHidden == false)
+
+        if let tagsCell = listView.tableView(table, viewFor: tagsCol, row: 0) {
+            let texts = collectSubviews(ofType: NSTextField.self, in: tagsCell).map(\.stringValue)
+            #expect(texts.contains("Project, Urgent"))
+        } else {
+            Issue.record("Expected tags cell view")
+        }
+
+        if let commentsCell = listView.tableView(table, viewFor: commentsCol, row: 0) {
+            let texts = collectSubviews(ofType: NSTextField.self, in: commentsCell).map(\.stringValue)
+            #expect(texts.contains("Quarterly budget review"))
+        } else {
+            Issue.record("Expected comments cell view")
+        }
+        #expect(listView.cachedFinderCommentCountForTesting == 1)
     }
 }

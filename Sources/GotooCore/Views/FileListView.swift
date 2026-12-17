@@ -76,6 +76,8 @@ public final class FileListView: NSView {
     private var lastInputEntries: [FileEntry] = []
     private var lastEmptyMessage: String?
     private var hasLoadedOnce: Bool = false
+    private var finderCommentCache: [String: String] = [:]
+    internal var cachedFinderCommentCountForTesting: Int { finderCommentCache.count }
     private var dropHighlightRow: Int?
     private var dropHighlightAll: Bool = false
     private let typeAheadMatcher = TypeAheadMatcher()
@@ -97,6 +99,18 @@ public final class FileListView: NSView {
             if case .groupHeader(let title, _, _) = row { return title }
             return nil
         }
+    }
+
+    private func cachedFinderComment(for entry: FileEntry) -> String {
+        guard !entry.isRemote && !entry.isArchiveMember && entry.url.isFileURL else {
+            return ""
+        }
+        if let cached = finderCommentCache[entry.id] {
+            return cached
+        }
+        let comment = FileService.readFinderComment(for: entry.url)
+        finderCommentCache[entry.id] = comment
+        return comment
     }
 
     private func entryAtRow(_ row: Int) -> FileEntry? {
@@ -128,6 +142,8 @@ public final class FileListView: NSView {
             ("dateAdded", "添加时间", 142, 108),
             ("availability", "可用性", 104, 76),
             ("sizeOnDisk", "占用空间", 88, 66),
+            ("tags", "标签", 132, 84),
+            ("comments", "备注", 180, 100),
         ]
         for (id, title, width, minW) in cols {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
@@ -254,6 +270,8 @@ public final class FileListView: NSView {
             "dateAdded": 142,
             "availability": 104,
             "sizeOnDisk": 88,
+            "tags": 132,
+            "comments": 180,
         ]
 
         let availW = floor(scrollView.contentSize.width > 0 ? scrollView.contentSize.width : bounds.width)
@@ -263,7 +281,9 @@ public final class FileListView: NSView {
         if availW > 120 && settings.autoCloseListColumns {
             let activeSortColID = sortKey.listColumnID ?? "name"
 
-            var hideOrder = ["sizeOnDisk", "availability", "dateAdded", "created", "kind", "date", "size", "location"].filter { $0 != activeSortColID }
+            var hideOrder = ["comments", "tags", "sizeOnDisk", "availability", "dateAdded", "created", "kind", "date", "size", "location"].filter {
+                $0 != activeSortColID
+            }
             if activeSortColID != "name" {
                 hideOrder.append(activeSortColID)
             }
@@ -379,6 +399,7 @@ public final class FileListView: NSView {
         hasLoadedOnce = true
         lastInputEntries = newEntries
         lastEmptyMessage = emptyMessage
+        finderCommentCache.removeAll()
 
         let prevSelectedIDs = Set(selectedEntries.map(\.id))
         self.sortKey = sortKey
@@ -574,9 +595,11 @@ public final class FileListView: NSView {
             "created": (.created, "创建时间"),
             "dateAdded": (.dateAdded, "添加时间"),
             "sizeOnDisk": (.sizeOnDisk, "占用空间"),
+            "tags": (.tag, "标签"),
         ]
         let nonSortableMap: [String: String] = [
-            "availability": "可用性"
+            "availability": "可用性",
+            "comments": "备注",
         ]
         for col in table.tableColumns {
             let id = col.identifier.rawValue
@@ -616,6 +639,8 @@ public final class FileListView: NSView {
             for col in 1..<table.numberOfColumns {
                 if let meta = table.view(atColumn: col, row: row, makeIfNecessary: false) as? FileMetaCellView {
                     meta.updateSelected(selected, isHiddenFile: isHidden, isCut: isCut)
+                } else if let tagsCell = table.view(atColumn: col, row: row, makeIfNecessary: false) as? FileTagsCellView {
+                    tagsCell.updateSelected(selected, isHiddenFile: isHidden, isCut: isCut)
                 }
             }
         }
@@ -750,6 +775,8 @@ extension FileListView: NSMenuDelegate {
                 ("dateAdded", "添加时间"),
                 ("availability", "可用性"),
                 ("sizeOnDisk", "占用空间"),
+                ("tags", "标签"),
+                ("comments", "备注"),
             ]
             for col in toggleable {
                 let item = NSMenuItem(title: col.title, action: #selector(toggleColumnVisibility(_:)), keyEquivalent: "")
@@ -800,6 +827,9 @@ extension FileListView: NSMenuDelegate {
                 cols.append(colID)
             }
             s.visibleListColumns = cols
+        }
+        if colID == "comments" {
+            finderCommentCache.removeAll()
         }
         syncColumnsAndLayout()
         table.reloadData()
@@ -878,6 +908,12 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
             return cell
         }
 
+        if colID == "tags" {
+            let cell = Reuse.cell(tableView, FileTagsCellView.self)
+            cell.configure(entry: entry, selected: selected, isCut: isCut, typographyTier: typographyTier)
+            return cell
+        }
+
         let cell = Reuse.cell(tableView, FileMetaCellView.self)
         let text: String
         let alignment: NSTextAlignment
@@ -906,6 +942,9 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
         case "sizeOnDisk":
             text = entry.formattedSizeOnDisk
             alignment = .right
+        case "comments":
+            text = (tableColumn?.isHidden == false) ? cachedFinderComment(for: entry) : ""
+            alignment = .left
         default:
             text = ""
             alignment = .left
@@ -928,6 +967,7 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
             "created": .created,
             "dateAdded": .dateAdded,
             "sizeOnDisk": .sizeOnDisk,
+            "tags": .tag,
         ]
         if let key = map[tableColumn.identifier.rawValue] {
             onSortChanged?(key)
@@ -1443,7 +1483,7 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         var totalTagWidth: CGFloat = 0
         var visibleCount = 0
         for tagName in entry.tagNames.prefix(3) {
-            let color = FileService.finderTagColor(for: tagName)
+            let color = FileService.finderTagColor(for: tagName, in: entry)
             let a11yLabel = FileService.finderTagAccessibilityLabel(for: tagName)
             if FileService.isStandardColorOnlyTag(tagName) && !theme.differentiateWithoutColor {
                 let symbolName = FileService.finderTagSymbolName(for: tagName)
@@ -1622,6 +1662,66 @@ private final class FileMetaCellView: NSTableCellView {
         label.alignment = alignment
         label.font = DesignTokens.typography(for: typographyTier).listMetaFont
         updateSelected(selected, isHiddenFile: isHiddenFile, isCut: isCut)
+    }
+
+    func updateSelected(_ selected: Bool, isHiddenFile: Bool, isCut: Bool = false) {
+        let theme = AppState.shared.resolvedTheme
+        label.textColor = selected ? theme.inkPrimary : theme.inkSecondary
+        alphaValue = isCut ? 0.42 : (isHiddenFile ? 0.54 : 1.0)
+    }
+}
+
+@MainActor
+private final class FileTagsCellView: NSTableCellView {
+    private var dotViews: [NSView] = []
+    private let label = NSTextField(labelWithString: "")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        let cell = OpticallyCenteredTextFieldCell(textCell: "")
+        cell.lineBreakMode = .byTruncatingTail
+        label.cell = cell
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        let dotSize: CGFloat = 7
+        var x: CGFloat = 10
+        let dotY = floor((h - dotSize) / 2)
+        for dot in dotViews {
+            dot.frame = NSRect(x: x, y: dotY, width: dotSize, height: dotSize)
+            x += dotSize + 3
+        }
+        if !dotViews.isEmpty {
+            x += 3
+        }
+        label.frame = NSRect(x: x, y: 0, width: max(10, bounds.width - x - 10), height: h)
+    }
+
+    func configure(entry: FileEntry, selected: Bool, isCut: Bool = false, typographyTier: TypographyTier = .standard) {
+        dotViews.forEach { $0.removeFromSuperview() }
+        dotViews.removeAll()
+
+        for tagName in entry.tagNames.prefix(3) {
+            let dot = NSView(frame: NSRect(x: 0, y: 0, width: 7, height: 7))
+            dot.wantsLayer = true
+            dot.layer?.cornerRadius = 3.5
+            dot.layer?.backgroundColor = FileService.finderTagColor(for: tagName, in: entry).cgColor
+            addSubview(dot)
+            dotViews.append(dot)
+        }
+
+        label.stringValue = entry.tagNames.isEmpty ? "—" : entry.tagNames.joined(separator: ", ")
+        label.alignment = .left
+        label.font = DesignTokens.typography(for: typographyTier).listMetaFont
+        toolTip = entry.tagNames.isEmpty ? nil : entry.tagNames.joined(separator: ", ")
+        updateSelected(selected, isHiddenFile: entry.isHidden, isCut: isCut)
+        needsLayout = true
     }
 
     func updateSelected(_ selected: Bool, isHiddenFile: Bool, isCut: Bool = false) {

@@ -112,7 +112,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let onAfterApprove: (@MainActor @Sendable (AIPlanExecutor.ExecutionReport) -> Void)?
     }
 
-    private var fileInfoWindow: FileInfoWindowController?
+    private var fileInfoWindows: [String: FileInfoWindowController] = [:]
+    private var fileInfoWindowOrder: [String] = []
     private var convertImageWindow: ConvertImageWindowController?
     private var ghostDiffWindow: GhostDiffWindowController?
     private var quickLookOverrideURLs: [URL]?
@@ -2343,8 +2344,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.serverWindow = nil
                 } else if self.cloudDriveController?.window.map(ObjectIdentifier.init) == closedObjectID {
                     self.cloudDriveController = nil
-                } else if self.fileInfoWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
-                    self.fileInfoWindow = nil
+                } else if let closedKey = self.fileInfoWindows.first(where: { $0.value.window.map(ObjectIdentifier.init) == closedObjectID })?.key {
+                    self.fileInfoWindows.removeValue(forKey: closedKey)
+                    self.fileInfoWindowOrder.removeAll { $0 == closedKey }
                 } else if self.convertImageWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
                     self.convertImageWindow = nil
                 } else if self.ghostDiffWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
@@ -10292,17 +10294,48 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         enqueueTransferWithConflictCheck(entries: sel, isMove: true, destination: dest)
     }
 
+    private func canonicalInfoKey(for entry: FileEntry) -> String {
+        if entry.isRemote || !entry.url.isFileURL {
+            return entry.url.absoluteString
+        }
+        return entry.url.standardizedFileURL.path
+    }
+
+    private func fileInfoWindowKey(for entries: [FileEntry]) -> String {
+        if entries.count == 1, let single = entries.first {
+            return "single:\(canonicalInfoKey(for: single))"
+        }
+        let sortedKeys = entries.map { canonicalInfoKey(for: $0) }.sorted()
+        return "multi:\(sortedKeys.joined(separator: "|"))"
+    }
+
     public func showInfoDialog(for overrideEntry: FileEntry? = nil) {
-        let ctrl: FileInfoWindowController
+        let targetEntries: [FileEntry]
         if let overrideEntry {
-            ctrl = FileInfoWindowController(entry: overrideEntry)
+            targetEntries = [overrideEntry]
         } else if !activeSelection.isEmpty {
-            ctrl = FileInfoWindowController(entries: activeSelection)
+            targetEntries = activeSelection
         } else if let pane = state.activePane, pane.activeCloudAccountID == nil, pane.activeServerID == nil, pane.currentURL.isFileURL {
-            ctrl = FileInfoWindowController(entry: FileService.makeEntry(for: activeTargetDirectory(for: pane)))
+            targetEntries = [FileService.makeEntry(for: activeTargetDirectory(for: pane))]
         } else {
             state.setStatus("请先选择项目", severity: .info)
             return
+        }
+
+        let key = fileInfoWindowKey(for: targetEntries)
+        if let existing = fileInfoWindows[key] {
+            fileInfoWindowOrder.removeAll { $0 == key }
+            fileInfoWindowOrder.append(key)
+            existing.showWindow(nil)
+            existing.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        let ctrl: FileInfoWindowController
+        if targetEntries.count == 1, let single = targetEntries.first {
+            ctrl = FileInfoWindowController(entry: single)
+        } else {
+            ctrl = FileInfoWindowController(entries: targetEntries)
         }
         ctrl.onRenamed = { [weak self] target, newName in
             self?.commitInlineRename(entry: target, to: newName, paneID: self?.state.activePane?.id)
@@ -10313,7 +10346,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ctrl.onCalculateHash = { [weak self] target in
             self?.showHashWindow(for: target)
         }
-        fileInfoWindow = ctrl
+
+        if let newWindow = ctrl.window {
+            if let anchorWindow = currentFileInfoWindow?.window {
+                let anchorFrame = anchorWindow.frame
+                var origin = NSPoint(x: anchorFrame.origin.x + 28, y: anchorFrame.origin.y - 28)
+                if let visible = (anchorWindow.screen ?? window?.screen ?? NSScreen.main)?.visibleFrame {
+                    if origin.x + newWindow.frame.width > visible.maxX {
+                        origin.x = visible.minX + 24
+                    }
+                    if origin.y < visible.minY {
+                        origin.y = max(visible.minY, visible.maxY - newWindow.frame.height - 24)
+                    }
+                }
+                newWindow.setFrameOrigin(origin)
+            } else if let hostFrame = window?.frame {
+                let origin = NSPoint(
+                    x: hostFrame.midX - newWindow.frame.width / 2,
+                    y: hostFrame.midY - newWindow.frame.height / 2
+                )
+                newWindow.setFrameOrigin(origin)
+            }
+        }
+
+        fileInfoWindows[key] = ctrl
+        fileInfoWindowOrder.removeAll { $0 == key }
+        fileInfoWindowOrder.append(key)
         ctrl.showWindow(nil)
         ctrl.window?.makeKeyAndOrderFront(nil)
     }
@@ -11872,7 +11930,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public var currentPreferencesWindow: PreferencesWindowController? { preferencesWindow }
     public var currentBatchRenameWindow: BatchRenameWindowController? { batchRenameWindow }
-    public var currentFileInfoWindow: FileInfoWindowController? { fileInfoWindow }
+    public var currentFileInfoWindow: FileInfoWindowController? {
+        if let keyCtrl = fileInfoWindows.values.first(where: { $0.window?.isKeyWindow == true }) {
+            return keyCtrl
+        }
+        for key in fileInfoWindowOrder.reversed() {
+            if let ctrl = fileInfoWindows[key] {
+                return ctrl
+            }
+        }
+        return fileInfoWindows.values.first
+    }
+    public var openFileInfoWindowCount: Int { fileInfoWindows.count }
     public var currentHashWindow: FileHashWindowController? { hashWindow }
     public var currentConvertImageWindow: ConvertImageWindowController? { convertImageWindow }
     public var currentTaskListWindow: TaskListWindowController? { taskListWindow }

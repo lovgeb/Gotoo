@@ -262,4 +262,94 @@ struct FinderTagServiceTests {
         #expect(compactPreview.isCompactInspectorMode == true)
         #expect(compactPreview.isCustomTagFieldVisibleForTesting == false)
     }
+
+    @Test("Xattr tag color indices parse, preserve across writes, and override name heuristics")
+    func xattrTagColorParsingAndPreservation() throws {
+        let parsed = FileService.parseFinderTagXattrEntries(["Urgent\n4", "Client\n2", "Plain\n0", "LegacyOnly"])
+        #expect(parsed.names == ["Urgent", "Client", "Plain", "LegacyOnly"])
+        #expect(parsed.colorIndices["Urgent"] == 4)
+        #expect(parsed.colorIndices["Client"] == 2)
+        #expect(parsed.colorIndices["Plain"] == 0)
+        #expect(parsed.colorIndices["LegacyOnly"] == nil)
+
+        // Color index 4 (Blue) overrides the "Urgent" name heuristic (which would otherwise map to Red)
+        #expect(FileService.finderTagColor(for: "Urgent", colorIndex: 4) == .systemBlue)
+        #expect(FileService.finderTagColor(for: "Client", colorIndex: 2) == .systemGreen)
+        // Missing or zero index falls back to name-based heuristic
+        #expect(FileService.finderTagColor(for: "Urgent", colorIndex: 0) == .systemRed)
+        #expect(FileService.finderTagColor(for: "Urgent", colorIndex: nil) == .systemRed)
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = try makeTempFile(in: dir, name: "tagged.txt")
+
+        try FileService.writeFinderTagMetadata(names: ["Urgent", "Client"], colorIndices: ["Urgent": 4, "Client": 2], for: file)
+        let meta = FileService.readFinderTagMetadata(for: file)
+        #expect(meta.names == ["Urgent", "Client"])
+        #expect(meta.colorIndices["Urgent"] == 4)
+        #expect(meta.colorIndices["Client"] == 2)
+
+        // Adding another tag via toggleFinderTag preserves existing custom colors
+        let report = FileService.toggleFinderTag("Review", for: [file])
+        #expect(report.isSuccess)
+        let updatedMeta = FileService.readFinderTagMetadata(for: file)
+        #expect(updatedMeta.names == ["Urgent", "Client", "Review"])
+        #expect(updatedMeta.colorIndices["Urgent"] == 4)
+        #expect(updatedMeta.colorIndices["Client"] == 2)
+
+        let entry = FileService.makeEntry(for: file)
+        #expect(entry.tagColorIndex(for: "Urgent") == 4)
+        #expect(FileService.finderTagColor(for: "Urgent", in: entry) == .systemBlue)
+    }
+
+    @Test("groupEntries(.tag) places multi-tag files in every assigned tag group and sortEntries(.tag) breaks ties across all tags")
+    func multiTagGroupingAndSorting() {
+        let eBoth = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/both.txt"),
+            name: "both.txt",
+            isDirectory: false,
+            tagNames: ["Alpha", "Beta"]
+        )
+        let eAlphaGamma = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/alpha-gamma.txt"),
+            name: "alpha-gamma.txt",
+            isDirectory: false,
+            tagNames: ["Alpha", "Gamma"]
+        )
+        let eBetaOnly = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/beta.txt"),
+            name: "beta.txt",
+            isDirectory: false,
+            tagNames: ["Beta"]
+        )
+        let eUntagged = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/none.txt"),
+            name: "none.txt",
+            isDirectory: false,
+            tagNames: []
+        )
+
+        let groups = FileService.groupEntries(
+            [eBoth, eAlphaGamma, eBetaOnly, eUntagged],
+            by: .tag,
+            sortKey: .name,
+            ascending: true,
+            folderPlacement: .mixed
+        )
+        let alphaGroup = groups.first { $0.id == "tag:Alpha" }
+        let betaGroup = groups.first { $0.id == "tag:Beta" }
+        let gammaGroup = groups.first { $0.id == "tag:Gamma" }
+        let noneGroup = groups.first { $0.id == "tag:__none__" }
+
+        #expect(alphaGroup?.entries.map(\.name) == ["alpha-gamma.txt", "both.txt"])
+        #expect(betaGroup?.entries.map(\.name) == ["beta.txt", "both.txt"])
+        #expect(gammaGroup?.entries.map(\.name) == ["alpha-gamma.txt"])
+        #expect(noneGroup?.entries.map(\.name) == ["none.txt"])
+
+        let sortedAsc = FileService.sortEntries([eUntagged, eAlphaGamma, eBoth], by: .tag, ascending: true, folderPlacement: .mixed)
+        #expect(sortedAsc.map(\.name) == ["both.txt", "alpha-gamma.txt", "none.txt"])
+
+        let sortedDesc = FileService.sortEntries([eUntagged, eBoth, eAlphaGamma], by: .tag, ascending: false, folderPlacement: .mixed)
+        #expect(sortedDesc.map(\.name) == ["alpha-gamma.txt", "both.txt", "none.txt"])
+    }
 }
