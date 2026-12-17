@@ -56,8 +56,11 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
                 !host.dirtyState.dirtyFiles.isEmpty
                 ? host.dirtyState.dirtyFiles
                 : [host.dirtyState.activeFileName ?? host.plugin.manifest.name]
-            for name in candidates where !name.isEmpty && seen.insert(name).inserted {
-                names.append(name)
+            for candidate in candidates where !candidate.isEmpty {
+                let displayName = candidate.contains("/") ? URL(fileURLWithPath: candidate).lastPathComponent : candidate
+                if !displayName.isEmpty && seen.insert(displayName).inserted {
+                    names.append(displayName)
+                }
             }
         }
         return names
@@ -355,8 +358,11 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
                 !host.dirtyState.dirtyFiles.isEmpty
                 ? host.dirtyState.dirtyFiles
                 : [host.dirtyState.activeFileName ?? host.plugin.manifest.name]
-            for name in candidates where !name.isEmpty && seen.insert(name).inserted {
-                names.append(name)
+            for candidate in candidates where !candidate.isEmpty {
+                let displayName = candidate.contains("/") ? URL(fileURLWithPath: candidate).lastPathComponent : candidate
+                if !displayName.isEmpty && seen.insert(displayName).inserted {
+                    names.append(displayName)
+                }
             }
         }
         return names.isEmpty ? "计算文档" : names.joined(separator: "、")

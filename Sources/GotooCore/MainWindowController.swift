@@ -4646,7 +4646,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         NotificationService.shared.pluginReminderPolicy()
     }
 
-    private func setRightPanelVisible(_ visible: Bool, preferredMinWidth: CGFloat? = nil) {
+    internal func setRightPanelVisible(_ visible: Bool, preferredMinWidth: CGFloat? = nil) {
         previewVisible = visible
         if !visible {
             rightPanelAutoOpenedFromFileSelection = false
@@ -11233,7 +11233,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         Task { @MainActor in
             guard let appURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
             let cfg = NSWorkspace.OpenConfiguration()
-            NSWorkspace.shared.open(localFiles, withApplicationAt: appURL, configuration: cfg)
+            NSWorkspace.shared.open(localFiles, withApplicationAt: appURL, configuration: cfg, completionHandler: nil)
         }
     }
 

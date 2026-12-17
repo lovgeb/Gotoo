@@ -71,13 +71,13 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public override func close() {
-        cancelAllTasks()
+        cancelReadOnlyTasks()
         passwordStore.clearSession(passwordSessionID)
         super.close()
     }
 
     public func windowWillClose(_ notification: Notification) {
-        cancelAllTasks()
+        cancelReadOnlyTasks()
         passwordStore.clearSession(passwordSessionID)
     }
 
@@ -116,7 +116,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         return .failure(FileOpError(message: "操作已取消"))
     }
 
-    private func cancelAllTasks() {
+    private func cancelReadOnlyTasks() {
         loadTask?.cancel()
         loadTask = nil
         loadGeneration &+= 1
@@ -124,12 +124,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         previewTask?.cancel()
         previewTask = nil
         previewGeneration &+= 1
-        extractTask?.cancel()
-        extractTask = nil
-        extractGeneration &+= 1
-        isExtracting = false
-        operationBar.stop(hide: true)
-        selectionSummaryLabel.isHidden = false
+        if !isExtracting {
+            operationBar.stop(hide: true)
+            selectionSummaryLabel.isHidden = false
+        }
     }
 
     public func cancelActiveOperation() {

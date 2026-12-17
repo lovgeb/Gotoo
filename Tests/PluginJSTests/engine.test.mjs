@@ -767,7 +767,7 @@ test("Document-bound mode behavioral flow: draft protection, dirtyBuffersByPath,
         el.value = el.value.slice(0, s) + r + el.value.slice(e);
       },
       replaceChildren: (frag) => {
-        el.children = frag.children || [];
+        el.children = frag ? frag.children || [] : [];
       },
       appendChild: (c) => {
         el.children.push(c);

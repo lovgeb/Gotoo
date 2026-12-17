@@ -1762,7 +1762,7 @@ struct PluginSystemTests {
         try Self.writePluginFixture(
             at: pluginDir,
             id: "com.gotoo.calculator",
-            permissions: ["theme.read", "storage.local", "workspace.read", "workspace.saveFile"]
+            permissions: ["theme.read", "storage.local", "workspace.read.metadata", "workspace.saveFile"]
         )
         let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
         let loaded = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .builtIn, isEnabled: true)
@@ -1786,12 +1786,12 @@ struct PluginSystemTests {
         // 1) makeOpenedFileEntry 返回 SHA-256 contentHash 与 modifiedAt
         let openedEntry = try #require(PluginBridgeHandler.makeOpenedFileEntry(for: calcFile))
         let expectedInitialHash = PluginBridgeHandler.sha256Hex(of: Data(initialContent.utf8))
-        let initialHash = try #require(openedEntry["contentHash"] as? String)
-        let initialModifiedAt = try #require(openedEntry["modifiedAt"] as? String)
+        let initialHash = try #require(openedEntry.payload["contentHash"] as? String)
+        let initialModifiedAt = try #require(openedEntry.payload["modifiedAt"] as? String)
         #expect(initialHash == expectedInitialHash)
         #expect(!initialModifiedAt.isEmpty)
 
-        bridge.setOpenedFile(openedEntry, canonicalURL: calcFile.standardizedFileURL.resolvingSymlinksInPath())
+        bridge.registerHostOpenedFile(canonicalURL: openedEntry.canonicalURL, payload: openedEntry.payload)
 
         // 2) 匹配 expectedContentHash + expectedModifiedAt 的覆写成功并返回新哈希与修改时间
         let v2Content = "# budget\n\n<!-- gotoo-calculator-raw\n100 + 250\n-->\n"
@@ -1905,7 +1905,7 @@ struct PluginSystemTests {
         let loaded = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .builtIn, isEnabled: true)
 
         let previewPanel = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
-        let terminalPanel = TerminalPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
+        let terminalPanel = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
         let container = RightPanelContainerView(
             previewPanel: previewPanel,
             terminalPanel: terminalPanel,
@@ -1978,6 +1978,8 @@ struct PluginSystemTests {
         try Data("plain text\n".utf8).write(to: otherFile)
 
         let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        controller.bootstrap()
         let appDelegate = AppDelegate()
         appDelegate.setMainControllerForTesting(controller)
         defer {
@@ -1991,13 +1993,14 @@ struct PluginSystemTests {
         // 1) 右栏隐藏时通过 openEntry 打开 .calc.md -> 自动展开右栏并切到灵算插件
         controller.setRightPanelVisible(false)
         #expect(!controller.isRightPanelVisible)
-        let activePaneID = controller.state.activePaneID
+        let activePaneID = try #require(controller.state.activePane?.id)
         controller.openEntry(FileEntry(url: calcFile, isDirectory: false), inPane: activePaneID)
         #expect(controller.isRightPanelVisible)
         let host = try #require(controller.rightPanelContainer.activePluginWebViewHost)
 
-        // 2) 自动展开后一旦插件变脏，清空 rightPanelAutoOpenedFromFileSelection，点击其他文件不再自动隐藏右栏
-        controller.setRightPanelVisible(false)
+        // 2) 在已展开的检查器右栏中选中 .calc.md 自动切入灵算插件后，一旦插件变脏，清空 rightPanelAutoOpenedFromFileSelection，点击其他文件不再自动回退
+        controller.setRightPanelVisible(true)
+        controller.rightPanelContainer.setMode(.preview, notify: true)
         controller.handleSelectionChangedForTesting(
             paneID: activePaneID,
             entries: [FileEntry(url: calcFile, isDirectory: false)]
@@ -2021,6 +2024,7 @@ struct PluginSystemTests {
             entries: [FileEntry(url: otherFile, isDirectory: false)]
         )
         #expect(controller.isRightPanelVisible, "Dirty calculator must stay visible when another file is selected")
+        #expect(controller.rightPanelContainer.mode == .plugin)
         _ = host
 
         // 3) windowShouldClose 在存在未保存改动时拦截关闭并尊重 Cancel

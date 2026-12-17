@@ -1046,7 +1046,8 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     private func handleSetDirtyState(params: [String: Any]) -> [String: Any] {
         let isDirty = (params["isDirty"] as? Bool) ?? false
         let rawDirtyFiles = (params["dirtyFiles"] as? [String]) ?? []
-        let dirtyFiles = rawDirtyFiles
+        let dirtyFiles =
+            rawDirtyFiles
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         let activeFilePath = (params["activeFilePath"] as? String)?

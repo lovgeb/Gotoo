@@ -125,7 +125,7 @@ struct ToolOperationBarAndCancellationTests {
                 FolderSyncItem(
                     id: name,
                     relativePath: name,
-                    status: .leftOnly,
+                    status: .onlyLeft,
                     action: .copyToRight,
                     isIncluded: true,
                     leftSize: 8,
@@ -207,10 +207,16 @@ struct ToolOperationBarAndCancellationTests {
         #expect(controller.hasActiveExtractTaskForTesting)
         #expect(controller.operationBarForTesting.isRunning)
 
-        // Closing the window must cancel extractTask and stop ToolOperationBar immediately
-        controller.close()
+        // Cancel button must cancel extractTask and stop ToolOperationBar immediately,
+        // while closing the window cancels read-only loadTask without aborting in-flight extractions.
+        controller.cancelActiveOperation()
         #expect(!controller.isExtractingForTesting)
         #expect(!controller.hasActiveExtractTaskForTesting)
+        #expect(!controller.operationBarForTesting.isRunning)
+
+        controller.loadArchive()
+        #expect(controller.hasActiveLoadTaskForTesting)
+        controller.close()
         #expect(!controller.hasActiveLoadTaskForTesting)
         #expect(!controller.operationBarForTesting.isRunning)
     }

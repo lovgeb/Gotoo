@@ -341,23 +341,6 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         }
     }
 
-    public func updatePlugin(_ updatedPlugin: LoadedPlugin) {
-        let shouldReload =
-            updatedPlugin.revision != plugin.revision
-            || updatedPlugin.rootURL != plugin.rootURL
-            || updatedPlugin.manifest != plugin.manifest
-        plugin = updatedPlugin
-        schemeHandler.updatePlugin(updatedPlugin)
-        bridgeHandler.updatePlugin(updatedPlugin)
-        if shouldReload {
-            reload()
-        }
-    }
-
-    public func applyTheme() {
-        applyTheme(AppState.shared.resolvedTheme, settings: AppState.shared.settings)
-    }
-
     public func applyTheme(_ theme: ResolvedTheme, settings: UserSettings) {
         currentTheme = theme
         currentSettings = settings
