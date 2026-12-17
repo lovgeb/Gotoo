@@ -516,6 +516,9 @@ public enum DesignTokens {
     public static let radiusPill: CGFloat = 999
 
     // MARK: - 描边与阴影
+    /// 默认模式下常规控件/胶囊/导航分组/分段选中态统一使用 `strokeHairline` (0.5pt) 细线，保持与浅底无框工具栏按钮的视觉一体性；
+    /// `strokeRegular` (1.0pt) 仅用于系统「增强对比度」模式 (`isIncreasedContrast == true`)、焦点高亮环或错误警示卡片。
+    /// 严禁在默认模式下将一般按钮、搜索框或分段控件描边提升至 >= 1.0pt。
     public static let strokeHairline: CGFloat = 0.5
     public static let strokeRegular: CGFloat = 1.0
 
@@ -928,6 +931,8 @@ public struct ResolvedTheme: Sendable {
     public let paneInnerRim: NSColor
     public let paneShadowOpacity: Float
     public let tabTrackBackground: NSColor
+    /// 默认模式下 (`isIncreasedContrast == false`) 与 `controlBorder` 一样保持低透明度细腻边缘，
+    /// 严禁强制套用 WCAG >= 3:1 深色外框；高对比度 (>= 3:1) 边框仅限系统「增强对比度」模式与 `accent` 焦点环。
     public let tabActiveBorder: NSColor
 
     public let inkPrimary: NSColor
@@ -939,7 +944,9 @@ public struct ResolvedTheme: Sendable {
     public let accentSoft: NSColor
     public let accentForeground: NSColor
 
-    // 交互控件状态均由前景色 + 低 alpha 派生
+    /// 交互控件状态均由前景色 + 低 alpha 派生（macOS 原生浅色扁平填充 + `strokeHairline` 细腻低透明描边）。
+    /// 设计契约：默认模式下禁止对 `controlBorder` / `controlBorderHover` / `tabActiveBorder` 强制混合 >= 3:1 深色边框，
+    /// 以免与工具栏浅底无框按钮产生割裂感；仅在 `isIncreasedContrast == true` 时启用强对比边框。
     public let controlBg: NSColor
     public let controlHover: NSColor
     public let controlPressed: NSColor
@@ -952,7 +959,6 @@ public struct ResolvedTheme: Sendable {
     public let sliderKnobFill: NSColor
     public let sliderKnobFillDisabled: NSColor
     public let sliderKnobStroke: NSColor
-    public let toggleOffTrack: NSColor
     public let shadowColor: NSColor
 
     public let rowHover: NSColor
@@ -1013,7 +1019,6 @@ public struct ResolvedTheme: Sendable {
         sliderKnobFill: NSColor? = nil,
         sliderKnobFillDisabled: NSColor? = nil,
         sliderKnobStroke: NSColor? = nil,
-        toggleOffTrack: NSColor? = nil,
         shadowColor: NSColor? = nil,
         rowHover: NSColor,
         rowSelected: NSColor,
@@ -1025,53 +1030,15 @@ public struct ResolvedTheme: Sendable {
         warning: NSColor,
         searchHit: NSColor
     ) {
-        let boundarySurfaces = [surfaceBackground, canvasBackground, toolbarBackground, tabBarBackground]
-        let contrastTarget = inkPrimary
         let resolvedInputBg = inputBackground ?? (isDark ? controlBg : surfaceRaised)
-        let resolvedControlBorder =
-            controlBorder
-            ?? (isDark ? hairline : inkPrimary.withAlphaComponent(0.13)).blendedToEnsureContrast(
-                over: boundarySurfaces,
-                minimumRatio: 3.05,
-                target: contrastTarget
-            )
-        let resolvedControlBorderHover =
-            controlBorderHover
-            ?? resolvedControlBorder.blendedToEnsureContrast(
-                over: boundarySurfaces,
-                minimumRatio: 3.6,
-                target: contrastTarget
-            )
+        let resolvedControlBorder = controlBorder ?? (isDark ? hairline : inkPrimary.withAlphaComponent(0.13))
+        let resolvedControlBorderHover = controlBorderHover ?? (isDark ? strokeStrong : inkPrimary.withAlphaComponent(0.18))
         let resolvedControlBorderDisabled = controlBorderDisabled ?? (isDark ? hairline.scalingAlpha(by: 0.65) : inkPrimary.withAlphaComponent(0.08))
-        let resolvedSliderTrack =
-            sliderTrack
-            ?? inkPrimary.withAlphaComponent(isDark ? 0.22 : 0.16).blendedToEnsureContrast(
-                over: boundarySurfaces,
-                minimumRatio: 3.05,
-                target: contrastTarget
-            )
+        let resolvedSliderTrack = sliderTrack ?? inkPrimary.withAlphaComponent(isDark ? 0.22 : 0.16)
         let resolvedSliderTrackDisabled = sliderTrackDisabled ?? inkPrimary.withAlphaComponent(isDark ? 0.18 : 0.12)
         let resolvedSliderKnobFill = sliderKnobFill ?? (isDark ? inkPrimary : resolvedInputBg)
         let resolvedSliderKnobFillDisabled = sliderKnobFillDisabled ?? (isDark ? surfaceRaised : surfaceBackground)
-        let resolvedSliderKnobStroke =
-            sliderKnobStroke
-            ?? inkPrimary.withAlphaComponent(isDark ? 0.35 : 0.24).blendedToEnsureContrast(
-                over: boundarySurfaces,
-                minimumRatio: 3.05,
-                target: contrastTarget
-            )
-        let resolvedTabActiveBorder = tabActiveBorder.blendedToEnsureContrast(
-            over: boundarySurfaces,
-            minimumRatio: 3.05,
-            target: contrastTarget
-        )
-        let resolvedToggleOffTrack =
-            toggleOffTrack
-            ?? inkPrimary.withAlphaComponent(isDark ? 0.16 : 0.14).blendedToEnsureContrast(
-                over: boundarySurfaces,
-                minimumRatio: 3.05,
-                target: contrastTarget
-            )
+        let resolvedSliderKnobStroke = sliderKnobStroke ?? inkPrimary.withAlphaComponent(isDark ? 0.35 : 0.24)
         let resolvedShadowColor = shadowColor ?? (isDark ? NSColor(hex: 0x000000) : inkPrimary.withAlphaComponent(1.0))
         let resolvedDangerForeground = dangerForeground ?? accentForeground
 
@@ -1098,7 +1065,7 @@ public struct ResolvedTheme: Sendable {
         self.paneInnerRim = paneInnerRim
         self.paneShadowOpacity = paneShadowOpacity
         self.tabTrackBackground = tabTrackBackground
-        self.tabActiveBorder = resolvedTabActiveBorder
+        self.tabActiveBorder = tabActiveBorder
         self.inkPrimary = inkPrimary
         self.inkSecondary = inkSecondary
         self.inkTertiary = inkTertiary
@@ -1117,7 +1084,6 @@ public struct ResolvedTheme: Sendable {
         self.sliderKnobFill = resolvedSliderKnobFill
         self.sliderKnobFillDisabled = resolvedSliderKnobFillDisabled
         self.sliderKnobStroke = resolvedSliderKnobStroke
-        self.toggleOffTrack = resolvedToggleOffTrack
         self.shadowColor = resolvedShadowColor
         self.rowHover = rowHover
         self.rowSelected = rowSelected
@@ -1647,7 +1613,6 @@ public struct ResolvedTheme: Sendable {
                 sliderKnobFill: sliderKnobFill,
                 sliderKnobFillDisabled: sliderKnobFillDisabled,
                 sliderKnobStroke: sliderKnobStroke,
-                toggleOffTrack: toggleOffTrack,
                 shadowColor: shadowColor,
                 rowHover: rowHover,
                 rowSelected: rowSelected,
@@ -1664,38 +1629,6 @@ public struct ResolvedTheme: Sendable {
         let sharpTertiary = inkTertiary.blended(withFraction: 0.50, of: inkPrimary) ?? inkPrimary
         let sharpSection = sidebarSectionTitle.blended(withFraction: 0.45, of: inkPrimary) ?? inkPrimary
         let borderWhite: CGFloat = isDark ? 1 : 0
-        let boundarySurfaces = [surfaceBackground, canvasBackground, toolbarBackground, tabBarBackground]
-        let contrastPole = NSColor(srgbRed: borderWhite, green: borderWhite, blue: borderWhite, alpha: 1.0)
-        let hcControlBorder = controlBorder.blendedToEnsureContrast(
-            over: boundarySurfaces,
-            minimumRatio: 4.55,
-            target: contrastPole
-        )
-        let hcControlBorderHover = hcControlBorder.blendedToEnsureContrast(
-            over: boundarySurfaces,
-            minimumRatio: 5.5,
-            target: contrastPole
-        )
-        let hcTabActiveBorder = tabActiveBorder.blendedToEnsureContrast(
-            over: boundarySurfaces,
-            minimumRatio: 4.55,
-            target: contrastPole
-        )
-        let hcSliderTrack = sliderTrack.blendedToEnsureContrast(
-            over: boundarySurfaces,
-            minimumRatio: 4.55,
-            target: contrastPole
-        )
-        let hcSliderKnobStroke = sliderKnobStroke.blendedToEnsureContrast(
-            over: boundarySurfaces,
-            minimumRatio: 4.55,
-            target: contrastPole
-        )
-        let hcToggleOffTrack = toggleOffTrack.blendedToEnsureContrast(
-            over: boundarySurfaces,
-            minimumRatio: 4.55,
-            target: contrastPole
-        )
         return ResolvedTheme(
             preset: preset,
             isDark: isDark,
@@ -1720,7 +1653,7 @@ public struct ResolvedTheme: Sendable {
             paneInnerRim: paneInnerRim,
             paneShadowOpacity: paneShadowOpacity,
             tabTrackBackground: tabTrackBackground,
-            tabActiveBorder: hcTabActiveBorder,
+            tabActiveBorder: NSColor(white: borderWhite, alpha: isDark ? 0.48 : 0.38),
             inkPrimary: inkPrimary,
             inkSecondary: sharpSecondary,
             inkTertiary: sharpTertiary,
@@ -1731,15 +1664,14 @@ public struct ResolvedTheme: Sendable {
             controlBg: controlBg,
             controlHover: controlHover,
             controlPressed: controlPressed,
-            controlBorder: hcControlBorder,
-            controlBorderHover: hcControlBorderHover,
+            controlBorder: NSColor(white: borderWhite, alpha: 0.44),
+            controlBorderHover: NSColor(white: borderWhite, alpha: isDark ? 0.56 : 0.52),
             controlBorderDisabled: NSColor(white: borderWhite, alpha: 0.28),
-            sliderTrack: hcSliderTrack,
+            sliderTrack: sliderTrack,
             sliderTrackDisabled: sliderTrackDisabled,
             sliderKnobFill: sliderKnobFill,
             sliderKnobFillDisabled: sliderKnobFillDisabled,
-            sliderKnobStroke: hcSliderKnobStroke,
-            toggleOffTrack: hcToggleOffTrack,
+            sliderKnobStroke: NSColor(white: borderWhite, alpha: 0.48),
             shadowColor: shadowColor,
             rowHover: rowHover,
             rowSelected: rowSelected,
@@ -1801,36 +1733,17 @@ public extension NSColor {
     }
 
     func blendedToEnsureContrast(over background: NSColor, minimumRatio: Double = 4.5, target: NSColor) -> NSColor {
-        blendedToEnsureContrast(over: [background], minimumRatio: minimumRatio, target: target)
-    }
-
-    func blendedToEnsureContrast(over backgrounds: [NSColor], minimumRatio: Double = 4.5, target: NSColor) -> NSColor {
-        guard !backgrounds.isEmpty else { return self }
-        let start = usingColorSpace(.sRGB) ?? self
-        let end = target.usingColorSpace(.sRGB) ?? target
-        let meetsAll: (NSColor) -> Bool = { candidate in
-            backgrounds.allSatisfy { candidate.wcagContrastRatio(over: $0) >= minimumRatio }
-        }
-        if meetsAll(start) {
+        if wcagContrastRatio(over: background) >= minimumRatio {
             return self
         }
-        guard meetsAll(end) else {
-            return end
-        }
-        var low: CGFloat = 0.0
-        var high: CGFloat = 1.0
-        var best = end
-        for _ in 0..<12 {
-            let mid = (low + high) * 0.5
-            let candidate = start.blended(withFraction: mid, of: end) ?? end
-            if meetsAll(candidate) {
-                best = candidate
-                high = mid
-            } else {
-                low = mid
+        for step in 1...10 {
+            let frac = CGFloat(step) * 0.1
+            let candidate = blended(withFraction: frac, of: target) ?? target
+            if candidate.wcagContrastRatio(over: background) >= minimumRatio {
+                return candidate
             }
         }
-        return best
+        return target
     }
 }
 

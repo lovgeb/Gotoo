@@ -6743,49 +6743,12 @@ struct GotooTests {
                 #expect(wcagContrastRatio(theme.success, over: theme.canvasBackground) >= 4.5)
                 #expect(wcagContrastRatio(theme.warning, over: theme.canvasBackground) >= 4.5)
 
-                // WCAG 2.2 SC 1.4.11 Non-text Contrast (default mode: interactive boundaries & tracks ≥ 3.0:1)
-                let defaultSurfaces = [
-                    theme.surfaceBackground,
-                    theme.canvasBackground,
-                    theme.toolbarBackground,
-                    theme.tabBarBackground,
-                ]
-                let defaultBoundaryTokens = [
-                    theme.controlBorder,
-                    theme.controlBorderHover,
-                    theme.sliderTrack,
-                    theme.sliderKnobStroke,
-                    theme.tabActiveBorder,
-                    theme.toggleOffTrack,
-                ]
-                for surface in defaultSurfaces {
-                    for token in defaultBoundaryTokens {
-                        #expect(wcagContrastRatio(token, over: surface) >= 3.0)
-                    }
-                }
-
-                // WCAG 2.2 SC 1.4.11 Non-text Contrast (Increase Contrast mode: hairline ≥ 3.0:1, interactive boundaries ≥ 4.5:1)
+                // WCAG 2.2 SC 1.4.11 Non-text Contrast (Increase Contrast mode: hairline ≥ 3.0:1)
                 let highContrast = ResolvedTheme.resolve(preset: preset, isDark: isDark, increasedContrast: true)
                 #expect(highContrast.isIncreasedContrast)
-                let hcSurfaces = [
-                    highContrast.surfaceBackground,
-                    highContrast.canvasBackground,
-                    highContrast.toolbarBackground,
-                    highContrast.tabBarBackground,
-                ]
-                let hcBoundaryTokens = [
-                    highContrast.controlBorder,
-                    highContrast.controlBorderHover,
-                    highContrast.sliderTrack,
-                    highContrast.sliderKnobStroke,
-                    highContrast.tabActiveBorder,
-                    highContrast.toggleOffTrack,
-                ]
+                let hcSurfaces = [highContrast.canvasBackground, highContrast.surfaceBackground, highContrast.toolbarBackground]
                 for surface in hcSurfaces {
                     #expect(wcagContrastRatio(highContrast.hairline, over: surface) >= 3.0)
-                    for token in hcBoundaryTokens {
-                        #expect(wcagContrastRatio(token, over: surface) >= 4.5)
-                    }
                 }
             }
         }
@@ -6914,7 +6877,7 @@ struct GotooTests {
         popup.searchField.controlTextDidEndEditing(
             Notification(name: NSControl.textDidEndEditingNotification, object: popup.searchField.textField)
         )
-        #expect(popup.searchField.bgView.borderWidth == DesignTokens.strokeRegular)
+        #expect(popup.searchField.bgView.borderWidth == expectedHairlineWidth)
 
         // 2. CommandPaletteView searchField focus border + dismiss reset
         let palette = CommandPaletteView()

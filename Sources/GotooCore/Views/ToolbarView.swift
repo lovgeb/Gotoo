@@ -181,7 +181,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         }
 
         navGroupBg.cornerRadius = DesignTokens.radiusPanel
-        navGroupBg.borderWidth = DesignTokens.strokeRegular
+        navGroupBg.borderWidth = DesignTokens.strokeHairline
 
         sortBtn.onClick = { [weak self] in
             guard let self else { return }
@@ -357,7 +357,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
         // 全圆角搜索框 + 低 alpha 胶囊范围标签
         searchContainer.cornerRadius = 13
-        searchContainer.borderWidth = DesignTokens.strokeRegular
+        searchContainer.borderWidth = 0.5
 
         searchScopeBtn.font = DesignTokens.fontMicro(10)
         searchScopeBtn.cornerRadius = DesignTokens.radiusPanel
@@ -495,7 +495,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
         navGroupBg.backgroundColor = theme.controlBg
-        navGroupBg.borderColor = theme.controlBorder
+        navGroupBg.borderColor = theme.hairline.scalingAlpha(by: 0.55)
         let navSepColor = theme.hairline.scalingAlpha(by: 0.75)
         navSep1.lineColor = navSepColor
         navSep2.lineColor = navSepColor
@@ -642,8 +642,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             searchContainer.borderWidth = 1.5
         } else {
             searchContainer.backgroundColor = theme.controlBg
-            searchContainer.borderColor = theme.controlBorder
-            searchContainer.borderWidth = DesignTokens.strokeRegular
+            searchContainer.borderColor = theme.hairline
+            searchContainer.borderWidth = theme.isIncreasedContrast ? 1.0 : 0.5
         }
     }
 
@@ -893,6 +893,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     internal var searchFieldFrameForTesting: NSRect { searchField.frame }
     internal var searchFieldForTesting: GotooFocusAwareTextField { searchField }
     internal var searchContainerForTesting: BackgroundView { searchContainer }
+    internal var navGroupBgForTesting: BackgroundView { navGroupBg }
     internal var navButtonFramesForTesting: [NSRect] { [backBtn.frame, forwardBtn.frame, upBtn.frame] }
     internal var pluginButtonForTesting: IconToolButton { pluginBtn }
 
