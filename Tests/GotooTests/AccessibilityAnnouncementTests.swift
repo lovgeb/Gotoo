@@ -357,6 +357,87 @@ struct AccessibilityAnnouncementTests {
         #expect(h.poster.posted.count == 3)
     }
 
+    @MainActor
+    @Test("CommandPaletteView announces AI banner readiness by priority, stays silent on theme refresh, and cancels on dismiss")
+    func commandPaletteAIStatusBannerAnnouncements() async {
+        _ = NSApplication.shared
+        #expect(AccessibilityAnnouncementChannel.commandPaletteAIStatus.defaultDebounceInterval == 0.15)
+
+        let h = makeHarness(lowPriorityEnabled: false)
+        let palette = CommandPaletteView()
+        palette.announcementService = h.service
+        defer { palette.dismiss(restoreFocus: false) }
+
+        let dir = FileManager.default.temporaryDirectory
+        let missingModelsStatus = AIWorkspaceCoordinator.AIOrganizeReadinessStatus(
+            effectivePermission: .localOnly,
+            matchedRulePath: nil,
+            hasAppleIntelligence: false,
+            hasLocalModel: false,
+            hasCloudModel: false,
+            isProbing: false,
+            permissionBadgeText: "仅限本地 AI",
+            bannerMessage: "未检测到本地或云端模型 · 仅限本地 AI · 将使用内置规则引擎整理"
+        )
+        let readyStatus = AIWorkspaceCoordinator.AIOrganizeReadinessStatus(
+            effectivePermission: .localOnly,
+            matchedRulePath: nil,
+            hasAppleIntelligence: false,
+            hasLocalModel: true,
+            hasCloudModel: false,
+            isProbing: false,
+            permissionBadgeText: "仅限本地 AI",
+            bannerMessage: "本地 Ollama 已就绪 · 仅限本地 AI"
+        )
+
+        // 1. Missing models probe announces immediately at .high priority (ARIA19)
+        palette.onProbeAIStatus = { _ in missingModelsStatus }
+        palette.open(relativeTo: nil, activeEntries: [], initialQuery: "> ", activeDirectory: dir)
+        await palette.waitForAIStatusProbeForTesting()
+
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .high)
+        #expect(h.poster.posted[0].message == missingModelsStatus.bannerMessage)
+
+        // Theme refresh must stay silent
+        palette.applyTheme()
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 1)
+
+        // 2. Ready probe announces at .medium priority after 0.15s debounce (ARIA22)
+        palette.dismiss(restoreFocus: false)
+        palette.onProbeAIStatus = { _ in readyStatus }
+        palette.open(relativeTo: nil, activeEntries: [], initialQuery: "> ", activeDirectory: dir)
+        await palette.waitForAIStatusProbeForTesting()
+
+        #expect(h.poster.posted.count == 1)
+        // Filter count updates on .commandPalette must not cancel .commandPaletteAIStatus
+        palette.applyFilter(query: "> 整理")
+        h.scheduler.advance(by: 0.16)
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .medium)
+        #expect(h.poster.posted[1].message == readyStatus.bannerMessage)
+
+        // 3. Dismiss cancels pending .commandPaletteAIStatus announcement
+        palette.dismiss(restoreFocus: false)
+        h.clock.advance(by: 3.0)
+        palette.onProbeAIStatus = { _ in readyStatus }
+        palette.open(relativeTo: nil, activeEntries: [], initialQuery: "> ", activeDirectory: dir)
+        await palette.waitForAIStatusProbeForTesting()
+        palette.dismiss(restoreFocus: false)
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 2)
+
+        // 4. Exiting AI mode cancels pending .commandPaletteAIStatus announcement
+        h.clock.advance(by: 3.0)
+        palette.onProbeAIStatus = { _ in readyStatus }
+        palette.open(relativeTo: nil, activeEntries: [], initialQuery: "> ", activeDirectory: dir)
+        await palette.waitForAIStatusProbeForTesting()
+        palette.applyFilter(query: "新建")
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 2)
+    }
+
     // MARK: - 6. GhostDiffWindowController
 
     @MainActor

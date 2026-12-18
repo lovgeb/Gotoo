@@ -370,4 +370,21 @@ struct AccessibilityTargetSizeTests {
             #expect(tbl.rowHeight >= DesignTokens.minPointerTarget)
         }
     }
+
+    @Test("CommandPaletteView AI status configure button meets 24x24pt inside 32pt banner")
+    func commandPaletteAIStatusButtonTarget() {
+        _ = NSApplication.shared
+        let palette = CommandPaletteView()
+        palette.open(relativeTo: nil, activeEntries: [], initialQuery: "> ")
+        defer { palette.dismiss(restoreFocus: false) }
+
+        #expect(palette.isAIStatusBannerVisibleForTesting)
+        let btnFrame = palette.aiStatusConfigureButtonForTesting.frame
+        #expect(btnFrame.width >= DesignTokens.minPointerTarget)
+        #expect(btnFrame.height >= DesignTokens.minPointerTarget)
+        if let banner = palette.aiStatusConfigureButtonForTesting.superview {
+            #expect(btnFrame.minY >= 0)
+            #expect(btnFrame.maxY <= banner.bounds.height)
+        }
+    }
 }
