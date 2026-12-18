@@ -575,54 +575,24 @@ public enum ArchiveBrowseService {
         to destination: URL,
         password: String? = nil
     ) -> Result<Void, FileOpError> {
-        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
-            return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
+        let context: ArchiveInputContext
+        switch prepareArchiveContext(for: archiveURL, password: password) {
+        case .success(let ctx):
+            context = ctx
+        case .failure(let err):
+            return .failure(err)
         }
-        let validPassword: String?
-        switch normalizedPassword(password) {
-        case .success(let pwd): validPassword = pwd
-        case .failure(let err): return .failure(err)
+        if context.shouldUseRarValidationBackend {
+            return validateSafeRarExtraction(of: archiveURL, to: destination, password: context.password)
         }
-        let kind = archiveKind(for: archiveURL)
-        if kind == .rar {
-            return validateSafeRarExtraction(of: archiveURL, to: destination, password: validPassword)
-        }
-        if kind == .sevenZ && validPassword != nil && availableRarTool() != nil {
-            return validateSafeRarExtraction(of: archiveURL, to: destination, password: validPassword)
-        }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-        process.arguments = ["-tvf", archiveURL.path]
-        var env = ProcessInfo.processInfo.environment
-        env["LC_ALL"] = "en_US.UTF-8"
-        process.environment = env
-
-        let res = runAndCapture(process, useNullStdin: true)
-        guard res.status == 0 else {
-            let errDetail = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if let pwdErr = classifyArchivePasswordError(
-                status: res.status,
-                stderr: errDetail,
-                kind: kind,
-                archiveName: archiveURL.lastPathComponent,
-                passwordProvided: validPassword != nil
-            ) {
-                return .failure(pwdErr)
-            }
-            let msg = errDetail.isEmpty ? "拒绝解压：无法校验归档内容（tar 退出码 \(res.status)）" : "拒绝解压：归档校验失败（\(errDetail)）"
-            return .failure(FileOpError(message: msg))
-        }
-
-        let text = String(decoding: res.stdout, as: UTF8.self)
-        let validationResult = parseAndValidateTarListing(text, destination: destination)
-        if case .failure = validationResult {
-            return validationResult
-        }
-        if kind == .zip && zipContainsEncryptedEntries(at: archiveURL) && validPassword == nil {
-            return .failure(FileOpError.archivePasswordRequired(archiveName: archiveURL.lastPathComponent))
-        }
-        return .success(())
+        let output = executeSync(tarListCommandSpec(for: archiveURL))
+        return decodeTarValidationOutput(
+            output,
+            archiveURL: archiveURL,
+            destination: destination,
+            kind: context.kind,
+            password: context.password
+        )
     }
 
     private static func validateSafeExtractionAsync(
@@ -633,57 +603,59 @@ public enum ArchiveBrowseService {
         if Task.isCancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
-        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
-            return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
+        let context: ArchiveInputContext
+        switch prepareArchiveContext(for: archiveURL, password: password) {
+        case .success(let ctx):
+            context = ctx
+        case .failure(let err):
+            return .failure(err)
         }
-        let validPassword: String?
-        switch normalizedPassword(password) {
-        case .success(let pwd): validPassword = pwd
-        case .failure(let err): return .failure(err)
+        if context.shouldUseRarValidationBackend {
+            return await validateSafeRarExtractionAsync(of: archiveURL, to: destination, password: context.password)
         }
-        let kind = archiveKind(for: archiveURL)
-        if kind == .rar {
-            return await validateSafeRarExtractionAsync(of: archiveURL, to: destination, password: validPassword)
-        }
-        if kind == .sevenZ && validPassword != nil && availableRarTool() != nil {
-            return await validateSafeRarExtractionAsync(of: archiveURL, to: destination, password: validPassword)
-        }
-
-        var env = ProcessInfo.processInfo.environment
-        env["LC_ALL"] = "en_US.UTF-8"
-
-        let res = await AsyncProcessRunner.run(
-            executableURL: URL(fileURLWithPath: "/usr/bin/tar"),
-            arguments: ["-tvf", archiveURL.path],
-            environment: env,
-            useNullStdin: true
+        let output = await executeAsync(tarListCommandSpec(for: archiveURL))
+        return decodeTarValidationOutput(
+            output,
+            archiveURL: archiveURL,
+            destination: destination,
+            kind: context.kind,
+            password: context.password
         )
-        if res.cancelled || Task.isCancelled {
+    }
+
+    private static func decodeTarValidationOutput(
+        _ output: ArchiveProcessOutput,
+        archiveURL: URL,
+        destination: URL,
+        kind: ArchiveKind?,
+        password: String?
+    ) -> Result<Void, FileOpError> {
+        if output.cancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
-        guard res.launchError == nil, res.terminationStatus == 0 else {
-            let errDetail = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard output.launchError == nil, output.terminationStatus == 0 else {
+            let errDetail = trimmedUTF8(output.stderr)
             if let pwdErr = classifyArchivePasswordError(
-                status: res.terminationStatus,
+                status: output.terminationStatus,
                 stderr: errDetail,
                 kind: kind,
                 archiveName: archiveURL.lastPathComponent,
-                passwordProvided: validPassword != nil
+                passwordProvided: password != nil
             ) {
                 return .failure(pwdErr)
             }
-            let fallbackDetail = res.launchError?.localizedDescription ?? ""
+            let fallbackDetail = output.launchError?.localizedDescription ?? ""
             let detail = errDetail.isEmpty ? fallbackDetail : errDetail
-            let msg = detail.isEmpty ? "拒绝解压：无法校验归档内容（tar 退出码 \(res.terminationStatus)）" : "拒绝解压：归档校验失败（\(detail)）"
+            let msg = detail.isEmpty ? "拒绝解压：无法校验归档内容（tar 退出码 \(output.terminationStatus)）" : "拒绝解压：归档校验失败（\(detail)）"
             return .failure(FileOpError(message: msg))
         }
 
-        let text = String(decoding: res.stdout, as: UTF8.self)
+        let text = String(decoding: output.stdout, as: UTF8.self)
         let validationResult = parseAndValidateTarListing(text, destination: destination)
         if case .failure = validationResult {
             return validationResult
         }
-        if kind == .zip && zipContainsEncryptedEntries(at: archiveURL) && validPassword == nil {
+        if kind == .zip && zipContainsEncryptedEntries(at: archiveURL) && password == nil {
             return .failure(FileOpError.archivePasswordRequired(archiveName: archiveURL.lastPathComponent))
         }
         return .success(())
@@ -878,25 +850,20 @@ public enum ArchiveBrowseService {
         in archiveURL: URL,
         password: String? = nil
     ) -> Result<[ArchiveEntry], FileOpError> {
-        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
-            return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
+        let context: ArchiveInputContext
+        switch prepareArchiveContext(for: archiveURL, password: password) {
+        case .success(let ctx):
+            context = ctx
+        case .failure(let err):
+            return .failure(err)
         }
-        let validPassword: String?
-        switch normalizedPassword(password) {
-        case .success(let pwd): validPassword = pwd
-        case .failure(let err): return .failure(err)
+        if context.kind == .zip {
+            return listZipEntries(in: archiveURL, password: context.password)
         }
-        let kind = archiveKind(for: archiveURL)
-        if kind == .rar {
-            return listRarEntries(in: archiveURL, password: validPassword)
+        if context.shouldUseRarValidationBackend {
+            return listRarEntries(in: archiveURL, password: context.password)
         }
-        if kind == .zip {
-            return listZipEntries(in: archiveURL, password: validPassword)
-        }
-        if kind == .sevenZ && validPassword != nil && availableRarTool() != nil {
-            return listRarEntries(in: archiveURL, password: validPassword)
-        }
-        return listTarEntries(in: archiveURL, kind: kind, passwordProvided: validPassword != nil)
+        return listTarEntries(in: archiveURL, kind: context.kind, passwordProvided: context.password != nil)
     }
 
     public static func listEntriesAsync(
@@ -906,25 +873,20 @@ public enum ArchiveBrowseService {
         if Task.isCancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
-        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
-            return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
+        let context: ArchiveInputContext
+        switch prepareArchiveContext(for: archiveURL, password: password) {
+        case .success(let ctx):
+            context = ctx
+        case .failure(let err):
+            return .failure(err)
         }
-        let validPassword: String?
-        switch normalizedPassword(password) {
-        case .success(let pwd): validPassword = pwd
-        case .failure(let err): return .failure(err)
+        if context.kind == .zip {
+            return await listZipEntriesAsync(in: archiveURL, password: context.password)
         }
-        let kind = archiveKind(for: archiveURL)
-        if kind == .rar {
-            return await listRarEntriesAsync(in: archiveURL, password: validPassword)
+        if context.shouldUseRarValidationBackend {
+            return await listRarEntriesAsync(in: archiveURL, password: context.password)
         }
-        if kind == .zip {
-            return await listZipEntriesAsync(in: archiveURL, password: validPassword)
-        }
-        if kind == .sevenZ && validPassword != nil && availableRarTool() != nil {
-            return await listRarEntriesAsync(in: archiveURL, password: validPassword)
-        }
-        return await listTarEntriesAsync(in: archiveURL, kind: kind, passwordProvided: validPassword != nil)
+        return await listTarEntriesAsync(in: archiveURL, kind: context.kind, passwordProvided: context.password != nil)
     }
 
     /// 统一全量解压调度器：覆盖全部 10 种受支持归档格式，严格执行 fail-closed Zip-Slip / 符号链接隔离校验与暂存原子移入。
@@ -934,89 +896,52 @@ public enum ArchiveBrowseService {
         password: String? = nil,
         processHandler: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
-        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
-            return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
+        let context: ArchiveInputContext
+        switch prepareArchiveContext(for: archiveURL, password: password) {
+        case .success(let ctx):
+            context = ctx
+        case .failure(let err):
+            return .failure(err)
         }
-        let validPassword: String?
-        switch normalizedPassword(password) {
-        case .success(let pwd): validPassword = pwd
-        case .failure(let err): return .failure(err)
-        }
-        let kind = archiveKind(for: archiveURL)
 
-        if case .failure(let safetyErr) = validateSafeExtraction(of: archiveURL, to: destination, password: validPassword) {
+        if case .failure(let safetyErr) = validateSafeExtraction(of: archiveURL, to: destination, password: context.password) {
             return .failure(safetyErr)
         }
 
-        let fm = FileManager.default
-        do {
-            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
-        } catch {
-            return .failure(FileOpError.from(error, action: "创建解压目标目录"))
-        }
-
         let stagingDir: URL
-        do {
-            stagingDir = try makeStagingDirectory(appropriateFor: destination)
-        } catch {
-            return .failure(FileOpError.from(error, action: "创建临时暂存目录"))
+        switch prepareExtractionStaging(destination: destination, destinationErrorAction: "创建解压目标目录") {
+        case .success(let dir):
+            stagingDir = dir
+        case .failure(let err):
+            return .failure(err)
         }
-        defer { try? fm.removeItem(at: stagingDir) }
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
 
-        let command: ExtractCommandSpec
-        switch buildFullExtractCommand(archiveURL: archiveURL, stagingDir: stagingDir, password: validPassword) {
+        let command: ArchiveCommandSpec
+        switch buildFullExtractCommand(archiveURL: archiveURL, stagingDir: stagingDir, password: context.password) {
         case .success(let spec):
             command = spec
         case .failure(let err):
             return .failure(err)
         }
 
-        let process = Process()
-        process.executableURL = command.executableURL
-        process.arguments = command.arguments
-        process.environment = command.environment
-
-        do {
-            let result = try SubprocessRunner.run(
-                process,
-                options: SubprocessRunner.Options(
-                    standardInput: .nullDevice,
-                    captureStandardOutput: false,
-                    beforeRun: processHandler
-                )
-            )
-            if result.terminationReason == .uncaughtSignal {
-                return .failure(FileOpError(message: "解压已取消"))
-            }
-            if result.terminationStatus != 0 {
-                let err = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                if let pwdErr = classifyArchivePasswordError(
-                    status: result.terminationStatus,
-                    stderr: err,
-                    kind: kind,
-                    archiveName: archiveURL.lastPathComponent,
-                    passwordProvided: validPassword != nil
-                ) {
-                    return .failure(pwdErr)
-                }
-                return .failure(
-                    FileOpError(message: err.isEmpty ? "解压失败（退出码 \(result.terminationStatus)）" : err)
-                )
-            }
-
-            if case .failure(let containmentErr) = verifyExtractedContainment(in: stagingDir) {
-                return .failure(containmentErr)
-            }
-
-            if case .failure(let quarantineErr) = FileQuarantine.propagate(from: archiveURL, to: stagingDir) {
-                return .failure(quarantineErr)
-            }
-
-            try moveVerifiedContents(from: stagingDir, to: destination)
-            return .success(())
-        } catch {
-            return .failure(FileOpError.from(error))
+        let output = executeSync(command, beforeRun: processHandler)
+        if case .failure(let err) = decodeExtractAllOutput(
+            output,
+            archiveURL: archiveURL,
+            kind: context.kind,
+            passwordProvided: context.password != nil,
+            mapLaunchErrorWithFileOpError: true
+        ) {
+            return .failure(err)
         }
+
+        return finalizeExtraction(
+            stagingDir: stagingDir,
+            archiveURL: archiveURL,
+            destination: destination,
+            moveErrorAction: nil
+        )
     }
 
     public static func extractAllAsync(
@@ -1027,17 +952,15 @@ public enum ArchiveBrowseService {
         if Task.isCancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
-        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
-            return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
+        let context: ArchiveInputContext
+        switch prepareArchiveContext(for: archiveURL, password: password) {
+        case .success(let ctx):
+            context = ctx
+        case .failure(let err):
+            return .failure(err)
         }
-        let validPassword: String?
-        switch normalizedPassword(password) {
-        case .success(let pwd): validPassword = pwd
-        case .failure(let err): return .failure(err)
-        }
-        let kind = archiveKind(for: archiveURL)
 
-        if case .failure(let safetyErr) = await validateSafeExtractionAsync(of: archiveURL, to: destination, password: validPassword) {
+        if case .failure(let safetyErr) = await validateSafeExtractionAsync(of: archiveURL, to: destination, password: context.password) {
             return .failure(safetyErr)
         }
         if Task.isCancelled {
@@ -1045,76 +968,38 @@ public enum ArchiveBrowseService {
         }
 
         let stagingResult: Result<URL, FileOpError> = await BlockingIOExecutor.run(qos: .userInitiated) {
-            let fm = FileManager.default
-            do {
-                try fm.createDirectory(at: destination, withIntermediateDirectories: true)
-            } catch {
-                return .failure(FileOpError.from(error, action: "创建解压目标目录"))
-            }
-            do {
-                return .success(try makeStagingDirectory(appropriateFor: destination))
-            } catch {
-                return .failure(FileOpError.from(error, action: "创建临时暂存目录"))
-            }
+            prepareExtractionStaging(destination: destination, destinationErrorAction: "创建解压目标目录")
         }
-        guard case .success(let stagingDir) = stagingResult else {
-            if case .failure(let err) = stagingResult {
-                return .failure(err)
-            }
-            return .failure(FileOpError(message: "创建临时暂存目录失败"))
+        let stagingDir: URL
+        switch stagingResult {
+        case .success(let dir):
+            stagingDir = dir
+        case .failure(let err):
+            return .failure(err)
         }
         defer { try? FileManager.default.removeItem(at: stagingDir) }
 
-        let command: ExtractCommandSpec
-        switch buildFullExtractCommand(archiveURL: archiveURL, stagingDir: stagingDir, password: validPassword) {
+        let command: ArchiveCommandSpec
+        switch buildFullExtractCommand(archiveURL: archiveURL, stagingDir: stagingDir, password: context.password) {
         case .success(let spec):
             command = spec
         case .failure(let err):
             return .failure(err)
         }
 
-        let res = await AsyncProcessRunner.run(
-            executableURL: command.executableURL,
-            arguments: command.arguments,
-            environment: command.environment,
-            captureStdout: false,
-            captureStderr: true,
-            useNullStdin: true
-        )
-        if res.cancelled || Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
-        }
-        if let error = res.launchError {
-            let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            return .failure(FileOpError(message: msg.isEmpty ? "解压失败" : msg))
-        }
-        if res.terminationStatus != 0 {
-            let err = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if let pwdErr = classifyArchivePasswordError(
-                status: res.terminationStatus,
-                stderr: err,
-                kind: kind,
-                archiveName: archiveURL.lastPathComponent,
-                passwordProvided: validPassword != nil
-            ) {
-                return .failure(pwdErr)
-            }
-            return .failure(FileOpError(message: err.isEmpty ? "解压失败（退出码 \(res.terminationStatus)）" : err))
+        let output = await executeAsync(command)
+        if case .failure(let err) = decodeExtractAllOutput(
+            output,
+            archiveURL: archiveURL,
+            kind: context.kind,
+            passwordProvided: context.password != nil,
+            mapLaunchErrorWithFileOpError: false
+        ) {
+            return .failure(err)
         }
 
         return await BlockingIOExecutor.run(qos: .userInitiated) {
-            if case .failure(let containmentErr) = verifyExtractedContainment(in: stagingDir) {
-                return .failure(containmentErr)
-            }
-            if case .failure(let quarantineErr) = FileQuarantine.propagate(from: archiveURL, to: stagingDir) {
-                return .failure(quarantineErr)
-            }
-            do {
-                try moveVerifiedContents(from: stagingDir, to: destination)
-            } catch {
-                return .failure(FileOpError.from(error, action: "移动已解压文件"))
-            }
-            return .success(())
+            finalizeExtraction(stagingDir: stagingDir, archiveURL: archiveURL, destination: destination)
         }
     }
 
@@ -1143,39 +1028,28 @@ public enum ArchiveBrowseService {
         case .failure(let err): return .failure(err)
         }
 
-        let safePaths = paths.compactMap(sanitizeRelativePath)
-        guard !safePaths.isEmpty else {
-            return .failure(FileOpError(message: "未选中有效归档条目"))
-        }
-
-        let kind = archiveKind(for: archiveURL)
-        if kind == .zip && safePaths.contains(where: { $0.hasPrefix("-") }) {
-            return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
-        }
-        if kind == .rar && safePaths.contains(where: { $0.hasPrefix("-") }) {
-            return .failure(FileOpError(message: "不支持以 '-' 开头的 RAR 条目路径"))
+        let safePaths: [String]
+        switch prepareExtractionPaths(paths, for: archiveURL) {
+        case .success(let prepared):
+            safePaths = prepared
+        case .failure(let err):
+            return .failure(err)
         }
 
         if case .failure(let safetyErr) = validateSafeExtraction(of: archiveURL, to: destination, password: validPassword) {
             return .failure(safetyErr)
         }
 
-        let fm = FileManager.default
-        do {
-            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
-        } catch {
-            return .failure(FileOpError.from(error))
-        }
-
         let stagingDir: URL
-        do {
-            stagingDir = try makeStagingDirectory(appropriateFor: destination)
-        } catch {
-            return .failure(FileOpError.from(error, action: "创建临时暂存目录"))
+        switch prepareExtractionStaging(destination: destination) {
+        case .success(let dir):
+            stagingDir = dir
+        case .failure(let err):
+            return .failure(err)
         }
-        defer { try? fm.removeItem(at: stagingDir) }
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
 
-        let command: ExtractCommandSpec
+        let command: ArchiveCommandSpec
         switch buildExtractCommand(
             safePaths: safePaths,
             archiveURL: archiveURL,
@@ -1188,42 +1062,22 @@ public enum ArchiveBrowseService {
             return .failure(err)
         }
 
-        let process = Process()
-        process.executableURL = command.executableURL
-        process.arguments = command.arguments
-        process.environment = command.environment
-
-        let res = runAndCapture(process, useNullStdin: true)
-        if res.status != 0 {
-            let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if let pwdErr = classifyArchivePasswordError(
-                status: res.status,
-                stderr: msg,
-                stdout: String(decoding: res.stdout, as: UTF8.self),
-                kind: kind,
-                archiveName: archiveURL.lastPathComponent,
-                passwordProvided: validPassword != nil
-            ) {
-                return .failure(pwdErr)
-            }
-            return .failure(FileOpError(message: msg.isEmpty ? "提取归档条目失败" : msg))
+        let output = executeSync(command)
+        if case .failure(let err) = decodeExtractSelectedOutput(
+            output,
+            archiveURL: archiveURL,
+            kind: archiveKind(for: archiveURL),
+            passwordProvided: validPassword != nil
+        ) {
+            return .failure(err)
         }
 
-        if case .failure(let containmentErr) = verifyExtractedContainment(in: stagingDir) {
-            return .failure(containmentErr)
-        }
-
-        if case .failure(let quarantineErr) = FileQuarantine.propagate(from: archiveURL, to: stagingDir) {
-            return .failure(quarantineErr)
-        }
-
-        do {
-            try moveVerifiedContents(from: stagingDir, to: destination)
-        } catch {
-            return .failure(FileOpError.from(error, action: "移动已解压文件"))
-        }
-
-        return .success(safePaths.count)
+        return finalizeExtraction(
+            stagingDir: stagingDir,
+            archiveURL: archiveURL,
+            destination: destination,
+            extractedCount: safePaths.count
+        )
     }
 
     public static func extractSelectedAsync(
@@ -1241,17 +1095,12 @@ public enum ArchiveBrowseService {
         case .failure(let err): return .failure(err)
         }
 
-        let safePaths = paths.compactMap(sanitizeRelativePath)
-        guard !safePaths.isEmpty else {
-            return .failure(FileOpError(message: "未选中有效归档条目"))
-        }
-
-        let kind = archiveKind(for: archiveURL)
-        if kind == .zip && safePaths.contains(where: { $0.hasPrefix("-") }) {
-            return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
-        }
-        if kind == .rar && safePaths.contains(where: { $0.hasPrefix("-") }) {
-            return .failure(FileOpError(message: "不支持以 '-' 开头的 RAR 条目路径"))
+        let safePaths: [String]
+        switch prepareExtractionPaths(paths, for: archiveURL) {
+        case .success(let prepared):
+            safePaths = prepared
+        case .failure(let err):
+            return .failure(err)
         }
 
         if case .failure(let safetyErr) = await validateSafeExtractionAsync(of: archiveURL, to: destination, password: validPassword) {
@@ -1262,27 +1111,18 @@ public enum ArchiveBrowseService {
         }
 
         let stagingResult: Result<URL, FileOpError> = await BlockingIOExecutor.run(qos: .userInitiated) {
-            let fm = FileManager.default
-            do {
-                try fm.createDirectory(at: destination, withIntermediateDirectories: true)
-            } catch {
-                return .failure(FileOpError.from(error))
-            }
-            do {
-                return .success(try makeStagingDirectory(appropriateFor: destination))
-            } catch {
-                return .failure(FileOpError.from(error, action: "创建临时暂存目录"))
-            }
+            prepareExtractionStaging(destination: destination)
         }
-        guard case .success(let stagingDir) = stagingResult else {
-            if case .failure(let err) = stagingResult {
-                return .failure(err)
-            }
-            return .failure(FileOpError(message: "创建临时暂存目录失败"))
+        let stagingDir: URL
+        switch stagingResult {
+        case .success(let dir):
+            stagingDir = dir
+        case .failure(let err):
+            return .failure(err)
         }
         defer { try? FileManager.default.removeItem(at: stagingDir) }
 
-        let command: ExtractCommandSpec
+        let command: ArchiveCommandSpec
         switch buildExtractCommand(
             safePaths: safePaths,
             archiveURL: archiveURL,
@@ -1295,65 +1135,169 @@ public enum ArchiveBrowseService {
             return .failure(err)
         }
 
-        let res = await AsyncProcessRunner.run(
-            executableURL: command.executableURL,
-            arguments: command.arguments,
-            environment: command.environment,
-            useNullStdin: true
-        )
-        if res.cancelled || Task.isCancelled {
+        let output = await executeAsync(command)
+        if case .failure(let err) = decodeExtractSelectedOutput(
+            output,
+            archiveURL: archiveURL,
+            kind: archiveKind(for: archiveURL),
+            passwordProvided: validPassword != nil
+        ) {
+            return .failure(err)
+        }
+
+        return await BlockingIOExecutor.run(qos: .userInitiated) {
+            finalizeExtraction(
+                stagingDir: stagingDir,
+                archiveURL: archiveURL,
+                destination: destination,
+                extractedCount: safePaths.count
+            )
+        }
+    }
+
+    private static func prepareExtractionPaths(
+        _ paths: [String],
+        for archiveURL: URL
+    ) -> Result<[String], FileOpError> {
+        let safePaths = paths.compactMap(sanitizeRelativePath)
+        guard !safePaths.isEmpty else {
+            return .failure(FileOpError(message: "未选中有效归档条目"))
+        }
+
+        let kind = archiveKind(for: archiveURL)
+        if kind == .zip && safePaths.contains(where: { $0.hasPrefix("-") }) {
+            return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
+        }
+        if kind == .rar && safePaths.contains(where: { $0.hasPrefix("-") }) {
+            return .failure(FileOpError(message: "不支持以 '-' 开头的 RAR 条目路径"))
+        }
+        return .success(safePaths)
+    }
+
+    private static func prepareExtractionStaging(
+        destination: URL,
+        destinationErrorAction: String? = nil
+    ) -> Result<URL, FileOpError> {
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+        } catch {
+            if let destinationErrorAction {
+                return .failure(FileOpError.from(error, action: destinationErrorAction))
+            }
+            return .failure(FileOpError.from(error))
+        }
+        do {
+            return .success(try makeStagingDirectory(appropriateFor: destination))
+        } catch {
+            return .failure(FileOpError.from(error, action: "创建临时暂存目录"))
+        }
+    }
+
+    private static func finalizeExtraction(
+        stagingDir: URL,
+        archiveURL: URL,
+        destination: URL,
+        moveErrorAction: String? = "移动已解压文件"
+    ) -> OpResult {
+        if case .failure(let containmentErr) = verifyExtractedContainment(in: stagingDir) {
+            return .failure(containmentErr)
+        }
+        if case .failure(let quarantineErr) = FileQuarantine.propagate(from: archiveURL, to: stagingDir) {
+            return .failure(quarantineErr)
+        }
+        do {
+            try moveVerifiedContents(from: stagingDir, to: destination)
+        } catch {
+            if let moveErrorAction {
+                return .failure(FileOpError.from(error, action: moveErrorAction))
+            }
+            return .failure(FileOpError.from(error))
+        }
+        return .success(())
+    }
+
+    private static func finalizeExtraction(
+        stagingDir: URL,
+        archiveURL: URL,
+        destination: URL,
+        extractedCount: Int
+    ) -> Result<Int, FileOpError> {
+        finalizeExtraction(stagingDir: stagingDir, archiveURL: archiveURL, destination: destination)
+            .map { extractedCount }
+    }
+
+    private static func decodeExtractAllOutput(
+        _ output: ArchiveProcessOutput,
+        archiveURL: URL,
+        kind: ArchiveKind?,
+        passwordProvided: Bool,
+        mapLaunchErrorWithFileOpError: Bool
+    ) -> OpResult {
+        if output.cancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
-        if let error = res.launchError {
+        if output.terminationReason == .uncaughtSignal {
+            return .failure(FileOpError(message: "解压已取消"))
+        }
+        if let error = output.launchError {
+            if mapLaunchErrorWithFileOpError {
+                return .failure(FileOpError.from(error))
+            }
+            let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failure(FileOpError(message: msg.isEmpty ? "解压失败" : msg))
+        }
+        if output.terminationStatus != 0 {
+            let err = trimmedUTF8(output.stderr)
+            if let pwdErr = classifyArchivePasswordError(
+                status: output.terminationStatus,
+                stderr: err,
+                kind: kind,
+                archiveName: archiveURL.lastPathComponent,
+                passwordProvided: passwordProvided
+            ) {
+                return .failure(pwdErr)
+            }
+            return .failure(FileOpError(message: err.isEmpty ? "解压失败（退出码 \(output.terminationStatus)）" : err))
+        }
+        return .success(())
+    }
+
+    private static func decodeExtractSelectedOutput(
+        _ output: ArchiveProcessOutput,
+        archiveURL: URL,
+        kind: ArchiveKind?,
+        passwordProvided: Bool
+    ) -> OpResult {
+        if output.cancelled {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
+        if let error = output.launchError {
             let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             return .failure(FileOpError(message: msg.isEmpty ? "提取归档条目失败" : msg))
         }
-        if res.terminationStatus != 0 {
-            let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if output.terminationStatus != 0 {
+            let msg = trimmedUTF8(output.stderr)
             if let pwdErr = classifyArchivePasswordError(
-                status: res.terminationStatus,
+                status: output.terminationStatus,
                 stderr: msg,
-                stdout: String(decoding: res.stdout, as: UTF8.self),
+                stdout: String(decoding: output.stdout, as: UTF8.self),
                 kind: kind,
                 archiveName: archiveURL.lastPathComponent,
-                passwordProvided: validPassword != nil
+                passwordProvided: passwordProvided
             ) {
                 return .failure(pwdErr)
             }
             return .failure(FileOpError(message: msg.isEmpty ? "提取归档条目失败" : msg))
         }
-
-        let finalizeResult: Result<Int, FileOpError> = await BlockingIOExecutor.run(qos: .userInitiated) {
-            if case .failure(let containmentErr) = verifyExtractedContainment(in: stagingDir) {
-                return .failure(containmentErr)
-            }
-            if case .failure(let quarantineErr) = FileQuarantine.propagate(from: archiveURL, to: stagingDir) {
-                return .failure(quarantineErr)
-            }
-            do {
-                try moveVerifiedContents(from: stagingDir, to: destination)
-            } catch {
-                return .failure(FileOpError.from(error, action: "移动已解压文件"))
-            }
-            return .success(safePaths.count)
-        }
-        return finalizeResult
-    }
-
-    private struct ExtractCommandSpec: Sendable {
-        let executableURL: URL
-        let arguments: [String]
-        let environment: [String: String]
+        return .success(())
     }
 
     private static func buildFullExtractCommand(
         archiveURL: URL,
         stagingDir: URL,
         password: String?
-    ) -> Result<ExtractCommandSpec, FileOpError> {
-        var env = ProcessInfo.processInfo.environment
-        env["LC_ALL"] = "en_US.UTF-8"
-
+    ) -> Result<ArchiveCommandSpec, FileOpError> {
         let kind = archiveKind(for: archiveURL)
         switch kind {
         case .rar:
@@ -1365,12 +1309,12 @@ public enum ArchiveBrowseService {
                 var args = ["x", "-y"]
                 args.append(password.map { "-p\($0)" } ?? "-p-")
                 args.append(contentsOf: ["-o\(stagingDir.path)", archiveURL.path])
-                return .success(ExtractCommandSpec(executableURL: URL(fileURLWithPath: path), arguments: args, environment: env))
+                return .success(ArchiveCommandSpec(executableURL: URL(fileURLWithPath: path), arguments: args, captureStdout: false))
             case .unar(_, let unarPath):
                 var args = ["-f", "-D"]
                 args.append(contentsOf: ["-p", password ?? ""])
                 args.append(contentsOf: ["-o", stagingDir.path, archiveURL.standardizedFileURL.path])
-                return .success(ExtractCommandSpec(executableURL: URL(fileURLWithPath: unarPath), arguments: args, environment: env))
+                return .success(ArchiveCommandSpec(executableURL: URL(fileURLWithPath: unarPath), arguments: args, captureStdout: false))
             }
 
         case .zip:
@@ -1380,10 +1324,10 @@ public enum ArchiveBrowseService {
             }
             args.append(contentsOf: ["-d", stagingDir.path, archiveURL.path])
             return .success(
-                ExtractCommandSpec(
+                ArchiveCommandSpec(
                     executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
                     arguments: args,
-                    environment: env
+                    captureStdout: false
                 )
             )
 
@@ -1392,36 +1336,36 @@ public enum ArchiveBrowseService {
                 switch tool {
                 case .sevenZZ(let path):
                     return .success(
-                        ExtractCommandSpec(
+                        ArchiveCommandSpec(
                             executableURL: URL(fileURLWithPath: path),
                             arguments: ["x", "-y", "-p\(password)", "-o\(stagingDir.path)", archiveURL.path],
-                            environment: env
+                            captureStdout: false
                         )
                     )
                 case .unar(_, let unarPath):
                     return .success(
-                        ExtractCommandSpec(
+                        ArchiveCommandSpec(
                             executableURL: URL(fileURLWithPath: unarPath),
                             arguments: ["-f", "-D", "-p", password, "-o", stagingDir.path, archiveURL.standardizedFileURL.path],
-                            environment: env
+                            captureStdout: false
                         )
                     )
                 }
             }
             return .success(
-                ExtractCommandSpec(
+                ArchiveCommandSpec(
                     executableURL: URL(fileURLWithPath: "/usr/bin/tar"),
                     arguments: ["-xf", archiveURL.path, "-C", stagingDir.path],
-                    environment: env
+                    captureStdout: false
                 )
             )
 
         case .tar, .tgz, .tarGz, .tbz2, .tarBz2, .txz, .tarXz, .none:
             return .success(
-                ExtractCommandSpec(
+                ArchiveCommandSpec(
                     executableURL: URL(fileURLWithPath: "/usr/bin/tar"),
                     arguments: ["-xf", archiveURL.path, "-C", stagingDir.path],
-                    environment: env
+                    captureStdout: false
                 )
             )
         }
@@ -1432,10 +1376,7 @@ public enum ArchiveBrowseService {
         archiveURL: URL,
         stagingDir: URL,
         password: String?
-    ) -> Result<ExtractCommandSpec, FileOpError> {
-        var env = ProcessInfo.processInfo.environment
-        env["LC_ALL"] = "en_US.UTF-8"
-
+    ) -> Result<ArchiveCommandSpec, FileOpError> {
         let kind = archiveKind(for: archiveURL)
         let escapedPaths = safePaths.map(escapeArchiveMemberPattern)
         if kind == .rar {
@@ -1448,25 +1389,13 @@ public enum ArchiveBrowseService {
                 args.append(password.map { "-p\($0)" } ?? "-p-")
                 args.append(contentsOf: ["-o\(stagingDir.path)", archiveURL.path, "--"])
                 args.append(contentsOf: safePaths)
-                return .success(
-                    ExtractCommandSpec(
-                        executableURL: URL(fileURLWithPath: path),
-                        arguments: args,
-                        environment: env
-                    )
-                )
+                return .success(ArchiveCommandSpec(executableURL: URL(fileURLWithPath: path), arguments: args))
             case .unar(_, let unarPath):
                 var args = ["-f", "-D"]
                 args.append(contentsOf: ["-p", password ?? ""])
                 args.append(contentsOf: ["-o", stagingDir.path, archiveURL.standardizedFileURL.path])
                 args.append(contentsOf: safePaths)
-                return .success(
-                    ExtractCommandSpec(
-                        executableURL: URL(fileURLWithPath: unarPath),
-                        arguments: args,
-                        environment: env
-                    )
-                )
+                return .success(ArchiveCommandSpec(executableURL: URL(fileURLWithPath: unarPath), arguments: args))
             }
         } else if kind == .zip {
             var args = ["-o", "-q"]
@@ -1475,38 +1404,29 @@ public enum ArchiveBrowseService {
             }
             args.append(contentsOf: ["-d", stagingDir.path, archiveURL.path])
             args.append(contentsOf: escapedPaths)
-            return .success(
-                ExtractCommandSpec(
-                    executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
-                    arguments: args,
-                    environment: env
-                )
-            )
+            return .success(ArchiveCommandSpec(executableURL: URL(fileURLWithPath: "/usr/bin/unzip"), arguments: args))
         } else if kind == .sevenZ, let password, !password.isEmpty, let tool = availableRarTool() {
             switch tool {
             case .sevenZZ(let path):
                 return .success(
-                    ExtractCommandSpec(
+                    ArchiveCommandSpec(
                         executableURL: URL(fileURLWithPath: path),
-                        arguments: ["x", "-y", "-p\(password)", "-o\(stagingDir.path)", archiveURL.path, "--"] + safePaths,
-                        environment: env
+                        arguments: ["x", "-y", "-p\(password)", "-o\(stagingDir.path)", archiveURL.path, "--"] + safePaths
                     )
                 )
             case .unar(_, let unarPath):
                 return .success(
-                    ExtractCommandSpec(
+                    ArchiveCommandSpec(
                         executableURL: URL(fileURLWithPath: unarPath),
-                        arguments: ["-f", "-D", "-p", password, "-o", stagingDir.path, archiveURL.standardizedFileURL.path] + safePaths,
-                        environment: env
+                        arguments: ["-f", "-D", "-p", password, "-o", stagingDir.path, archiveURL.standardizedFileURL.path] + safePaths
                     )
                 )
             }
         } else {
             return .success(
-                ExtractCommandSpec(
+                ArchiveCommandSpec(
                     executableURL: URL(fileURLWithPath: "/usr/bin/tar"),
-                    arguments: ["-xf", archiveURL.path, "-C", stagingDir.path, "--"] + escapedPaths,
-                    environment: env
+                    arguments: ["-xf", archiveURL.path, "-C", stagingDir.path, "--"] + escapedPaths
                 )
             )
         }
@@ -1596,12 +1516,17 @@ public enum ArchiveBrowseService {
         }
     }
 
-    public static func previewDataResult(
+    private enum PreviewPlan: Sendable {
+        case stream(ArchiveCommandSpec, kind: ArchiveKind?, passwordProvided: Bool)
+        case unarStaging(unarPath: String, safePath: String, kind: ArchiveKind?, password: String?)
+    }
+
+    private static func preparePreviewPlan(
         for entryPath: String,
         in archiveURL: URL,
-        maxBytes: Int = 256 * 1024,
-        password: String? = nil
-    ) -> Result<Data, FileOpError> {
+        maxBytes: Int,
+        password: String?
+    ) -> Result<PreviewPlan, FileOpError> {
         guard let safe = sanitizeRelativePath(entryPath), maxBytes > 0 else {
             return .failure(FileOpError(message: "无效的归档预览路径"))
         }
@@ -1624,23 +1549,14 @@ public enum ArchiveBrowseService {
                 var args = ["x", "-so", "-y"]
                 args.append(validPassword.map { "-p\($0)" } ?? "-p-")
                 args.append(contentsOf: [archiveURL.path, "--", safe])
-                return runCappedPreviewProcess(
+                let spec = ArchiveCommandSpec(
                     executableURL: URL(fileURLWithPath: path),
                     arguments: args,
-                    maxBytes: maxBytes,
-                    kind: kind,
-                    archiveName: archiveURL.lastPathComponent,
-                    passwordProvided: validPassword != nil
+                    maxStdoutBytes: maxBytes
                 )
+                return .success(.stream(spec, kind: kind, passwordProvided: validPassword != nil))
             case .unar(_, let unarPath):
-                return previewViaUnarStaging(
-                    unarPath: unarPath,
-                    safePath: safe,
-                    archiveURL: archiveURL,
-                    maxBytes: maxBytes,
-                    password: validPassword,
-                    kind: kind
-                )
+                return .success(.unarStaging(unarPath: unarPath, safePath: safe, kind: kind, password: validPassword))
             }
         }
 
@@ -1656,125 +1572,91 @@ public enum ArchiveBrowseService {
                 args.append(contentsOf: ["-P", validPassword])
             }
             args.append(contentsOf: [archiveURL.path, escapeArchiveMemberPattern(safe)])
-            return runCappedPreviewProcess(
+            let spec = ArchiveCommandSpec(
                 executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
                 arguments: args,
-                maxBytes: maxBytes,
-                kind: kind,
-                archiveName: archiveURL.lastPathComponent,
-                passwordProvided: validPassword != nil
+                maxStdoutBytes: maxBytes
             )
+            return .success(.stream(spec, kind: kind, passwordProvided: validPassword != nil))
         }
 
         if kind == .sevenZ, let validPassword, let tool = availableRarTool() {
             switch tool {
             case .sevenZZ(let path):
-                return runCappedPreviewProcess(
+                let spec = ArchiveCommandSpec(
                     executableURL: URL(fileURLWithPath: path),
                     arguments: ["x", "-so", "-y", "-p\(validPassword)", archiveURL.path, "--", safe],
-                    maxBytes: maxBytes,
-                    kind: kind,
-                    archiveName: archiveURL.lastPathComponent,
-                    passwordProvided: true
+                    maxStdoutBytes: maxBytes
                 )
+                return .success(.stream(spec, kind: kind, passwordProvided: true))
             case .unar(_, let unarPath):
-                return previewViaUnarStaging(
-                    unarPath: unarPath,
-                    safePath: safe,
-                    archiveURL: archiveURL,
-                    maxBytes: maxBytes,
-                    password: validPassword,
-                    kind: kind
-                )
+                return .success(.unarStaging(unarPath: unarPath, safePath: safe, kind: kind, password: validPassword))
             }
         }
 
-        return runCappedPreviewProcess(
+        let spec = ArchiveCommandSpec(
             executableURL: URL(fileURLWithPath: "/usr/bin/tar"),
             arguments: ["-xOf", archiveURL.path, "--", escapeArchiveMemberPattern(safe)],
-            maxBytes: maxBytes,
-            kind: kind,
-            archiveName: archiveURL.lastPathComponent,
-            passwordProvided: validPassword != nil
+            maxStdoutBytes: maxBytes
         )
+        return .success(.stream(spec, kind: kind, passwordProvided: validPassword != nil))
     }
 
-    private static func runCappedPreviewProcess(
-        executableURL: URL,
-        arguments: [String],
-        maxBytes: Int,
+    private static func decodePreviewOutput(
+        _ output: ArchiveProcessOutput,
+        archiveURL: URL,
         kind: ArchiveKind?,
-        archiveName: String,
         passwordProvided: Bool
     ) -> Result<Data, FileOpError> {
-        let process = Process()
-        process.executableURL = executableURL
-        process.arguments = arguments
-        var env = ProcessInfo.processInfo.environment
-        env["LC_ALL"] = "en_US.UTF-8"
-        process.environment = env
-        process.standardInput = FileHandle.nullDevice
-
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-        let errBox = LockedDataBuffer()
-        let errHandle = errPipe.fileHandleForReading
-        errHandle.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-            } else {
-                errBox.append(chunk)
-            }
+        if output.cancelled {
+            return .failure(FileOpError(message: "任务已取消"))
         }
-
-        var processStarted = false
-        defer {
-            errHandle.readabilityHandler = nil
-            try? outPipe.fileHandleForReading.close()
-            try? errHandle.close()
-        }
-        do {
-            try process.run()
-            processStarted = true
-            var collected = Data()
-            let handle = outPipe.fileHandleForReading
-            while collected.count < maxBytes {
-                let remaining = maxBytes - collected.count
-                guard let chunk = try handle.read(upToCount: min(32 * 1024, remaining)), !chunk.isEmpty else {
-                    break
-                }
-                collected.append(chunk)
-            }
-            let truncatedByLimit = collected.count >= maxBytes
-            if process.isRunning {
-                process.terminate()
-            }
-            process.waitUntilExit()
-            let errText = String(decoding: errBox.snapshot(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if process.terminationStatus != 0 && (collected.isEmpty || !truncatedByLimit) {
-                if let pwdErr = classifyArchivePasswordError(
-                    status: process.terminationStatus,
-                    stderr: errText,
-                    kind: kind,
-                    archiveName: archiveName,
-                    passwordProvided: passwordProvided
-                ) {
-                    return .failure(pwdErr)
-                }
-                return .failure(FileOpError(message: errText.isEmpty ? "无法读取归档预览数据" : errText))
-            }
-            return .success(collected)
-        } catch {
-            if processStarted {
-                if process.isRunning {
-                    process.terminate()
-                }
-                process.waitUntilExit()
-            }
+        if let error = output.launchError {
             return .failure(FileOpError.from(error))
+        }
+        if output.terminationStatus != 0 && (output.stdout.isEmpty || !output.truncatedStdout) {
+            let errText = trimmedUTF8(output.stderr)
+            if let pwdErr = classifyArchivePasswordError(
+                status: output.terminationStatus,
+                stderr: errText,
+                kind: kind,
+                archiveName: archiveURL.lastPathComponent,
+                passwordProvided: passwordProvided
+            ) {
+                return .failure(pwdErr)
+            }
+            return .failure(FileOpError(message: errText.isEmpty ? "无法读取归档预览数据" : errText))
+        }
+        return .success(output.stdout)
+    }
+
+    public static func previewDataResult(
+        for entryPath: String,
+        in archiveURL: URL,
+        maxBytes: Int = 256 * 1024,
+        password: String? = nil
+    ) -> Result<Data, FileOpError> {
+        let plan: PreviewPlan
+        switch preparePreviewPlan(for: entryPath, in: archiveURL, maxBytes: maxBytes, password: password) {
+        case .success(let prepared):
+            plan = prepared
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        switch plan {
+        case .stream(let spec, let kind, let passwordProvided):
+            let output = executeSync(spec)
+            return decodePreviewOutput(output, archiveURL: archiveURL, kind: kind, passwordProvided: passwordProvided)
+        case .unarStaging(let unarPath, let safePath, let kind, let validPassword):
+            return previewViaUnarStaging(
+                unarPath: unarPath,
+                safePath: safePath,
+                archiveURL: archiveURL,
+                maxBytes: maxBytes,
+                password: validPassword,
+                kind: kind
+            )
         }
     }
 
@@ -1795,19 +1677,16 @@ public enum ArchiveBrowseService {
         }
         defer { try? fm.removeItem(at: stagingDir) }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: unarPath)
-        process.arguments = ["-f", "-D", "-p", password ?? "", "-o", stagingDir.path, archiveURL.standardizedFileURL.path, safePath]
-        var env = ProcessInfo.processInfo.environment
-        env["LC_ALL"] = "en_US.UTF-8"
-        process.environment = env
-
-        let res = runAndCapture(process, useNullStdin: true)
-        if res.status != 0 {
-            let errText = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            let outText = String(decoding: res.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let spec = ArchiveCommandSpec(
+            executableURL: URL(fileURLWithPath: unarPath),
+            arguments: ["-f", "-D", "-p", password ?? "", "-o", stagingDir.path, archiveURL.standardizedFileURL.path, safePath]
+        )
+        let output = executeSync(spec)
+        if output.terminationStatus != 0 {
+            let errText = trimmedUTF8(output.stderr)
+            let outText = trimmedUTF8(output.stdout)
             if let pwdErr = classifyArchivePasswordError(
-                status: res.status,
+                status: output.terminationStatus,
                 stderr: errText,
                 stdout: outText,
                 kind: kind,
@@ -1859,113 +1738,30 @@ public enum ArchiveBrowseService {
         if Task.isCancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
-        guard let safe = sanitizeRelativePath(entryPath), maxBytes > 0 else {
-            return .failure(FileOpError(message: "无效的归档预览路径"))
-        }
-        let validPassword: String?
-        switch normalizedPassword(password) {
-        case .success(let pwd): validPassword = pwd
-        case .failure(let err): return .failure(err)
-        }
-
-        let kind = archiveKind(for: archiveURL)
-        var env = ProcessInfo.processInfo.environment
-        env["LC_ALL"] = "en_US.UTF-8"
-
-        let executableURL: URL
-        let arguments: [String]
-
-        if kind == .rar {
-            guard !safe.hasPrefix("-") else {
-                return .failure(FileOpError(message: "不支持以 '-' 开头的 RAR 条目路径"))
-            }
-            guard let rarTool = availableRarTool() else {
-                return .failure(FileOpError(message: missingRarToolMessage))
-            }
-            switch rarTool {
-            case .sevenZZ(let path):
-                var args = ["x", "-so", "-y"]
-                args.append(validPassword.map { "-p\($0)" } ?? "-p-")
-                args.append(contentsOf: [archiveURL.path, "--", safe])
-                executableURL = URL(fileURLWithPath: path)
-                arguments = args
-            case .unar(_, let unarPath):
-                return await BlockingIOExecutor.run(qos: .userInitiated) {
-                    previewViaUnarStaging(
-                        unarPath: unarPath,
-                        safePath: safe,
-                        archiveURL: archiveURL,
-                        maxBytes: maxBytes,
-                        password: validPassword,
-                        kind: kind
-                    )
-                }
-            }
-        } else if kind == .zip {
-            guard !safe.hasPrefix("-") else {
-                return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
-            }
-            if zipContainsEncryptedEntries(at: archiveURL) && validPassword == nil {
-                return .failure(FileOpError.archivePasswordRequired(archiveName: archiveURL.lastPathComponent))
-            }
-            var args = ["-p"]
-            if let validPassword {
-                args.append(contentsOf: ["-P", validPassword])
-            }
-            args.append(contentsOf: [archiveURL.path, escapeArchiveMemberPattern(safe)])
-            executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-            arguments = args
-        } else if kind == .sevenZ, let validPassword, let tool = availableRarTool() {
-            switch tool {
-            case .sevenZZ(let path):
-                executableURL = URL(fileURLWithPath: path)
-                arguments = ["x", "-so", "-y", "-p\(validPassword)", archiveURL.path, "--", safe]
-            case .unar(_, let unarPath):
-                return await BlockingIOExecutor.run(qos: .userInitiated) {
-                    previewViaUnarStaging(
-                        unarPath: unarPath,
-                        safePath: safe,
-                        archiveURL: archiveURL,
-                        maxBytes: maxBytes,
-                        password: validPassword,
-                        kind: kind
-                    )
-                }
-            }
-        } else {
-            executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-            arguments = ["-xOf", archiveURL.path, "--", escapeArchiveMemberPattern(safe)]
+        let plan: PreviewPlan
+        switch preparePreviewPlan(for: entryPath, in: archiveURL, maxBytes: maxBytes, password: password) {
+        case .success(let prepared):
+            plan = prepared
+        case .failure(let err):
+            return .failure(err)
         }
 
-        let result = await AsyncProcessRunner.run(
-            executableURL: executableURL,
-            arguments: arguments,
-            environment: env,
-            captureStdout: true,
-            captureStderr: true,
-            useNullStdin: true,
-            maxStdoutBytes: maxBytes
-        )
-        if result.cancelled || Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
-        }
-        if let error = result.launchError {
-            return .failure(FileOpError.from(error))
-        }
-        if result.terminationStatus != 0 && (result.stdout.isEmpty || !result.truncatedStdout) {
-            let errText = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if let pwdErr = classifyArchivePasswordError(
-                status: result.terminationStatus,
-                stderr: errText,
-                kind: kind,
-                archiveName: archiveURL.lastPathComponent,
-                passwordProvided: validPassword != nil
-            ) {
-                return .failure(pwdErr)
+        switch plan {
+        case .stream(let spec, let kind, let passwordProvided):
+            let output = await executeAsync(spec)
+            return decodePreviewOutput(output, archiveURL: archiveURL, kind: kind, passwordProvided: passwordProvided)
+        case .unarStaging(let unarPath, let safePath, let kind, let validPassword):
+            return await BlockingIOExecutor.run(qos: .userInitiated) {
+                previewViaUnarStaging(
+                    unarPath: unarPath,
+                    safePath: safePath,
+                    archiveURL: archiveURL,
+                    maxBytes: maxBytes,
+                    password: validPassword,
+                    kind: kind
+                )
             }
-            return .failure(FileOpError(message: errText.isEmpty ? "无法读取归档预览数据" : errText))
         }
-        return .success(result.stdout)
     }
 
     // MARK: - 可写 ZIP 原子编辑（仅支持 .zip，同卷临时副本替换）
@@ -2054,18 +1850,15 @@ public enum ArchiveBrowseService {
         args.append("--")
         args.append(contentsOf: relativeTargets)
 
-        let process = Process()
-        process.currentDirectoryURL = payloadRoot
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-        process.arguments = args
-        var env = ProcessInfo.processInfo.environment
-        env["LC_ALL"] = "en_US.UTF-8"
-        process.environment = env
-
-        let res = runAndCapture(process, useNullStdin: true)
-        if res.status != 0 {
-            let errText = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            return .failure(FileOpError(message: errText.isEmpty ? "向 ZIP 归档添加条目失败（退出码 \(res.status)）" : errText))
+        let spec = ArchiveCommandSpec(
+            executableURL: URL(fileURLWithPath: "/usr/bin/zip"),
+            arguments: args,
+            currentDirectoryURL: payloadRoot
+        )
+        let output = executeSync(spec)
+        if output.terminationStatus != 0 {
+            let errText = trimmedUTF8(output.stderr)
+            return .failure(FileOpError(message: errText.isEmpty ? "向 ZIP 归档添加条目失败（退出码 \(output.terminationStatus)）" : errText))
         }
 
         let verifyDir = workDir.appendingPathComponent("verify", isDirectory: true)
@@ -2177,17 +1970,14 @@ public enum ArchiveBrowseService {
             return .failure(FileOpError.from(error, action: "创建 ZIP 临时删除副本"))
         }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-        process.arguments = ["-d", "-q", tempZipURL.path, "--"] + deleteSpecs
-        var env = ProcessInfo.processInfo.environment
-        env["LC_ALL"] = "en_US.UTF-8"
-        process.environment = env
-
-        let res = runAndCapture(process, useNullStdin: true)
-        if res.status != 0 {
-            let errText = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            return .failure(FileOpError(message: errText.isEmpty ? "从 ZIP 归档删除条目失败（退出码 \(res.status)）" : errText))
+        let spec = ArchiveCommandSpec(
+            executableURL: URL(fileURLWithPath: "/usr/bin/zip"),
+            arguments: ["-d", "-q", tempZipURL.path, "--"] + deleteSpecs
+        )
+        let output = executeSync(spec)
+        if output.terminationStatus != 0 {
+            let errText = trimmedUTF8(output.stderr)
+            return .failure(FileOpError(message: errText.isEmpty ? "从 ZIP 归档删除条目失败（退出码 \(output.terminationStatus)）" : errText))
         }
 
         do {
@@ -2236,25 +2026,36 @@ public enum ArchiveBrowseService {
         return escaped
     }
 
-    private static func verifyZipPassword(
+    private static func verifyZipPasswordCommandSpec(
         _ password: String,
         for url: URL,
         sampleMember: String?
-    ) -> Result<Void, FileOpError> {
+    ) -> ArchiveCommandSpec {
         var args = ["-t", "-q", "-P", password, url.path]
         if let sampleMember, !sampleMember.isEmpty, !sampleMember.hasPrefix("-") {
             args.append(escapeArchiveMemberPattern(sampleMember))
         }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-        process.arguments = args
-        let res = runAndCapture(process, useNullStdin: true)
-        if res.status == 0 {
+        return ArchiveCommandSpec(
+            executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
+            arguments: args,
+            environment: nil,
+            captureStdout: false
+        )
+    }
+
+    private static func decodeVerifyZipPasswordOutput(
+        _ output: ArchiveProcessOutput,
+        for url: URL
+    ) -> Result<Void, FileOpError> {
+        if output.cancelled {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
+        if output.launchError == nil && output.terminationStatus == 0 {
             return .success(())
         }
-        let errText = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let errText = trimmedUTF8(output.stderr)
         if let pwdErr = classifyArchivePasswordError(
-            status: res.status,
+            status: output.terminationStatus,
             stderr: errText,
             kind: .zip,
             archiveName: url.lastPathComponent,
@@ -2265,39 +2066,49 @@ public enum ArchiveBrowseService {
         return .failure(FileOpError.archiveWrongPassword(archiveName: url.lastPathComponent))
     }
 
+    private static func verifyZipPassword(
+        _ password: String,
+        for url: URL,
+        sampleMember: String?
+    ) -> Result<Void, FileOpError> {
+        let output = executeSync(verifyZipPasswordCommandSpec(password, for: url, sampleMember: sampleMember))
+        return decodeVerifyZipPasswordOutput(output, for: url)
+    }
+
     private static func verifyZipPasswordAsync(
         _ password: String,
         for url: URL,
         sampleMember: String?
     ) async -> Result<Void, FileOpError> {
-        var args = ["-t", "-q", "-P", password, url.path]
-        if let sampleMember, !sampleMember.isEmpty, !sampleMember.hasPrefix("-") {
-            args.append(escapeArchiveMemberPattern(sampleMember))
-        }
-        let res = await AsyncProcessRunner.run(
-            executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
-            arguments: args,
-            captureStdout: false,
-            captureStderr: true,
-            useNullStdin: true
+        let output = await executeAsync(verifyZipPasswordCommandSpec(password, for: url, sampleMember: sampleMember))
+        return decodeVerifyZipPasswordOutput(output, for: url)
+    }
+
+    private static func zipInfoCommandSpec(for url: URL) -> ArchiveCommandSpec {
+        ArchiveCommandSpec(
+            executableURL: URL(fileURLWithPath: "/usr/bin/zipinfo"),
+            arguments: ["-l", "-T", url.path],
+            environment: nil
         )
-        if res.cancelled || Task.isCancelled {
+    }
+
+    private static func decodeZipInfoOutput(_ output: ArchiveProcessOutput) -> Result<[ArchiveEntry], FileOpError> {
+        if output.cancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
-        if res.launchError == nil && res.terminationStatus == 0 {
-            return .success(())
+        if let error = output.launchError {
+            let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failure(FileOpError(message: msg.isEmpty ? "读取 ZIP 目录失败" : msg))
         }
-        let errText = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        if let pwdErr = classifyArchivePasswordError(
-            status: res.terminationStatus,
-            stderr: errText,
-            kind: .zip,
-            archiveName: url.lastPathComponent,
-            passwordProvided: true
-        ) {
-            return .failure(pwdErr)
+        if output.terminationStatus != 0 && output.terminationStatus != 1 {  // zipinfo returns 1 on empty/warnings
+            let msg = trimmedUTF8(output.stderr)
+            return .failure(FileOpError(message: msg.isEmpty ? "读取 ZIP 目录失败" : msg))
         }
-        return .failure(FileOpError.archiveWrongPassword(archiveName: url.lastPathComponent))
+        return .success(parseZipInfoOutput(String(decoding: output.stdout, as: UTF8.self)))
+    }
+
+    private static func sampleMemberForZipPasswordVerification(in entries: [ArchiveEntry]) -> String? {
+        entries.first(where: { !$0.isDirectory && !$0.path.hasPrefix("-") })?.path
     }
 
     private static func listZipEntries(in url: URL, password: String? = nil) -> Result<[ArchiveEntry], FileOpError> {
@@ -2306,27 +2117,21 @@ public enum ArchiveBrowseService {
             return .failure(FileOpError.archivePasswordRequired(archiveName: url.lastPathComponent))
         }
 
-        let entriesResult: Result<[ArchiveEntry], FileOpError>
+        let entries: [ArchiveEntry]
         // bsdtar (`LC_ALL=en_US.UTF-8`) preserves UTF-8 filenames in ZIPs without zipinfo's `?` replacement.
-        if case .success(let entries) = listTarEntries(in: url, ignoreMacOSJunk: true, kind: .zip, passwordProvided: password != nil) {
-            entriesResult = .success(entries)
+        if case .success(let tarEntries) = listTarEntries(in: url, ignoreMacOSJunk: true, kind: .zip, passwordProvided: password != nil) {
+            entries = tarEntries
         } else {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/zipinfo")
-            process.arguments = ["-l", "-T", url.path]
-            let res = runAndCapture(process, useNullStdin: true)
-            if res.status != 0 && res.status != 1 {  // zipinfo returns 1 on empty/warnings
-                let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                return .failure(FileOpError(message: msg.isEmpty ? "读取 ZIP 目录失败" : msg))
+            switch decodeZipInfoOutput(executeSync(zipInfoCommandSpec(for: url))) {
+            case .success(let zipInfoEntries):
+                entries = zipInfoEntries
+            case .failure(let err):
+                return .failure(err)
             }
-            entriesResult = .success(parseZipInfoOutput(String(decoding: res.stdout, as: UTF8.self)))
         }
 
-        guard case .success(let entries) = entriesResult else {
-            return entriesResult
-        }
         if isEncrypted, let password {
-            let sample = entries.first(where: { !$0.isDirectory && !$0.path.hasPrefix("-") })?.path
+            let sample = sampleMemberForZipPasswordVerification(in: entries)
             if case .failure(let pwdErr) = verifyZipPassword(password, for: url, sampleMember: sample) {
                 return .failure(pwdErr)
             }
@@ -2348,31 +2153,16 @@ public enum ArchiveBrowseService {
         if case .success(let tarEntries) = await listTarEntriesAsync(in: url, ignoreMacOSJunk: true, kind: .zip, passwordProvided: password != nil) {
             entries = tarEntries
         } else {
-            if Task.isCancelled {
-                return .failure(FileOpError(message: "任务已取消"))
+            switch decodeZipInfoOutput(await executeAsync(zipInfoCommandSpec(for: url))) {
+            case .success(let zipInfoEntries):
+                entries = zipInfoEntries
+            case .failure(let err):
+                return .failure(err)
             }
-
-            let res = await AsyncProcessRunner.run(
-                executableURL: URL(fileURLWithPath: "/usr/bin/zipinfo"),
-                arguments: ["-l", "-T", url.path],
-                useNullStdin: true
-            )
-            if res.cancelled || Task.isCancelled {
-                return .failure(FileOpError(message: "任务已取消"))
-            }
-            if let error = res.launchError {
-                let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-                return .failure(FileOpError(message: msg.isEmpty ? "读取 ZIP 目录失败" : msg))
-            }
-            if res.terminationStatus != 0 && res.terminationStatus != 1 {  // zipinfo returns 1 on empty/warnings
-                let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                return .failure(FileOpError(message: msg.isEmpty ? "读取 ZIP 目录失败" : msg))
-            }
-            entries = parseZipInfoOutput(String(decoding: res.stdout, as: UTF8.self))
         }
 
         if isEncrypted, let password {
-            let sample = entries.first(where: { !$0.isDirectory && !$0.path.hasPrefix("-") })?.path
+            let sample = sampleMemberForZipPasswordVerification(in: entries)
             if case .failure(let pwdErr) = await verifyZipPasswordAsync(password, for: url, sampleMember: sample) {
                 return .failure(pwdErr)
             }
@@ -2410,24 +2200,24 @@ public enum ArchiveBrowseService {
         return synthesizeAncestors(rawEntries)
     }
 
-    private static func listTarEntries(
-        in url: URL,
-        ignoreMacOSJunk: Bool = false,
-        kind: ArchiveKind? = nil,
-        passwordProvided: Bool = false
+    private static func decodeTarListOutput(
+        _ output: ArchiveProcessOutput,
+        url: URL,
+        ignoreMacOSJunk: Bool,
+        kind: ArchiveKind?,
+        passwordProvided: Bool
     ) -> Result<[ArchiveEntry], FileOpError> {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-        process.arguments = ["-tvf", url.path]
-        var env = ProcessInfo.processInfo.environment
-        env["LC_ALL"] = "en_US.UTF-8"
-        process.environment = env
-
-        let res = runAndCapture(process, useNullStdin: true)
-        if res.status != 0 {
-            let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if output.cancelled {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
+        if let error = output.launchError {
+            let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failure(FileOpError(message: msg.isEmpty ? "读取 TAR 归档失败" : msg))
+        }
+        if output.terminationStatus != 0 {
+            let msg = trimmedUTF8(output.stderr)
             if let pwdErr = classifyArchivePasswordError(
-                status: res.status,
+                status: output.terminationStatus,
                 stderr: msg,
                 kind: kind,
                 archiveName: url.lastPathComponent,
@@ -2437,8 +2227,17 @@ public enum ArchiveBrowseService {
             }
             return .failure(FileOpError(message: msg.isEmpty ? "读取 TAR 归档失败" : msg))
         }
+        return .success(parseTarOutput(String(decoding: output.stdout, as: UTF8.self), ignoreMacOSJunk: ignoreMacOSJunk))
+    }
 
-        return .success(parseTarOutput(String(decoding: res.stdout, as: UTF8.self), ignoreMacOSJunk: ignoreMacOSJunk))
+    private static func listTarEntries(
+        in url: URL,
+        ignoreMacOSJunk: Bool = false,
+        kind: ArchiveKind? = nil,
+        passwordProvided: Bool = false
+    ) -> Result<[ArchiveEntry], FileOpError> {
+        let output = executeSync(tarListCommandSpec(for: url))
+        return decodeTarListOutput(output, url: url, ignoreMacOSJunk: ignoreMacOSJunk, kind: kind, passwordProvided: passwordProvided)
     }
 
     private static func listTarEntriesAsync(
@@ -2447,40 +2246,8 @@ public enum ArchiveBrowseService {
         kind: ArchiveKind? = nil,
         passwordProvided: Bool = false
     ) async -> Result<[ArchiveEntry], FileOpError> {
-        if Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
-        }
-        var env = ProcessInfo.processInfo.environment
-        env["LC_ALL"] = "en_US.UTF-8"
-
-        let res = await AsyncProcessRunner.run(
-            executableURL: URL(fileURLWithPath: "/usr/bin/tar"),
-            arguments: ["-tvf", url.path],
-            environment: env,
-            useNullStdin: true
-        )
-        if res.cancelled || Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
-        }
-        if let error = res.launchError {
-            let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            return .failure(FileOpError(message: msg.isEmpty ? "读取 TAR 归档失败" : msg))
-        }
-        if res.terminationStatus != 0 {
-            let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if let pwdErr = classifyArchivePasswordError(
-                status: res.terminationStatus,
-                stderr: msg,
-                kind: kind,
-                archiveName: url.lastPathComponent,
-                passwordProvided: passwordProvided
-            ) {
-                return .failure(pwdErr)
-            }
-            return .failure(FileOpError(message: msg.isEmpty ? "读取 TAR 归档失败" : msg))
-        }
-
-        return .success(parseTarOutput(String(decoding: res.stdout, as: UTF8.self), ignoreMacOSJunk: ignoreMacOSJunk))
+        let output = await executeAsync(tarListCommandSpec(for: url))
+        return decodeTarListOutput(output, url: url, ignoreMacOSJunk: ignoreMacOSJunk, kind: kind, passwordProvided: passwordProvided)
     }
 
     private static func parseTarOutput(_ text: String, ignoreMacOSJunk: Bool) -> [ArchiveEntry] {
@@ -2570,71 +2337,81 @@ public enum ArchiveBrowseService {
         let linkTarget: String?
     }
 
-    private static func listRawRarEntries(
-        in url: URL,
-        password: String? = nil
-    ) -> Result<[RawRarEntry], FileOpError> {
+    private enum RarListBackend: Sendable {
+        case lsar
+        case sevenZZ
+    }
+
+    private static func buildRarListCommand(
+        for url: URL,
+        password: String?
+    ) -> Result<(spec: ArchiveCommandSpec, backend: RarListBackend), FileOpError> {
         guard let rarTool = availableRarTool() else {
             return .failure(FileOpError(message: missingRarToolMessage))
         }
-        let kind = archiveKind(for: url)
-        let process = Process()
-        var env = ProcessInfo.processInfo.environment
-        env["LC_ALL"] = "en_US.UTF-8"
-        process.environment = env
-
         switch rarTool {
         case .unar(let lsarPath, _):
-            process.executableURL = URL(fileURLWithPath: lsarPath)
             var args = ["-j"]
             if let password, !password.isEmpty {
                 args.append(contentsOf: ["-p", password])
             }
             args.append(url.standardizedFileURL.path)
-            process.arguments = args
-            let res = runAndCapture(process, useNullStdin: true)
-            guard res.status == 0 else {
-                let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                let out = String(decoding: res.stdout, as: UTF8.self)
-                if let pwdErr = classifyArchivePasswordError(
-                    status: res.status,
-                    stderr: msg,
-                    stdout: out,
-                    kind: kind,
-                    archiveName: url.lastPathComponent,
-                    passwordProvided: password != nil
-                ) {
-                    return .failure(pwdErr)
-                }
-                return .failure(FileOpError(message: msg.isEmpty ? "读取 RAR 归档失败" : msg))
-            }
-            return parseLsarJSON(res.stdout)
-
+            return .success((ArchiveCommandSpec(executableURL: URL(fileURLWithPath: lsarPath), arguments: args), .lsar))
         case .sevenZZ(let path):
-            process.executableURL = URL(fileURLWithPath: path)
             var args = ["l", "-slt", "-ba"]
             args.append(password.map { "-p\($0)" } ?? "-p-")
             args.append(url.path)
-            process.arguments = args
-            let res = runAndCapture(process, useNullStdin: true)
-            guard res.status == 0 else {
-                let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                let out = String(decoding: res.stdout, as: UTF8.self)
-                if let pwdErr = classifyArchivePasswordError(
-                    status: res.status,
-                    stderr: msg,
-                    stdout: out,
-                    kind: kind,
-                    archiveName: url.lastPathComponent,
-                    passwordProvided: password != nil
-                ) {
-                    return .failure(pwdErr)
-                }
-                return .failure(FileOpError(message: msg.isEmpty ? "读取 RAR 归档失败" : msg))
-            }
-            let text = String(decoding: res.stdout, as: UTF8.self)
-            return .success(parseSevenZZListing(text))
+            return .success((ArchiveCommandSpec(executableURL: URL(fileURLWithPath: path), arguments: args), .sevenZZ))
         }
+    }
+
+    private static func decodeRawRarListOutput(
+        _ output: ArchiveProcessOutput,
+        backend: RarListBackend,
+        url: URL,
+        passwordProvided: Bool
+    ) -> Result<[RawRarEntry], FileOpError> {
+        if output.cancelled {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
+        guard output.launchError == nil, output.terminationStatus == 0 else {
+            let msg = trimmedUTF8(output.stderr)
+            let out = String(decoding: output.stdout, as: UTF8.self)
+            if let pwdErr = classifyArchivePasswordError(
+                status: output.terminationStatus,
+                stderr: msg,
+                stdout: out,
+                kind: archiveKind(for: url),
+                archiveName: url.lastPathComponent,
+                passwordProvided: passwordProvided
+            ) {
+                return .failure(pwdErr)
+            }
+            let fallback = output.launchError?.localizedDescription ?? ""
+            let detail = msg.isEmpty ? fallback : msg
+            return .failure(FileOpError(message: detail.isEmpty ? "读取 RAR 归档失败" : detail))
+        }
+        switch backend {
+        case .lsar:
+            return parseLsarJSON(output.stdout)
+        case .sevenZZ:
+            return .success(parseSevenZZListing(String(decoding: output.stdout, as: UTF8.self)))
+        }
+    }
+
+    private static func listRawRarEntries(
+        in url: URL,
+        password: String? = nil
+    ) -> Result<[RawRarEntry], FileOpError> {
+        let plan: (spec: ArchiveCommandSpec, backend: RarListBackend)
+        switch buildRarListCommand(for: url, password: password) {
+        case .success(let built):
+            plan = built
+        case .failure(let err):
+            return .failure(err)
+        }
+        let output = executeSync(plan.spec)
+        return decodeRawRarListOutput(output, backend: plan.backend, url: url, passwordProvided: password != nil)
     }
 
     private static func listRawRarEntriesAsync(
@@ -2644,81 +2421,15 @@ public enum ArchiveBrowseService {
         if Task.isCancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
-        guard let rarTool = availableRarTool() else {
-            return .failure(FileOpError(message: missingRarToolMessage))
+        let plan: (spec: ArchiveCommandSpec, backend: RarListBackend)
+        switch buildRarListCommand(for: url, password: password) {
+        case .success(let built):
+            plan = built
+        case .failure(let err):
+            return .failure(err)
         }
-        let kind = archiveKind(for: url)
-        var env = ProcessInfo.processInfo.environment
-        env["LC_ALL"] = "en_US.UTF-8"
-
-        switch rarTool {
-        case .unar(let lsarPath, _):
-            var args = ["-j"]
-            if let password, !password.isEmpty {
-                args.append(contentsOf: ["-p", password])
-            }
-            args.append(url.standardizedFileURL.path)
-            let res = await AsyncProcessRunner.run(
-                executableURL: URL(fileURLWithPath: lsarPath),
-                arguments: args,
-                environment: env,
-                useNullStdin: true
-            )
-            if res.cancelled || Task.isCancelled {
-                return .failure(FileOpError(message: "任务已取消"))
-            }
-            guard res.launchError == nil, res.terminationStatus == 0 else {
-                let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                let out = String(decoding: res.stdout, as: UTF8.self)
-                if let pwdErr = classifyArchivePasswordError(
-                    status: res.terminationStatus,
-                    stderr: msg,
-                    stdout: out,
-                    kind: kind,
-                    archiveName: url.lastPathComponent,
-                    passwordProvided: password != nil
-                ) {
-                    return .failure(pwdErr)
-                }
-                let fallback = res.launchError?.localizedDescription ?? ""
-                let detail = msg.isEmpty ? fallback : msg
-                return .failure(FileOpError(message: detail.isEmpty ? "读取 RAR 归档失败" : detail))
-            }
-            return parseLsarJSON(res.stdout)
-
-        case .sevenZZ(let path):
-            var args = ["l", "-slt", "-ba"]
-            args.append(password.map { "-p\($0)" } ?? "-p-")
-            args.append(url.path)
-            let res = await AsyncProcessRunner.run(
-                executableURL: URL(fileURLWithPath: path),
-                arguments: args,
-                environment: env,
-                useNullStdin: true
-            )
-            if res.cancelled || Task.isCancelled {
-                return .failure(FileOpError(message: "任务已取消"))
-            }
-            guard res.launchError == nil, res.terminationStatus == 0 else {
-                let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                let out = String(decoding: res.stdout, as: UTF8.self)
-                if let pwdErr = classifyArchivePasswordError(
-                    status: res.terminationStatus,
-                    stderr: msg,
-                    stdout: out,
-                    kind: kind,
-                    archiveName: url.lastPathComponent,
-                    passwordProvided: password != nil
-                ) {
-                    return .failure(pwdErr)
-                }
-                let fallback = res.launchError?.localizedDescription ?? ""
-                let detail = msg.isEmpty ? fallback : msg
-                return .failure(FileOpError(message: detail.isEmpty ? "读取 RAR 归档失败" : detail))
-            }
-            let text = String(decoding: res.stdout, as: UTF8.self)
-            return .success(parseSevenZZListing(text))
-        }
+        let output = await executeAsync(plan.spec)
+        return decodeRawRarListOutput(output, backend: plan.backend, url: url, passwordProvided: password != nil)
     }
 
     private static func parseLsarJSON(_ data: Data) -> Result<[RawRarEntry], FileOpError> {
@@ -2829,14 +2540,9 @@ public enum ArchiveBrowseService {
         to destination: URL,
         password: String? = nil
     ) -> Result<Void, FileOpError> {
-        let rawResult = listRawRarEntries(in: archiveURL, password: password)
-        guard case .success(let rawEntries) = rawResult else {
-            if case .failure(let err) = rawResult {
-                return .failure(err)
-            }
-            return .failure(FileOpError(message: "拒绝解压：无法校验 RAR 归档内容"))
+        listRawRarEntries(in: archiveURL, password: password).flatMap {
+            validateRawRarEntries($0, destination: destination)
         }
-        return validateRawRarEntries(rawEntries, destination: destination)
     }
 
     private static func validateSafeRarExtractionAsync(
@@ -2844,14 +2550,9 @@ public enum ArchiveBrowseService {
         to destination: URL,
         password: String? = nil
     ) async -> Result<Void, FileOpError> {
-        let rawResult = await listRawRarEntriesAsync(in: archiveURL, password: password)
-        guard case .success(let rawEntries) = rawResult else {
-            if case .failure(let err) = rawResult {
-                return .failure(err)
-            }
-            return .failure(FileOpError(message: "拒绝解压：无法校验 RAR 归档内容"))
+        await listRawRarEntriesAsync(in: archiveURL, password: password).flatMap {
+            validateRawRarEntries($0, destination: destination)
         }
-        return validateRawRarEntries(rawEntries, destination: destination)
     }
 
     private static func validateRawRarEntries(_ rawEntries: [RawRarEntry], destination: URL) -> Result<Void, FileOpError> {
@@ -2898,21 +2599,11 @@ public enum ArchiveBrowseService {
     }
 
     private static func listRarEntries(in url: URL, password: String? = nil) -> Result<[ArchiveEntry], FileOpError> {
-        switch listRawRarEntries(in: url, password: password) {
-        case .failure(let err):
-            return .failure(err)
-        case .success(let rawItems):
-            return .success(convertRawRarEntries(rawItems))
-        }
+        listRawRarEntries(in: url, password: password).map(convertRawRarEntries)
     }
 
     private static func listRarEntriesAsync(in url: URL, password: String? = nil) async -> Result<[ArchiveEntry], FileOpError> {
-        switch await listRawRarEntriesAsync(in: url, password: password) {
-        case .failure(let err):
-            return .failure(err)
-        case .success(let rawItems):
-            return .success(convertRawRarEntries(rawItems))
-        }
+        await listRawRarEntriesAsync(in: url, password: password).map(convertRawRarEntries)
     }
 
     private static func convertRawRarEntries(_ rawItems: [RawRarEntry]) -> [ArchiveEntry] {
@@ -2980,6 +2671,249 @@ public enum ArchiveBrowseService {
         let hh = raw.dropFirst(9).prefix(2)
         let mi = raw.dropFirst(11).prefix(2)
         return "\(yyyy)-\(mm)-\(dd) \(hh):\(mi)"
+    }
+
+    // MARK: - 共享命令构建与进程传输
+
+    private struct ArchiveInputContext: Sendable {
+        let kind: ArchiveKind?
+        let password: String?
+
+        var shouldUseRarValidationBackend: Bool {
+            kind == .rar || (kind == .sevenZ && password != nil && ArchiveBrowseService.availableRarTool() != nil)
+        }
+    }
+
+    private struct ArchiveCommandSpec: Sendable {
+        let executableURL: URL
+        let arguments: [String]
+        let environment: [String: String]?
+        let currentDirectoryURL: URL?
+        let captureStdout: Bool
+        let captureStderr: Bool
+        let useNullStdin: Bool
+        let maxStdoutBytes: Int?
+
+        init(
+            executableURL: URL,
+            arguments: [String],
+            environment: [String: String]? = ArchiveBrowseService.utf8Environment(),
+            currentDirectoryURL: URL? = nil,
+            captureStdout: Bool = true,
+            captureStderr: Bool = true,
+            useNullStdin: Bool = true,
+            maxStdoutBytes: Int? = nil
+        ) {
+            self.executableURL = executableURL
+            self.arguments = arguments
+            self.environment = environment
+            self.currentDirectoryURL = currentDirectoryURL
+            self.captureStdout = captureStdout
+            self.captureStderr = captureStderr
+            self.useNullStdin = useNullStdin
+            self.maxStdoutBytes = maxStdoutBytes
+        }
+    }
+
+    private struct ArchiveProcessOutput: Sendable {
+        let terminationStatus: Int32
+        let terminationReason: Process.TerminationReason?
+        let stdout: Data
+        let stderr: Data
+        let cancelled: Bool
+        let truncatedStdout: Bool
+        let launchError: (any Error)?
+
+        init(
+            terminationStatus: Int32,
+            terminationReason: Process.TerminationReason? = nil,
+            stdout: Data = Data(),
+            stderr: Data = Data(),
+            cancelled: Bool = false,
+            truncatedStdout: Bool = false,
+            launchError: (any Error)? = nil
+        ) {
+            self.terminationStatus = terminationStatus
+            self.terminationReason = terminationReason
+            self.stdout = stdout
+            self.stderr = stderr
+            self.cancelled = cancelled
+            self.truncatedStdout = truncatedStdout
+            self.launchError = launchError
+        }
+    }
+
+    private static func utf8Environment() -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        env["LC_ALL"] = "en_US.UTF-8"
+        return env
+    }
+
+    private static func trimmedUTF8(_ data: Data) -> String {
+        String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func prepareArchiveContext(
+        for archiveURL: URL,
+        password: String?
+    ) -> Result<ArchiveInputContext, FileOpError> {
+        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
+            return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
+        }
+        switch normalizedPassword(password) {
+        case .success(let validPassword):
+            return .success(ArchiveInputContext(kind: archiveKind(for: archiveURL), password: validPassword))
+        case .failure(let err):
+            return .failure(err)
+        }
+    }
+
+    private static func tarListCommandSpec(for archiveURL: URL) -> ArchiveCommandSpec {
+        ArchiveCommandSpec(
+            executableURL: URL(fileURLWithPath: "/usr/bin/tar"),
+            arguments: ["-tvf", archiveURL.path]
+        )
+    }
+
+    private static func executeSync(
+        _ spec: ArchiveCommandSpec,
+        beforeRun: (@Sendable (Process) -> Void)? = nil
+    ) -> ArchiveProcessOutput {
+        if let maxBytes = spec.maxStdoutBytes {
+            return runCappedSyncProcess(spec, maxBytes: maxBytes)
+        }
+
+        let process = Process()
+        process.executableURL = spec.executableURL
+        process.arguments = spec.arguments
+        if let environment = spec.environment {
+            process.environment = environment
+        }
+        if let currentDirectoryURL = spec.currentDirectoryURL {
+            process.currentDirectoryURL = currentDirectoryURL
+        }
+
+        if !spec.captureStdout || beforeRun != nil {
+            do {
+                let result = try SubprocessRunner.run(
+                    process,
+                    options: SubprocessRunner.Options(
+                        standardInput: spec.useNullStdin ? .nullDevice : .inherit,
+                        captureStandardOutput: spec.captureStdout,
+                        beforeRun: beforeRun
+                    )
+                )
+                return ArchiveProcessOutput(
+                    terminationStatus: result.terminationStatus,
+                    terminationReason: result.terminationReason,
+                    stdout: result.stdout,
+                    stderr: result.stderr
+                )
+            } catch {
+                return ArchiveProcessOutput(terminationStatus: -1, launchError: error)
+            }
+        }
+
+        let res = runAndCapture(process, useNullStdin: spec.useNullStdin)
+        return ArchiveProcessOutput(
+            terminationStatus: res.status,
+            stdout: res.stdout,
+            stderr: res.stderr
+        )
+    }
+
+    private static func executeAsync(_ spec: ArchiveCommandSpec) async -> ArchiveProcessOutput {
+        if Task.isCancelled {
+            return ArchiveProcessOutput(terminationStatus: -1, cancelled: true)
+        }
+        let res = await AsyncProcessRunner.run(
+            executableURL: spec.executableURL,
+            arguments: spec.arguments,
+            environment: spec.environment,
+            currentDirectoryURL: spec.currentDirectoryURL,
+            captureStdout: spec.captureStdout,
+            captureStderr: spec.captureStderr,
+            useNullStdin: spec.useNullStdin,
+            maxStdoutBytes: spec.maxStdoutBytes
+        )
+        return ArchiveProcessOutput(
+            terminationStatus: res.terminationStatus,
+            stdout: res.stdout,
+            stderr: res.stderr,
+            cancelled: res.cancelled || Task.isCancelled,
+            truncatedStdout: res.truncatedStdout,
+            launchError: res.launchError
+        )
+    }
+
+    private static func runCappedSyncProcess(_ spec: ArchiveCommandSpec, maxBytes: Int) -> ArchiveProcessOutput {
+        let process = Process()
+        process.executableURL = spec.executableURL
+        process.arguments = spec.arguments
+        if let environment = spec.environment {
+            process.environment = environment
+        }
+        if let currentDirectoryURL = spec.currentDirectoryURL {
+            process.currentDirectoryURL = currentDirectoryURL
+        }
+        if spec.useNullStdin {
+            process.standardInput = FileHandle.nullDevice
+        }
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        let errBox = LockedDataBuffer()
+        let errHandle = errPipe.fileHandleForReading
+        errHandle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+            } else {
+                errBox.append(chunk)
+            }
+        }
+
+        var processStarted = false
+        defer {
+            errHandle.readabilityHandler = nil
+            try? outPipe.fileHandleForReading.close()
+            try? errHandle.close()
+        }
+        do {
+            try process.run()
+            processStarted = true
+            var collected = Data()
+            let handle = outPipe.fileHandleForReading
+            while collected.count < maxBytes {
+                let remaining = maxBytes - collected.count
+                guard let chunk = try handle.read(upToCount: min(32 * 1024, remaining)), !chunk.isEmpty else {
+                    break
+                }
+                collected.append(chunk)
+            }
+            let truncatedByLimit = collected.count >= maxBytes
+            if process.isRunning {
+                process.terminate()
+            }
+            process.waitUntilExit()
+            return ArchiveProcessOutput(
+                terminationStatus: process.terminationStatus,
+                terminationReason: process.terminationReason,
+                stdout: collected,
+                stderr: errBox.snapshot(),
+                truncatedStdout: truncatedByLimit
+            )
+        } catch {
+            if processStarted {
+                if process.isRunning {
+                    process.terminate()
+                }
+                process.waitUntilExit()
+            }
+            return ArchiveProcessOutput(terminationStatus: -1, launchError: error)
+        }
     }
 
     private static func runAndCapture(_ process: Process, useNullStdin: Bool = false) -> (status: Int32, stdout: Data, stderr: Data) {
