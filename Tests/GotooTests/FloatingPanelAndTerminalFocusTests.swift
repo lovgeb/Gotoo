@@ -427,4 +427,197 @@ struct FloatingPanelAndTerminalFocusTests {
             || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === secondaryControl)
         #expect(keptSecondary == true)
     }
+
+    @MainActor
+    @Test("CompactSearchPopoverController wires deterministic key-view loop across local and remote modes")
+    func compactSearchPopoverKeyViewLoopTraversal() throws {
+        let hostWindow = makeHostWindow()
+        defer { hostWindow.orderOut(nil) }
+
+        let anchorView = NSView(frame: NSRect(x: 16, y: 20, width: 44, height: 26))
+        hostWindow.contentView?.addSubview(anchorView)
+
+        let popover = CompactSearchPopoverController()
+        defer { popover.closePopover(reason: .hostWindowEvent) }
+
+        popover.present(
+            from: anchorView,
+            placement: .beside(sidebarFrameInWindow: NSRect(x: 0, y: 0, width: 62, height: 640)),
+            query: "",
+            scope: .currentFolder,
+            matchContent: false,
+            searchBackend: .local
+        )
+
+        let panel = try #require(popover.panelForTesting)
+        #expect(panel.autorecalculatesKeyViewLoop == false)
+        #expect(panel.initialFirstResponder === popover.searchFieldForTesting)
+        #expect(panel.contentViewController === popover)
+
+        func traverseKeyViewLoop(startingAt start: NSView, count: Int) -> [NSView] {
+            var visited: [NSView] = [start]
+            var current: NSView? = start
+            for _ in 0..<(count - 1) {
+                guard let next = current?.nextKeyView else { break }
+                visited.append(next)
+                current = next
+            }
+            return visited
+        }
+
+        // Local mode: searchField -> clearBtn -> folderScopeBtn -> spotlightScopeBtn -> contentToggleBtn -> quickChipButtons
+        var expectedLocal: [NSView] = [
+            popover.searchFieldForTesting,
+            popover.clearButtonForTesting,
+            popover.folderScopeButtonForTesting,
+            popover.spotlightScopeButtonForTesting,
+            popover.contentToggleButtonForTesting,
+        ]
+        expectedLocal.append(contentsOf: popover.quickChipButtonsForTesting)
+        let actualLocal = traverseKeyViewLoop(startingAt: popover.searchFieldForTesting, count: expectedLocal.count)
+        #expect(actualLocal.count == expectedLocal.count)
+        for (actual, expected) in zip(actualLocal, expectedLocal) {
+            #expect(actual === expected)
+        }
+        #expect(actualLocal.last?.nextKeyView === popover.searchFieldForTesting)
+
+        // Remote mode: disabled remoteScopeBtn and hidden local scope buttons are skipped, linking clearBtn directly to quickChipButtons
+        popover.updateState(query: "", scope: .remote, matchContent: false, searchBackend: .remote)
+        #expect(popover.remoteScopeButtonForTesting.isHidden == false)
+        #expect(popover.remoteScopeButtonForTesting.isEnabled == false)
+        #expect(popover.folderScopeButtonForTesting.isHidden == true)
+        #expect(popover.spotlightScopeButtonForTesting.isHidden == true)
+        #expect(popover.contentToggleButtonForTesting.isHidden == true)
+
+        var expectedRemote: [NSView] = [
+            popover.searchFieldForTesting,
+            popover.clearButtonForTesting,
+        ]
+        expectedRemote.append(contentsOf: popover.quickChipButtonsForTesting)
+        let actualRemote = traverseKeyViewLoop(startingAt: popover.searchFieldForTesting, count: expectedRemote.count)
+        #expect(actualRemote.count == expectedRemote.count)
+        for (actual, expected) in zip(actualRemote, expectedRemote) {
+            #expect(actual === expected)
+        }
+        #expect(popover.clearButtonForTesting.nextKeyView === popover.quickChipButtonsForTesting.first)
+        #expect(actualRemote.last?.nextKeyView === popover.searchFieldForTesting)
+
+        // Switching back to local mode restores all scope buttons in the loop
+        popover.updateState(query: "", scope: .currentFolder, matchContent: false, searchBackend: .local)
+        let restoredLocal = traverseKeyViewLoop(startingAt: popover.searchFieldForTesting, count: expectedLocal.count)
+        #expect(restoredLocal.count == expectedLocal.count)
+        for (actual, expected) in zip(restoredLocal, expectedLocal) {
+            #expect(actual === expected)
+        }
+    }
+
+    @MainActor
+    @Test("CompactSearchPopoverController preserves 1.0x baseline and scales without clipping at 200% text scale")
+    func compactSearchPopoverTextScaleAndWrappingLayout() throws {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        let hostWindow = makeHostWindow()
+        defer { hostWindow.orderOut(nil) }
+
+        let anchorView = NSView(frame: NSRect(x: 16, y: 20, width: 44, height: 26))
+        hostWindow.contentView?.addSubview(anchorView)
+
+        DesignTokens.configureTextScale(1.0)
+        let popover = CompactSearchPopoverController()
+        defer { popover.closePopover(reason: .hostWindowEvent) }
+
+        popover.present(
+            from: anchorView,
+            placement: .beside(sidebarFrameInWindow: NSRect(x: 0, y: 0, width: 62, height: 640)),
+            query: "",
+            scope: .currentFolder,
+            matchContent: false,
+            searchBackend: .local
+        )
+        let panel = try #require(popover.panelForTesting)
+        #expect((panel.contentViewController as? any TextScaleResponsive) != nil)
+
+        // 1. Exact 1.0x baseline sizes
+        #expect(popover.panelFrame.width == 288)
+        #expect(popover.panelFrame.height == 127)
+        #expect(popover.searchInputContainerForTesting.frame.height == 26)
+        #expect(popover.folderScopeButtonForTesting.frame.height == 24)
+        #expect(popover.spotlightScopeButtonForTesting.frame.height == 24)
+        #expect(popover.contentToggleButtonForTesting.frame.height == 24)
+        for chip in popover.quickChipButtonsForTesting {
+            #expect(chip.frame.height == 22)
+        }
+        #expect(Set(popover.quickChipButtonsForTesting.map { round($0.frame.minY) }).count == 1)
+
+        // 2. Live 200% text scale resize via TextScaleResponsive.applyTextScale()
+        DesignTokens.configureTextScale(2.0)
+        popover.applyTextScale()
+
+        let boundsAt200 = popover.view.bounds
+        #expect(popover.panelFrame.width > 288)
+        #expect(popover.panelFrame.height > 127)
+        #expect(popover.searchInputContainerForTesting.frame.height >= 52)
+        #expect(popover.searchInputContainerForTesting.frame.height >= ceil(popover.searchFieldForTesting.intrinsicContentSize.height))
+        #expect(popover.hintLabelForTesting.frame.height >= ceil(popover.hintLabelForTesting.intrinsicContentSize.height))
+
+        let visibleScopeButtons = [
+            popover.folderScopeButtonForTesting,
+            popover.spotlightScopeButtonForTesting,
+            popover.contentToggleButtonForTesting,
+        ]
+        for btn in visibleScopeButtons {
+            #expect(btn.frame.height >= 48)
+            #expect(btn.frame.height >= ceil(btn.intrinsicContentSize.height))
+            #expect(btn.frame.width >= ceil(btn.intrinsicContentSize.width))
+            #expect(boundsAt200.contains(btn.frame))
+        }
+        for i in 0..<visibleScopeButtons.count {
+            for j in (i + 1)..<visibleScopeButtons.count {
+                #expect(!visibleScopeButtons[i].frame.intersects(visibleScopeButtons[j].frame))
+            }
+        }
+
+        for chip in popover.quickChipButtonsForTesting {
+            #expect(chip.frame.height >= 44)
+            #expect(chip.frame.height >= ceil(chip.intrinsicContentSize.height))
+            #expect(chip.frame.width >= ceil(chip.intrinsicContentSize.width))
+            #expect(boundsAt200.contains(chip.frame))
+        }
+        for i in 0..<popover.quickChipButtonsForTesting.count {
+            for j in (i + 1)..<popover.quickChipButtonsForTesting.count {
+                #expect(!popover.quickChipButtonsForTesting[i].frame.intersects(popover.quickChipButtonsForTesting[j].frame))
+            }
+        }
+        #expect(boundsAt200.contains(popover.searchInputContainerForTesting.frame))
+        #expect(boundsAt200.contains(popover.hintLabelForTesting.frame))
+
+        // 3. Narrow screen width clamping wraps quickChipButtons onto multiple rows without overflow
+        popover.maxPanelWidthOverrideForTesting = 300
+        popover.applyTextScale()
+
+        let narrowBounds = popover.view.bounds
+        #expect(popover.panelFrame.width <= 300)
+        #expect(Set(popover.quickChipButtonsForTesting.map { round($0.frame.minY) }).count >= 2)
+        for chip in popover.quickChipButtonsForTesting {
+            #expect(narrowBounds.contains(chip.frame))
+        }
+        for i in 0..<popover.quickChipButtonsForTesting.count {
+            for j in (i + 1)..<popover.quickChipButtonsForTesting.count {
+                #expect(!popover.quickChipButtonsForTesting[i].frame.intersects(popover.quickChipButtonsForTesting[j].frame))
+            }
+        }
+
+        // 4. Restoring 1.0x restores exact baseline geometry
+        popover.maxPanelWidthOverrideForTesting = nil
+        DesignTokens.configureTextScale(1.0)
+        popover.applyTextScale()
+        #expect(popover.panelFrame.width == 288)
+        #expect(popover.panelFrame.height == 127)
+        #expect(popover.searchInputContainerForTesting.frame.height == 26)
+        #expect(popover.folderScopeButtonForTesting.frame.height == 24)
+        for chip in popover.quickChipButtonsForTesting {
+            #expect(chip.frame.height == 22)
+        }
+    }
 }

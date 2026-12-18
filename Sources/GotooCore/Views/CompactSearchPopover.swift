@@ -165,7 +165,7 @@ internal final class SidebarSearchClearButton: GotooFocusableView {
 
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        let pillSide = min(18, min(bounds.width, bounds.height))
+        let pillSide = min(DesignTokens.scaledDimension(18), min(bounds.width, bounds.height))
         let pillRect = NSRect(
             x: floor((bounds.width - pillSide) / 2),
             y: floor((bounds.height - pillSide) / 2),
@@ -210,7 +210,7 @@ internal final class SidebarSearchClearButton: GotooFocusableView {
 /// 紧凑侧栏（62pt）与隐藏侧栏底栏左下角共用的浮动搜索弹出对话框：
 /// 避免在窄栏内硬塞输入框导致折行与截断，提供作用域切换与常用搜索语法快捷筹码。
 @MainActor
-internal final class CompactSearchPopoverController: NSViewController, NSTextFieldDelegate, NSWindowDelegate {
+internal final class CompactSearchPopoverController: NSViewController, NSTextFieldDelegate, NSWindowDelegate, TextScaleResponsive {
 
     enum Placement {
         case beside(sidebarFrameInWindow: NSRect)
@@ -233,6 +233,14 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     var panelFrame: NSRect { panelHost.panelFrame }
     var searchFieldForTesting: GotooFocusAwareTextField { searchField }
     var searchInputContainerForTesting: NSView { searchBox }
+    var clearButtonForTesting: NSView { clearBtn }
+    var folderScopeButtonForTesting: GotooPillButton { folderScopeBtn }
+    var spotlightScopeButtonForTesting: GotooPillButton { spotlightScopeBtn }
+    var contentToggleButtonForTesting: GotooPillButton { contentToggleBtn }
+    var remoteScopeButtonForTesting: GotooPillButton { remoteScopeBtn }
+    var quickChipButtonsForTesting: [GotooPillButton] { quickChipButtons }
+    var hintLabelForTesting: NSTextField { hintLabel }
+    var maxPanelWidthOverrideForTesting: CGFloat?
     var currentTypographyTier: TypographyTier { typographyTier }
     var searchDebounceInterval: TimeInterval {
         get { searchDebouncer.interval }
@@ -243,16 +251,64 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     }
     var isContentToggleHiddenForTesting: Bool { contentToggleBtn.isHidden }
 
-    private let panelWidth: CGFloat = 288
-    private let headerHeight: CGFloat = 42
-    private let scopeRowHeight: CGFloat = 32
-    private let chipsRowHeight: CGFloat = 28
-    private let footerHeight: CGFloat = 24
-    private var panelHeight: CGFloat {
-        headerHeight + 0.5 + scopeRowHeight + chipsRowHeight + 0.5 + footerHeight
+    private let basePanelWidth: CGFloat = 288
+    private let baseSearchBoxHeight: CGFloat = 26
+    private let baseHeaderHeight: CGFloat = 42
+    private let baseScopeButtonHeight: CGFloat = 24
+    private let baseScopeRowHeight: CGFloat = 32
+    private let baseChipButtonHeight: CGFloat = 22
+    private let baseChipsRowHeight: CGFloat = 28
+    private let baseFooterHeight: CGFloat = 24
+    private var basePanelHeight: CGFloat {
+        baseHeaderHeight + 0.5 + baseScopeRowHeight + baseChipsRowHeight + 0.5 + baseFooterHeight
+    }
+
+    private var isDefaultTextScale: Bool {
+        DesignTokens.activeTextScale <= 1.0
+    }
+
+    private var searchBoxHeight: CGFloat {
+        guard !isDefaultTextScale else { return baseSearchBoxHeight }
+        let fieldH = ceil(searchField.intrinsicContentSize.height)
+        return max(DesignTokens.scaledDimension(baseSearchBoxHeight), fieldH + 4)
+    }
+
+    private var headerHeight: CGFloat {
+        guard !isDefaultTextScale else { return baseHeaderHeight }
+        return max(DesignTokens.scaledDimension(baseHeaderHeight), searchBoxHeight + 16)
+    }
+
+    private var scopeButtonHeight: CGFloat {
+        guard !isDefaultTextScale else { return baseScopeButtonHeight }
+        let maxIntrinsic = visibleScopeRowButtons().map { ceil($0.intrinsicContentSize.height) }.max() ?? 0
+        return max(DesignTokens.scaledDimension(baseScopeButtonHeight), maxIntrinsic)
+    }
+
+    private var singleScopeRowHeight: CGFloat {
+        guard !isDefaultTextScale else { return baseScopeRowHeight }
+        return max(DesignTokens.scaledDimension(baseScopeRowHeight), scopeButtonHeight + 8)
+    }
+
+    private var chipButtonHeight: CGFloat {
+        guard !isDefaultTextScale else { return baseChipButtonHeight }
+        let maxIntrinsic = quickChipButtons.map { ceil($0.intrinsicContentSize.height) }.max() ?? 0
+        return max(DesignTokens.scaledDimension(baseChipButtonHeight), maxIntrinsic)
+    }
+
+    private var singleChipsRowHeight: CGFloat {
+        guard !isDefaultTextScale else { return baseChipsRowHeight }
+        return max(DesignTokens.scaledDimension(baseChipsRowHeight), chipButtonHeight + 6)
+    }
+
+    private var footerHeight: CGFloat {
+        guard !isDefaultTextScale else { return baseFooterHeight }
+        let hintH = ceil(hintLabel.intrinsicContentSize.height)
+        return max(DesignTokens.scaledDimension(baseFooterHeight), hintH + 6)
     }
 
     private let panelHost = FloatingPopoverPanelHost()
+    private weak var lastAnchorView: NSView?
+    private var lastPlacement: Placement?
     private var typographyTier: TypographyTier = .standard
     private var isFieldFocused = false
     private var currentQuery = ""
@@ -336,7 +392,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     }
 
     override func loadView() {
-        let root = FloatingPopoverSurfaceView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight))
+        let root = FloatingPopoverSurfaceView(frame: NSRect(x: 0, y: 0, width: basePanelWidth, height: basePanelHeight))
         root.onDidLayout = { [weak self] in
             self?.layoutContent()
         }
@@ -347,6 +403,9 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         super.viewDidLoad()
         setupViews()
         applyTheme()
+        if !isDefaultTextScale {
+            view.setFrameSize(resolvedPanelSize(for: nil))
+        }
     }
 
     private func setupViews() {
@@ -423,15 +482,27 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     }
 
     private func ensurePanel() -> FloatingPopoverPanel {
-        panelHost.ensurePanel(
-            initialSize: NSSize(width: panelWidth, height: panelHeight),
+        let initialSize = resolvedPanelSize(for: lastAnchorView)
+        return panelHost.ensurePanel(
+            initialSize: initialSize,
             contentView: view,
             delegate: self
         ) { [weak self] p in
+            p.contentViewController = self
             p.onCancelOperation = { [weak self] in
                 self?.clearAndExit()
             }
         }
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop() -> [NSView] {
+        guard isViewLoaded else { return [] }
+        return GotooKeyViewLoop.rebuild(
+            in: panelHost.panel,
+            orderedRoots: [view],
+            preferredInitialFirstResponder: searchField
+        )
     }
 
     func present(
@@ -446,6 +517,8 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         guard let hostWin = anchorView.window else { return }
 
         searchDebouncer.cancel()
+        lastAnchorView = anchorView
+        lastPlacement = placement
         currentQuery = query
         currentScope = searchBackend.normalizedScope(scope)
         currentMatchContent = searchBackend.allowsMatchContent ? matchContent : false
@@ -455,25 +528,12 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         let p = ensurePanel()
         p.appearance = AppState.shared.resolvedTheme.appearance
         applyTheme()
-        switch placement {
-        case .beside(let sidebarFrameInWindow):
-            panelHost.positionBesideAnchor(
-                anchorView,
-                referenceFrameInWindow: sidebarFrameInWindow,
-                width: panelWidth,
-                preferredHeight: panelHeight
-            )
-        case .above:
-            panelHost.positionAboveAnchor(
-                anchorView,
-                size: NSSize(width: panelWidth, height: panelHeight),
-                alignment: .leading,
-                gap: 6
-            )
-        }
+        let size = resolvedPanelSize(for: anchorView)
+        positionPanel(for: anchorView, placement: placement, size: size)
         panelHost.attachParentWindowObservers(to: hostWin) { [weak self] in
             self?.closePopover(reason: .hostWindowEvent)
         }
+        rebuildKeyViewLoop()
 
         panelHost.present(from: hostWin, stealFocus: true, initialFirstResponder: searchField)
         if !query.isEmpty, let editor = searchField.currentEditor() as? NSTextView {
@@ -514,7 +574,11 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         guard isViewLoaded else { return }
         updateHeaderControls()
         updateScopeButtons()
+        rebuildKeyViewLoop()
         updateSearchBoxAppearance()
+        if panelHost.isShown {
+            resizeAndRepositionPanel()
+        }
         layoutContent()
     }
 
@@ -561,6 +625,14 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         typographyTier = tier
         guard isViewLoaded else { return }
         applyTheme()
+        resizeAndRepositionPanel()
+        layoutContent()
+    }
+
+    func applyTextScale() {
+        guard isViewLoaded else { return }
+        applyTheme()
+        resizeAndRepositionPanel()
         layoutContent()
     }
 
@@ -583,6 +655,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         }
         for chip in quickChipButtons {
             chip.font = scale.microFont
+            chip.cornerRadius = isDefaultTextScale ? 9 : min(floor(chipButtonHeight / 2), DesignTokens.scaledDimension(9))
             chip.needsDisplay = true
         }
 
@@ -616,15 +689,16 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     private func updateHeaderControls() {
         let theme = AppState.shared.resolvedTheme
         let hasQuery = !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        searchIcon.pointSize = DesignTokens.scaledDimension(11)
         searchIcon.tintColor = hasQuery ? theme.accent : theme.inkTertiary
         if hasQuery {
             clearBtn.symbolName = "xmark.circle.fill"
-            clearBtn.symbolPointSize = 11
+            clearBtn.symbolPointSize = DesignTokens.scaledDimension(11)
             clearBtn.symbolWeight = .medium
             clearBtn.toolTip = "清除搜索 (Esc)"
         } else {
             clearBtn.symbolName = "xmark"
-            clearBtn.symbolPointSize = 9.5
+            clearBtn.symbolPointSize = isDefaultTextScale ? 9.5 : DesignTokens.scaledDimension(9.5)
             clearBtn.symbolWeight = .semibold
             clearBtn.toolTip = "关闭搜索 (Esc)"
         }
@@ -663,58 +737,220 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         }
     }
 
+    private func visibleScopeRowButtons() -> [GotooPillButton] {
+        if !searchBackend.allowsScopeSelection {
+            return [remoteScopeBtn]
+        }
+        return [folderScopeBtn, spotlightScopeBtn, contentToggleBtn]
+    }
+
+    private func scopeRowRequiredWidth() -> CGFloat {
+        let buttons = visibleScopeRowButtons()
+        let contentWidth = buttons.reduce(CGFloat(0)) { $0 + ceil($1.intrinsicContentSize.width) }
+        let gaps = CGFloat(max(0, buttons.count - 1)) * 4
+        return 16 + contentWidth + gaps
+    }
+
+    private func chipsSingleRowRequiredWidth() -> CGFloat {
+        let contentWidth = quickChipButtons.reduce(CGFloat(0)) { $0 + ceil($1.intrinsicContentSize.width) }
+        let gaps = CGFloat(max(0, quickChipButtons.count - 1)) * 5
+        return 16 + contentWidth + gaps
+    }
+
+    private func wrappedButtonRows(
+        _ buttons: [GotooPillButton],
+        forWidth width: CGFloat,
+        horizontalInset: CGFloat = 8,
+        spacing: CGFloat
+    ) -> [[GotooPillButton]] {
+        guard !buttons.isEmpty else { return [] }
+        let maxX = width - horizontalInset
+        var rows: [[GotooPillButton]] = []
+        var currentRow: [GotooPillButton] = []
+        var x = horizontalInset
+
+        for btn in buttons {
+            let bw = ceil(btn.intrinsicContentSize.width)
+            if !currentRow.isEmpty && x + bw > maxX {
+                rows.append(currentRow)
+                currentRow = [btn]
+                x = horizontalInset + bw + spacing
+            } else {
+                currentRow.append(btn)
+                x += bw + spacing
+            }
+        }
+        if !currentRow.isEmpty {
+            rows.append(currentRow)
+        }
+        return rows
+    }
+
+    private func scopeSectionHeight(forWidth width: CGFloat) -> CGFloat {
+        let rows = wrappedButtonRows(visibleScopeRowButtons(), forWidth: width, spacing: 4)
+        let rowCount = max(1, rows.count)
+        guard rowCount > 1 else { return singleScopeRowHeight }
+        let vPad = max(4, floor((singleScopeRowHeight - scopeButtonHeight) / 2))
+        let rowGap: CGFloat = 4
+        return vPad * 2 + CGFloat(rowCount) * scopeButtonHeight + CGFloat(rowCount - 1) * rowGap
+    }
+
+    private func chipsSectionHeight(forWidth width: CGFloat) -> CGFloat {
+        let rows = wrappedButtonRows(quickChipButtons, forWidth: width, spacing: 5)
+        let rowCount = max(1, rows.count)
+        guard rowCount > 1 else { return singleChipsRowHeight }
+        let vPad = max(3, floor((singleChipsRowHeight - chipButtonHeight) / 2))
+        let rowGap: CGFloat = 4
+        return vPad * 2 + CGFloat(rowCount) * chipButtonHeight + CGFloat(rowCount - 1) * rowGap
+    }
+
+    private func resolvedMaxAvailableWidth(for anchorView: NSView?) -> CGFloat? {
+        if let overrideWidth = maxPanelWidthOverrideForTesting {
+            return overrideWidth
+        }
+        let visibleFrame =
+            anchorView?.window?.screen?.visibleFrame
+            ?? panelHost.panel?.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+        return visibleFrame.map { floor($0.width - 16) }
+    }
+
+    private func resolvedPanelSize(for anchorView: NSView?) -> NSSize {
+        let baseWidth = DesignTokens.scaledDimension(basePanelWidth)
+        let desiredWidth = max(baseWidth, scopeRowRequiredWidth(), chipsSingleRowRequiredWidth())
+        let width: CGFloat
+        if let maxWidth = resolvedMaxAvailableWidth(for: anchorView) {
+            width = min(desiredWidth, max(160, maxWidth))
+        } else {
+            width = desiredWidth
+        }
+        let height = headerHeight + 0.5 + scopeSectionHeight(forWidth: width) + chipsSectionHeight(forWidth: width) + 0.5 + footerHeight
+        return NSSize(width: ceil(width), height: ceil(height))
+    }
+
+    private func positionPanel(for anchorView: NSView, placement: Placement, size: NSSize) {
+        switch placement {
+        case .beside(let sidebarFrameInWindow):
+            panelHost.positionBesideAnchor(
+                anchorView,
+                referenceFrameInWindow: sidebarFrameInWindow,
+                width: size.width,
+                preferredHeight: size.height
+            )
+        case .above:
+            panelHost.positionAboveAnchor(
+                anchorView,
+                size: size,
+                alignment: .leading,
+                gap: 6
+            )
+        }
+    }
+
+    private func resizeAndRepositionPanel() {
+        guard isViewLoaded else { return }
+        let size = resolvedPanelSize(for: lastAnchorView)
+        if let anchorView = lastAnchorView, let placement = lastPlacement, panelHost.panel != nil, anchorView.window != nil {
+            positionPanel(for: anchorView, placement: placement, size: size)
+        } else if let panel = panelHost.panel {
+            panel.setContentSize(size)
+        } else {
+            view.setFrameSize(size)
+        }
+    }
+
     private func layoutContent() {
         guard isViewLoaded else { return }
         let w = view.bounds.width
         let h = view.bounds.height
-        guard w > 40, h > headerHeight + footerHeight + 10 else { return }
+        let headerH = headerHeight
+        let footerH = footerHeight
+        guard w > 40, h > headerH + footerH + 10 else { return }
 
         let boxW = max(80, w - 16)
-        let boxH: CGFloat = 26
-        let boxY = h - 8 - boxH
+        let boxH = searchBoxHeight
+        let boxTopPad = floor((headerH - boxH) / 2)
+        let boxY = h - boxTopPad - boxH
         let boxFrame = NSRect(x: 8, y: boxY, width: boxW, height: boxH)
         if searchBox.frame != boxFrame {
             searchBox.frame = boxFrame
         }
 
-        searchIcon.frame = NSRect(x: 8, y: 0, width: 13, height: boxH)
-        let clearSide = DesignTokens.minPointerTarget
+        let iconW = DesignTokens.scaledDimension(13)
+        searchIcon.frame = NSRect(x: 8, y: 0, width: iconW, height: boxH)
+        let clearSide = min(boxH, DesignTokens.scaledDimension(DesignTokens.minPointerTarget))
         clearBtn.frame = NSRect(x: boxW - clearSide - 1, y: floor((boxH - clearSide) / 2), width: clearSide, height: clearSide)
+        let fieldLeft = searchIcon.frame.maxX + 5
         let fieldRight = clearBtn.frame.minX - 3
-        let fieldFrame = NSRect(x: 26, y: 0, width: max(40, fieldRight - 26), height: boxH)
+        let fieldFrame = NSRect(x: fieldLeft, y: 0, width: max(40, fieldRight - fieldLeft), height: boxH)
         if searchField.frame != fieldFrame {
             searchField.frame = fieldFrame
         }
         searchField.recenterEditorIfNeeded()
 
-        let headerDivY = h - headerHeight - 0.5
+        let headerDivY = h - headerH - 0.5
         headerDivider.frame = NSRect(x: 0, y: headerDivY, width: w, height: 0.5)
 
-        let scopeY = headerDivY - scopeRowHeight + floor((scopeRowHeight - 24) / 2)
-        var sx: CGFloat = 8
-        if !searchBackend.allowsScopeSelection {
-            let rw = ceil(remoteScopeBtn.intrinsicContentSize.width)
-            remoteScopeBtn.frame = NSRect(x: sx, y: scopeY, width: rw, height: 24)
-        } else {
-            for btn in [folderScopeBtn, spotlightScopeBtn] {
-                let bw = ceil(btn.intrinsicContentSize.width)
-                btn.frame = NSRect(x: sx, y: scopeY, width: bw, height: 24)
-                sx += bw + 4
+        let scopeBtnH = scopeButtonHeight
+        let scopeSecH = scopeSectionHeight(forWidth: w)
+        let scopeRows = wrappedButtonRows(visibleScopeRowButtons(), forWidth: w, spacing: 4)
+        if scopeRows.count <= 1 {
+            let scopeY = headerDivY - scopeSecH + floor((scopeSecH - scopeBtnH) / 2)
+            var sx: CGFloat = 8
+            if !searchBackend.allowsScopeSelection {
+                let rw = min(max(40, w - 16), ceil(remoteScopeBtn.intrinsicContentSize.width))
+                remoteScopeBtn.frame = NSRect(x: sx, y: scopeY, width: rw, height: scopeBtnH)
+            } else {
+                for btn in [folderScopeBtn, spotlightScopeBtn] {
+                    let bw = ceil(btn.intrinsicContentSize.width)
+                    btn.frame = NSRect(x: sx, y: scopeY, width: bw, height: scopeBtnH)
+                    sx += bw + 4
+                }
+                let cw = ceil(contentToggleBtn.intrinsicContentSize.width)
+                contentToggleBtn.frame = NSRect(x: max(sx, w - 8 - cw), y: scopeY, width: cw, height: scopeBtnH)
             }
-            let cw = ceil(contentToggleBtn.intrinsicContentSize.width)
-            contentToggleBtn.frame = NSRect(x: max(sx, w - 8 - cw), y: scopeY, width: cw, height: 24)
+        } else {
+            let vPad = max(4, floor((singleScopeRowHeight - scopeBtnH) / 2))
+            let rowGap: CGFloat = 4
+            for (rowIdx, row) in scopeRows.enumerated() {
+                let rowY = headerDivY - vPad - scopeBtnH - CGFloat(rowIdx) * (scopeBtnH + rowGap)
+                var sx: CGFloat = 8
+                for btn in row {
+                    let bw = min(max(40, w - 16), ceil(btn.intrinsicContentSize.width))
+                    btn.frame = NSRect(x: sx, y: rowY, width: bw, height: scopeBtnH)
+                    sx += bw + 4
+                }
+            }
         }
 
-        let chipsY = headerDivY - scopeRowHeight - chipsRowHeight + floor((chipsRowHeight - 22) / 2)
-        var cx: CGFloat = 8
-        for chip in quickChipButtons {
-            let cw = ceil(chip.intrinsicContentSize.width)
-            chip.frame = NSRect(x: cx, y: chipsY, width: cw, height: 22)
-            cx += cw + 5
+        let chipBtnH = chipButtonHeight
+        let chipsSecH = chipsSectionHeight(forWidth: w)
+        let chipRows = wrappedButtonRows(quickChipButtons, forWidth: w, spacing: 5)
+        let chipsTopY = headerDivY - scopeSecH
+        if chipRows.count <= 1 {
+            let chipsY = chipsTopY - chipsSecH + floor((chipsSecH - chipBtnH) / 2)
+            var cx: CGFloat = 8
+            for chip in quickChipButtons {
+                let cw = min(max(32, w - 16), ceil(chip.intrinsicContentSize.width))
+                chip.frame = NSRect(x: cx, y: chipsY, width: cw, height: chipBtnH)
+                cx += cw + 5
+            }
+        } else {
+            let vPad = max(3, floor((singleChipsRowHeight - chipBtnH) / 2))
+            let rowGap: CGFloat = 4
+            for (rowIdx, row) in chipRows.enumerated() {
+                let rowY = chipsTopY - vPad - chipBtnH - CGFloat(rowIdx) * (chipBtnH + rowGap)
+                var cx: CGFloat = 8
+                for chip in row {
+                    let cw = min(max(32, w - 16), ceil(chip.intrinsicContentSize.width))
+                    chip.frame = NSRect(x: cx, y: rowY, width: cw, height: chipBtnH)
+                    cx += cw + 5
+                }
+            }
         }
 
-        footerDivider.frame = NSRect(x: 0, y: footerHeight, width: w, height: 0.5)
-        hintLabel.frame = NSRect(x: 10, y: 0, width: w - 20, height: footerHeight)
+        footerDivider.frame = NSRect(x: 0, y: footerH, width: w, height: 0.5)
+        hintLabel.frame = NSRect(x: 10, y: 0, width: w - 20, height: footerH)
     }
 
     @objc private func folderScopeClicked() {
