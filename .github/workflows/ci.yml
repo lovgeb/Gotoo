@@ -12,6 +12,11 @@ on:
         required: false
         type: string
         default: ''
+      run_all:
+        description: 'Bypass changed-path filtering and run both Go and Swift jobs'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,7 +35,7 @@ jobs:
       swift: ${{ steps.filter.outputs.swift }}
     steps:
       - name: Checkout repository
-        if: github.event_name != 'workflow_call'
+        if: ${{ !(inputs.run_all == true) && inputs.ref == '' }}
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
@@ -41,6 +46,7 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          RUN_ALL: ${{ (inputs.run_all == true) || (inputs.ref != '') }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BEFORE_SHA: ${{ github.event.before }}
@@ -48,8 +54,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ "$EVENT_NAME" = "workflow_call" ]; then
-            echo "workflow_call event: enabling both go and swift jobs."
+          if [ "$RUN_ALL" = "true" ]; then
+            echo "workflow_call / run_all requested: enabling both go and swift jobs."
             {
               echo "go=true"
               echo "swift=true"
@@ -62,16 +68,16 @@ jobs:
 
           if [ "$EVENT_NAME" = "pull_request" ]; then
             if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
-              if ! CHANGED_FILES="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" 2>/dev/null || git diff --name-only HEAD^1 HEAD)"; then
+              if ! CHANGED_FILES="$(git -c core.quotePath=false diff --name-only "${BASE_SHA}...${HEAD_SHA}" 2>/dev/null || git -c core.quotePath=false diff --name-only HEAD^1 HEAD)"; then
                 FAIL_OPEN="true"
               fi
-            elif ! CHANGED_FILES="$(git diff --name-only HEAD^1 HEAD)"; then
+            elif ! CHANGED_FILES="$(git -c core.quotePath=false diff --name-only HEAD^1 HEAD)"; then
               FAIL_OPEN="true"
             fi
           elif [ "$EVENT_NAME" = "push" ]; then
             if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
               FAIL_OPEN="true"
-            elif ! CHANGED_FILES="$(git diff --name-only "${BEFORE_SHA}..${AFTER_SHA}")"; then
+            elif ! CHANGED_FILES="$(git -c core.quotePath=false diff --name-only "${BEFORE_SHA}..${AFTER_SHA}")"; then
               FAIL_OPEN="true"
             fi
           else
@@ -94,7 +100,7 @@ jobs:
             GO_CHANGED="true"
           fi
 
-          if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(Package\.swift|Package\.resolved|Sources/|Tests/|\.github/workflows/ci\.yml$)'; then
+          if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(Package\.swift$|Package\.resolved$|Sources/|Tests/|\.github/workflows/ci\.yml$)'; then
             SWIFT_CHANGED="true"
           fi
 
@@ -160,11 +166,13 @@ jobs:
           restore-keys: |
             xcode-27-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-
 
-      - name: Build Swift targets
-        run: swift build
+      - name: Build Swift targets and tests
+        run: swift build --build-tests
 
       - name: Run GotooAITests
-        run: swift test --filter GotooAITests
+        timeout-minutes: 10
+        run: script -q /dev/null swift test --skip-build --no-parallel --filter GotooAITests < /dev/null
 
       - name: Run GotooTests
-        run: swift test --filter GotooTests
+        timeout-minutes: 15
+        run: script -q /dev/null swift test --skip-build --no-parallel --filter GotooTests < /dev/null
