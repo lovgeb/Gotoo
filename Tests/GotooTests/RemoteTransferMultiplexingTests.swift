@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import GotooCore
@@ -37,8 +38,12 @@ struct RemoteTransferMultiplexingTests {
             socksProxyPort: 51234
         )
 
-        let sock1 = pool.controlSocketPath(for: config, targetSpec: "deploy-automation-user@very-long-hostname", tailscaleRoute: route)
-        let sock2 = pool.controlSocketPath(for: config, targetSpec: "deploy-automation-user@very-long-hostname", tailscaleRoute: route)
+        let sock1 = try #require(
+            pool.controlSocketPath(for: config, targetSpec: "deploy-automation-user@very-long-hostname", tailscaleRoute: route)
+        )
+        let sock2 = try #require(
+            pool.controlSocketPath(for: config, targetSpec: "deploy-automation-user@very-long-hostname", tailscaleRoute: route)
+        )
 
         #expect(sock1 == sock2)
         #expect(sock1.utf8.count <= SSHControlMasterPool.maxUnixSocketPathBytes)
@@ -83,6 +88,80 @@ struct RemoteTransferMultiplexingTests {
         #expect(pool.trackedSocketCount == 2)
         pool.closeAll()
         #expect(pool.trackedSocketCount == 0)
+    }
+
+    @Test("SSHControlMasterPool rejects symlink baseDirectoryPath without modifying target permissions")
+    func controlMasterPoolRejectsSymlinkDirectory() throws {
+        let root = try makeTempDir("gotoo-cm-symlink")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let targetDir = root.appendingPathComponent("target", isDirectory: true)
+        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: targetDir.path)
+
+        let symlinkURL = root.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: targetDir)
+
+        let config = ServerConnectionConfig(name: "SymlinkTest", kind: .sftp, host: "example.com", port: 22, username: "alice")
+
+        let pool = SSHControlMasterPool(baseDirectoryPath: symlinkURL.path)
+        #expect(pool.controlSocketPath(for: config, targetSpec: "alice@example.com") == nil)
+        #expect(pool.trackedSocketCount == 0)
+
+        let trailingSlashPool = SSHControlMasterPool(baseDirectoryPath: symlinkURL.path + "/")
+        #expect(trailingSlashPool.controlSocketPath(for: config, targetSpec: "alice@example.com") == nil)
+        #expect(trailingSlashPool.trackedSocketCount == 0)
+
+        let targetAttrs = try FileManager.default.attributesOfItem(atPath: targetDir.path)
+        let targetPerms = (targetAttrs[.posixPermissions] as? NSNumber)?.intValue
+        #expect(targetPerms == 0o755)
+    }
+
+    @Test("SSHControlMasterPool rejects directory with permissions wider than 0700")
+    func controlMasterPoolRejectsWidePermissions() throws {
+        let root = try makeTempDir("gotoo-cm-perms")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let wideDir = root.appendingPathComponent("wide", isDirectory: true)
+        try FileManager.default.createDirectory(at: wideDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wideDir.path)
+
+        let config = ServerConnectionConfig(name: "PermsTest", kind: .sftp, host: "example.com", port: 22, username: "alice")
+        let pool = SSHControlMasterPool(baseDirectoryPath: wideDir.path)
+
+        #expect(pool.controlSocketPath(for: config, targetSpec: "alice@example.com") == nil)
+        #expect(pool.trackedSocketCount == 0)
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: wideDir.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        #expect(perms == 0o755)
+    }
+
+    @Test("SSHControlMasterPool uses verified 0700 default directory within 103 bytes and rejects overly long custom paths")
+    func controlMasterPoolDefaultDirectoryAndPathLengthLimit() throws {
+        let defaultPool = SSHControlMasterPool()
+        defer {
+            defaultPool.closeAll()
+            if !defaultPool.socketDirectoryPath.isEmpty {
+                try? FileManager.default.removeItem(atPath: defaultPool.socketDirectoryPath)
+            }
+        }
+
+        let config = ServerConnectionConfig(name: "LengthTest", kind: .sftp, host: "example.com", port: 22, username: "alice")
+        let defaultSock = try #require(defaultPool.controlSocketPath(for: config, targetSpec: "alice@example.com"))
+        #expect(defaultSock.utf8.count <= SSHControlMasterPool.maxUnixSocketPathBytes)
+        #expect(defaultPool.socketDirectoryPath != "/tmp/gt-ssh-\(getuid())")
+
+        var st = stat()
+        #expect(Darwin.lstat(defaultPool.socketDirectoryPath, &st) == 0)
+        #expect((st.st_mode & S_IFMT) == S_IFDIR)
+        #expect(st.st_uid == Darwin.getuid())
+        #expect((st.st_mode & 0o777) == 0o700)
+
+        let overlyLongBase = "/tmp/" + String(repeating: "a", count: 80)
+        let longPool = SSHControlMasterPool(baseDirectoryPath: overlyLongBase)
+        #expect(longPool.controlSocketPath(for: config, targetSpec: "alice@example.com") == nil)
+        #expect(longPool.trackedSocketCount == 0)
     }
 
     // MARK: - 2. TransferInactivityWatchdog
