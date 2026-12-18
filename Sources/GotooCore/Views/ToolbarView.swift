@@ -390,12 +390,10 @@ public final class ToolbarView: NSView {
                 ? (summary.map { "\(primary.localizedName) · \($0)" } ?? "\(primary.localizedName)（\(unreadCount) 条未读提醒）")
                 : primary.localizedName
             pluginBtn.toolTip = GotooTooltipController.tooltipText(label, action: .toggleRightPlugin)
-            pluginBtn.setAccessibilityLabel(primary.localizedName)
         } else {
             pluginBtn.symbolName = PluginManifest.defaultSymbolName
             let label = unreadCount > 0 ? "右栏插件（\(unreadCount) 条未读提醒）" : "右栏插件"
             pluginBtn.toolTip = GotooTooltipController.tooltipText(label, action: .toggleRightPlugin)
-            pluginBtn.setAccessibilityLabel("右栏插件")
         }
     }
 
@@ -808,6 +806,8 @@ public final class ToolbarView: NSView {
     internal var pluginButtonForTesting: IconToolButton { pluginBtn }
     internal var terminalButtonForTesting: IconToolButton { terminalBtn }
     internal var previewButtonForTesting: IconToolButton { previewBtn }
+    internal var stashButtonForTesting: IconToolButton { stashBtn }
+    internal var overflowButtonForTesting: IconToolButton { overflowBtn }
 
     // MARK: - 状态同步
 
@@ -1623,16 +1623,35 @@ public final class IconToolButton: GotooFocusableView {
         }
     }
     public var badgeCount: Int = 0 {
-        didSet { needsDisplay = true }
+        didSet {
+            guard badgeCount != oldValue else { return }
+            notifyBadgeStateChanged()
+        }
     }
     public var badgeTone: GotooIndicatorTone = .accent {
-        didSet { needsDisplay = true }
+        didSet {
+            guard badgeTone != oldValue else { return }
+            notifyBadgeStateChanged()
+        }
     }
     public var showsIndicatorDot: Bool = false {
-        didSet { needsDisplay = true }
+        didSet {
+            guard showsIndicatorDot != oldValue else { return }
+            notifyBadgeStateChanged()
+        }
     }
     public var indicatorDotTone: GotooIndicatorTone = .success {
-        didSet { needsDisplay = true }
+        didSet {
+            guard indicatorDotTone != oldValue else { return }
+            notifyBadgeStateChanged()
+        }
+    }
+    internal var onAccessibilityNotificationPostedForTesting: ((NSAccessibility.Notification) -> Void)?
+
+    private func notifyBadgeStateChanged() {
+        needsDisplay = true
+        NSAccessibility.post(element: self, notification: .titleChanged)
+        onAccessibilityNotificationPostedForTesting?(.titleChanged)
     }
     public var cornerRadius: CGFloat = DesignTokens.radiusControl {
         didSet { needsDisplay = true }
@@ -1713,19 +1732,33 @@ public final class IconToolButton: GotooFocusableView {
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .button }
     public override func accessibilityLabel() -> String? {
-        if let explicit = super.accessibilityLabel(), !explicit.isEmpty {
-            return explicit
-        }
-        if let custom = customTooltipText {
-            let parsed = GotooTooltipController.parseTooltipLine(custom).label
-            if !parsed.isEmpty { return parsed }
-        }
-        if let title, !title.isEmpty {
-            return title
-        }
-        return symbolName
+        let baseLabel =
+            GotooAccessibilityHelpers.resolvedLabel(
+                title: title ?? "",
+                tooltip: customTooltipText,
+                explicitLabel: super.accessibilityLabel()
+            ) ?? symbolName
+        return GotooButtonBadgePresenter.accessibilityLabel(
+            baseLabel: baseLabel,
+            badgeCount: badgeCount,
+            badgeTone: badgeTone,
+            showsIndicatorDot: showsIndicatorDot,
+            indicatorDotTone: indicatorDotTone
+        )
     }
-    public override func accessibilityHelp() -> String? { customTooltipText }
+    public override func accessibilityHelp() -> String? {
+        let baseHelp = GotooAccessibilityHelpers.resolvedHelp(
+            tooltip: customTooltipText,
+            fallback: super.accessibilityHelp()
+        )
+        return GotooButtonBadgePresenter.accessibilityHelp(
+            baseHelp: baseHelp,
+            badgeCount: badgeCount,
+            badgeTone: badgeTone,
+            showsIndicatorDot: showsIndicatorDot,
+            indicatorDotTone: indicatorDotTone
+        )
+    }
     public override func accessibilityValue() -> Any? { isToggledOn ? 1 : 0 }
     public override func isAccessibilityEnabled() -> Bool { isEnabled }
     public override func accessibilityPerformPress() -> Bool {
@@ -1843,29 +1876,31 @@ public final class IconToolButton: GotooFocusableView {
         }
 
         if badgeCount > 0 {
-            let badgeText = badgeCount > 99 ? "99+" : "\(badgeCount)"
-            let bH: CGFloat = 13
-            let bW: CGFloat = badgeCount > 9 ? 16 : 13
-            let bRect = NSRect(x: bounds.width - bW - 1.5, y: bounds.height - bH - 1.5, width: bW, height: bH)
-            theme.indicatorColor(for: badgeTone).setFill()
-            NSBezierPath(roundedRect: bRect, xRadius: bH / 2, yRadius: bH / 2).fill()
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: DesignTokens.fontMicro(9),
-                .foregroundColor: theme.indicatorForegroundColor(for: badgeTone),
-            ]
-            GotooTextMetrics.drawOpticallyCenteredText(
-                badgeText,
-                attributes: attrs,
-                in: bRect,
-                alignment: .center,
+            GotooButtonBadgePresenter.drawBadge(
+                count: badgeCount,
+                tone: badgeTone,
+                in: bounds,
+                baseFont: DesignTokens.fontMicro(9),
+                theme: theme,
+                haloColor: theme.toolbarBackground.withAlphaComponent(0.90),
+                maxDisplayCount: 99,
+                minHeight: 13,
+                trailingInset: 1.5,
+                topInset: 1.5,
                 isFlipped: false,
                 backingScale: window?.backingScaleFactor ?? 2.0
             )
         } else if showsIndicatorDot && indicatorDotTone != .none {
-            let dotSize: CGFloat = 6
-            let dotRect = NSRect(x: bounds.width - 8, y: bounds.height - 8, width: dotSize, height: dotSize)
-            theme.indicatorColor(for: indicatorDotTone).setFill()
-            NSBezierPath(ovalIn: dotRect).fill()
+            GotooButtonBadgePresenter.drawIndicatorDot(
+                tone: indicatorDotTone,
+                in: bounds,
+                theme: theme,
+                haloColor: theme.toolbarBackground.withAlphaComponent(0.90),
+                baseSize: 7.0,
+                trailingInset: 1.5,
+                topInset: 1.5,
+                isFlipped: false
+            )
         }
 
         drawKeyboardFocusRingIfNeeded()

@@ -773,6 +773,9 @@ public final class StatusBarView: NSView {
     public var taskBadgeCountForTesting: Int { taskButton.badgeCount }
     public var taskBadgeToneForTesting: GotooIndicatorTone { taskButton.badgeTone }
     public var taskShowsIndicatorDotForTesting: Bool { taskButton.showsIndicatorDot }
+    internal var taskButtonForTesting: GotooPillButton { taskButton }
+    internal var aiInboxButtonForTesting: GotooPillButton { aiInboxBtn }
+    internal var aiTimelineButtonForTesting: GotooPillButton { aiTimelineBtn }
 
     public func setFreeSpaceTextForTesting(_ text: String) {
         freeSpaceLabel.stringValue = text
@@ -1705,12 +1708,41 @@ public final class StatusBarView: NSView {
             searchTriggerBtn.toolTip = GotooTooltipController.tooltipText("搜索文件", action: .focusSearch)
         }
         searchClearBtn.toolTip = "清除搜索 (Esc)"
+        let remoteCompletedSuffix: String? =
+            lastUnreadRemoteTransferCompletedCount > 0
+            ? String(
+                format: GotooL10n.text(
+                    "statusbar.tasks.remoteTransferCompletedSuffix",
+                    defaultValue: "%d remote transfer(s) completed"
+                ),
+                lastUnreadRemoteTransferCompletedCount
+            )
+            : nil
         if lastActiveTasks > 0 {
             let base = lastActiveTaskTooltipSummary ?? "进行中任务 (\(lastActiveTasks))"
-            let text = lastFailedTasks > 0 ? "\(base) · \(lastFailedTasks) 项失败" : base
-            taskButton.toolTip = GotooTooltipController.tooltipText(text, action: .showTasks)
+            var parts = [base]
+            if lastFailedTasks > 0 {
+                parts.append("\(lastFailedTasks) 项失败")
+            }
+            if let remoteCompletedSuffix {
+                parts.append(remoteCompletedSuffix)
+            }
+            taskButton.toolTip = GotooTooltipController.tooltipText(parts.joined(separator: " · "), action: .showTasks)
         } else if lastFailedTasks > 0 {
-            taskButton.toolTip = GotooTooltipController.tooltipText("任务队列（\(lastFailedTasks) 项失败）", action: .showTasks)
+            var text = "任务队列（\(lastFailedTasks) 项失败）"
+            if let remoteCompletedSuffix {
+                text += " · \(remoteCompletedSuffix)"
+            }
+            taskButton.toolTip = GotooTooltipController.tooltipText(text, action: .showTasks)
+        } else if lastUnreadRemoteTransferCompletedCount > 0 {
+            let text = String(
+                format: GotooL10n.text(
+                    "statusbar.tasks.remoteTransferCompleted",
+                    defaultValue: "Task Queue (%d remote transfer(s) completed)"
+                ),
+                lastUnreadRemoteTransferCompletedCount
+            )
+            taskButton.toolTip = GotooTooltipController.tooltipText(text, action: .showTasks)
         } else if lastTotalTasks > 0 {
             taskButton.toolTip = GotooTooltipController.tooltipText("任务队列 (\(lastTotalTasks) 条记录)", action: .showTasks)
         } else {
