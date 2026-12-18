@@ -1746,23 +1746,33 @@ public final class GotooPillButton: NSButton {
     }
     public var badgeCount: Int = 0 {
         didSet {
-            if badgeCount != oldValue { needsDisplay = true }
+            guard badgeCount != oldValue else { return }
+            notifyBadgeStateChanged()
         }
     }
     public var badgeTone: GotooIndicatorTone = .accent {
         didSet {
-            if badgeTone != oldValue { needsDisplay = true }
+            guard badgeTone != oldValue else { return }
+            notifyBadgeStateChanged()
         }
     }
     public var showsIndicatorDot: Bool = false {
         didSet {
-            if showsIndicatorDot != oldValue { needsDisplay = true }
+            guard showsIndicatorDot != oldValue else { return }
+            notifyBadgeStateChanged()
         }
     }
     public var indicatorDotTone: GotooIndicatorTone = .success {
         didSet {
-            if indicatorDotTone != oldValue { needsDisplay = true }
+            guard indicatorDotTone != oldValue else { return }
+            notifyBadgeStateChanged()
         }
+    }
+
+    private func notifyBadgeStateChanged() {
+        needsDisplay = true
+        NSAccessibility.post(element: self, notification: .titleChanged)
+        onAccessibilityNotificationPostedForTesting?(.titleChanged)
     }
 
     public func applyTheme() {
@@ -1971,17 +1981,31 @@ public final class GotooPillButton: NSButton {
     }
 
     public override func accessibilityLabel() -> String? {
-        GotooAccessibilityHelpers.resolvedLabel(
+        let baseLabel = GotooAccessibilityHelpers.resolvedLabel(
             title: title,
             tooltip: customTooltipText,
             explicitLabel: super.accessibilityLabel()
         )
+        return GotooButtonBadgePresenter.accessibilityLabel(
+            baseLabel: baseLabel,
+            badgeCount: badgeCount,
+            badgeTone: badgeTone,
+            showsIndicatorDot: showsIndicatorDot,
+            indicatorDotTone: indicatorDotTone
+        )
     }
 
     public override func accessibilityHelp() -> String? {
-        GotooAccessibilityHelpers.resolvedHelp(
+        let baseHelp = GotooAccessibilityHelpers.resolvedHelp(
             tooltip: customTooltipText,
             fallback: super.accessibilityHelp()
+        )
+        return GotooButtonBadgePresenter.accessibilityHelp(
+            baseHelp: baseHelp,
+            badgeCount: badgeCount,
+            badgeTone: badgeTone,
+            showsIndicatorDot: showsIndicatorDot,
+            indicatorDotTone: indicatorDotTone
         )
     }
 
@@ -2155,47 +2179,31 @@ public final class GotooPillButton: NSButton {
         )
 
         if badgeCount > 0 {
-            let badgeStr = badgeCount > 9 ? "9+" : "\(badgeCount)"
-            let badgeH: CGFloat = 11
-            let badgeW: CGFloat = badgeCount > 9 ? 15 : 11
-            let badgeRect = NSRect(
-                x: pillBounds.maxX - badgeW,
-                y: pillBounds.minY,
-                width: badgeW,
-                height: badgeH
-            )
-            let badgePath = NSBezierPath(roundedRect: badgeRect, xRadius: badgeH / 2, yRadius: badgeH / 2)
-            theme.statusBarBackground.withAlphaComponent(0.90).setStroke()
-            badgePath.lineWidth = 1.5
-            badgePath.stroke()
-            theme.indicatorColor(for: badgeTone).setFill()
-            badgePath.fill()
-            let badgeAttrs: [NSAttributedString.Key: Any] = [
-                .font: DesignTokens.fontMonoDigits(8.0, weight: .bold),
-                .foregroundColor: theme.indicatorForegroundColor(for: badgeTone),
-            ]
-            GotooTextMetrics.drawOpticallyCenteredText(
-                badgeStr,
-                attributes: badgeAttrs,
-                in: badgeRect,
-                alignment: .center,
+            GotooButtonBadgePresenter.drawBadge(
+                count: badgeCount,
+                tone: badgeTone,
+                in: pillBounds,
+                baseFont: DesignTokens.fontMonoDigits(8.0, weight: .bold),
+                theme: theme,
+                haloColor: theme.statusBarBackground.withAlphaComponent(0.90),
+                maxDisplayCount: 9,
+                minHeight: 11,
+                trailingInset: 0,
+                topInset: 0,
                 isFlipped: true,
                 backingScale: scale
             )
         } else if showsIndicatorDot && indicatorDotTone != .none {
-            let dotSize: CGFloat = 5.5
-            let dotRect = NSRect(
-                x: pillBounds.maxX - dotSize - 1.5,
-                y: pillBounds.minY + 1.5,
-                width: dotSize,
-                height: dotSize
+            GotooButtonBadgePresenter.drawIndicatorDot(
+                tone: indicatorDotTone,
+                in: pillBounds,
+                theme: theme,
+                haloColor: theme.statusBarBackground.withAlphaComponent(0.90),
+                baseSize: 6.5,
+                trailingInset: 1.5,
+                topInset: 1.5,
+                isFlipped: true
             )
-            let dotPath = NSBezierPath(ovalIn: dotRect)
-            theme.statusBarBackground.withAlphaComponent(0.90).setStroke()
-            dotPath.lineWidth = 1.5
-            dotPath.stroke()
-            theme.indicatorColor(for: indicatorDotTone).setFill()
-            dotPath.fill()
         }
 
         if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
@@ -5857,6 +5865,629 @@ public enum GotooAccessibilityHelpers {
         }
         guard !states.isEmpty else { return baseTitle }
         return "\(baseTitle)（\(states.joined(separator: "、"))）"
+    }
+
+    public static func badgeSummary(
+        badgeCount: Int,
+        badgeTone: GotooIndicatorTone,
+        showsIndicatorDot: Bool,
+        indicatorDotTone: GotooIndicatorTone
+    ) -> String? {
+        if badgeCount > 0 && badgeTone != .none {
+            switch badgeTone {
+            case .danger:
+                if badgeCount == 1 {
+                    return GotooL10n.text("a11y.badge.count.danger.one", defaultValue: "1 alert")
+                }
+                return String(
+                    format: GotooL10n.text("a11y.badge.count.danger.other", defaultValue: "%d alerts"),
+                    badgeCount
+                )
+            case .warning:
+                if badgeCount == 1 {
+                    return GotooL10n.text("a11y.badge.count.warning.one", defaultValue: "1 warning")
+                }
+                return String(
+                    format: GotooL10n.text("a11y.badge.count.warning.other", defaultValue: "%d warnings"),
+                    badgeCount
+                )
+            case .success:
+                if badgeCount == 1 {
+                    return GotooL10n.text("a11y.badge.count.success.one", defaultValue: "1 active")
+                }
+                return String(
+                    format: GotooL10n.text("a11y.badge.count.success.other", defaultValue: "%d active"),
+                    badgeCount
+                )
+            case .accent, .neutral, .none:
+                if badgeCount == 1 {
+                    return GotooL10n.text("a11y.badge.count.unread.one", defaultValue: "1 unread")
+                }
+                return String(
+                    format: GotooL10n.text("a11y.badge.count.unread.other", defaultValue: "%d unread"),
+                    badgeCount
+                )
+            }
+        }
+        if showsIndicatorDot && indicatorDotTone != .none {
+            switch indicatorDotTone {
+            case .danger:
+                return GotooL10n.text("a11y.badge.dot.danger", defaultValue: "Error alert")
+            case .warning:
+                return GotooL10n.text("a11y.badge.dot.warning", defaultValue: "Warning indicator")
+            case .success:
+                return GotooL10n.text("a11y.badge.dot.success", defaultValue: "Completed update")
+            case .accent:
+                return GotooL10n.text("a11y.badge.dot.accent", defaultValue: "New update")
+            case .neutral:
+                return GotooL10n.text("a11y.badge.dot.neutral", defaultValue: "Status indicator")
+            case .none:
+                return nil
+            }
+        }
+        return nil
+    }
+
+    public static func resolvedBadgeLabel(
+        baseLabel: String?,
+        badgeCount: Int,
+        badgeTone: GotooIndicatorTone,
+        showsIndicatorDot: Bool,
+        indicatorDotTone: GotooIndicatorTone
+    ) -> String? {
+        let trimmedBase = baseLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard
+            let summary = badgeSummary(
+                badgeCount: badgeCount,
+                badgeTone: badgeTone,
+                showsIndicatorDot: showsIndicatorDot,
+                indicatorDotTone: indicatorDotTone
+            )
+        else {
+            return baseLabel
+        }
+        if trimmedBase.isEmpty {
+            return summary
+        }
+        if trimmedBase.contains(summary) {
+            return trimmedBase
+        }
+        return String(
+            format: GotooL10n.text("a11y.badge.labelWithSummary", defaultValue: "%@, %@"),
+            trimmedBase,
+            summary
+        )
+    }
+
+    public static func resolvedBadgeHelp(
+        baseHelp: String?,
+        badgeCount: Int,
+        badgeTone: GotooIndicatorTone,
+        showsIndicatorDot: Bool,
+        indicatorDotTone: GotooIndicatorTone
+    ) -> String? {
+        let trimmedHelp = baseHelp?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard
+            let summary = badgeSummary(
+                badgeCount: badgeCount,
+                badgeTone: badgeTone,
+                showsIndicatorDot: showsIndicatorDot,
+                indicatorDotTone: indicatorDotTone
+            )
+        else {
+            return baseHelp
+        }
+        if trimmedHelp.isEmpty {
+            return summary
+        }
+        if trimmedHelp.contains(summary) {
+            return trimmedHelp
+        }
+        return String(
+            format: GotooL10n.text("a11y.badge.labelWithSummary", defaultValue: "%@, %@"),
+            trimmedHelp,
+            summary
+        )
+    }
+}
+
+/// Shared shape-coded badge & indicator dot presenter for `GotooPillButton` and `IconToolButton`.
+@MainActor
+public enum GotooButtonBadgePresenter {
+    public enum BadgeShape: String, Equatable, Sendable {
+        case capsule
+        case notchedRoundedSquare
+        case chamferedHexagon
+    }
+
+    public enum IndicatorDotShape: String, Equatable, Sendable {
+        case circle
+        case notchedSquareAlert
+        case diamondCheckmark
+        case warningTriangle
+        case hollowRing
+    }
+
+    public struct BadgeLayout: Equatable, Sendable {
+        public let rect: NSRect
+        public let text: String
+        public let shape: BadgeShape
+        public let tone: GotooIndicatorTone
+        public let fontSize: CGFloat
+        public let measuredTextSize: NSSize
+        public let isAbbreviated: Bool
+    }
+
+    public struct IndicatorDotLayout: Equatable, Sendable {
+        public let rect: NSRect
+        public let shape: IndicatorDotShape
+        public let tone: GotooIndicatorTone
+    }
+
+    public static func badgeShape(for tone: GotooIndicatorTone) -> BadgeShape {
+        switch tone {
+        case .danger, .warning:
+            return .notchedRoundedSquare
+        case .success:
+            return .chamferedHexagon
+        case .accent, .neutral, .none:
+            return .capsule
+        }
+    }
+
+    public static func badgeTextPrefix(for tone: GotooIndicatorTone) -> String {
+        switch tone {
+        case .danger, .warning:
+            return "!"
+        case .success:
+            return "✓"
+        case .accent, .neutral, .none:
+            return ""
+        }
+    }
+
+    public static func indicatorDotShape(for tone: GotooIndicatorTone) -> IndicatorDotShape {
+        switch tone {
+        case .danger:
+            return .notchedSquareAlert
+        case .warning:
+            return .warningTriangle
+        case .success:
+            return .diamondCheckmark
+        case .accent:
+            return .circle
+        case .neutral, .none:
+            return .hollowRing
+        }
+    }
+
+    public static func formattedBadgeText(count: Int, tone: GotooIndicatorTone, maxDisplayCount: Int) -> String {
+        let clampedCount = max(0, count)
+        let prefix = badgeTextPrefix(for: tone)
+        let digits = clampedCount > maxDisplayCount ? "\(maxDisplayCount)+" : "\(clampedCount)"
+        return "\(prefix)\(digits)"
+    }
+
+    public static func accessibilityLabel(
+        baseLabel: String?,
+        badgeCount: Int,
+        badgeTone: GotooIndicatorTone,
+        showsIndicatorDot: Bool,
+        indicatorDotTone: GotooIndicatorTone
+    ) -> String? {
+        GotooAccessibilityHelpers.resolvedBadgeLabel(
+            baseLabel: baseLabel,
+            badgeCount: badgeCount,
+            badgeTone: badgeTone,
+            showsIndicatorDot: showsIndicatorDot,
+            indicatorDotTone: indicatorDotTone
+        )
+    }
+
+    public static func accessibilityHelp(
+        baseHelp: String?,
+        badgeCount: Int,
+        badgeTone: GotooIndicatorTone,
+        showsIndicatorDot: Bool,
+        indicatorDotTone: GotooIndicatorTone
+    ) -> String? {
+        GotooAccessibilityHelpers.resolvedBadgeHelp(
+            baseHelp: baseHelp,
+            badgeCount: badgeCount,
+            badgeTone: badgeTone,
+            showsIndicatorDot: showsIndicatorDot,
+            indicatorDotTone: indicatorDotTone
+        )
+    }
+
+    private static func measureGlyphSize(for text: String, font: NSFont) -> NSSize {
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        let nsSize = (text as NSString).size(withAttributes: attrs)
+        let ink = GotooTextMetrics.opticalInkBounds(for: text, attributes: attrs)
+        return NSSize(
+            width: ceil(max(nsSize.width, ink.width)),
+            height: ceil(max(nsSize.height, ink.height))
+        )
+    }
+
+    public static func measureBadgeLayout(
+        count: Int,
+        tone: GotooIndicatorTone,
+        in containerBounds: NSRect,
+        baseFont: NSFont,
+        maxDisplayCount: Int = 99,
+        minHeight: CGFloat = 11,
+        trailingInset: CGFloat = 0,
+        topInset: CGFloat = 0,
+        isFlipped: Bool,
+        differentiateWithoutColor: Bool = false
+    ) -> BadgeLayout? {
+        guard count > 0, tone != .none, containerBounds.width > 0, containerBounds.height > 0 else {
+            return nil
+        }
+        let shape = badgeShape(for: tone)
+        let maxAllowedWidth = max(1, containerBounds.width - trailingInset)
+        let maxAllowedHeight = max(1, containerBounds.height - topInset)
+        let minHPad: CGFloat = shape == .chamferedHexagon ? 2.5 : 2.0
+        let minVPad: CGFloat = 1.0
+        let preferredHPad =
+            max(minHPad, round(baseFont.pointSize * (shape == .chamferedHexagon ? 0.32 : 0.26)))
+            + (differentiateWithoutColor ? 1.0 : 0.0)
+        let preferredVPad = max(minVPad, round(baseFont.pointSize * 0.14))
+
+        var text = formattedBadgeText(count: count, tone: tone, maxDisplayCount: maxDisplayCount)
+        var isAbbreviated = count > maxDisplayCount
+        var activeFont = baseFont
+        var measured = measureGlyphSize(for: text, font: activeFont)
+
+        if measured.width + preferredHPad * 2 > maxAllowedWidth, count > 9, maxDisplayCount > 9 {
+            text = formattedBadgeText(count: count, tone: tone, maxDisplayCount: 9)
+            isAbbreviated = true
+            measured = measureGlyphSize(for: text, font: activeFont)
+        }
+
+        var usedHPad = preferredHPad
+        var usedVPad = preferredVPad
+
+        if measured.width + usedHPad * 2 > maxAllowedWidth {
+            usedHPad = minHPad
+        }
+        if measured.height + usedVPad * 2 > maxAllowedHeight {
+            usedVPad = minVPad
+        }
+
+        let availableTextWidth = max(1, maxAllowedWidth - usedHPad * 2)
+        let availableTextHeight = max(1, maxAllowedHeight - usedVPad * 2)
+
+        if measured.width > availableTextWidth || measured.height > availableTextHeight {
+            let widthScale = availableTextWidth / max(1, measured.width)
+            let heightScale = availableTextHeight / max(1, measured.height)
+            let fitScale = min(1.0, min(widthScale, heightScale))
+            let fittedSize = max(6.5, floor(baseFont.pointSize * fitScale * 2.0) / 2.0)
+            if fittedSize < baseFont.pointSize {
+                activeFont = NSFont(descriptor: baseFont.fontDescriptor, size: fittedSize) ?? baseFont
+                measured = measureGlyphSize(for: text, font: activeFont)
+            }
+        }
+
+        let badgeHeight = min(maxAllowedHeight, ceil(max(minHeight, measured.height + usedVPad * 2)))
+        let badgeWidth = min(maxAllowedWidth, ceil(max(badgeHeight, measured.width + usedHPad * 2)))
+        let x = max(containerBounds.minX, containerBounds.maxX - badgeWidth - trailingInset)
+        let y =
+            isFlipped
+            ? min(containerBounds.maxY - badgeHeight, containerBounds.minY + topInset)
+            : max(containerBounds.minY, containerBounds.maxY - badgeHeight - topInset)
+
+        return BadgeLayout(
+            rect: NSRect(x: x, y: y, width: badgeWidth, height: badgeHeight),
+            text: text,
+            shape: shape,
+            tone: tone,
+            fontSize: activeFont.pointSize,
+            measuredTextSize: measured,
+            isAbbreviated: isAbbreviated
+        )
+    }
+
+    public static func measureIndicatorDotLayout(
+        tone: GotooIndicatorTone,
+        in containerBounds: NSRect,
+        baseSize: CGFloat = 6.5,
+        trailingInset: CGFloat = 1.5,
+        topInset: CGFloat = 1.5,
+        isFlipped: Bool,
+        textScale: CGFloat = DesignTokens.activeTextScale,
+        differentiateWithoutColor: Bool = false
+    ) -> IndicatorDotLayout? {
+        guard tone != .none, containerBounds.width > 0, containerBounds.height > 0 else {
+            return nil
+        }
+        let clampedScale = DesignTokens.clampedTextScale(textScale)
+        let scaleFactor = 1.0 + (clampedScale - 1.0) * 0.45
+        let rawSide = ceil(baseSize * scaleFactor) + (differentiateWithoutColor ? 1.0 : 0.0)
+        let maxSide = max(4.0, min(containerBounds.width - trailingInset, containerBounds.height - topInset))
+        let side = min(rawSide, maxSide)
+        let x = max(containerBounds.minX, containerBounds.maxX - side - trailingInset)
+        let y =
+            isFlipped
+            ? min(containerBounds.maxY - side, containerBounds.minY + topInset)
+            : max(containerBounds.minY, containerBounds.maxY - side - topInset)
+        return IndicatorDotLayout(
+            rect: NSRect(x: x, y: y, width: side, height: side),
+            shape: indicatorDotShape(for: tone),
+            tone: tone
+        )
+    }
+
+    public static func badgePath(in rect: NSRect, shape: BadgeShape, isFlipped: Bool) -> NSBezierPath {
+        switch shape {
+        case .capsule:
+            return NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2)
+        case .notchedRoundedSquare:
+            let notch = min(3.0, min(rect.width, rect.height) * 0.26)
+            let r = min(2.2, min(rect.width, rect.height) * 0.18)
+            let path = NSBezierPath()
+            if isFlipped {
+                path.move(to: NSPoint(x: rect.minX + notch, y: rect.minY))
+                path.line(to: NSPoint(x: rect.maxX - r, y: rect.minY))
+                path.curve(
+                    to: NSPoint(x: rect.maxX, y: rect.minY + r),
+                    controlPoint1: NSPoint(x: rect.maxX, y: rect.minY),
+                    controlPoint2: NSPoint(x: rect.maxX, y: rect.minY)
+                )
+                path.line(to: NSPoint(x: rect.maxX, y: rect.maxY - r))
+                path.curve(
+                    to: NSPoint(x: rect.maxX - r, y: rect.maxY),
+                    controlPoint1: NSPoint(x: rect.maxX, y: rect.maxY),
+                    controlPoint2: NSPoint(x: rect.maxX, y: rect.maxY)
+                )
+                path.line(to: NSPoint(x: rect.minX + r, y: rect.maxY))
+                path.curve(
+                    to: NSPoint(x: rect.minX, y: rect.maxY - r),
+                    controlPoint1: NSPoint(x: rect.minX, y: rect.maxY),
+                    controlPoint2: NSPoint(x: rect.minX, y: rect.maxY)
+                )
+                path.line(to: NSPoint(x: rect.minX, y: rect.minY + notch))
+                path.close()
+            } else {
+                path.move(to: NSPoint(x: rect.minX + notch, y: rect.maxY))
+                path.line(to: NSPoint(x: rect.maxX - r, y: rect.maxY))
+                path.curve(
+                    to: NSPoint(x: rect.maxX, y: rect.maxY - r),
+                    controlPoint1: NSPoint(x: rect.maxX, y: rect.maxY),
+                    controlPoint2: NSPoint(x: rect.maxX, y: rect.maxY)
+                )
+                path.line(to: NSPoint(x: rect.maxX, y: rect.minY + r))
+                path.curve(
+                    to: NSPoint(x: rect.maxX - r, y: rect.minY),
+                    controlPoint1: NSPoint(x: rect.maxX, y: rect.minY),
+                    controlPoint2: NSPoint(x: rect.maxX, y: rect.minY)
+                )
+                path.line(to: NSPoint(x: rect.minX + r, y: rect.minY))
+                path.curve(
+                    to: NSPoint(x: rect.minX, y: rect.minY + r),
+                    controlPoint1: NSPoint(x: rect.minX, y: rect.minY),
+                    controlPoint2: NSPoint(x: rect.minX, y: rect.minY)
+                )
+                path.line(to: NSPoint(x: rect.minX, y: rect.maxY - notch))
+                path.close()
+            }
+            return path
+        case .chamferedHexagon:
+            let bevel = min(3.2, min(rect.width * 0.24, rect.height * 0.34))
+            let path = NSBezierPath()
+            path.move(to: NSPoint(x: rect.minX + bevel, y: rect.minY))
+            path.line(to: NSPoint(x: rect.maxX - bevel, y: rect.minY))
+            path.line(to: NSPoint(x: rect.maxX, y: rect.midY))
+            path.line(to: NSPoint(x: rect.maxX - bevel, y: rect.maxY))
+            path.line(to: NSPoint(x: rect.minX + bevel, y: rect.maxY))
+            path.line(to: NSPoint(x: rect.minX, y: rect.midY))
+            path.close()
+            return path
+        }
+    }
+
+    public static func indicatorDotPath(in rect: NSRect, shape: IndicatorDotShape, isFlipped: Bool) -> NSBezierPath {
+        switch shape {
+        case .circle, .hollowRing:
+            return NSBezierPath(ovalIn: rect)
+        case .notchedSquareAlert:
+            let r = min(1.5, rect.width * 0.22)
+            return NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r)
+        case .diamondCheckmark:
+            let path = NSBezierPath()
+            path.move(to: NSPoint(x: rect.midX, y: rect.minY))
+            path.line(to: NSPoint(x: rect.maxX, y: rect.midY))
+            path.line(to: NSPoint(x: rect.midX, y: rect.maxY))
+            path.line(to: NSPoint(x: rect.minX, y: rect.midY))
+            path.close()
+            return path
+        case .warningTriangle:
+            let path = NSBezierPath()
+            if isFlipped {
+                path.move(to: NSPoint(x: rect.midX, y: rect.minY))
+                path.line(to: NSPoint(x: rect.maxX, y: rect.maxY))
+                path.line(to: NSPoint(x: rect.minX, y: rect.maxY))
+            } else {
+                path.move(to: NSPoint(x: rect.midX, y: rect.maxY))
+                path.line(to: NSPoint(x: rect.maxX, y: rect.minY))
+                path.line(to: NSPoint(x: rect.minX, y: rect.minY))
+            }
+            path.close()
+            return path
+        }
+    }
+
+    @discardableResult
+    public static func drawBadge(
+        count: Int,
+        tone: GotooIndicatorTone,
+        in containerBounds: NSRect,
+        baseFont: NSFont,
+        theme: ResolvedTheme,
+        haloColor: NSColor? = nil,
+        maxDisplayCount: Int = 99,
+        minHeight: CGFloat = 11,
+        trailingInset: CGFloat = 0,
+        topInset: CGFloat = 0,
+        isFlipped: Bool,
+        backingScale: CGFloat = 2.0
+    ) -> BadgeLayout? {
+        guard
+            let layout = measureBadgeLayout(
+                count: count,
+                tone: tone,
+                in: containerBounds,
+                baseFont: baseFont,
+                maxDisplayCount: maxDisplayCount,
+                minHeight: minHeight,
+                trailingInset: trailingInset,
+                topInset: topInset,
+                isFlipped: isFlipped,
+                differentiateWithoutColor: theme.differentiateWithoutColor
+            )
+        else {
+            return nil
+        }
+
+        let path = badgePath(in: layout.rect, shape: layout.shape, isFlipped: isFlipped)
+        if let haloColor {
+            haloColor.setStroke()
+            path.lineWidth = 1.5
+            path.stroke()
+        }
+        theme.indicatorColor(for: tone).setFill()
+        path.fill()
+
+        let fgColor = theme.indicatorForegroundColor(for: tone)
+        if theme.differentiateWithoutColor {
+            let innerRect = layout.rect.insetBy(dx: 0.5, dy: 0.5)
+            if innerRect.width > 2, innerRect.height > 2 {
+                let innerPath = badgePath(in: innerRect, shape: layout.shape, isFlipped: isFlipped)
+                fgColor.withAlphaComponent(0.65).setStroke()
+                innerPath.lineWidth = 0.75
+                innerPath.stroke()
+            }
+        }
+
+        let resolvedFont: NSFont
+        if abs(layout.fontSize - baseFont.pointSize) > 0.01 {
+            resolvedFont = NSFont(descriptor: baseFont.fontDescriptor, size: layout.fontSize) ?? baseFont
+        } else {
+            resolvedFont = baseFont
+        }
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: resolvedFont,
+            .foregroundColor: fgColor,
+        ]
+        GotooTextMetrics.drawOpticallyCenteredText(
+            layout.text,
+            attributes: attrs,
+            in: layout.rect,
+            alignment: .center,
+            isFlipped: isFlipped,
+            backingScale: backingScale
+        )
+        return layout
+    }
+
+    @discardableResult
+    public static func drawIndicatorDot(
+        tone: GotooIndicatorTone,
+        in containerBounds: NSRect,
+        theme: ResolvedTheme,
+        haloColor: NSColor? = nil,
+        baseSize: CGFloat = 6.5,
+        trailingInset: CGFloat = 1.5,
+        topInset: CGFloat = 1.5,
+        isFlipped: Bool
+    ) -> IndicatorDotLayout? {
+        guard
+            let layout = measureIndicatorDotLayout(
+                tone: tone,
+                in: containerBounds,
+                baseSize: baseSize,
+                trailingInset: trailingInset,
+                topInset: topInset,
+                isFlipped: isFlipped,
+                differentiateWithoutColor: theme.differentiateWithoutColor
+            )
+        else {
+            return nil
+        }
+
+        let rect = layout.rect
+        let path = indicatorDotPath(in: rect, shape: layout.shape, isFlipped: isFlipped)
+        if let haloColor {
+            haloColor.setStroke()
+            path.lineWidth = 1.5
+            path.stroke()
+        }
+
+        let fillColor = theme.indicatorColor(for: tone)
+        let fgColor = theme.indicatorForegroundColor(for: tone)
+
+        if layout.shape == .hollowRing {
+            let ringRect = rect.insetBy(dx: 0.75, dy: 0.75)
+            let ringPath = NSBezierPath(ovalIn: ringRect)
+            fillColor.setStroke()
+            ringPath.lineWidth = 1.25
+            ringPath.stroke()
+            return layout
+        }
+
+        fillColor.setFill()
+        path.fill()
+
+        if theme.differentiateWithoutColor {
+            fgColor.withAlphaComponent(0.65).setStroke()
+            path.lineWidth = 0.75
+            path.stroke()
+        }
+
+        switch layout.shape {
+        case .diamondCheckmark:
+            let check = NSBezierPath()
+            check.lineCapStyle = .round
+            check.lineJoinStyle = .round
+            check.lineWidth = max(0.95, rect.width * 0.14)
+            if isFlipped {
+                check.move(to: NSPoint(x: rect.minX + rect.width * 0.28, y: rect.minY + rect.height * 0.52))
+                check.line(to: NSPoint(x: rect.minX + rect.width * 0.45, y: rect.minY + rect.height * 0.68))
+                check.line(to: NSPoint(x: rect.minX + rect.width * 0.73, y: rect.minY + rect.height * 0.34))
+            } else {
+                check.move(to: NSPoint(x: rect.minX + rect.width * 0.28, y: rect.minY + rect.height * 0.48))
+                check.line(to: NSPoint(x: rect.minX + rect.width * 0.45, y: rect.minY + rect.height * 0.32))
+                check.line(to: NSPoint(x: rect.minX + rect.width * 0.73, y: rect.minY + rect.height * 0.66))
+            }
+            fgColor.setStroke()
+            check.stroke()
+        case .notchedSquareAlert:
+            let bar = NSBezierPath()
+            bar.lineCapStyle = .round
+            bar.lineWidth = max(1.0, rect.width * 0.16)
+            if isFlipped {
+                bar.move(to: NSPoint(x: rect.midX, y: rect.minY + rect.height * 0.22))
+                bar.line(to: NSPoint(x: rect.midX, y: rect.minY + rect.height * 0.56))
+            } else {
+                bar.move(to: NSPoint(x: rect.midX, y: rect.minY + rect.height * 0.78))
+                bar.line(to: NSPoint(x: rect.midX, y: rect.minY + rect.height * 0.44))
+            }
+            fgColor.setStroke()
+            bar.stroke()
+            let dotSize = max(1.0, rect.width * 0.18)
+            let dotY =
+                isFlipped
+                ? (rect.minY + rect.height * 0.72 - dotSize / 2)
+                : (rect.minY + rect.height * 0.28 - dotSize / 2)
+            let dotRect = NSRect(x: rect.midX - dotSize / 2, y: dotY, width: dotSize, height: dotSize)
+            fgColor.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+        case .circle, .warningTriangle, .hollowRing:
+            break
+        }
+
+        return layout
     }
 }
 
