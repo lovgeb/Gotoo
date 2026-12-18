@@ -476,7 +476,6 @@ public final class SearchFilterBarView: NSView {
     }
 
     // MARK: - Testing Accessors
-    internal var chipLabelsForTesting: [String] { chipButtons.map(\.label) }
     internal var chipButtonsForTesting: [SearchFilterChipButton] { chipButtons }
     internal var saveButtonForTesting: GotooPillButton { saveButton }
     internal var addChipButtonForTesting: GotooPillButton { addChipButton }

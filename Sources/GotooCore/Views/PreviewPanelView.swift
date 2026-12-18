@@ -177,7 +177,6 @@ public final class PreviewPanelView: NSView {
     internal private(set) var setEntriesLoadCountForTesting: Int = 0
     internal var isPanelActiveForTesting: Bool { isPanelActive }
     internal var titleTextForTesting: String { titleLabel.stringValue }
-    internal var sizeTextForTesting: String { sizeRow.valueText }
     internal var tagsTextForTesting: String { tagsRow.valueText }
     public var cardContainerWidth: CGFloat { panelCard.cardContainerBounds.width }
     public var innerRimFrame: NSRect { panelCard.innerRimFrame }
