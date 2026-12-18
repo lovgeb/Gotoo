@@ -10645,81 +10645,94 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     var failures: [String] = []
                     var errorEntries: [TaskQueue.TaskErrorEntry] = []
 
-                    for (localURL, remoteTarget, maybePlan) in uploadPlans {
-                        if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
-                            return .failure(FileOpError(message: "任务已取消"))
+                    if cfg.kind == .ftp {
+                        var allDirectories: [String] = []
+                        var uploadItems: [FTPService.FTPUploadItem] = []
+                        for (localURL, remoteTarget, maybePlan) in uploadPlans {
+                            if let plan = maybePlan {
+                                allDirectories.append(contentsOf: plan.directories)
+                                uploadItems.append(
+                                    contentsOf: plan.files.map {
+                                        FTPService.FTPUploadItem(localURL: $0.localURL, remotePath: $0.remotePath, byteSize: $0.size)
+                                    }
+                                )
+                            } else {
+                                let itemSize = max(0, FileService.totalByteSize(of: [localURL]))
+                                uploadItems.append(
+                                    FTPService.FTPUploadItem(localURL: localURL, remotePath: remoteTarget, byteSize: itemSize)
+                                )
+                            }
                         }
 
-                        if cfg.kind == .ftp, let plan = maybePlan {
-                            var dirFailed = false
-                            for remoteDir in plan.directories {
-                                if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                        if !allDirectories.isEmpty {
+                            if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                                return .failure(FileOpError(message: "任务已取消"))
+                            }
+                            let mkRes = await BlockingIOExecutor.run {
+                                NetworkService.createFTPDirectoriesBatch(
+                                    config: cfg,
+                                    remotePaths: allDirectories,
+                                    password: pwd,
+                                    tailscaleRoute: tailscaleRoute,
+                                    allowExisting: true,
+                                    isCancelled: { taskItem.isCancelled }
+                                )
+                            }
+                            if case .failure(let err) = mkRes {
+                                if taskItem.isCancelled || Task.isCancelled {
                                     return .failure(FileOpError(message: "任务已取消"))
                                 }
-                                let mkRes = await Task.detached(priority: .userInitiated) {
-                                    NetworkService.createFTPDirectory(
-                                        config: cfg,
-                                        remotePath: remoteDir,
-                                        password: pwd,
-                                        tailscaleRoute: tailscaleRoute,
-                                        allowExisting: true
+                                let firstDirName = (allDirectories.first as NSString?)?.lastPathComponent ?? cfg.name
+                                taskItem.stagedErrorEntries = [
+                                    TaskQueue.TaskErrorEntry(
+                                        itemName: firstDirName,
+                                        sourcePath: nil,
+                                        message: err.message
                                     )
-                                }.value
-                                if case .failure(let err) = mkRes {
-                                    failures.append("\(localURL.lastPathComponent)：\(err.message)")
-                                    errorEntries.append(
-                                        TaskQueue.TaskErrorEntry(
-                                            itemName: localURL.lastPathComponent,
-                                            sourcePath: localURL.path,
-                                            message: err.message
-                                        )
-                                    )
-                                    dirFailed = true
-                                    break
-                                }
+                                ]
+                                return .failure(err)
                             }
-                            if dirFailed { continue }
-                            for file in plan.files {
-                                if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
-                                    return .failure(FileOpError(message: "任务已取消"))
-                                }
-                                let baseBytes = completedBefore
-                                let fileSize = file.size
-                                let fileProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
-                                    let overallDone = baseBytes + min(fileSize, itemDone)
-                                    let ratio = min(0.99, Double(overallDone) / Double(effectiveTotalBytes))
-                                    onProgress(ratio, overallDone, effectiveTotalBytes)
-                                }
-                                let res = await Task.detached(priority: .userInitiated) {
-                                    NetworkService.uploadFTP(
-                                        localURL: file.localURL,
-                                        config: cfg,
-                                        remotePath: file.remotePath,
-                                        password: pwd,
-                                        tailscaleRoute: tailscaleRoute,
-                                        isCancelled: { taskItem.isCancelled },
-                                        isPaused: { taskItem.isPaused },
-                                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                                        onProgress: fileProgress,
-                                        onProcessCreated: { proc in
-                                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                                        }
-                                    )
-                                }.value
-                                if case .failure(let err) = res {
-                                    failures.append("\(file.localURL.lastPathComponent)：\(err.message)")
-                                    errorEntries.append(
-                                        TaskQueue.TaskErrorEntry(
-                                            itemName: file.localURL.lastPathComponent,
-                                            sourcePath: file.localURL.path,
-                                            message: err.message
-                                        )
-                                    )
-                                    continue
-                                }
-                                completedBefore += fileSize
+                        }
+
+                        let batchResult = await NetworkService.uploadFTPBatch(
+                            items: uploadItems,
+                            config: cfg,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute,
+                            maxConcurrency: FTPService.defaultMaxConcurrency,
+                            taskItem: taskItem,
+                            onProgress: onProgress
+                        )
+                        if batchResult.wasCancelled || taskItem.isCancelled || Task.isCancelled {
+                            return .failure(FileOpError(message: "任务已取消"))
+                        }
+                        if !batchResult.failures.isEmpty {
+                            let ftpErrors = batchResult.failures.map { failure in
+                                TaskQueue.TaskErrorEntry(
+                                    itemName: failure.item.localURL.lastPathComponent,
+                                    sourcePath: failure.item.localURL.path,
+                                    message: failure.error.message
+                                )
                             }
-                            continue
+                            let failureMessages = batchResult.failures.map {
+                                "\($0.item.localURL.lastPathComponent)：\($0.error.message)"
+                            }
+                            taskItem.stagedErrorEntries = ftpErrors
+                            return .failure(FileOpError(message: failureMessages.joined(separator: "\n")))
+                        }
+                        onProgress(1.0, effectiveTotalBytes, effectiveTotalBytes)
+                        await MainActor.run {
+                            if !taskItem.isCancelled {
+                                self?.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
+                                self?.reloadPane(pid)
+                            }
+                        }
+                        return .success(())
+                    }
+
+                    for (localURL, remoteTarget, _) in uploadPlans {
+                        if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                            return .failure(FileOpError(message: "任务已取消"))
                         }
 
                         let itemSize = max(0, FileService.totalByteSize(of: [localURL]))
@@ -10730,23 +10743,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             onProgress(ratio, overallDone, effectiveTotalBytes)
                         }
                         let res = await Task.detached(priority: .userInitiated) {
-                            if cfg.kind == .ftp {
-                                return NetworkService.uploadFTP(
-                                    localURL: localURL,
-                                    config: cfg,
-                                    remotePath: remoteTarget,
-                                    password: pwd,
-                                    tailscaleRoute: tailscaleRoute,
-                                    isCancelled: { taskItem.isCancelled },
-                                    isPaused: { taskItem.isPaused },
-                                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                                    onProgress: itemProgress,
-                                    onProcessCreated: { proc in
-                                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                                    }
-                                )
-                            }
-                            return NetworkService.uploadSFTP(
+                            NetworkService.uploadSFTP(
                                 localURL: localURL,
                                 config: cfg,
                                 remotePath: remoteTarget,
@@ -10987,37 +10984,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.reloadPane(pid)
                 }
             } else if cfg.kind == .sftp || cfg.kind == .ftp {
-                let resSummary: (succeeded: Int, lastError: FileOpError?) = await Task.detached(priority: .userInitiated) {
+                let resSummary: (succeeded: Int, lastError: FileOpError?) = await BlockingIOExecutor.run {
+                    if cfg.kind == .ftp {
+                        let deleteTargets = itemSpecs.map {
+                            FTPService.FTPDeleteTarget(
+                                remotePath: $0.path,
+                                isDirectory: $0.isDirectory,
+                                isSymlink: $0.isSymlink
+                            )
+                        }
+                        let batchRes = NetworkService.deleteFTPBatch(
+                            config: cfg,
+                            targets: deleteTargets,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute
+                        )
+                        return (batchRes.succeededCount, batchRes.lastError)
+                    }
                     var succeeded = 0
                     var lastError: FileOpError?
                     for spec in itemSpecs {
-                        let res: OpResult
-                        if cfg.kind == .sftp {
-                            res = NetworkService.deleteSFTP(
-                                config: cfg,
-                                remotePath: spec.path,
-                                isDirectory: spec.isDirectory,
-                                isSymlink: spec.isSymlink,
-                                password: pwd,
-                                tailscaleRoute: tailscaleRoute
-                            )
-                        } else {
-                            res = NetworkService.deleteFTP(
-                                config: cfg,
-                                remotePath: spec.path,
-                                isDirectory: spec.isDirectory,
-                                isSymlink: spec.isSymlink,
-                                password: pwd,
-                                tailscaleRoute: tailscaleRoute
-                            )
-                        }
+                        let res = NetworkService.deleteSFTP(
+                            config: cfg,
+                            remotePath: spec.path,
+                            isDirectory: spec.isDirectory,
+                            isSymlink: spec.isSymlink,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute
+                        )
                         switch res {
                         case .success: succeeded += 1
                         case .failure(let err): lastError = err
                         }
                     }
                     return (succeeded, lastError)
-                }.value
+                }
                 if let err = resSummary.lastError {
                     self.state.setStatus(
                         resSummary.succeeded > 0
