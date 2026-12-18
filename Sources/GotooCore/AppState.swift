@@ -260,8 +260,6 @@ public final class AppState {
     private var observers: [ObserverEntry] = []
     private var batchDepth: Int = 0
     private var pendingBatchTopicSet: Set<ChangeTopic> = []
-    private var cachedVolumes: [(name: String, url: URL, freeText: String?)] = []
-    private var cachedCloudFolders: [(name: String, url: URL)] = []
     private var cachedCloudProviderRoots: [(name: String, url: URL, isICloud: Bool)] = []
     private var lastVolumesRefresh: Date?
     private var cachedPathExists: [String: Bool] = [:]
@@ -321,7 +319,6 @@ public final class AppState {
         TaskQueue.shared.maxConcurrent = max(1, min(6, loaded.maxConcurrentTasks))
         // 同步填充轻量默认根目录，并异步刷新挂载卷与云盘容量避免主线程阻塞
         let startupURL = URL(fileURLWithPath: "/")
-        self.cachedVolumes = [("Macintosh HD", startupURL, nil)]
         self.cachedPathExists[startupURL.path] = true
         self.cachedVolumeInfos = [
             VolumeInfo(
@@ -342,7 +339,6 @@ public final class AppState {
         syncThemeAndAppAppearance()
         let icloud = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
         if FileManager.default.fileExists(atPath: icloud.path) {
-            self.cachedCloudFolders = [("iCloud Drive", icloud)]
             self.cachedCloudProviderRoots = [("iCloud Drive", icloud, true)]
             self.cachedPathExists[icloud.path] = true
         }
@@ -538,9 +534,7 @@ public final class AppState {
         settings = parent.settings
         resolvedTheme = parent.resolvedTheme
         stashItems = parent.stashItems
-        cachedVolumes = parent.cachedVolumes
         cachedVolumeInfos = parent.cachedVolumeInfos
-        cachedCloudFolders = parent.cachedCloudFolders
         cachedCloudProviderRoots = parent.cachedCloudProviderRoots
         cloudQuotas = parent.cloudQuotas
         sessionLocationColors = parent.sessionLocationColors
@@ -949,15 +943,11 @@ public final class AppState {
         isRefreshingVolumes = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let volumeInfos = FileService.mountedVolumeInfos()
-            let vols = FileService.mountedVolumes()
             let roots = FileService.cloudStorageProviderRoots()
-            let clouds = roots.map { ($0.name, $0.url) }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.cachedVolumeInfos = volumeInfos
-                self.cachedVolumes = vols
                 self.cachedCloudProviderRoots = roots
-                self.cachedCloudFolders = clouds
                 for vol in volumeInfos {
                     self.cachedPathExists[vol.url.path] = true
                 }

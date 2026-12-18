@@ -338,4 +338,37 @@ struct SidebarAsyncCacheTests {
         #expect(debouncedApplied == true)
         #expect(appliedSearchValues == ["下载"])
     }
+
+    @MainActor
+    @Test("refreshVolumesAndCloudsAsync populates cachedVolumeInfos and rebuilds sidebar volume nodes")
+    func refreshVolumesAndCloudsPopulatesVolumeInfosAndSidebarNodes() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-volume-refresh-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var initial = UserSettings()
+        initial.showVolumesSection = true
+        let appState = AppState(
+            settingsURL: dir.appendingPathComponent("settings.json"),
+            initialSettings: initial,
+            cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("cache")),
+            monitorVolumes: false
+        )
+
+        appState.cachedVolumeInfos = []
+        appState.rebuildSidebarNodes()
+        #expect(appState.cachedVolumeInfos.isEmpty)
+        #expect(appState.sidebarNodes.flatMap(\.children).filter { $0.kind == .volume }.isEmpty)
+
+        appState.refreshVolumesAndCloudsAsync(force: true)
+
+        let populated = await waitUntil(timeout: 3.0) {
+            !appState.cachedVolumeInfos.isEmpty
+                && appState.sidebarNodes.flatMap(\.children).contains(where: { $0.kind == .volume && $0.path == "/" })
+        }
+        #expect(populated == true)
+        #expect(appState.cachedVolumeInfos.contains(where: { $0.isStartupDisk && $0.url.path == "/" }))
+        #expect(appState.cachedPathExistsForTesting["/"] == true)
+    }
 }
