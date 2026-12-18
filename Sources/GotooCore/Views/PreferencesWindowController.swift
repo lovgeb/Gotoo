@@ -5450,12 +5450,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 )
                 rowView.addSubview(titleLbl)
 
-                let subFrame = metrics.subtitleFrame ?? NSRect(
-                    x: padX,
-                    y: metrics.titleFrame.maxY + 2,
-                    width: finalTextW,
-                    height: DesignTokens.scaledDimension(15)
-                )
+                let subFrame =
+                    metrics.subtitleFrame
+                    ?? NSRect(
+                        x: padX,
+                        y: metrics.titleFrame.maxY + 2,
+                        width: finalTextW,
+                        height: DesignTokens.scaledDimension(15)
+                    )
                 statusLabel.usesSingleLineMode = !metrics.subtitleWraps
                 statusLabel.cell?.wraps = metrics.subtitleWraps
                 statusLabel.lineBreakMode = metrics.subtitleWraps ? .byWordWrapping : .byTruncatingTail
