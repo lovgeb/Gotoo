@@ -202,8 +202,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case open(itemCount: Int)
         case reload(itemCount: Int)
     }
-    internal var remoteQuickLookServerTransferOverrideForTesting:
-        (@Sendable (FileEntry, ServerConnectionConfig, String, URL, TaskQueue.TaskItem) -> OpResult)?
+    internal var remoteQuickLookServerTransferOverrideForTesting: (@Sendable (FileEntry, ServerConnectionConfig, String, URL, TaskQueue.TaskItem) -> OpResult)?
     internal var quickLookPanelVisibilityOverrideForTesting: (() -> Bool)?
     internal var onQuickLookPanelEventForTesting: ((QuickLookPanelActionForTesting) -> Void)?
     internal var activeRemoteQuickLookTaskIDsForTesting: Set<UUID> {
