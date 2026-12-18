@@ -85,6 +85,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 AppState.shared.refreshSystemAppearanceIfNeeded()
             }
         }
+        GotooWindowManager.shared.installSharedCallbacksIfNeeded()
         let controller = MainWindowController()
         GotooWindowManager.shared.registerRetained(controller)
         mainController = controller

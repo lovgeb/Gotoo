@@ -214,6 +214,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         remoteQuickLookTask
     }
     private var activeSaveBackUploadPaths: Set<String> = []
+    internal var onRemoteEditSavedObservedForTesting: ((RemoteEditSession) -> Void)?
     private var pendingSaveBackSessionsByPath: [String: RemoteEditSession] = [:]
 
     internal private(set) var syncWorkspaceCountForTesting: Int = 0
@@ -720,11 +721,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         for pane in state.tabs.flatMap(\.panes) {
             ArchiveSessionPasswordStore.shared.clearSession(pane.id)
         }
-        if GotooWindowManager.shared.allControllers.isEmpty {
-            RemoteEditSessionWatcher.shared.stopAll()
-            RemotePreviewCache.shared.clearAll()
-            FileDragDrop.transientServerResolver = nil
-        }
+        GotooWindowManager.shared.pruneClosedRemoteSessions()
         rightPanelContainer.teardownAllPluginHosts()
         terminalPanel.terminateSession()
         stashExpiryTask?.cancel()
@@ -2468,18 +2465,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.syncAIStorageHealthUI(health)
         }
 
-        SystemIntegrationService.shared.onIncomingExternalPlan = { [weak self] plan in
-            guard let self else { return }
-            NotificationService.shared.notifyAIAutomationEvent(
-                title: "收到外部 AI 待审批计划",
-                body: "\(plan.summary)（共 \(plan.operations.count) 项变更）",
-                subtitle: "AI 外部代理 · 待审批",
-                requiresUserAction: true,
-                activationAction: .openGhostDiff
-            )
-            self.presentGhostDiff(for: plan)
-        }
-
         contextMenuHelper.onAction = { [weak self] action in
             self?.handleContextAction(action)
         }
@@ -2646,14 +2631,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         taskListenerID = TaskQueue.shared.addChangeListener { [weak self] in
             self?.syncStatusBarOnly()
-        }
-
-        FileDragDrop.transientServerResolver = { [weak self] entry in
-            self?.resolveTransientServerConfig(for: entry)
-        }
-
-        RemoteEditSessionWatcher.shared.onSaveDetected = { [weak self] session in
-            self?.handleRemoteEditSaved(session)
         }
 
         filePromiseObserver = NotificationCenter.default.addObserver(
@@ -8973,7 +8950,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func resolveTransientServerConfig(for entry: FileEntry) -> ServerConnectionConfig? {
+    internal func registerTransientServerForTesting(_ config: ServerConnectionConfig) {
+        transientRemoteServers[config.id] = config
+    }
+
+    internal func resolveTransientServerConfig(for entry: FileEntry) -> ServerConnectionConfig? {
         for tab in state.tabs {
             for pane in tab.panes {
                 if let srvID = pane.activeServerID,
@@ -9344,20 +9325,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func pruneClosedRemoteSessions() {
-        let openPaneIDs = Set(state.tabs.flatMap(\.panes).map(\.id))
-        let watchedPaneIDs = RemoteEditSessionWatcher.shared.trackedPaneIDs
-        for paneID in watchedPaneIDs where !openPaneIDs.contains(paneID) {
-            RemoteEditSessionWatcher.shared.stopSessions(forPane: paneID)
-        }
-        let cachedPaneIDs = RemotePreviewCache.shared.trackedSessionIDs
-        for paneID in cachedPaneIDs where !openPaneIDs.contains(paneID) {
-            RemotePreviewCache.shared.evictSession(paneID)
-        }
+        GotooWindowManager.shared.pruneClosedRemoteSessions()
     }
 
-    private func handleRemoteEditSaved(_ session: RemoteEditSession) {
+    internal func handleIncomingExternalPlan(_ plan: AIActionPlan) {
+        NotificationService.shared.notifyAIAutomationEvent(
+            title: "收到外部 AI 待审批计划",
+            body: "\(plan.summary)（共 \(plan.operations.count) 项变更）",
+            subtitle: "AI 外部代理 · 待审批",
+            requiresUserAction: true,
+            activationAction: .openGhostDiff
+        )
+        presentGhostDiff(for: plan)
+    }
+
+    internal func handleRemoteEditSaved(_ session: RemoteEditSession) {
         let localPath = session.localURL.standardizedFileURL.path
         guard FileManager.default.fileExists(atPath: localPath) else { return }
+        onRemoteEditSavedObservedForTesting?(session)
         if activeSaveBackUploadPaths.contains(localPath) {
             pendingSaveBackSessionsByPath[localPath] = session
             return
