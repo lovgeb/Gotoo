@@ -1386,4 +1386,135 @@ struct TabDragAndFreeLayoutTests {
         #expect(manager.controller(for: stateB) == nil)
         #expect(terminateCount == 0)
     }
+
+    @Test("PaneTopDragHandleView meets 24pt target height, preserves edge pass-through, and opens layout menu on click")
+    func paneTopDragHandleTargetSizePassThroughAndClickMenu() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 420, height: 320),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let pane = makePane(path: "/tmp")
+        let paneView = PaneView(paneID: pane.id)
+        paneView.frame = NSRect(x: 0, y: 0, width: 420, height: 320)
+        window.contentView = paneView
+
+        paneView.configure(
+            pane: pane,
+            isActive: true,
+            showHeader: true,
+            isMultiPane: true,
+            isMaximized: false,
+            syncOn: false
+        )
+        paneView.layoutSubtreeIfNeeded()
+
+        let handle = paneView.topDragHandle
+        #expect(handle.isEnabled)
+        #expect(!handle.isHidden)
+        #expect(handle.frame.height >= DesignTokens.minPointerTarget)
+        #expect(handle.handleHitRect.height >= DesignTokens.minPointerTarget)
+        #expect(handle.onOpenLayoutMenu != nil)
+
+        let centerInHandle = NSPoint(x: handle.handleHitRect.midX, y: handle.handleHitRect.midY)
+        let centerInSuperview = handle.convert(centerInHandle, to: handle.superview)
+        #expect(handle.hitTest(centerInSuperview) === handle)
+
+        let leftOutside = NSPoint(x: handle.frame.minX - 24, y: centerInSuperview.y)
+        let rightOutside = NSPoint(x: handle.frame.maxX + 24, y: centerInSuperview.y)
+        #expect(handle.hitTest(leftOutside) == nil)
+        #expect(handle.hitTest(rightOutside) == nil)
+
+        var openMenuCount = 0
+        var beginDragCount = 0
+        var endDragCount = 0
+        handle.onOpenLayoutMenu = { openMenuCount += 1 }
+        handle.onBeginDrag = { _, _ in beginDragCount += 1 }
+        handle.onEndDrag = { _ in endDragCount += 1 }
+
+        let centerInWindow = handle.convert(centerInHandle, to: nil)
+        let clickDown = try #require(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: centerInWindow,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1.0
+            )
+        )
+        let clickUp = try #require(
+            NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: centerInWindow,
+                modifierFlags: [],
+                timestamp: 0.05,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1.0
+            )
+        )
+        handle.mouseDown(with: clickDown)
+        handle.mouseUp(with: clickUp)
+        #expect(openMenuCount == 1)
+        #expect(beginDragCount == 0)
+        #expect(endDragCount == 0)
+
+        // Dragging past dragThreshold triggers drag callbacks instead of opening the menu
+        let dragPoint = NSPoint(x: centerInWindow.x + TabDragGeometry.dragThreshold + 12, y: centerInWindow.y)
+        let dragDown = try #require(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: centerInWindow,
+                modifierFlags: [],
+                timestamp: 0.1,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 2,
+                clickCount: 1,
+                pressure: 1.0
+            )
+        )
+        let dragMove = try #require(
+            NSEvent.mouseEvent(
+                with: .leftMouseDragged,
+                location: dragPoint,
+                modifierFlags: [],
+                timestamp: 0.15,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 2,
+                clickCount: 1,
+                pressure: 1.0
+            )
+        )
+        let dragUp = try #require(
+            NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: dragPoint,
+                modifierFlags: [],
+                timestamp: 0.2,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 2,
+                clickCount: 1,
+                pressure: 1.0
+            )
+        )
+        handle.mouseDown(with: dragDown)
+        handle.mouseDragged(with: dragMove)
+        handle.mouseUp(with: dragUp)
+        #expect(beginDragCount == 1)
+        #expect(endDragCount == 1)
+        #expect(openMenuCount == 1)
+    }
 }

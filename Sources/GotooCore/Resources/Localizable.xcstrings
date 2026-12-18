@@ -28668,6 +28668,214 @@
           }
         }
       }
+    },
+    "workspace.splitMenu.moveBesidePane": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Beside %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移至「%@」旁"
+          }
+        }
+      }
+    },
+    "workspace.splitMenu.movePane": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Pane"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移动此窗格"
+          }
+        }
+      }
+    },
+    "workspace.splitMenu.movePane.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move or re-dock this pane in the split layout"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在分栏布局中移动或重新停靠此窗格"
+          }
+        }
+      }
+    },
+    "workspace.splitMenu.moveRelative.bottom": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Place Below"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "置于下方"
+          }
+        }
+      }
+    },
+    "workspace.splitMenu.moveRelative.left": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Place on Left"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "置于左侧"
+          }
+        }
+      }
+    },
+    "workspace.splitMenu.moveRelative.right": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Place on Right"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "置于右侧"
+          }
+        }
+      }
+    },
+    "workspace.splitMenu.moveRelative.top": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Place Above"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "置于上方"
+          }
+        }
+      }
+    },
+    "workspace.splitMenu.moveRoot.bottom": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move to Bottom Edge"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移至底部整栏"
+          }
+        }
+      }
+    },
+    "workspace.splitMenu.moveRoot.left": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move to Left Edge"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移至左侧整栏"
+          }
+        }
+      }
+    },
+    "workspace.splitMenu.moveRoot.right": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move to Right Edge"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移至右侧整栏"
+          }
+        }
+      }
+    },
+    "workspace.splitMenu.moveRoot.top": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move to Top Edge"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移至顶部整栏"
+          }
+        }
+      }
+    },
+    "workspace.splitMenu.paneLabelWithIndex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pane %d · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "窗格 %d · %@"
+          }
+        }
+      }
+    },
+    "workspace.splitMenu.paneNumber": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pane %d"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "窗格 %d"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

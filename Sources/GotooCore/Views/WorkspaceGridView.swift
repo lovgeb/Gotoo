@@ -15,6 +15,7 @@ public final class PaneTopDragHandleView: NSView {
     public var onBeginDrag: ((NSPoint, NSPoint) -> Void)?
     public var onUpdateDrag: ((NSPoint) -> Void)?
     public var onEndDrag: ((NSPoint) -> Void)?
+    public var onOpenLayoutMenu: (() -> Void)?
 
     public private(set) var isEnabled: Bool = false
     public private(set) var isPaneTopHovered: Bool = false
@@ -43,7 +44,7 @@ public final class PaneTopDragHandleView: NSView {
 
     public var handleHitRect: NSRect {
         let w = min(68, bounds.width)
-        let h = min(16, bounds.height)
+        let h = min(DesignTokens.minPointerTarget, bounds.height)
         return NSRect(
             x: floor((bounds.width - w) * 0.5),
             y: max(0, bounds.height - h),
@@ -207,6 +208,11 @@ public final class PaneTopDragHandleView: NSView {
 
         if wasDragging {
             onEndDrag?(screenPt)
+        } else {
+            let localPt = convert(curWinPt, from: nil)
+            if handleHitRect.contains(localPt) {
+                onOpenLayoutMenu?()
+            }
         }
 
         syncHoverFromWindowPointer()
@@ -651,6 +657,11 @@ public final class PaneView: GotooFocusableView {
         topDragHandle.onEndDrag = { [weak self] screenPt in
             self?.onEndPaneDrag?(screenPt)
         }
+        topDragHandle.onOpenLayoutMenu = { [weak self] in
+            guard let self, let menu = self.onRequestSplitLayoutMenu?(self.paneID) else { return }
+            let anchor = NSPoint(x: self.topDragHandle.handleHitRect.minX, y: self.topDragHandle.handleHitRect.minY)
+            menu.popUp(positioning: nil, at: anchor, in: self.topDragHandle)
+        }
 
         paneTabStrip.isHidden = true
         paneTabStrip.onActivatePane = { [weak self] in
@@ -711,7 +722,7 @@ public final class PaneView: GotooFocusableView {
         browserView.frame = NSRect(x: 0, y: hh, width: bounds.width, height: max(0, bounds.height - hh - tabStripH))
         inactiveOverlay.frame = bounds
         let handleW = min(88, max(48, cardContainer.bounds.width - 120))
-        let handleH: CGFloat = 18
+        let handleH: CGFloat = DesignTokens.minPointerTarget
         topDragHandle.frame = NSRect(
             x: floor((cardContainer.bounds.width - handleW) * 0.5),
             y: max(0, cardContainer.bounds.height - tabStripH - handleH),
@@ -1456,6 +1467,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         case step(paneID: UUID, vertical: Bool, delta: CGFloat)
         case ratio(paneID: UUID, vertical: Bool, ratio: CGFloat)
         case balanceAll
+        case movePane(paneID: UUID, targetPaneID: UUID?, edge: PaneDropEdge, wrapRoot: Bool)
         case newPaneTab(paneID: UUID)
         case detachToTab(paneID: UUID)
         case detachToNewWindow(paneID: UUID)
@@ -1697,6 +1709,71 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         if paneViews.count > 1 {
             menu.addItem(.separator())
 
+            if maximizedPaneID == nil {
+                let moveRootItem = NSMenuItem(
+                    title: GotooL10n.text("workspace.splitMenu.movePane", defaultValue: "Move Pane"),
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                moveRootItem.toolTip = GotooL10n.text(
+                    "workspace.splitMenu.movePane.tooltip",
+                    defaultValue: "Move or re-dock this pane in the split layout"
+                )
+                let moveSubmenu = NSMenu(title: moveRootItem.title)
+                moveSubmenu.autoenablesItems = false
+
+                for edge in PaneDropEdge.allCases {
+                    let edgeItem = NSMenuItem(
+                        title: rootMoveTitle(for: edge),
+                        action: #selector(handleGridSplitMenuAction(_:)),
+                        keyEquivalent: ""
+                    )
+                    edgeItem.target = self
+                    edgeItem.representedObject = GridSplitMenuAction.movePane(
+                        paneID: paneID,
+                        targetPaneID: nil,
+                        edge: edge,
+                        wrapRoot: true
+                    )
+                    moveSubmenu.addItem(edgeItem)
+                }
+
+                let otherPaneIDs = otherVisiblePaneIDs(excluding: paneID)
+                if !otherPaneIDs.isEmpty {
+                    moveSubmenu.addItem(.separator())
+                    for (idx, targetPaneID) in otherPaneIDs.enumerated() {
+                        let paneLabel = paneMoveLabel(for: targetPaneID, index: idx)
+                        let besideTitle = String(
+                            format: GotooL10n.text("workspace.splitMenu.moveBesidePane", defaultValue: "Move Beside %@"),
+                            paneLabel
+                        )
+                        let targetItem = NSMenuItem(title: besideTitle, action: nil, keyEquivalent: "")
+                        let targetSubmenu = NSMenu(title: besideTitle)
+                        targetSubmenu.autoenablesItems = false
+                        for edge in PaneDropEdge.allCases {
+                            let relItem = NSMenuItem(
+                                title: relativeMoveTitle(for: edge),
+                                action: #selector(handleGridSplitMenuAction(_:)),
+                                keyEquivalent: ""
+                            )
+                            relItem.target = self
+                            relItem.representedObject = GridSplitMenuAction.movePane(
+                                paneID: paneID,
+                                targetPaneID: targetPaneID,
+                                edge: edge,
+                                wrapRoot: false
+                            )
+                            targetSubmenu.addItem(relItem)
+                        }
+                        targetItem.submenu = targetSubmenu
+                        moveSubmenu.addItem(targetItem)
+                    }
+                }
+
+                moveRootItem.submenu = moveSubmenu
+                menu.addItem(moveRootItem)
+            }
+
             let detachToTab = NSMenuItem(
                 title: "拆分为独立标签页",
                 action: #selector(handleGridSplitMenuAction(_:)),
@@ -1741,6 +1818,8 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             setSplitRatio(for: paneID, vertical: vertical, ratio: ratio)
         case .balanceAll:
             balanceSplitDividers()
+        case .movePane(let paneID, let targetPaneID, let edge, let wrapRoot):
+            paneActionProxy?.onMovePane?(paneID, targetPaneID, edge, wrapRoot)
         case .newPaneTab(let paneID):
             paneActionProxy?.onNewPaneTab?(paneID)
         case .detachToTab(let paneID):
@@ -1749,6 +1828,68 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             paneActionProxy?.onDetachPaneToNewWindow?(paneID)
         case .closePane(let paneID):
             paneActionProxy?.onClosePane?(paneID)
+        }
+    }
+
+    private func otherVisiblePaneIDs(excluding paneID: UUID) -> [UUID] {
+        let spatial = visiblePaneRectsInGrid().map(\.paneID).filter { $0 != paneID }
+        if !spatial.isEmpty {
+            return spatial
+        }
+        return paneViews.keys
+            .filter { $0 != paneID }
+            .sorted { $0.uuidString < $1.uuidString }
+    }
+
+    private func paneMoveLabel(for paneID: UUID, index: Int) -> String {
+        let displayPath =
+            paneViews[paneID]?.header.currentDisplayPath
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let shortName: String
+        if displayPath.isEmpty {
+            shortName = ""
+        } else if displayPath == "/" {
+            shortName = "/"
+        } else {
+            let candidate = URL(fileURLWithPath: displayPath).lastPathComponent
+            shortName = candidate.isEmpty ? displayPath : candidate
+        }
+        if shortName.isEmpty {
+            return String(
+                format: GotooL10n.text("workspace.splitMenu.paneNumber", defaultValue: "Pane %d"),
+                index + 1
+            )
+        }
+        return String(
+            format: GotooL10n.text("workspace.splitMenu.paneLabelWithIndex", defaultValue: "Pane %d · %@"),
+            index + 1,
+            shortName
+        )
+    }
+
+    private func rootMoveTitle(for edge: PaneDropEdge) -> String {
+        switch edge {
+        case .left:
+            return GotooL10n.text("workspace.splitMenu.moveRoot.left", defaultValue: "Move to Left Edge")
+        case .right:
+            return GotooL10n.text("workspace.splitMenu.moveRoot.right", defaultValue: "Move to Right Edge")
+        case .top:
+            return GotooL10n.text("workspace.splitMenu.moveRoot.top", defaultValue: "Move to Top Edge")
+        case .bottom:
+            return GotooL10n.text("workspace.splitMenu.moveRoot.bottom", defaultValue: "Move to Bottom Edge")
+        }
+    }
+
+    private func relativeMoveTitle(for edge: PaneDropEdge) -> String {
+        switch edge {
+        case .left:
+            return GotooL10n.text("workspace.splitMenu.moveRelative.left", defaultValue: "Place on Left")
+        case .right:
+            return GotooL10n.text("workspace.splitMenu.moveRelative.right", defaultValue: "Place on Right")
+        case .top:
+            return GotooL10n.text("workspace.splitMenu.moveRelative.top", defaultValue: "Place Above")
+        case .bottom:
+            return GotooL10n.text("workspace.splitMenu.moveRelative.bottom", defaultValue: "Place Below")
         }
     }
 
@@ -2294,6 +2435,7 @@ public final class PaneViewActionProxy {
     public var onCopyToOtherPane: ((UUID) -> Void)?
     public var onMoveToOtherPane: ((UUID) -> Void)?
     public var onToggleMaximize: ((UUID) -> Void)?
+    public var onMovePane: ((UUID, UUID?, PaneDropEdge, Bool) -> Void)?
     public var onDetachPaneToTab: ((UUID) -> Void)?
     public var onDetachPaneToNewWindow: ((UUID) -> Void)?
     public var onClosePane: ((UUID) -> Void)?

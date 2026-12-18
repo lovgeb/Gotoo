@@ -2045,6 +2045,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.workspaceGrid.toggleMaximize(paneID: pid)
             self?.syncWorkspace()
         }
+        paneProxy.onMovePane = { [weak self] pid, targetPaneID, edge, wrapRoot in
+            guard let self, let activeTabID = self.state.activeTabID else { return }
+            if self.state.movePane(
+                paneID: pid,
+                inTab: activeTabID,
+                targetPaneID: targetPaneID,
+                edge: edge,
+                wrapRoot: wrapRoot
+            ) {
+                self.restoreActivePaneFirstResponder()
+            }
+        }
         paneProxy.onDetachPaneToTab = { [weak self] pid in
             guard let self else { return }
             self.state.detachPaneToNewTab(id: pid, activate: true)
