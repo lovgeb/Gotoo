@@ -40,6 +40,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var remoteLoadTokenByPane: [UUID: UUID] = [:]
     private var directoryLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
     private var syncBrowseTaskByPane: [UUID: Task<Void, Never>] = [:]
+    private var pendingSelectionByPane: [UUID: (targetPath: String, urls: Set<URL>)] = [:]
     private var similarSearchToken = UUID()
     nonisolated(unsafe) private var splitSaveDebounceWork: DispatchWorkItem?
     nonisolated(unsafe) private var workspaceSwitcherSyncDebounceWork: DispatchWorkItem?
@@ -381,8 +382,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         statusBar.setSidebarVisible(sidebarVisible)
 
         sidebarView.setNodes(state.sidebarNodes)
-        window.setContentSize(DesignTokens.defaultWindowSize)
-        window.center()
+        let defaultSize = DesignTokens.defaultWindowSize
+        if let visible = (window.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+            let clampedW = min(defaultSize.width, max(window.minSize.width, visible.width))
+            let clampedH = min(defaultSize.height, max(window.minSize.height, visible.height))
+            window.setContentSize(NSSize(width: clampedW, height: clampedH))
+            window.center()
+            let aligned = Self.clampedWindowFrame(window.frame, minSize: window.minSize, visibleScreenFrame: visible)
+            if aligned != window.frame {
+                window.setFrame(aligned, display: false)
+            }
+        } else {
+            window.setContentSize(defaultSize)
+            window.center()
+        }
         window.layoutIfNeeded()
         applyWindowTypographyTier(currentTypographyTier)
         applyInitialSplitPositions()
@@ -2962,11 +2975,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     @discardableResult
-    private func beginPaneLoad(for paneID: UUID) -> UUID {
+    private func beginPaneLoad(for paneID: UUID, preservePendingSelection: Bool = false) -> UUID {
         directoryLoadTaskByPane[paneID]?.cancel()
         directoryLoadTaskByPane.removeValue(forKey: paneID)
         syncBrowseTaskByPane[paneID]?.cancel()
         syncBrowseTaskByPane.removeValue(forKey: paneID)
+        if !preservePendingSelection {
+            pendingSelectionByPane.removeValue(forKey: paneID)
+        }
         let token = UUID()
         remoteLoadTokenByPane[paneID] = token
         return token
@@ -3016,8 +3032,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         updateStatusOnComplete: Bool = false,
         onLoaded: (@MainActor () -> Void)? = nil
     ) {
-        let token = beginPaneLoad(for: paneID)
         let targetPath = url.standardizedFileURL.path
+        let effectivePendingSelection: Set<URL>?
+        if let pendingSelection, !pendingSelection.isEmpty {
+            pendingSelectionByPane[paneID] = (targetPath: targetPath, urls: pendingSelection)
+            effectivePendingSelection = pendingSelection
+        } else if let inherited = pendingSelectionByPane[paneID], inherited.targetPath == targetPath {
+            effectivePendingSelection = inherited.urls
+        } else {
+            pendingSelectionByPane.removeValue(forKey: paneID)
+            effectivePendingSelection = nil
+        }
+        let token = beginPaneLoad(for: paneID, preservePendingSelection: effectivePendingSelection != nil)
         directoryLoadTaskByPane[paneID] = Task { @MainActor [weak self] in
             let loadResult = await FileService.loadEntriesResultAsync(
                 at: url,
@@ -3042,6 +3068,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 currentPane.currentURL.isFileURL,
                 currentPane.currentURL.standardizedFileURL.path == targetPath
             else {
+                self.pendingSelectionByPane.removeValue(forKey: paneID)
                 return
             }
 
@@ -3061,7 +3088,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
 
                 let wasInErrorState = currentPane.localLoadError != nil
-                if onlyUpdateIfChanged && !wasInErrorState && FileEntry.listContentEquals(finalEntries, currentPane.entries) {
+                if onlyUpdateIfChanged && !wasInErrorState && effectivePendingSelection == nil && FileEntry.listContentEquals(finalEntries, currentPane.entries)
+                {
                     if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
                         self.workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
                     }
@@ -3070,7 +3098,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
                 var matchedSelectionURLs: Set<URL> = []
                 var matchedEntries: [FileEntry] = []
-                if let pendingSelection, !pendingSelection.isEmpty {
+                if let pendingSelection = effectivePendingSelection, !pendingSelection.isEmpty {
                     let exactKeys = Set(pendingSelection.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString })
                     let resolvedKeys = Set(pendingSelection.map { $0.isFileURL ? $0.resolvingSymlinksInPath().path : $0.absoluteString })
                     for entry in finalEntries {
@@ -3086,6 +3114,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     }
                 }
 
+                self.pendingSelectionByPane.removeValue(forKey: paneID)
                 self.state.updatePane(id: paneID) { p in
                     p.entries = finalEntries
                     p.loadState = .idle
@@ -3121,6 +3150,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 onLoaded?()
 
             case .failure(let error):
+                self.pendingSelectionByPane.removeValue(forKey: paneID)
                 let errorChanged = currentPane.localLoadError != error
                 if onlyUpdateIfChanged && !errorChanged && currentPane.entries.isEmpty {
                     if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
@@ -10743,6 +10773,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return NSRect(x: x, y: mainFrame.minY, width: dialogWidth, height: mainFrame.height)
     }
 
+    internal static func clampedWindowFrame(
+        _ rect: NSRect,
+        minSize: NSSize,
+        visibleScreenFrame: NSRect?
+    ) -> NSRect {
+        var clamped = rect
+        clamped.size.width = max(minSize.width, clamped.size.width)
+        clamped.size.height = max(minSize.height, clamped.size.height)
+        if let visible = visibleScreenFrame {
+            clamped.size.width = min(clamped.size.width, max(minSize.width, visible.width))
+            clamped.size.height = min(clamped.size.height, max(minSize.height, visible.height))
+            clamped.origin.x = max(visible.minX, min(clamped.origin.x, visible.maxX - clamped.width))
+            clamped.origin.y = max(visible.minY, min(clamped.origin.y, visible.maxY - clamped.height))
+        }
+        return clamped
+    }
+
     private func positionDockedWindow(_ win: NSWindow?) {
         guard let win, let mainWin = window else { return }
         let screen = mainWin.screen ?? NSScreen.main
@@ -10826,6 +10873,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         preferencesWindow?.showWindow(nil)
         preferencesWindow?.window?.makeKeyAndOrderFront(nil)
+        if preferencesDockedToMainWindow {
+            positionDockedWindow(preferencesWindow?.window)
+        }
     }
 
     public func bringGhostDiffToFrontIfNeeded() {
@@ -11559,16 +11609,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let window,
             !window.styleMask.contains(.fullScreen)
         {
-            var rect = savedFrame.nsRect
-            let minSz = window.minSize
-            rect.size.width = max(minSz.width, rect.size.width)
-            rect.size.height = max(minSz.height, rect.size.height)
-            if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
-                rect.size.width = min(rect.size.width, visible.width)
-                rect.size.height = min(rect.size.height, visible.height)
-                rect.origin.x = max(visible.minX, min(rect.origin.x, visible.maxX - rect.width))
-                rect.origin.y = max(visible.minY, min(rect.origin.y, visible.maxY - rect.height))
-            }
+            let rect = Self.clampedWindowFrame(
+                savedFrame.nsRect,
+                minSize: window.minSize,
+                visibleScreenFrame: (window.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+            )
             window.setFrame(rect, display: true)
         }
 
@@ -11716,9 +11761,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func currentWorkspaceChangeSummary() -> WorkspaceChangeSummary {
         let currentLayout = captureCurrentWindowLayout()
         if let activeWS = state.activeWorkspace {
+            var expectedLayout = activeWS.windowLayout
+            if let savedFrame = expectedLayout?.windowFrame,
+                let window,
+                !window.styleMask.contains(.fullScreen)
+            {
+                let clamped = Self.clampedWindowFrame(
+                    savedFrame.nsRect,
+                    minSize: window.minSize,
+                    visibleScreenFrame: (window.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+                )
+                expectedLayout?.windowFrame = SavedWindowFrame(rect: clamped)
+            }
             return state.workspaceChangeSummary(
                 against: activeWS.tabs,
-                savedLayout: activeWS.windowLayout,
+                savedLayout: expectedLayout,
                 currentLayout: currentLayout
             )
         }

@@ -188,10 +188,14 @@ struct AutoStashTests {
         service.onNewEntriesReady = { emittedEntries.append(contentsOf: $0) }
 
         service.configure(enabled: true, directories: [dir])
+        let ready = await waitUntil { service.isDirectoryHealthyForTesting(dir) }
+        #expect(ready)
+        await service.waitForPendingScansForTesting()
 
         let growingFile = dir.appendingPathComponent("stream.bin")
         try Data(repeating: 0x41, count: 16).write(to: growingFile)
         service.scanNowForTesting()
+        await service.waitForPendingScansForTesting()
 
         // 在 stabilityDelay 到达前继续追加写入，文件大小变化应推迟发射
         try await Task.sleep(nanoseconds: 40_000_000)
@@ -588,5 +592,66 @@ struct AutoStashTests {
         let received = await waitUntil(timeout: 2.0) { emittedNames.count == 3 }
         #expect(received)
         #expect(emittedNames == ["a.txt", "b.txt", "c.txt"])
+    }
+
+    @Test("Overlapping directory scan during stability evaluation emits stabilized file exactly once")
+    func overlappingScanDuringStabilityEvaluationEmitsOnce() async throws {
+        let dir = try makeTempDir()
+        defer { cleanup(dir) }
+
+        let service = AutoStashService(stabilityDelay: 0.04, fallbackPollInterval: nil)
+        defer { service.stop() }
+
+        var emittedEntries: [FileEntry] = []
+        service.onNewEntriesReady = { emittedEntries.append(contentsOf: $0) }
+
+        service.configure(enabled: true, directories: [dir])
+        let healthy = await waitUntil { service.isDirectoryHealthyForTesting(dir) }
+        #expect(healthy)
+        await service.waitForPendingScansForTesting()
+
+        let fileURL = dir.appendingPathComponent("overlap.bin")
+        try Data(repeating: 0x5A, count: 64).write(to: fileURL)
+        service.scanNowForTesting()
+        await service.waitForPendingScansForTesting()
+
+        // 延长稳定性评估后台耗时，同时在评估进行期间触发目录复扫（模拟 DirectoryWatcher 180ms 防抖撞上稳定复检）
+        service.backgroundWorkDelayNanosForTesting = 80_000_000
+        try await Task.sleep(nanoseconds: 55_000_000)
+        service.backgroundWorkDelayNanosForTesting = 0
+        service.processChange(in: dir)
+        await service.waitForPendingScansForTesting()
+
+        let received = await waitUntil(timeout: 2.0) { !emittedEntries.isEmpty }
+        #expect(received)
+        try await Task.sleep(nanoseconds: 160_000_000)
+        #expect(emittedEntries.count == 1)
+        #expect(emittedEntries.first?.name == "overlap.bin")
+        #expect(emittedEntries.first?.fileSize == 64)
+    }
+
+    @Test("Immediate restart while prior-generation scan is still in flight establishes baseline without stalling")
+    func immediateRestartWhilePriorScanInFlightRecoversBaseline() async throws {
+        let dir = try makeTempDir()
+        defer { cleanup(dir) }
+
+        let service = AutoStashService(stabilityDelay: 0.04, fallbackPollInterval: nil)
+        defer { service.stop() }
+
+        service.configure(enabled: true, directories: [dir])
+        let initialHealthy = await waitUntil { service.isDirectoryHealthyForTesting(dir) }
+        #expect(initialHealthy)
+        await service.waitForPendingScansForTesting()
+
+        // 触发一个耗时较长的旧代际扫描，在其尚未返回时立刻 stop() 并重新 configure(enabled: true)
+        service.backgroundWorkDelayNanosForTesting = 250_000_000
+        service.scanNowForTesting()
+        try await Task.sleep(nanoseconds: 25_000_000)
+        service.stop()
+
+        service.backgroundWorkDelayNanosForTesting = 0
+        service.configure(enabled: true, directories: [dir])
+        let reHealthy = await waitUntil(timeout: 1.5) { service.isDirectoryHealthyForTesting(dir) }
+        #expect(reHealthy)
     }
 }

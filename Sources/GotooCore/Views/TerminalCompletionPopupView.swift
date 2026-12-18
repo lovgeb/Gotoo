@@ -580,7 +580,7 @@ internal final class CompletionSuggestionListView: GotooFocusableView {
 
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+        let scale = GotooTextMetrics.resolvedBackingScale(fallback: window?.backingScaleFactor ?? 2.0)
 
         if suggestions.isEmpty {
             let emptyFont = DesignTokens.fontSmall(11)
@@ -756,7 +756,7 @@ private final class CompletionFooterBarView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+        let scale = GotooTextMetrics.resolvedBackingScale(fallback: window?.backingScaleFactor ?? 2.0)
         let text: String
         switch mode {
         case .inlineSuggestions:
