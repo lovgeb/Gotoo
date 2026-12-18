@@ -1380,3 +1380,544 @@ test("App UI locale bridge: English initial boot from window.gotoo.locale and ru
   assert.equal(saveLabelEl.textContent, "Save");
   assert.equal(elements.get("total-mode-label").textContent, "Total");
 });
+
+test("Indexed variable lookup, sticky regexes, and O(1) prev tracking preserve exact semantics", () => {
+  const doc = evaluateDocument([
+    "a = 2",
+    "ab = 10",
+    "abc = 100",
+    "单价 = 5",
+    "单价表 = 50",
+    "折扣 = 20%",
+    "toString = 7",
+    "constructor = 3",
+    "a + ab + abc",
+    "单价 + 单价表",
+    "500的折扣",
+    "原单价 9",
+    "toString * constructor",
+    "单价 = 8",
+    "单价 * 2",
+    "小计 备注",
+    "小计 单价",
+    "// comment line",
+    "",
+    "10 / 0",
+    "prev + 4",
+    "上行 * 2",
+    "上一行 - 6",
+    "GPT-4o App-Store .5 + 1,200.5",
+  ].join("\n"));
+  assertTokenCoverage(doc);
+
+  assert.equal(doc.lines[8].formatted, "112"); // 2 + 10 + 100
+  assert.equal(doc.lines[9].formatted, "55"); // 5 + 50
+  assert.equal(doc.lines[10].formatted, "100"); // `500的折扣` -> 500 * 20% = 100
+  assert.equal(doc.lines[11].formatted, "9"); // `原单价` does not match `单价`
+  assert.ok(doc.lines[11].tokens.every((t) => t.type !== "variable"));
+  assert.equal(doc.lines[12].formatted, "21"); // 7 * 3 (prototype-safe trie)
+  assert.equal(doc.lines[14].formatted, "16"); // reassigned `单价 = 8` -> 8 * 2
+  assert.equal(doc.lines[15].kind, "subtotal");
+  assert.equal(doc.lines[16].kind, "calc"); // trailing contains variable `单价`, not plain subtotal
+  assert.equal(doc.lines[16].formatted, "8");
+  assert.equal(doc.lines[19].kind, "error");
+  // `prev` skips error line (20), blank line (19), comment line (18) -> resolves to line 17 (8)
+  assert.equal(doc.lines[20].formatted, "12");
+  assert.equal(doc.lines[21].formatted, "24");
+  assert.equal(doc.lines[22].formatted, "18");
+  assert.equal(doc.lines[23].formatted, "1201");
+});
+
+test("Incremental renderSheet reuses unchanged DOM nodes on single-line edit, append, and trim", async () => {
+  const html = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/index.html"), "utf8");
+  const appCode = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/app.js"), "utf8");
+  const idMatches = [...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
+  const elements = new Map();
+
+  function makeEl(id = "", tag = "div") {
+    const classes = new Set();
+    const attrs = new Map();
+    const listeners = new Map();
+    const el = {
+      id,
+      tagName: tag.toUpperCase(),
+      hidden: false,
+      value: "",
+      textContent: "",
+      title: "",
+      clientWidth: 280,
+      clientHeight: 400,
+      offsetHeight: 400,
+      scrollWidth: 40,
+      scrollTop: 0,
+      selectionStart: 0,
+      selectionEnd: 0,
+      children: [],
+      style: {},
+      dataset: {},
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, f) => {
+          if (f === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (f) {
+            classes.add(c);
+          } else {
+            classes.delete(c);
+          }
+        },
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      addEventListener: (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      dispatchEvent: (ev) => {
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+      },
+      focus: () => {},
+      setSelectionRange: (s, e) => {
+        el.selectionStart = s;
+        el.selectionEnd = e;
+      },
+      replaceChildren: (frag) => {
+        el.children = frag && frag.children ? [...frag.children] : [];
+      },
+      appendChild: (c) => {
+        el.children.push(c);
+        return c;
+      },
+      removeChild: (c) => {
+        const idx = el.children.indexOf(c);
+        if (idx !== -1) el.children.splice(idx, 1);
+        return c;
+      },
+      getBoundingClientRect: () => ({ height: 26 }),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      contains: () => false,
+      closest: () => null,
+      get firstElementChild() {
+        return el.children[0] || null;
+      },
+    };
+    return el;
+  }
+
+  for (const id of idMatches) {
+    elements.set(id, makeEl(id));
+  }
+
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Map,
+    Set,
+    Array,
+    Object,
+    Promise,
+    Error,
+    Event: class {
+      constructor(type) {
+        this.type = type;
+      }
+    },
+    document: {
+      readyState: "complete",
+      documentElement: { dataset: {}, style: { setProperty() {} } },
+      visibilityState: "visible",
+      getElementById: (id) => elements.get(id),
+      createDocumentFragment: () => ({
+        children: [],
+        appendChild(c) {
+          this.children.push(c);
+        },
+      }),
+      createElement: (tag) => makeEl("", tag),
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+      execCommand: () => false,
+    },
+    window: null,
+    navigator: {},
+  };
+
+  sandbox.window = {
+    GotooCalcEngine: engine,
+    innerWidth: 320,
+    requestAnimationFrame: (fn) => {
+      fn();
+      return 1;
+    },
+    addEventListener: () => {},
+    localStorage: { getItem: () => null, setItem: () => {} },
+    gotoo: {
+      theme: { getCurrent: async () => ({ isDark: false }), onChange: () => {} },
+      storage: { get: async () => null, set: async () => {} },
+      workspace: {
+        getActiveDirectory: async () => null,
+        onSelectionChange: () => {},
+        onOpenFile: () => {},
+        getOpenedFile: async () => null,
+      },
+      clipboard: { writeText: async () => {} },
+      ui: { showStatus: async () => {} },
+    },
+  };
+
+  vm.runInNewContext(appCode, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+
+  const editor = elements.get("editor");
+  const gutterCol = elements.get("gutter-col");
+  const highlightLayer = elements.get("highlight-layer");
+  const answerCol = elements.get("answer-col");
+
+  // Initial 4-line sheet
+  editor.value = "100 餐饮\n200 交通\n300 房租\n400 储蓄";
+  editor.selectionStart = 0;
+  editor.dispatchEvent({ type: "input" });
+
+  assert.equal(gutterCol.children.length, 4);
+  assert.equal(highlightLayer.children.length, 4);
+  assert.equal(answerCol.children.length, 4);
+
+  const initialGutter = [...gutterCol.children];
+  const initialMirror = [...highlightLayer.children];
+  const initialMirrorSpans = initialMirror.map((row) => [...row.children]);
+  const initialAnswer = [...answerCol.children];
+  const initialAnswerSpans = initialAnswer.map((row) => row.firstElementChild);
+
+  // Edit only line 2 (index 1: `200 交通` -> `250 交通`)
+  editor.value = "100 餐饮\n250 交通\n300 房租\n400 储蓄";
+  editor.selectionStart = 8;
+  editor.dispatchEvent({ type: "input" });
+
+  // All row containers reused; unchanged rows keep exact child span references
+  for (let i = 0; i < 4; i += 1) {
+    assert.strictEqual(gutterCol.children[i], initialGutter[i], `Gutter row ${i} must be reused`);
+    assert.strictEqual(highlightLayer.children[i], initialMirror[i], `Mirror row ${i} must be reused`);
+    assert.strictEqual(answerCol.children[i], initialAnswer[i], `Answer row ${i} must be reused`);
+  }
+  for (const unchangedIdx of [0, 2, 3]) {
+    assert.deepEqual(
+      highlightLayer.children[unchangedIdx].children,
+      initialMirrorSpans[unchangedIdx],
+      `Unchanged mirror row ${unchangedIdx} must keep exact token span nodes`
+    );
+    assert.strictEqual(
+      answerCol.children[unchangedIdx].firstElementChild,
+      initialAnswerSpans[unchangedIdx],
+      `Unchanged answer row ${unchangedIdx} must keep exact value span node`
+    );
+  }
+  assert.equal(answerCol.children[1].firstElementChild.textContent, "250");
+  assert.equal(elements.get("total-value").textContent, "1050");
+
+  // Append a 5th line -> first 4 rows remain untouched DOM nodes
+  editor.value = "100 餐饮\n250 交通\n300 房租\n400 储蓄\n50 咖啡";
+  editor.dispatchEvent({ type: "input" });
+  assert.equal(gutterCol.children.length, 5);
+  assert.equal(highlightLayer.children.length, 5);
+  assert.equal(answerCol.children.length, 5);
+  for (let i = 0; i < 4; i += 1) {
+    assert.strictEqual(gutterCol.children[i], initialGutter[i]);
+    assert.strictEqual(highlightLayer.children[i], initialMirror[i]);
+    assert.strictEqual(answerCol.children[i], initialAnswer[i]);
+  }
+  assert.equal(answerCol.children[4].firstElementChild.textContent, "50");
+
+  // Shrink back to 3 lines -> first 3 rows remain untouched DOM nodes
+  editor.value = "100 餐饮\n250 交通\n300 房租";
+  editor.dispatchEvent({ type: "input" });
+  assert.equal(gutterCol.children.length, 3);
+  assert.equal(highlightLayer.children.length, 3);
+  assert.equal(answerCol.children.length, 3);
+  for (let i = 0; i < 3; i += 1) {
+    assert.strictEqual(gutterCol.children[i], initialGutter[i]);
+    assert.strictEqual(highlightLayer.children[i], initialMirror[i]);
+    assert.strictEqual(answerCol.children[i], initialAnswer[i]);
+  }
+});
+
+test("Batched syncRowHeights avoids interleaved read-write reflows and ResizeObserver skips unchanged sizes", async () => {
+  const html = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/index.html"), "utf8");
+  const appCode = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/app.js"), "utf8");
+  const idMatches = [...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
+  const elements = new Map();
+  let ops = [];
+  let recording = false;
+
+  function makeEl(id = "", tag = "div") {
+    const classes = new Set();
+    const attrs = new Map();
+    const listeners = new Map();
+    let styleHeight = "";
+    const el = {
+      id,
+      tagName: tag.toUpperCase(),
+      hidden: false,
+      value: "",
+      textContent: "",
+      title: "",
+      _clientWidth: 96,
+      _clientHeight: 400,
+      _offsetHeight: 400,
+      scrollTop: 0,
+      selectionStart: 0,
+      selectionEnd: 0,
+      children: [],
+      dataset: {},
+      style: {
+        get height() {
+          return styleHeight;
+        },
+        set height(v) {
+          if (recording) ops.push("write:height");
+          styleHeight = v;
+        },
+      },
+      get clientWidth() {
+        if (recording && id === "answer-col") ops.push("read:layout");
+        return el._clientWidth;
+      },
+      set clientWidth(v) {
+        el._clientWidth = v;
+      },
+      get clientHeight() {
+        if (recording && id === "canvas-scroll") ops.push("read:layout");
+        return el._clientHeight;
+      },
+      set clientHeight(v) {
+        el._clientHeight = v;
+      },
+      get offsetHeight() {
+        if (recording && id === "highlight-layer") ops.push("read:layout");
+        return el._offsetHeight;
+      },
+      set offsetHeight(v) {
+        el._offsetHeight = v;
+      },
+      get scrollWidth() {
+        if (recording) ops.push("read:scrollWidth");
+        const len = String(el.textContent || "").length;
+        // Normal: 10px/char, compact: 8px/char, tiny: 6px/char
+        const charWidth = classes.has("is-tiny-text") ? 6 : classes.has("is-compact-text") ? 8 : 10;
+        return len * charWidth;
+      },
+      classList: {
+        add: (...cs) => {
+          if (recording && (cs.includes("is-compact-text") || cs.includes("is-tiny-text"))) {
+            ops.push("write:class");
+          }
+          cs.forEach((c) => classes.add(c));
+        },
+        remove: (...cs) => {
+          if (recording && (cs.includes("is-compact-text") || cs.includes("is-tiny-text"))) {
+            ops.push("write:class");
+          }
+          cs.forEach((c) => classes.delete(c));
+        },
+        toggle: (c, f) => {
+          if (f === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (f) {
+            classes.add(c);
+          } else {
+            classes.delete(c);
+          }
+        },
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      addEventListener: (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      dispatchEvent: (ev) => {
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+      },
+      focus: () => {},
+      replaceChildren: (frag) => {
+        el.children = frag && frag.children ? [...frag.children] : [];
+      },
+      appendChild: (c) => {
+        el.children.push(c);
+        return c;
+      },
+      removeChild: (c) => {
+        const idx = el.children.indexOf(c);
+        if (idx !== -1) el.children.splice(idx, 1);
+        return c;
+      },
+      getBoundingClientRect: () => {
+        if (recording) ops.push("read:layout");
+        return { height: 26 };
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      contains: () => false,
+      closest: () => null,
+      get firstElementChild() {
+        return el.children[0] || null;
+      },
+    };
+    return el;
+  }
+
+  for (const id of idMatches) {
+    elements.set(id, makeEl(id));
+  }
+  elements.get("app").clientWidth = 280;
+  elements.get("editor-col").clientWidth = 160;
+  elements.get("canvas-scroll").clientWidth = 280;
+  elements.get("answer-col").clientWidth = 96; // availAnswerWidth = 80
+
+  let roCallback = null;
+  let rafCount = 0;
+  const rafQueue = [];
+  function flushRaf() {
+    while (rafQueue.length > 0) {
+      const fn = rafQueue.shift();
+      fn();
+    }
+  }
+
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Map,
+    Set,
+    Array,
+    Object,
+    Promise,
+    Error,
+    ResizeObserver: class {
+      constructor(cb) {
+        roCallback = cb;
+      }
+      observe() {}
+    },
+    Event: class {
+      constructor(type) {
+        this.type = type;
+      }
+    },
+    document: {
+      readyState: "complete",
+      documentElement: { dataset: {}, style: { setProperty() {} } },
+      visibilityState: "visible",
+      getElementById: (id) => elements.get(id),
+      createDocumentFragment: () => ({
+        children: [],
+        appendChild(c) {
+          this.children.push(c);
+        },
+      }),
+      createElement: (tag) => makeEl("", tag),
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+      execCommand: () => false,
+    },
+    window: null,
+    navigator: {},
+  };
+
+  sandbox.window = {
+    GotooCalcEngine: engine,
+    innerWidth: 280,
+    requestAnimationFrame: (fn) => {
+      rafCount += 1;
+      rafQueue.push(fn);
+      return rafCount;
+    },
+    addEventListener: () => {},
+    localStorage: { getItem: () => null, setItem: () => {} },
+    gotoo: {
+      theme: { getCurrent: async () => ({ isDark: false }), onChange: () => {} },
+      storage: { get: async () => null, set: async () => {} },
+      workspace: {
+        getActiveDirectory: async () => null,
+        onSelectionChange: () => {},
+        onOpenFile: () => {},
+        getOpenedFile: async () => null,
+      },
+      clipboard: { writeText: async () => {} },
+      ui: { showStatus: async () => {} },
+    },
+  };
+
+  vm.runInNewContext(appCode, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+
+  const editor = elements.get("editor");
+  const answerCol = elements.get("answer-col");
+
+  // 15 rows: 5 normal (<=8 chars), 5 compact (9-10 chars), 5 tiny (>=12 chars)
+  const lines = [];
+  for (let i = 0; i < 5; i += 1) {
+    lines.push("100");
+    lines.push("123456789"); // 9 chars -> 90px > 81px, compact 72px <= 81px
+    lines.push("123456789012"); // 12 chars -> 120px > 81px, compact 96px > 81px -> tiny
+  }
+  editor.value = lines.join("\n");
+  ops = [];
+  recording = true;
+  editor.dispatchEvent({ type: "input" });
+  recording = false;
+
+  // Verify class assignment accuracy
+  for (let i = 0; i < 5; i += 1) {
+    const normalSpan = answerCol.children[i * 3].firstElementChild;
+    const compactSpan = answerCol.children[i * 3 + 1].firstElementChild;
+    const tinySpan = answerCol.children[i * 3 + 2].firstElementChild;
+    assert.equal(normalSpan.classList.contains("is-compact-text"), false);
+    assert.equal(normalSpan.classList.contains("is-tiny-text"), false);
+    assert.equal(compactSpan.classList.contains("is-compact-text"), true);
+    assert.equal(compactSpan.classList.contains("is-tiny-text"), false);
+    assert.equal(tinySpan.classList.contains("is-compact-text"), true);
+    assert.equal(tinySpan.classList.contains("is-tiny-text"), true);
+  }
+
+  // Collapse consecutive identical ops into phase transitions
+  const phases = [];
+  for (const op of ops) {
+    if (phases[phases.length - 1] !== op) phases.push(op);
+  }
+  // All initial layout reads happen before any height/class writes
+  const lastLayoutRead = phases.lastIndexOf("read:layout");
+  const firstHeightWrite = phases.indexOf("write:height");
+  assert.ok(lastLayoutRead < firstHeightWrite, `Expected all layout reads before writes, got phases: ${phases.join(" -> ")}`);
+
+  // At most 2 scrollWidth read passes across all 15 rows (zero per-row interleaving)
+  const scrollReadPasses = phases.filter((p) => p === "read:scrollWidth").length;
+  assert.equal(scrollReadPasses, 2, `Expected exactly 2 batched scrollWidth passes, got ${scrollReadPasses} (${phases.join(" -> ")})`);
+
+  // ResizeObserver deduplication: repeated callbacks with unchanged dimensions do no work
+  assert.ok(typeof roCallback === "function");
+  const rafBefore = rafCount;
+  roCallback(); // initial observation -> records dimensions and schedules 1 sync
+  assert.equal(rafCount, rafBefore + 1);
+  flushRaf();
+  roCallback();
+  roCallback();
+  roCallback();
+  assert.equal(rafCount, rafBefore + 1, "Unchanged dimensions must not schedule redundant syncs");
+
+  // Changing panel width schedules sync and updates width tier
+  elements.get("app").clientWidth = 360;
+  roCallback();
+  assert.equal(rafCount, rafBefore + 2);
+  flushRaf();
+  assert.equal(elements.get("app").classList.contains("tier-wide"), true);
+});

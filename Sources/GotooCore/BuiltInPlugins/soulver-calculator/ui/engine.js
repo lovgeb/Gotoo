@@ -37,6 +37,7 @@
   const DISPLAY_MAX_DECIMALS = 8;
   const MAX_DIGITS = 120;
   const MAX_ABS_EXPONENT = 1000;
+  const MAX_DIGITS_BOUND = 10n ** BigInt(MAX_DIGITS);
 
   const POW10_CACHE = [1n];
   function pow10(n) {
@@ -74,8 +75,7 @@
           s -= 1;
         }
       }
-      const absStr = (d < 0n ? -d : d).toString();
-      if (absStr.length > MAX_DIGITS) {
+      if (d >= MAX_DIGITS_BOUND || d <= -MAX_DIGITS_BOUND) {
         throw new CalcError(
           "OVERFLOW",
           tr("engine.error.overflowPrecision"),
@@ -375,11 +375,15 @@
 
   // ---- Character helpers ----
   const RE_HAN = /\p{Script=Han}/u;
-  const RE_ASCII_IDENT_CHAR = /[A-Za-z0-9_]/;
-  const RE_ASCII_IDENT_START = /[A-Za-z_]/;
-  const RE_ASCII_LETTER = /[A-Za-z]/;
-  const RE_DIGIT = /[0-9]/;
   const RE_WS = /\s/;
+  const RE_ASCII_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+  const RE_STICKY_DOLLAR_REF = /\$(\d+)/y;
+  const RE_STICKY_CJK_LINE_REF = /第\s*(\d+)\s*行/y;
+  const RE_STICKY_CJK_PREV_REF = /(?:上一行|上行)/y;
+  const RE_STICKY_LINE_REF = /line\s*(\d+)(?![A-Za-z0-9_])/iy;
+  const RE_STICKY_PREV_REF = /prev(?![A-Za-z0-9_])/iy;
+  const RE_STICKY_NUMBER = /(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)/y;
+  const RE_STICKY_DIGIT_LETTER = /\d+[A-Za-z]/y;
   const RE_RESERVED_VARS = new Set([
     "prev",
     "上行",
@@ -398,29 +402,56 @@
   }
 
   function isAsciiIdentChar(ch) {
-    return Boolean(ch) && RE_ASCII_IDENT_CHAR.test(ch);
+    if (!ch) return false;
+    const c = ch.charCodeAt(0);
+    return (
+      (c >= 48 && c <= 57) ||
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      c === 95
+    );
   }
 
   function isAsciiIdentStart(ch) {
-    return Boolean(ch) && RE_ASCII_IDENT_START.test(ch);
+    if (!ch) return false;
+    const c = ch.charCodeAt(0);
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
   }
 
   function isAsciiLetter(ch) {
-    return Boolean(ch) && RE_ASCII_LETTER.test(ch);
+    if (!ch) return false;
+    const c = ch.charCodeAt(0);
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
   }
 
   function isDigit(ch) {
-    return Boolean(ch) && RE_DIGIT.test(ch);
+    if (!ch) return false;
+    const c = ch.charCodeAt(0);
+    return c >= 48 && c <= 57;
   }
 
   function isWhitespace(ch) {
-    return Boolean(ch) && RE_WS.test(ch);
+    if (!ch) return false;
+    const c = ch.charCodeAt(0);
+    if (c === 32 || (c >= 9 && c <= 13)) return true;
+    return c > 127 && RE_WS.test(ch);
   }
 
-  function isValidVarBoundary(str, index, name) {
+  function execSticky(re, str, index) {
+    re.lastIndex = index;
+    return re.exec(str);
+  }
+
+  function testSticky(re, str, index) {
+    re.lastIndex = index;
+    return re.test(str);
+  }
+
+  function isValidVarBoundary(str, index, name, precomputedAsciiOnly) {
     const prev = index > 0 ? str[index - 1] : "";
     const next = index + name.length < str.length ? str[index + name.length] : "";
-    const isAsciiOnly = /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
+    const isAsciiOnly =
+      precomputedAsciiOnly !== undefined ? precomputedAsciiOnly : RE_ASCII_VAR_NAME.test(name);
     if (isAsciiOnly) {
       return !isAsciiIdentChar(prev) && !isAsciiIdentChar(next);
     }
@@ -429,6 +460,66 @@
     const prevBlocks = isHan(prev) && prev !== "的";
     const nextBlocks = isHan(next) && next !== "的";
     return !prevBlocks && !nextBlocks;
+  }
+
+  function createVarTrie() {
+    return Object.create(null);
+  }
+
+  function insertVarIntoTrie(root, name) {
+    let children = root;
+    let node = null;
+    for (let i = 0; i < name.length; i += 1) {
+      const ch = name[i];
+      node = children[ch];
+      if (!node) {
+        node = { varName: null, isAsciiOnly: false, children: null };
+        children[ch] = node;
+      }
+      if (i + 1 < name.length) {
+        if (!node.children) {
+          node.children = Object.create(null);
+        }
+        children = node.children;
+      }
+    }
+    if (node) {
+      node.varName = name;
+      node.isAsciiOnly = RE_ASCII_VAR_NAME.test(name);
+    }
+  }
+
+  function matchLongestVarAt(root, code, startIndex) {
+    let node = root[code[startIndex]];
+    if (!node) return null;
+    const len = code.length;
+    let matchedVar = null;
+    let j = startIndex;
+    while (node) {
+      if (node.varName !== null && isValidVarBoundary(code, startIndex, node.varName, node.isAsciiOnly)) {
+        matchedVar = node.varName;
+      }
+      j += 1;
+      if (j >= len) break;
+      node = node.children ? node.children[code[j]] : undefined;
+    }
+    return matchedVar;
+  }
+
+  function containsAnyVarInTrie(root, str) {
+    if (!root || !str) return false;
+    const len = str.length;
+    for (let i = 0; i < len; i += 1) {
+      let node = root[str[i]];
+      let j = i;
+      while (node) {
+        if (node.varName !== null) return true;
+        j += 1;
+        if (j >= len) break;
+        node = node.children ? node.children[str[j]] : undefined;
+      }
+    }
+    return false;
   }
 
   function splitTrailingComment(raw) {
@@ -440,7 +531,7 @@
   }
 
   function lexExpression(code, context) {
-    const { variables, sortedVarNames } = context;
+    const { variables, varTrie } = context;
     const rawTokens = [];
     const len = code.length;
     let i = 0;
@@ -458,7 +549,7 @@
 
       // 2. Line references: $N, 第N行, line N / lineN, 上一行 / 上行, prev
       if (ch === "$") {
-        const m = /^\$(\d+)/.exec(code.slice(i));
+        const m = execSticky(RE_STICKY_DOLLAR_REF, code, i);
         if (m && !isAsciiIdentChar(code[i + m[0].length])) {
           const text = m[0];
           rawTokens.push({
@@ -475,7 +566,7 @@
       }
 
       if (ch === "第") {
-        const m = /^第\s*(\d+)\s*行/.exec(code.slice(i));
+        const m = execSticky(RE_STICKY_CJK_LINE_REF, code, i);
         if (m) {
           const text = m[0];
           rawTokens.push({
@@ -492,7 +583,7 @@
       }
 
       if (ch === "上") {
-        const m = /^(?:上一行|上行)/.exec(code.slice(i));
+        const m = execSticky(RE_STICKY_CJK_PREV_REF, code, i);
         if (m) {
           const prev = i > 0 ? code[i - 1] : "";
           const next = code[i + m[0].length] || "";
@@ -512,7 +603,7 @@
       }
 
       if ((ch === "l" || ch === "L") && (i === 0 || !isAsciiIdentChar(code[i - 1]))) {
-        const m = /^line\s*(\d+)(?![A-Za-z0-9_])/i.exec(code.slice(i));
+        const m = execSticky(RE_STICKY_LINE_REF, code, i);
         if (m) {
           const text = m[0];
           rawTokens.push({
@@ -529,7 +620,7 @@
       }
 
       if ((ch === "p" || ch === "P") && (i === 0 || !isAsciiIdentChar(code[i - 1]))) {
-        const m = /^prev(?![A-Za-z0-9_])/i.exec(code.slice(i));
+        const m = execSticky(RE_STICKY_PREV_REF, code, i);
         if (m) {
           const text = m[0];
           rawTokens.push({
@@ -544,15 +635,8 @@
         }
       }
 
-      // 3. Defined variables (longest first)
-      let matchedVar = null;
-      for (let v = 0; v < sortedVarNames.length; v += 1) {
-        const name = sortedVarNames[v];
-        if (code.startsWith(name, i) && isValidVarBoundary(code, i, name)) {
-          matchedVar = name;
-          break;
-        }
-      }
+      // 3. Defined variables (longest first via prefix trie)
+      const matchedVar = matchLongestVarAt(varTrie, code, i);
       if (matchedVar !== null) {
         const entry = variables.get(matchedVar);
         rawTokens.push({
@@ -572,7 +656,7 @@
       if (isDigit(ch) || (ch === "." && isDigit(code[i + 1]))) {
         const prev = i > 0 ? code[i - 1] : "";
         if (!isAsciiIdentStart(prev)) {
-          const m = /^(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)/.exec(code.slice(i));
+          const m = execSticky(RE_STICKY_NUMBER, code, i);
           if (m) {
             const text = m[0];
             const after = code[i + text.length] || "";
@@ -613,7 +697,7 @@
         const isIntraWord =
           prevIsPlainWord &&
           isAsciiLetter(prev) &&
-          (isAsciiLetter(next) || /^\d+[A-Za-z]/.test(code.slice(i + 1)));
+          (isAsciiLetter(next) || testSticky(RE_STICKY_DIGIT_LETTER, code, i + 1));
         if (isIntraWord) {
           rawTokens.push({ type: "text", text: ch, start: i, end: i + 1 });
         } else {
@@ -697,7 +781,7 @@
     );
   }
 
-  function resolveContextualTokens(rawTokens, lineResults, currentLineIndex) {
+  function resolveContextualTokens(rawTokens, lineResults, currentLineIndex, lastNumericLine) {
     // Attach resolved values to lineRef tokens early so contextual checks know `isPercent`
     let refError = null;
     for (let i = 0; i < rawTokens.length; i += 1) {
@@ -730,13 +814,7 @@
           }
         }
       } else if (tok.refKind === "prev") {
-        let found = null;
-        for (let k = currentLineIndex - 1; k >= 0; k -= 1) {
-          if (lineResults[k] && lineResults[k].decimal) {
-            found = lineResults[k];
-            break;
-          }
-        }
+        const found = lastNumericLine || null;
         if (!found) {
           if (!refError) {
             refError = new CalcError(
@@ -1155,7 +1233,8 @@
     const { rawTokens, refError } = resolveContextualTokens(
       lexed,
       context.lineResults,
-      context.lineIndex
+      context.lineIndex,
+      context.lastNumericLine
     );
 
     const hasAnyValue = rawTokens.some(isValueToken);
@@ -1210,6 +1289,14 @@
     }
   }
 
+  const RE_HEADING_LINE = /^(\s*)(#{1,6})(.*)$/;
+  const RE_COMMENT_LINE = /^(\s*)(\/\/.*)$/;
+  const RE_DIVIDER_LINE = /^(\s*)(-{3,})(\s*)$/;
+  const RE_SUBTOTAL_LINE = /^(\s*)(小计|合计|subtotal|sum)(.*)$/i;
+  const RE_SUBTOTAL_MATH_CHAR = /[0-9+\-*/×÷^%()=＝$＋－＊／＾％（）]/;
+  const RE_VAR_ASSIGN_LINE = /^(\s*)([A-Za-z_\p{Script=Han}][A-Za-z0-9_\p{Script=Han}]*)(\s*)([=＝])(.*)$/u;
+  const RE_LINE_REF_VAR_NAME = /^line\d+$/i;
+
   function evaluateDocument(text, options = {}) {
     const prevLocale = activeLocale;
     activeLocale = options && options.locale !== undefined ? options.locale : prevLocale;
@@ -1226,16 +1313,13 @@
     const rawLines = normalizedText.split("\n");
 
     const variables = new Map();
-    let sortedVarNames = [];
+    const varTrie = createVarTrie();
     const lineResults = [];
 
     let sectionSum = Decimal.ZERO;
     let totalSum = Decimal.ZERO;
     let totalCount = 0;
-
-    function rebuildSortedVars() {
-      sortedVarNames = Array.from(variables.keys()).sort((a, b) => b.length - a.length);
-    }
+    let lastNumericLine = null;
 
     for (let i = 0; i < rawLines.length; i += 1) {
       const raw = rawLines[i];
@@ -1259,7 +1343,7 @@
       }
 
       // 2. Heading (`# 标题`)
-      const headingMatch = raw.match(/^(\s*)(#{1,6})(.*)$/);
+      const headingMatch = raw.includes("#") ? RE_HEADING_LINE.exec(raw) : null;
       if (headingMatch) {
         sectionSum = Decimal.ZERO;
         const tokens = [];
@@ -1282,7 +1366,7 @@
       }
 
       // 3. Full-line comment (`// ...`)
-      const commentLineMatch = raw.match(/^(\s*)(\/\/.*)$/);
+      const commentLineMatch = raw.includes("//") ? RE_COMMENT_LINE.exec(raw) : null;
       if (commentLineMatch) {
         const tokens = [];
         if (commentLineMatch[1]) tokens.push({ type: "text", text: commentLineMatch[1] });
@@ -1303,7 +1387,7 @@
       }
 
       // 4. Horizontal divider (`---`)
-      const dividerMatch = raw.match(/^(\s*)(-{3,})(\s*)$/);
+      const dividerMatch = raw.includes("---") ? RE_DIVIDER_LINE.exec(raw) : null;
       if (dividerMatch) {
         sectionSum = Decimal.ZERO;
         const tokens = [];
@@ -1328,13 +1412,13 @@
       const { code, comment } = splitTrailingComment(raw);
 
       // 5. Subtotal line (`小计` / `subtotal` / `sum` / `合计`)
-      const subtotalMatch = code.match(/^(\s*)(小计|合计|subtotal|sum)(.*)$/i);
+      const subtotalMatch = RE_SUBTOTAL_LINE.exec(code);
       if (subtotalMatch) {
         const trailing = subtotalMatch[3];
         const trailingLooksPlain =
           trailing.trim() === "" ||
-          (!/[0-9+\-*/×÷^%()=＝$＋－＊／＾％（）]/.test(trailing) &&
-            !sortedVarNames.some((v) => trailing.includes(v)));
+          (!RE_SUBTOTAL_MATH_CHAR.test(trailing) &&
+            !containsAnyVarInTrie(varTrie, trailing));
         if (trailingLooksPlain) {
           const subtotalVal = sectionSum;
           sectionSum = Decimal.ZERO;
@@ -1343,7 +1427,7 @@
           tokens.push({ type: "subtotal", text: subtotalMatch[2] });
           if (trailing) tokens.push({ type: "text", text: trailing });
           if (comment) tokens.push({ type: "comment", text: comment });
-          lineResults.push({
+          const subtotalLine = {
             lineNumber,
             raw,
             kind: "subtotal",
@@ -1354,15 +1438,16 @@
             plainFormatted: formatDecimal(subtotalVal, { useGrouping: false }),
             includedInTotal: false,
             error: null,
-          });
+          };
+          lineResults.push(subtotalLine);
+          lastNumericLine = subtotalLine;
           continue;
         }
       }
 
       // 6. Variable assignment (`单价 = 10.3`, `折扣 = 15%`, `rate = 0.08`)
-      const varMatch = code.match(
-        /^(\s*)([A-Za-z_\p{Script=Han}][A-Za-z0-9_\p{Script=Han}]*)(\s*)([=＝])(.*)$/u
-      );
+      const varMatch =
+        code.includes("=") || code.includes("＝") ? RE_VAR_ASSIGN_LINE.exec(code) : null;
       if (varMatch) {
         const leadingWs = varMatch[1];
         const varName = varMatch[2];
@@ -1370,7 +1455,7 @@
         const eqChar = varMatch[4];
         const rhsCode = varMatch[5];
         const lowerName = varName.toLowerCase();
-        const isLineRefName = /^line\d+$/i.test(varName);
+        const isLineRefName = RE_LINE_REF_VAR_NAME.test(varName);
 
         if (!RE_RESERVED_VARS.has(lowerName) && !isLineRefName) {
           const prefixTokens = [];
@@ -1401,9 +1486,10 @@
 
           const rhsResult = evaluateExpressionSlice(rhsCode, {
             variables,
-            sortedVarNames,
+            varTrie,
             lineResults,
             lineIndex: i,
+            lastNumericLine,
           });
 
           const tokens = [...prefixTokens, ...rhsResult.tokens];
@@ -1437,13 +1523,16 @@
             continue;
           }
 
+          const isNewVar = !variables.has(varName);
           variables.set(varName, {
             value: rhsResult.value,
             isPercent: rhsResult.isPercent,
           });
-          rebuildSortedVars();
+          if (isNewVar) {
+            insertVarIntoTrie(varTrie, varName);
+          }
 
-          lineResults.push({
+          const varLine = {
             lineNumber,
             raw,
             kind: "variable",
@@ -1461,7 +1550,9 @@
             }),
             includedInTotal: false,
             error: null,
-          });
+          };
+          lineResults.push(varLine);
+          lastNumericLine = varLine;
           continue;
         }
       }
@@ -1469,9 +1560,10 @@
       // 7. Standard expression or plain text line
       const evalResult = evaluateExpressionSlice(code, {
         variables,
-        sortedVarNames,
+        varTrie,
         lineResults,
         lineIndex: i,
+        lastNumericLine,
       });
 
       const tokens = [...evalResult.tokens];
@@ -1517,7 +1609,7 @@
       sectionSum = sectionSum.add(evalResult.value);
       totalCount += 1;
 
-      lineResults.push({
+      const calcLine = {
         lineNumber,
         raw,
         kind: "calc",
@@ -1534,7 +1626,9 @@
         }),
         includedInTotal: true,
         error: null,
-      });
+      };
+      lineResults.push(calcLine);
+      lastNumericLine = calcLine;
     }
 
     const avgDecimal =

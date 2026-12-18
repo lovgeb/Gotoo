@@ -143,6 +143,7 @@
 
   const state = {
     lastDoc: null,
+    lastRenderedLocale: null,
     activeLineIndex: 0,
     isComposing: false,
     isSaving: false,
@@ -1254,14 +1255,26 @@
     const answerLines = els.answerCol.children;
     const count = mirrorLines.length;
 
-    // Batch read measured heights (avoid read/write interleaving)
+    // Phase 1: Batch read all layout metrics before any DOM writes
     const heights = new Array(count);
     for (let i = 0; i < count; i += 1) {
       heights[i] = mirrorLines[i].getBoundingClientRect().height;
     }
     const answerColWidth = els.answerCol.clientWidth;
+    const minSheetHeight = els.canvasScroll.clientHeight || 0;
+    const contentHeight = els.highlightLayer.offsetHeight || 0;
+    const targetHeight = Math.max(minSheetHeight, contentHeight);
+    const heightPx = `${targetHeight}px`;
 
-    // Batch write synchronized heights
+    const valueSpans = [];
+    for (let i = 0; i < answerLines.length; i += 1) {
+      const valSpan = answerLines[i].firstElementChild;
+      if (valSpan && valSpan.classList.contains("answer-value")) {
+        valueSpans.push(valSpan);
+      }
+    }
+
+    // Phase 2: Batch write synchronized row heights, editor height, and reset text-size classes
     for (let i = 0; i < count; i += 1) {
       const hStr = `${heights[i]}px`;
       if (gutterLines[i] && gutterLines[i].style.height !== hStr) {
@@ -1271,28 +1284,41 @@
         answerLines[i].style.height = hStr;
       }
     }
+    if (els.editor.style.height !== heightPx) {
+      els.editor.style.height = heightPx;
+    }
+    for (let i = 0; i < valueSpans.length; i += 1) {
+      valueSpans[i].classList.remove("is-compact-text", "is-tiny-text");
+    }
 
-    // Shrink over-long answers cleanly in narrow panels so values remain readable
+    if (valueSpans.length === 0) return;
+
+    // Phase 3 (Layout read pass 1): Detect answers overflowing normal font size
     const availAnswerWidth = Math.max(40, answerColWidth - 16);
-    for (let i = 0; i < answerLines.length; i += 1) {
-      const valSpan = answerLines[i].firstElementChild;
-      if (!valSpan || !valSpan.classList.contains("answer-value")) continue;
-      valSpan.classList.remove("is-compact-text", "is-tiny-text");
-      if (valSpan.scrollWidth > availAnswerWidth + 1) {
-        valSpan.classList.add("is-compact-text");
-        if (valSpan.scrollWidth > availAnswerWidth + 1) {
-          valSpan.classList.add("is-tiny-text");
-        }
+    const compactCandidates = [];
+    for (let i = 0; i < valueSpans.length; i += 1) {
+      if (valueSpans[i].scrollWidth > availAnswerWidth + 1) {
+        compactCandidates.push(valueSpans[i]);
+      }
+    }
+    if (compactCandidates.length === 0) return;
+
+    // Phase 4: Batch write compact text class
+    for (let i = 0; i < compactCandidates.length; i += 1) {
+      compactCandidates[i].classList.add("is-compact-text");
+    }
+
+    // Phase 5 (Layout read pass 2): Detect answers still overflowing compact font size
+    const tinyCandidates = [];
+    for (let i = 0; i < compactCandidates.length; i += 1) {
+      if (compactCandidates[i].scrollWidth > availAnswerWidth + 1) {
+        tinyCandidates.push(compactCandidates[i]);
       }
     }
 
-    // Keep transparent textarea covering the full scrollable sheet height
-    const minSheetHeight = els.canvasScroll.clientHeight || 0;
-    const contentHeight = els.highlightLayer.offsetHeight || 0;
-    const targetHeight = Math.max(minSheetHeight, contentHeight);
-    const heightPx = `${targetHeight}px`;
-    if (els.editor.style.height !== heightPx) {
-      els.editor.style.height = heightPx;
+    // Phase 6: Batch write tiny text class
+    for (let i = 0; i < tinyCandidates.length; i += 1) {
+      tinyCandidates[i].classList.add("is-tiny-text");
     }
   }
 
@@ -1351,89 +1377,255 @@
     }
   }
 
-  function renderSheet() {
-    for (const timer of state.rowCopyTimers.values()) {
-      clearTimeout(timer);
+  function areTokensEqual(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i].type !== b[i].type || a[i].text !== b[i].text) {
+        return false;
+      }
     }
-    state.rowCopyTimers.clear();
+    return true;
+  }
+
+  function isAnswerContentEqual(a, b) {
+    if (!a || !b) return false;
+    if (a.kind !== b.kind) return false;
+    if (a.formatted !== b.formatted || a.plainFormatted !== b.plainFormatted) return false;
+    if (Boolean(a.error) !== Boolean(b.error)) return false;
+    if (a.error && b.error) {
+      if (
+        a.error.code !== b.error.code ||
+        a.error.message !== b.error.message ||
+        a.error.shortLabel !== b.error.shortLabel
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function clearRowCopyTimer(lineIndex) {
+    const timer = state.rowCopyTimers.get(lineIndex);
+    if (timer) {
+      clearTimeout(timer);
+      state.rowCopyTimers.delete(lineIndex);
+    }
+  }
+
+  function createGutterLine(lineNumber, isActive) {
+    const gutterDiv = document.createElement("div");
+    gutterDiv.className = isActive ? "gutter-line is-active" : "gutter-line";
+    gutterDiv.classList.add("gutter-line");
+    if (isActive) gutterDiv.classList.add("is-active");
+    gutterDiv.textContent = String(lineNumber);
+    return gutterDiv;
+  }
+
+  function populateMirrorLine(mirrorDiv, line) {
+    mirrorDiv.classList.toggle("is-divider", line.kind === "divider");
+    const frag = document.createDocumentFragment();
+    if (line.tokens.length === 0) {
+      frag.appendChild(document.createElement("br"));
+    } else {
+      for (let t = 0; t < line.tokens.length; t += 1) {
+        const tok = line.tokens[t];
+        const span = document.createElement("span");
+        span.className = `tok-${tok.type}`;
+        span.classList.add(`tok-${tok.type}`);
+        span.textContent = tok.text;
+        frag.appendChild(span);
+      }
+    }
+    mirrorDiv.replaceChildren(frag);
+  }
+
+  function createMirrorLine(line) {
+    const mirrorDiv = document.createElement("div");
+    mirrorDiv.className = "mirror-line";
+    mirrorDiv.classList.add("mirror-line");
+    populateMirrorLine(mirrorDiv, line);
+    return mirrorDiv;
+  }
+
+  function updateAnswerLine(answerDiv, line, index, isActive) {
+    answerDiv.dataset.lineIndex = String(index);
+    answerDiv.classList.toggle("is-active", isActive);
+    answerDiv.classList.toggle("is-variable", line.kind === "variable");
+    answerDiv.classList.toggle("is-subtotal", line.kind === "subtotal");
+    answerDiv.classList.toggle("is-divider", line.kind === "divider");
+
+    if (line.error) {
+      answerDiv.classList.add("is-error");
+      answerDiv.classList.remove("is-clickable");
+      answerDiv.title = line.error.message;
+      const existing = answerDiv.firstElementChild;
+      if (existing && existing.classList.contains("answer-value")) {
+        existing.classList.remove("answer-copied");
+        existing.textContent = line.error.shortLabel;
+      } else {
+        const frag = document.createDocumentFragment();
+        const errSpan = document.createElement("span");
+        errSpan.className = "answer-value";
+        errSpan.classList.add("answer-value");
+        errSpan.textContent = line.error.shortLabel;
+        frag.appendChild(errSpan);
+        answerDiv.replaceChildren(frag);
+      }
+    } else if (line.formatted) {
+      answerDiv.classList.remove("is-error");
+      answerDiv.classList.add("is-clickable");
+      answerDiv.title = t("answer.rowTooltip", {
+        formatted: line.formatted,
+        plain: line.plainFormatted,
+        line: line.lineNumber,
+      });
+      const existing = answerDiv.firstElementChild;
+      if (existing && existing.classList.contains("answer-value")) {
+        existing.classList.remove("answer-copied");
+        existing.textContent = line.formatted;
+      } else {
+        const frag = document.createDocumentFragment();
+        const valSpan = document.createElement("span");
+        valSpan.className = "answer-value";
+        valSpan.classList.add("answer-value");
+        valSpan.textContent = line.formatted;
+        frag.appendChild(valSpan);
+        answerDiv.replaceChildren(frag);
+      }
+    } else {
+      answerDiv.classList.remove("is-error", "is-clickable");
+      answerDiv.title = "";
+      if (answerDiv.children.length > 0) {
+        answerDiv.replaceChildren(document.createDocumentFragment());
+      }
+    }
+  }
+
+  function createAnswerLine(line, index, isActive) {
+    const answerDiv = document.createElement("div");
+    answerDiv.className = "answer-line";
+    answerDiv.classList.add("answer-line");
+    updateAnswerLine(answerDiv, line, index, isActive);
+    return answerDiv;
+  }
+
+  function trimTrailingChildren(container, targetLength) {
+    while (container.children.length > targetLength) {
+      const last = container.children[container.children.length - 1];
+      if (typeof container.removeChild === "function") {
+        container.removeChild(last);
+      } else if (last && typeof last.remove === "function") {
+        last.remove();
+      } else {
+        container.children.length = targetLength;
+        break;
+      }
+    }
+  }
+
+  function renderSheet() {
+    const prevDoc = state.lastDoc;
+    const prevActiveLineIndex = state.activeLineIndex;
+    const prevLocale = state.lastRenderedLocale;
 
     const text = els.editor.value;
+    const activeLocale = getActiveLocale();
     const doc = engine.evaluateDocument(text, {
       useGrouping: state.prefs.useGrouping,
-      locale: getActiveLocale(),
+      locale: activeLocale,
     });
+    const nextActiveLineIndex = computeCaretLineIndex();
     state.lastDoc = doc;
-    state.activeLineIndex = computeCaretLineIndex();
+    state.lastRenderedLocale = activeLocale;
+    state.activeLineIndex = nextActiveLineIndex;
 
     els.placeholder.hidden = text.length > 0;
 
-    const gutterFrag = document.createDocumentFragment();
-    const mirrorFrag = document.createDocumentFragment();
-    const answerFrag = document.createDocumentFragment();
+    const localeChanged = prevLocale !== null && prevLocale !== activeLocale;
+    const prevLines = prevDoc ? prevDoc.lines : null;
+    const prevCount = prevLines ? prevLines.length : 0;
+    const nextCount = doc.lines.length;
+    const canPatch =
+      prevLines !== null &&
+      els.gutterCol.children.length === prevCount &&
+      els.highlightLayer.children.length === prevCount &&
+      els.answerCol.children.length === prevCount;
 
-    for (let i = 0; i < doc.lines.length; i += 1) {
-      const line = doc.lines[i];
-      const isActive = i === state.activeLineIndex;
-
-      // 1. Gutter cell
-      const gutterDiv = document.createElement("div");
-      gutterDiv.className = isActive ? "gutter-line is-active" : "gutter-line";
-      gutterDiv.textContent = String(line.lineNumber);
-      gutterFrag.appendChild(gutterDiv);
-
-      // 2. Highlight mirror line (100% character-exact to editor.value)
-      const mirrorDiv = document.createElement("div");
-      mirrorDiv.className = "mirror-line";
-      if (line.kind === "divider") {
-        mirrorDiv.classList.add("is-divider");
+    if (!canPatch) {
+      for (const timer of state.rowCopyTimers.values()) {
+        clearTimeout(timer);
       }
-      if (line.tokens.length === 0) {
-        mirrorDiv.appendChild(document.createElement("br"));
-      } else {
-        for (let t = 0; t < line.tokens.length; t += 1) {
-          const tok = line.tokens[t];
-          const span = document.createElement("span");
-          span.className = `tok-${tok.type}`;
-          span.textContent = tok.text;
-          mirrorDiv.appendChild(span);
+      state.rowCopyTimers.clear();
+
+      const gutterFrag = document.createDocumentFragment();
+      const mirrorFrag = document.createDocumentFragment();
+      const answerFrag = document.createDocumentFragment();
+
+      for (let i = 0; i < nextCount; i += 1) {
+        const line = doc.lines[i];
+        const isActive = i === nextActiveLineIndex;
+        gutterFrag.appendChild(createGutterLine(line.lineNumber, isActive));
+        mirrorFrag.appendChild(createMirrorLine(line));
+        answerFrag.appendChild(createAnswerLine(line, i, isActive));
+      }
+
+      els.gutterCol.replaceChildren(gutterFrag);
+      els.highlightLayer.replaceChildren(mirrorFrag);
+      els.answerCol.replaceChildren(answerFrag);
+    } else {
+      const commonCount = Math.min(prevCount, nextCount);
+      const gutterChildren = els.gutterCol.children;
+      const mirrorChildren = els.highlightLayer.children;
+      const answerChildren = els.answerCol.children;
+
+      for (let i = 0; i < commonCount; i += 1) {
+        const prevLine = prevLines[i];
+        const line = doc.lines[i];
+        const wasActive = i === prevActiveLineIndex;
+        const isActive = i === nextActiveLineIndex;
+
+        // 1. Gutter row: reuse element, only toggle active state when changed
+        if (wasActive !== isActive) {
+          gutterChildren[i].classList.toggle("is-active", isActive);
+        }
+
+        // 2. Highlight mirror row: patch in place only when divider state or tokens changed
+        if (
+          (prevLine.kind === "divider") !== (line.kind === "divider") ||
+          !areTokensEqual(prevLine.tokens, line.tokens)
+        ) {
+          populateMirrorLine(mirrorChildren[i], line);
+        }
+
+        // 3. Answer row: patch in place only when answer content or locale changed
+        if (localeChanged || !isAnswerContentEqual(prevLine, line)) {
+          clearRowCopyTimer(i);
+          updateAnswerLine(answerChildren[i], line, i, isActive);
+        } else if (wasActive !== isActive) {
+          answerChildren[i].classList.toggle("is-active", isActive);
         }
       }
-      mirrorFrag.appendChild(mirrorDiv);
 
-      // 3. Answer cell
-      const answerDiv = document.createElement("div");
-      answerDiv.className = "answer-line";
-      answerDiv.dataset.lineIndex = String(i);
-      if (isActive) answerDiv.classList.add("is-active");
-      if (line.kind === "variable") answerDiv.classList.add("is-variable");
-      if (line.kind === "subtotal") answerDiv.classList.add("is-subtotal");
-      if (line.kind === "divider") answerDiv.classList.add("is-divider");
-
-      if (line.error) {
-        answerDiv.classList.add("is-error");
-        answerDiv.title = line.error.message;
-        const errSpan = document.createElement("span");
-        errSpan.className = "answer-value";
-        errSpan.textContent = line.error.shortLabel;
-        answerDiv.appendChild(errSpan);
-      } else if (line.formatted) {
-        answerDiv.classList.add("is-clickable");
-        answerDiv.title = t("answer.rowTooltip", {
-          formatted: line.formatted,
-          plain: line.plainFormatted,
-          line: line.lineNumber,
-        });
-        const valSpan = document.createElement("span");
-        valSpan.className = "answer-value";
-        valSpan.textContent = line.formatted;
-        answerDiv.appendChild(valSpan);
+      // Append new trailing rows if document grew
+      if (nextCount > prevCount) {
+        for (let i = prevCount; i < nextCount; i += 1) {
+          const line = doc.lines[i];
+          const isActive = i === nextActiveLineIndex;
+          els.gutterCol.appendChild(createGutterLine(line.lineNumber, isActive));
+          els.highlightLayer.appendChild(createMirrorLine(line));
+          els.answerCol.appendChild(createAnswerLine(line, i, isActive));
+        }
+      } else if (nextCount < prevCount) {
+        // Trim excess trailing rows if document shrank
+        for (let i = nextCount; i < prevCount; i += 1) {
+          clearRowCopyTimer(i);
+        }
+        trimTrailingChildren(els.gutterCol, nextCount);
+        trimTrailingChildren(els.highlightLayer, nextCount);
+        trimTrailingChildren(els.answerCol, nextCount);
       }
-      answerFrag.appendChild(answerDiv);
     }
-
-    els.gutterCol.replaceChildren(gutterFrag);
-    els.highlightLayer.replaceChildren(mirrorFrag);
-    els.answerCol.replaceChildren(answerFrag);
 
     updateSummaryCapsule(doc);
     updateFilenamePreview();
@@ -2606,8 +2798,31 @@
 
     // Responsive ResizeObserver for split-pane drag & wrapped line height sync
     if (typeof ResizeObserver === "function") {
+      let lastAppWidth = -1;
+      let lastEditorWidth = -1;
+      let lastScrollWidth = -1;
+      let lastScrollHeight = -1;
       const ro = new ResizeObserver(() => {
-        applyLayoutClasses();
+        const appWidth = els.app.clientWidth || 0;
+        const editorWidth = els.editorCol.clientWidth || 0;
+        const scrollWidth = els.canvasScroll.clientWidth || 0;
+        const scrollHeight = els.canvasScroll.clientHeight || 0;
+        if (
+          appWidth === lastAppWidth &&
+          editorWidth === lastEditorWidth &&
+          scrollWidth === lastScrollWidth &&
+          scrollHeight === lastScrollHeight
+        ) {
+          return;
+        }
+        const widthChanged = appWidth !== lastAppWidth;
+        lastAppWidth = appWidth;
+        lastEditorWidth = editorWidth;
+        lastScrollWidth = scrollWidth;
+        lastScrollHeight = scrollHeight;
+        if (widthChanged) {
+          applyLayoutClasses();
+        }
         scheduleRowHeightSync();
       });
       ro.observe(els.app);
