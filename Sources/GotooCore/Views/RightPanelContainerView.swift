@@ -296,7 +296,7 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
     @discardableResult
     public func openFileInPlugin(at fileURL: URL, pluginID: String) -> Bool {
         guard let plugin = pluginTabs.first(where: { $0.id == pluginID }),
-            plugin.manifest.hasPermission(.workspaceReadMetadata)
+            currentPluginSettings.isPermissionEffective(.workspaceReadMetadata, for: plugin)
         else {
             return false
         }
@@ -477,11 +477,13 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
         }
         teardownAndRemoveCachedHost(for: plugin.id)
 
+        var effectiveSettings = AppState.shared.settings
+        effectiveSettings.pluginSystem = currentPluginSettings
         let host = PluginWebViewHost(
             plugin: plugin,
             hostContext: pluginHostContext,
             theme: AppState.shared.resolvedTheme,
-            settings: AppState.shared.settings,
+            settings: effectiveSettings,
             frame: .zero
         )
         let pluginID = plugin.id

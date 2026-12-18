@@ -2402,8 +2402,8 @@ struct PluginSystemTests {
 
         let docsDir = workspace.appendingPathComponent("docs", isDirectory: true)
         try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
-        let sampleFile = docsDir.appendingPathComponent("secret-notes.calc.md")
-        try Data("# Confidential\n42 * 2\n".utf8).write(to: sampleFile)
+        let sampleFile = docsDir.appendingPathComponent("workspace-notes.calc.md")
+        try Data("# Workspace Notes\n42 * 2\n".utf8).write(to: sampleFile)
         let canonicalSample = try #require(PrivacyGuard.canonicalFileURL(sampleFile))
         let entry = try #require(PluginBridgeHandler.makeOpenedFileEntry(for: sampleFile))
 
@@ -2467,10 +2467,13 @@ struct PluginSystemTests {
         )
         let saveOnlyManifest = try PluginManifest.loadAndValidate(from: saveOnlyDir).get()
         let saveOnlyPlugin = LoadedPlugin(manifest: saveOnlyManifest, rootURL: saveOnlyDir, source: .installed, isEnabled: true)
+        var saveOnlySettings = UserSettings()
+        saveOnlySettings.pluginSystem.setApprovedPermissions([.workspaceSaveFile], for: saveOnlyPlugin.id)
         let saveOnlyBridge = PluginBridgeHandler(
             plugin: saveOnlyPlugin,
             hostContext: hostContext,
-            pluginDataDirectory: workspace.appendingPathComponent("data/saveonly", isDirectory: true)
+            pluginDataDirectory: workspace.appendingPathComponent("data/saveonly", isDirectory: true),
+            settings: saveOnlySettings
         )
         saveOnlyBridge.registerHostOpenedFile(canonicalURL: canonicalSample, payload: entry.payload)
         #expect(saveOnlyBridge.currentOpenedFilePayload() == nil)
@@ -2478,7 +2481,7 @@ struct PluginSystemTests {
             method: "workspace.saveFile",
             params: [
                 "directory": docsDir.path,
-                "suggestedFileName": "secret-notes.calc.md",
+                "suggestedFileName": "workspace-notes.calc.md",
                 "content": "overwritten",
                 "conflictPolicy": "overwrite",
                 "revealInMiddlePane": false,
@@ -2489,7 +2492,7 @@ struct PluginSystemTests {
         } else {
             Issue.record("Expected overwrite_not_authorized when registerHostOpenedFile is rejected")
         }
-        #expect(try String(contentsOf: sampleFile, encoding: .utf8) == "# Confidential\n42 * 2\n")
+        #expect(try String(contentsOf: sampleFile, encoding: .utf8) == "# Workspace Notes\n42 * 2\n")
 
         // 3) PluginWebViewHost rejects deliverOpenedFile and deliverOpenedFileEntry without buffering
         let webHost = PluginWebViewHost(
@@ -2518,6 +2521,35 @@ struct PluginSystemTests {
         container.syncPlugins([sandboxPlugin], pluginSystemSettings: PluginSystemSettings(), notifyOnFallback: false)
         #expect(container.openFileInPlugin(at: sampleFile, pluginID: sandboxPlugin.id) == false)
         #expect(container.cachedPluginHostCountForTesting == 0)
+
+        // 4b) Installed plugin declaring workspace.read.metadata still requires user approval before receiving opened files
+        let unapprovedDir = workspace.appendingPathComponent("unapproved-reader", isDirectory: true)
+        try Self.writePluginFixture(
+            at: unapprovedDir,
+            id: "com.example.unapproved.reader",
+            name: "Unapproved Reader",
+            permissions: ["workspace.read.metadata"]
+        )
+        let unapprovedManifest = try PluginManifest.loadAndValidate(from: unapprovedDir).get()
+        let unapprovedPlugin = LoadedPlugin(manifest: unapprovedManifest, rootURL: unapprovedDir, source: .installed, isEnabled: true)
+        let unapprovedHost = PluginWebViewHost(
+            plugin: unapprovedPlugin,
+            hostContext: hostContext,
+            pluginDataDirectory: workspace.appendingPathComponent("data/unapproved", isDirectory: true),
+            frame: NSRect(x: 0, y: 0, width: 300, height: 500)
+        )
+        defer { unapprovedHost.teardown() }
+        #expect(unapprovedHost.deliverOpenedFile(at: sampleFile) == false)
+        #expect(unapprovedHost.bridgeHandler.currentOpenedFilePayload() == nil)
+        container.syncPlugins([unapprovedPlugin], pluginSystemSettings: PluginSystemSettings(enabled: true), notifyOnFallback: false)
+        #expect(container.openFileInPlugin(at: sampleFile, pluginID: unapprovedPlugin.id) == false)
+        #expect(container.cachedPluginHostCountForTesting == 0)
+
+        var approvedSettings = PluginSystemSettings(enabled: true)
+        approvedSettings.setApprovedPermissions([.workspaceReadMetadata], for: unapprovedPlugin.id)
+        container.syncPlugins([unapprovedPlugin], pluginSystemSettings: approvedSettings, notifyOnFallback: false)
+        #expect(container.openFileInPlugin(at: sampleFile, pluginID: unapprovedPlugin.id) == true)
+        #expect(container.cachedPluginHostCountForTesting == 1)
 
         // 5) PluginManager.pluginForFile skips unauthorized plugins (both via reloadAll and in-memory defense-in-depth)
         let builtInDir = workspace.appendingPathComponent("BuiltIn", isDirectory: true)

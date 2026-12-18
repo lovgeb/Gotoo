@@ -157,7 +157,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     /// 登记宿主推送打开的单个安全文件并授予本次会话原地覆写资格（仅限该 canonical 路径）。
     public func registerHostOpenedFile(canonicalURL: URL, payload: [String: Any]) {
-        guard plugin.manifest.hasPermission(.workspaceReadMetadata) else {
+        guard hasEffectivePermission(.workspaceReadMetadata) else {
             return
         }
         let canonical = PrivacyGuard.canonicalFileURL(canonicalURL) ?? canonicalURL.standardizedFileURL
@@ -171,7 +171,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     /// 返回当前由宿主推送或本插件最近保存/更新的文件载荷。
     public func currentOpenedFilePayload() -> [String: Any]? {
-        guard plugin.manifest.hasPermission(.workspaceReadMetadata) else {
+        guard hasEffectivePermission(.workspaceReadMetadata) else {
             return nil
         }
         return openedFilePayload
@@ -180,7 +180,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     /// 重新从磁盘刷新当前已打开文件载荷（用于外部变更重载或 WebContent 崩溃恢复）。
     @discardableResult
     public func refreshOpenedFilePayloadFromDisk() -> [String: Any]? {
-        guard plugin.manifest.hasPermission(.workspaceReadMetadata) else {
+        guard hasEffectivePermission(.workspaceReadMetadata) else {
             return nil
         }
         guard let canonicalURL = openedFileCanonicalURL else {
