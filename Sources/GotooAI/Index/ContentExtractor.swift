@@ -563,24 +563,26 @@ public enum ContentExtractor {
             )) ?? ""
     }
 
-    public static func featurePrintData(for cgImage: CGImage) -> Data? {
+    private static func performFeaturePrint(for cgImage: CGImage, forceCPU: Bool) throws -> Data? {
         let request = VNGenerateImageFeaturePrintRequest()
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        do {
-            try handler.perform([request])
-            guard let obs = request.results?.first else { return nil }
-            return try NSKeyedArchiver.archivedData(withRootObject: obs, requiringSecureCoding: true)
-        } catch {
-            let cpuRequest = VNGenerateImageFeaturePrintRequest()
-            configureCPUComputeDevice(on: cpuRequest)
-            let cpuHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            guard (try? cpuHandler.perform([cpuRequest])) != nil,
-                let obs = cpuRequest.results?.first
-            else {
-                return nil
-            }
-            return try? NSKeyedArchiver.archivedData(withRootObject: obs, requiringSecureCoding: true)
+        if forceCPU {
+            configureCPUComputeDevice(on: request)
         }
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        try handler.perform([request])
+        guard let obs = request.results?.first else { return nil }
+        return try NSKeyedArchiver.archivedData(withRootObject: obs, requiringSecureCoding: true)
+    }
+
+    public static func featurePrintData(for cgImage: CGImage) -> Data? {
+        if !isRunningInVirtualMachine {
+            do {
+                return try performFeaturePrint(for: cgImage, forceCPU: false)
+            } catch {
+                // Fall back to CPU compute device below.
+            }
+        }
+        return try? performFeaturePrint(for: cgImage, forceCPU: true)
     }
 
     public static func unarchiveFeaturePrint(_ data: Data) -> VNFeaturePrintObservation? {

@@ -85,14 +85,19 @@ Run the relevant checks below before committing or opening a pull request.
 Prerequisites: macOS with Xcode or Apple Command Line Tools providing the Swift 6 toolchain (`swift --version`).
 
 ```bash
-# Build all Swift targets (GotooAI, GotooCore, Gotoo) or just GotooAI
+# Build all Swift targets and test targets once (matches CI)
+swift build --build-tests
+
+# Or build just library/executable targets
 swift build
 swift build --product GotooAI
 
-# Run Swift unit tests (GotooAITests, GotooTests) with full Xcode
+# Run Swift unit tests per suite without rebuilding (matches CI)
+swift test --skip-build --filter GotooAITests
+swift test --skip-build --filter GotooTests
+
+# Or run all Swift unit tests together with full Xcode
 swift test
-swift test --filter GotooAITests
-swift test --filter GotooTests
 
 # Run Swift unit tests under macOS Command Line Tools (loads TestingMacros plugin)
 swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
