@@ -357,7 +357,7 @@ struct PluginSystemTests {
 
     @MainActor
     @Test("PluginManager resolves localDev > installed > builtIn priority, verifies SHA-256 & Zip-Slip, and restricts uninstall to installed plugins")
-    func managerPriorityInstallAndUninstall() throws {
+    func managerPriorityInstallAndUninstall() async throws {
         let workspace = try Self.makeTempWorkspace(prefix: "gotoo-manager-test")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
@@ -419,11 +419,13 @@ struct PluginSystemTests {
 
         // 开启开发者模式后 localDev 覆盖 installed
         manager.setDeveloperModeEnabled(true)
+        await manager.waitForPendingReload()
         #expect(manager.plugin(id: "com.gotoo.calc")?.source == .localDev)
         #expect(manager.plugin(id: "com.gotoo.calc")?.manifest.version == "3.0.0-dev")
 
         // 关闭开发者模式回退到 installed
         manager.setDeveloperModeEnabled(false)
+        await manager.waitForPendingReload()
         #expect(manager.plugin(id: "com.gotoo.calc")?.source == .installed)
 
         // 卸载 installed 后回退到 builtIn
@@ -1125,7 +1127,7 @@ struct PluginSystemTests {
 
     @MainActor
     @Test("PluginManifest validates fileAssociations suffixes and PluginManager matches longest suffix with source priority")
-    func fileAssociationsValidationAndLongestSuffixRouting() throws {
+    func fileAssociationsValidationAndLongestSuffixRouting() async throws {
         let workspace = try Self.makeTempWorkspace(prefix: "gotoo-fileassoc-test")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
@@ -1267,6 +1269,7 @@ struct PluginSystemTests {
 
         // 关闭开发者模式 -> installed 胜出 builtIn（即使 installed 名称排序在 builtIn 之后）
         manager.setDeveloperModeEnabled(false)
+        await manager.waitForPendingReload()
         #expect(manager.pluginForFile(at: sampleCalcFile)?.id == "com.gotoo.calcinstalled")
 
         // 禁用 installed 插件 -> builtIn .calc.md 胜出 .md（最长后缀优先）
@@ -2202,5 +2205,322 @@ struct PluginSystemTests {
 
         zhBridge.updateLocale("en-US")
         #expect(zhBridge.localeIdentifier == "en")
+    }
+
+    // MARK: - 13. Async Plugin I/O, Canonical Containment, In-Memory Toggles & Main-Thread Benchmarks
+
+    @Test("PluginManifest.isCanonicalPath enforces prefix boundaries and verifyDirectoryContainment rejects symlink escapes")
+    func canonicalPathContainmentAndSymlinkEscapeParity() throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-canonical-containment")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = URL(fileURLWithPath: "/private/tmp/plugin-root")
+        let insideA = URL(fileURLWithPath: "/private/tmp/plugin-root/ui/index.html")
+        let siblingPrefixCollision = URL(fileURLWithPath: "/private/tmp/plugin-root2/ui/index.html")
+        let outside = URL(fileURLWithPath: "/etc/hosts")
+
+        #expect(PluginManifest.isCanonicalPath(rootA, containedWithinCanonicalRoot: rootA))
+        #expect(PluginManifest.isCanonicalPath(insideA, containedWithinCanonicalRoot: rootA))
+        #expect(!PluginManifest.isCanonicalPath(siblingPrefixCollision, containedWithinCanonicalRoot: rootA))
+        #expect(!PluginManifest.isCanonicalPath(outside, containedWithinCanonicalRoot: rootA))
+        #expect(PluginManifest.isCanonicalPath(outside, containedWithinCanonicalRoot: URL(fileURLWithPath: "/")))
+        #expect(!PluginManifest.isCanonicalPath(URL(string: "https://example.com/a")!, containedWithinCanonicalRoot: rootA))
+
+        let safeDir = workspace.appendingPathComponent("safe-plugin", isDirectory: true)
+        try Self.writePluginFixture(at: safeDir, id: "com.gotoo.safe")
+        try FileManager.default.createSymbolicLink(
+            at: safeDir.appendingPathComponent("ui/internal-link.html"),
+            withDestinationURL: safeDir.appendingPathComponent("ui/index.html")
+        )
+        if case .failure(let err) = PluginManager.verifyDirectoryContainment(rootURL: safeDir) {
+            Issue.record("Expected internal symlink inside plugin root to pass, got \(err)")
+        }
+
+        let escapeDir = workspace.appendingPathComponent("escape-plugin", isDirectory: true)
+        try Self.writePluginFixture(at: escapeDir, id: "com.gotoo.escape")
+        try FileManager.default.createSymbolicLink(
+            at: escapeDir.appendingPathComponent("ui/escape.txt"),
+            withDestinationURL: URL(fileURLWithPath: "/etc/hosts")
+        )
+        if case .failure(.symlinkEscape) = PluginManager.verifyDirectoryContainment(rootURL: escapeDir) {
+            // expected
+        } else {
+            Issue.record("Expected symlinkEscape for symlink pointing outside plugin root")
+        }
+
+        let brokenDir = workspace.appendingPathComponent("broken-plugin", isDirectory: true)
+        try Self.writePluginFixture(at: brokenDir, id: "com.gotoo.broken")
+        try FileManager.default.createSymbolicLink(
+            at: brokenDir.appendingPathComponent("ui/dangling.txt"),
+            withDestinationURL: brokenDir.appendingPathComponent("ui/does-not-exist.txt")
+        )
+        if case .failure(.symlinkEscape) = PluginManager.verifyDirectoryContainment(rootURL: brokenDir) {
+            // expected
+        } else {
+            Issue.record("Expected symlinkEscape for dangling symlink")
+        }
+    }
+
+    @MainActor
+    @Test("setPluginSystemEnabled and setPluginEnabled mutate state in memory without disk rescans")
+    func togglePluginEnablementMutatesInMemoryWithoutDiskScan() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-inmemory-toggle")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let builtInDir = workspace.appendingPathComponent("BuiltIn", isDirectory: true)
+        let installedDir = workspace.appendingPathComponent("Installed", isDirectory: true)
+        let dataDir = workspace.appendingPathComponent("PluginData", isDirectory: true)
+        let pluginDir = installedDir.appendingPathComponent("com.gotoo.memtoggle", isDirectory: true)
+        try Self.writePluginFixture(at: pluginDir, id: "com.gotoo.memtoggle", name: "Mem Toggle")
+
+        let settingsBox = SettingsBox(PluginSystemSettings(enabled: true))
+        let manager = PluginManager(
+            builtInDirectory: builtInDir,
+            installedDirectory: installedDir,
+            pluginDataDirectory: dataDir,
+            settingsProvider: { settingsBox.value },
+            settingsUpdater: { mutate in mutate(&settingsBox.value) }
+        )
+
+        var observerCount = 0
+        let token = manager.observe {
+            observerCount += 1
+        }
+        defer { manager.removeObserver(token) }
+
+        await manager.reloadAllAsync()
+        let generationAfterLoad = manager.reloadGeneration
+        #expect(generationAfterLoad == 1)
+        #expect(observerCount == 1)
+        #expect(manager.enabledPlugins.map(\.id) == ["com.gotoo.memtoggle"])
+
+        // Delete the plugin from disk to prove toggles do not rescan the filesystem.
+        try FileManager.default.removeItem(at: pluginDir)
+
+        manager.setPluginEnabled("com.gotoo.memtoggle", enabled: false)
+        #expect(manager.reloadGeneration == generationAfterLoad)
+        #expect(observerCount == 2)
+        #expect(manager.plugins.map(\.id) == ["com.gotoo.memtoggle"])
+        #expect(manager.enabledPlugins.isEmpty)
+
+        manager.setPluginEnabled("com.gotoo.memtoggle", enabled: true)
+        #expect(manager.reloadGeneration == generationAfterLoad)
+        #expect(observerCount == 3)
+        #expect(manager.enabledPlugins.map(\.id) == ["com.gotoo.memtoggle"])
+
+        manager.setPluginSystemEnabled(false)
+        #expect(manager.reloadGeneration == generationAfterLoad)
+        #expect(observerCount == 4)
+        #expect(manager.enabledPlugins.isEmpty)
+
+        manager.setPluginSystemEnabled(true)
+        #expect(manager.reloadGeneration == generationAfterLoad)
+        #expect(observerCount == 5)
+        #expect(manager.enabledPlugins.map(\.id) == ["com.gotoo.memtoggle"])
+    }
+
+    @MainActor
+    @Test("reloadAllAsync, installPluginAsync, and uninstallPluginAsync execute off main thread and preserve security checks")
+    func asyncLifecycleReloadInstallUninstallAndStaleGuard() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-async-lifecycle")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let builtInDir = workspace.appendingPathComponent("BuiltIn", isDirectory: true)
+        let installedDir = workspace.appendingPathComponent("Installed", isDirectory: true)
+        let dataDir = workspace.appendingPathComponent("PluginData", isDirectory: true)
+        try Self.writePluginFixture(at: builtInDir.appendingPathComponent("calc"), id: "com.gotoo.calc", name: "Calc BuiltIn", version: "1.0.0")
+
+        let settingsBox = SettingsBox(PluginSystemSettings(enabled: true))
+        let manager = PluginManager(
+            builtInDirectory: builtInDir,
+            installedDirectory: installedDir,
+            pluginDataDirectory: dataDir,
+            settingsProvider: { settingsBox.value },
+            settingsUpdater: { mutate in mutate(&settingsBox.value) }
+        )
+
+        var observerCalls = 0
+        let token = manager.observe {
+            observerCalls += 1
+        }
+        defer { manager.removeObserver(token) }
+
+        // Overlapping reloads: monotonic request token prevents stale results from overwriting newer state.
+        let firstTask = Task { @MainActor in
+            await manager.reloadAllAsync()
+        }
+        let secondTask = Task { @MainActor in
+            await manager.reloadAllAsync()
+        }
+        await firstTask.value
+        await secondTask.value
+        #expect(manager.reloadGeneration >= 1)
+        #expect(manager.plugin(id: "com.gotoo.calc")?.source == .builtIn)
+        #expect(observerCalls >= 1)
+
+        // Async directory install
+        let sourceFolder = workspace.appendingPathComponent("async-dir.gotooplugin", isDirectory: true)
+        try Self.writePluginFixture(at: sourceFolder, id: "com.gotoo.calc", name: "Calc Installed", version: "2.0.0")
+        let dirRes = await manager.installPluginAsync(from: sourceFolder)
+        guard case .success(let installedInfo) = dirRes else {
+            Issue.record("Expected async directory install to succeed, got \(dirRes)")
+            return
+        }
+        #expect(installedInfo.pluginID == "com.gotoo.calc")
+        #expect(manager.plugin(id: "com.gotoo.calc")?.source == .installed)
+        #expect(manager.plugin(id: "com.gotoo.calc")?.manifest.version == "2.0.0")
+
+        // Async ZIP install with SHA-256 verification
+        let zipSourceDir = workspace.appendingPathComponent("async-zip-src", isDirectory: true)
+        try Self.writePluginFixture(at: zipSourceDir, id: "com.gotoo.asynczip", name: "Async Zip", version: "1.5.0")
+        let validZip = workspace.appendingPathComponent("asynczip.gotooplugin.zip")
+        try Self.createZipFromDirectory(zipSourceDir, to: validZip)
+        let expectedSHA = try PluginManager.computeSHA256(of: validZip)
+
+        if case .failure(.checksumMismatch) = await manager.installPluginAsync(from: validZip, expectedSHA256: String(repeating: "f", count: 64)) {
+            // expected
+        } else {
+            Issue.record("Expected checksumMismatch on async ZIP install with wrong SHA-256")
+        }
+
+        let zipRes = await manager.installPluginAsync(from: validZip, expectedSHA256: expectedSHA)
+        guard case .success(let zipInfo) = zipRes else {
+            Issue.record("Expected async ZIP install to succeed, got \(zipRes)")
+            return
+        }
+        #expect(zipInfo.sha256 == expectedSHA)
+        #expect(manager.plugin(id: "com.gotoo.asynczip")?.source == .installed)
+
+        // Async Zip-Slip rejection
+        let evilZip = workspace.appendingPathComponent("async-evil-slip.zip")
+        try Self.createMaliciousZipSlipArchive(to: evilZip)
+        if case .failure(.unsafeArchive) = await manager.installPluginAsync(from: evilZip) {
+            // expected
+        } else {
+            Issue.record("Expected unsafeArchive for Zip-Slip payload in installPluginAsync")
+        }
+
+        // Async uninstall
+        let uninstallRes = await manager.uninstallPluginAsync(id: "com.gotoo.asynczip")
+        if case .failure(let err) = uninstallRes {
+            Issue.record("Expected async uninstall to succeed, got \(err)")
+        }
+        #expect(manager.plugin(id: "com.gotoo.asynczip") == nil)
+
+        // Built-in plugin cannot be uninstalled asynchronously
+        _ = await manager.uninstallPluginAsync(id: "com.gotoo.calc")
+        #expect(manager.plugin(id: "com.gotoo.calc")?.source == .builtIn)
+        if case .failure(.uninstallNotAllowed) = await manager.uninstallPluginAsync(id: "com.gotoo.calc") {
+            // expected
+        } else {
+            Issue.record("Expected uninstallNotAllowed for built-in plugin in uninstallPluginAsync")
+        }
+    }
+
+    @MainActor
+    @Test("Async plugin reload, toggles, and multi-MB ZIP install keep main-thread dispatch under 2 ms")
+    func asyncPluginIOBenchmarkKeepsMainThreadUnderTwoMilliseconds() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-plugin-bench")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let builtInDir = workspace.appendingPathComponent("BuiltIn", isDirectory: true)
+        let installedDir = workspace.appendingPathComponent("Installed", isDirectory: true)
+        let dataDir = workspace.appendingPathComponent("PluginData", isDirectory: true)
+
+        // Create a multi-hundred-file installed plugin (300 files across nested subdirectories).
+        let largeInstalled = installedDir.appendingPathComponent("com.gotoo.large", isDirectory: true)
+        try Self.writePluginFixture(at: largeInstalled, id: "com.gotoo.large", name: "Large Plugin", version: "1.0.0")
+        let assetsDir = largeInstalled.appendingPathComponent("assets", isDirectory: true)
+        try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+        let assetPayload = Data(repeating: 0x61, count: 1024)
+        for index in 0..<300 {
+            let fileURL = assetsDir.appendingPathComponent("asset_\(index).txt")
+            try assetPayload.write(to: fileURL)
+        }
+
+        // Create a multi-megabyte .zip plugin archive (~4 MB uncompressed payload).
+        let zipSourceDir = workspace.appendingPathComponent("large-zip-src", isDirectory: true)
+        try Self.writePluginFixture(at: zipSourceDir, id: "com.gotoo.largezip", name: "Large Zip Plugin", version: "1.0.0")
+        var pseudoRandom = Data(count: 4 * 1024 * 1024)
+        pseudoRandom.withUnsafeMutableBytes { rawBuffer in
+            guard let bytes = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
+            var state: UInt64 = 0x1234_5678_9abc_def0
+            for idx in 0..<rawBuffer.count {
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                bytes[idx] = UInt8(truncatingIfNeeded: state >> 56)
+            }
+        }
+        try pseudoRandom.write(to: zipSourceDir.appendingPathComponent("ui/payload.bin"))
+        let largeZip = workspace.appendingPathComponent("large-plugin.gotooplugin.zip")
+        try Self.createZipFromDirectory(zipSourceDir, to: largeZip)
+        let largeZipSHA = try PluginManager.computeSHA256(of: largeZip)
+
+        let settingsBox = SettingsBox(PluginSystemSettings(enabled: true))
+        let manager = PluginManager(
+            builtInDirectory: builtInDir,
+            installedDirectory: installedDir,
+            pluginDataDirectory: dataDir,
+            settingsProvider: { settingsBox.value },
+            settingsUpdater: { mutate in mutate(&settingsBox.value) }
+        )
+
+        // Warm up once before timing.
+        await manager.reloadAllAsync()
+
+        let clock = ContinuousClock()
+
+        // Baseline synchronous reload duration (runs containment + manifest reads on @MainActor).
+        let syncReloadDuration = clock.measure {
+            manager.reloadAll()
+        }
+
+        // Async reload dispatch on @MainActor should stay well below 2 ms.
+        var reloadTask: Task<Void, Never>?
+        let asyncReloadDispatchDuration = clock.measure {
+            reloadTask = manager.triggerReloadAllAsync()
+        }
+        await reloadTask?.value
+
+        // In-memory enablement toggles must not block @MainActor with disk I/O.
+        let toggleDuration = clock.measure {
+            manager.setPluginEnabled("com.gotoo.large", enabled: false)
+            manager.setPluginEnabled("com.gotoo.large", enabled: true)
+            manager.setPluginSystemEnabled(false)
+            manager.setPluginSystemEnabled(true)
+        }
+
+        // Async multi-MB ZIP install dispatch on @MainActor should stay well below 2 ms.
+        var installTask: Task<Result<PluginInstallResult, PluginValidationError>, Never>?
+        let asyncInstallDispatchDuration = clock.measure {
+            installTask = Task { @MainActor in
+                await manager.installPluginAsync(from: largeZip, expectedSHA256: largeZipSHA)
+            }
+        }
+        let installResult = await installTask?.value
+        if case .success(let res) = installResult {
+            #expect(res.pluginID == "com.gotoo.largezip")
+        } else {
+            Issue.record("Expected large ZIP async install to succeed, got \(String(describing: installResult))")
+        }
+
+        // Verify BlockingIOExecutor runs off the main thread.
+        let ranOffMainThread = await BlockingIOExecutor.run {
+            !Thread.isMainThread
+        }
+        #expect(ranOffMainThread)
+
+        let maxMainThreadBudget: Duration = .milliseconds(2)
+        #expect(
+            asyncReloadDispatchDuration < maxMainThreadBudget,
+            "triggerReloadAllAsync main-thread dispatch \(asyncReloadDispatchDuration) exceeded 2 ms (sync baseline: \(syncReloadDuration))"
+        )
+        #expect(
+            toggleDuration < maxMainThreadBudget,
+            "in-memory plugin toggles main-thread duration \(toggleDuration) exceeded 2 ms"
+        )
+        #expect(
+            asyncInstallDispatchDuration < maxMainThreadBudget,
+            "installPluginAsync main-thread dispatch \(asyncInstallDispatchDuration) exceeded 2 ms"
+        )
     }
 }

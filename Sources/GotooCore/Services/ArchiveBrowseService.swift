@@ -625,7 +625,8 @@ public enum ArchiveBrowseService {
         return .success(())
     }
 
-    private static func validateSafeExtractionAsync(
+    /// 解压前异步严格（fail-closed）校验归档全部条目，使用 `AsyncProcessRunner` 避免阻塞主线程或协作线程池。
+    public static func validateSafeExtractionAsync(
         of archiveURL: URL,
         to destination: URL,
         password: String? = nil
@@ -633,7 +634,10 @@ public enum ArchiveBrowseService {
         if Task.isCancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
-        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
+        let archiveExists = await BlockingIOExecutor.run {
+            FileManager.default.fileExists(atPath: archiveURL.path)
+        }
+        guard archiveExists else {
             return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
         }
         let validPassword: String?
@@ -683,8 +687,13 @@ public enum ArchiveBrowseService {
         if case .failure = validationResult {
             return validationResult
         }
-        if kind == .zip && zipContainsEncryptedEntries(at: archiveURL) && validPassword == nil {
-            return .failure(FileOpError.archivePasswordRequired(archiveName: archiveURL.lastPathComponent))
+        if kind == .zip && validPassword == nil {
+            let hasEncrypted = await BlockingIOExecutor.run {
+                zipContainsEncryptedEntries(at: archiveURL)
+            }
+            if hasEncrypted {
+                return .failure(FileOpError.archivePasswordRequired(archiveName: archiveURL.lastPathComponent))
+            }
         }
         return .success(())
     }
