@@ -97,6 +97,7 @@ public struct BatchRenameRule: Codable, Sendable, Equatable {
         case current
         case modified
         case created
+        case exifCapture
 
         public static let legacyRawValues: [String: Self] = [
             "当前时间": .current,
@@ -109,6 +110,7 @@ public struct BatchRenameRule: Codable, Sendable, Equatable {
             case .current: return GotooL10n.text("enum.batchRename.dateSource.current", defaultValue: "Current Date")
             case .modified: return GotooL10n.text("enum.batchRename.dateSource.modified", defaultValue: "Date Modified")
             case .created: return GotooL10n.text("enum.batchRename.dateSource.created", defaultValue: "Date Created")
+            case .exifCapture: return GotooL10n.text("enum.batchRename.dateSource.exifCapture", defaultValue: "EXIF Capture Date")
             }
         }
     }
@@ -170,18 +172,50 @@ public struct BatchRenameRule: Codable, Sendable, Equatable {
         aiPattern = try c.decodeIfPresent(String.self, forKey: .aiPattern) ?? "{date}_{kind}_{topic}"
     }
 
-    public func apply(to entry: FileEntry, index: Int) -> String {
-        let refDate: Date
-        switch dateSource {
-        case .current: refDate = Date()
-        case .modified: refDate = entry.modificationDate ?? Date()
-        case .created: refDate = entry.creationDate ?? Date()
+    public var usesExifMetadata: Bool {
+        if mode == .date && dateSource == .exifCapture {
+            return true
         }
-        return apply(to: entry.name, index: index, referenceDate: refDate)
+        if mode == .template {
+            if dateSource == .exifCapture {
+                return true
+            }
+            return templateText.contains("$exifDate")
+                || templateText.contains("$camera")
+                || templateText.contains("$width")
+                || templateText.contains("$height")
+        }
+        return false
+    }
+
+    public func resolvedReferenceDate(for entry: FileEntry, metadata: BatchRenameFileMetadata? = nil) -> Date {
+        switch dateSource {
+        case .current: return Date()
+        case .modified: return entry.modificationDate ?? Date()
+        case .created: return entry.creationDate ?? Date()
+        case .exifCapture: return metadata?.exifCaptureDate ?? entry.modificationDate ?? Date()
+        }
+    }
+
+    public func apply(to entry: FileEntry, index: Int, metadata: BatchRenameFileMetadata? = nil) -> String {
+        let refDate = resolvedReferenceDate(for: entry, metadata: metadata)
+        return apply(
+            to: entry.name,
+            index: index,
+            referenceDate: refDate,
+            metadata: metadata,
+            exifFallbackDate: entry.modificationDate
+        )
     }
 
     /// 对单个文件名应用规则。
-    public func apply(to name: String, index: Int, referenceDate: Date = Date()) -> String {
+    public func apply(
+        to name: String,
+        index: Int,
+        referenceDate: Date = Date(),
+        metadata: BatchRenameFileMetadata? = nil,
+        exifFallbackDate: Date? = nil
+    ) -> String {
         let ns = name as NSString
         let ext = ns.pathExtension
         let stem = ext.isEmpty ? name : ns.deletingPathExtension
@@ -255,10 +289,25 @@ public struct BatchRenameRule: Codable, Sendable, Equatable {
             let value = sequenceStart + index * sequenceStep
             let fmtStr = dateFormat.isEmpty ? "yyyy-MM-dd" : dateFormat
             let formattedDate = RenamePresetStore.formatDate(referenceDate, format: fmtStr)
+            let formattedExifDate: String
+            if let exifDate = metadata?.exifCaptureDate {
+                formattedExifDate = RenamePresetStore.formatDate(exifDate, format: fmtStr)
+            } else if let fallbackDate = exifFallbackDate {
+                formattedExifDate = RenamePresetStore.formatDate(fallbackDate, format: fmtStr)
+            } else {
+                formattedExifDate = ""
+            }
+            let cameraToken = metadata?.sanitizedCameraModel ?? ""
+            let widthToken = metadata?.pixelWidth.map(String.init) ?? ""
+            let heightToken = metadata?.pixelHeight.map(String.init) ?? ""
             var out = templateText
             out = out.replacingOccurrences(of: "$name", with: stem)
             out = out.replacingOccurrences(of: "$ext", with: ext)
+            out = out.replacingOccurrences(of: "$exifDate", with: formattedExifDate)
             out = out.replacingOccurrences(of: "$date", with: formattedDate)
+            out = out.replacingOccurrences(of: "$camera", with: cameraToken)
+            out = out.replacingOccurrences(of: "$width", with: widthToken)
+            out = out.replacingOccurrences(of: "$height", with: heightToken)
             // 替换连续的 $n... （如 $nnn -> 001）
             if let re = RenamePresetStore.templateSeqRegex {
                 let matches = re.matches(in: out, range: NSRange(out.startIndex..<out.endIndex, in: out)).reversed()
@@ -321,19 +370,159 @@ public struct BatchRenameRule: Codable, Sendable, Equatable {
     }
 }
 
+/// 单文件 EXIF / 图像元数据（供批量重命名规则离线求值）。
+public struct BatchRenameFileMetadata: Sendable, Equatable {
+    public var exifCaptureDate: Date?
+    public var cameraModel: String?
+    public var pixelWidth: Int?
+    public var pixelHeight: Int?
+
+    public init(
+        exifCaptureDate: Date? = nil,
+        cameraModel: String? = nil,
+        pixelWidth: Int? = nil,
+        pixelHeight: Int? = nil
+    ) {
+        self.exifCaptureDate = exifCaptureDate
+        self.cameraModel = cameraModel
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+    }
+
+    public static func from(_ imageMetadata: ImageMetadata) -> BatchRenameFileMetadata {
+        BatchRenameFileMetadata(
+            exifCaptureDate: imageMetadata.captureDate,
+            cameraModel: imageMetadata.cameraModel,
+            pixelWidth: imageMetadata.width,
+            pixelHeight: imageMetadata.height
+        )
+    }
+
+    /// 去除不适合作为文件名的路径分隔符与控制字符。
+    public var sanitizedCameraModel: String {
+        guard let cameraModel else { return "" }
+        let cleaned =
+            cameraModel
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned
+    }
+}
+
+/// 批量重命名管线中的单个可开关步骤。
+public struct BatchRenameStep: Codable, Identifiable, Sendable, Equatable {
+    public var id: UUID = UUID()
+    public var isEnabled: Bool = true
+    public var rule: BatchRenameRule = BatchRenameRule()
+
+    public init(id: UUID = UUID(), isEnabled: Bool = true, rule: BatchRenameRule = BatchRenameRule()) {
+        self.id = id
+        self.isEnabled = isEnabled
+        self.rule = rule
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case isEnabled
+        case rule
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        rule = try c.decodeIfPresent(BatchRenameRule.self, forKey: .rule) ?? BatchRenameRule()
+    }
+}
+
+/// 多步骤批量重命名管线求值器。
+public enum BatchRenamePipeline {
+    public static func anyStepUsesExif(_ steps: [BatchRenameStep]) -> Bool {
+        steps.contains { $0.isEnabled && $0.rule.usesExifMetadata }
+    }
+
+    public static func apply(
+        steps: [BatchRenameStep],
+        to entry: FileEntry,
+        index: Int,
+        metadata: BatchRenameFileMetadata? = nil,
+        aiOverrideName: String? = nil
+    ) -> String {
+        var currentName = entry.name
+        for step in steps where step.isEnabled {
+            if step.rule.mode == .aiSemantic, let aiOverrideName, !aiOverrideName.isEmpty {
+                currentName = aiOverrideName
+                continue
+            }
+            let refDate = step.rule.resolvedReferenceDate(for: entry, metadata: metadata)
+            currentName = step.rule.apply(
+                to: currentName,
+                index: index,
+                referenceDate: refDate,
+                metadata: metadata,
+                exifFallbackDate: entry.modificationDate
+            )
+        }
+        return currentName
+    }
+
+    public static func apply(
+        rules: [BatchRenameRule],
+        to name: String,
+        index: Int,
+        referenceDate: Date = Date(),
+        metadata: BatchRenameFileMetadata? = nil,
+        exifFallbackDate: Date? = nil
+    ) -> String {
+        var currentName = name
+        for rule in rules {
+            let refDate = (rule.dateSource == .exifCapture) ? (metadata?.exifCaptureDate ?? exifFallbackDate ?? referenceDate) : referenceDate
+            currentName = rule.apply(
+                to: currentName,
+                index: index,
+                referenceDate: refDate,
+                metadata: metadata,
+                exifFallbackDate: exifFallbackDate
+            )
+        }
+        return currentName
+    }
+}
+
 /// 批量重命名预置与重命名日志存储（写入 ~/Library/Application Support/Gotoo/）。
 public enum RenamePresetStore {
 
-    public struct Preset: Codable, Identifiable, Sendable {
+    public struct Preset: Codable, Identifiable, Sendable, Equatable {
         public var id: UUID = UUID()
         public var name: String
-        public var rule: BatchRenameRule
+        public var rules: [BatchRenameRule]
         public var createdAt: Date = Date()
+
+        /// 向后兼容单规则读取与写入（映射到 `rules` 首项）。
+        public var rule: BatchRenameRule {
+            get { rules.first ?? BatchRenameRule() }
+            set {
+                if rules.isEmpty {
+                    rules = [newValue]
+                } else {
+                    rules[0] = newValue
+                }
+            }
+        }
 
         public init(id: UUID = UUID(), name: String, rule: BatchRenameRule, createdAt: Date = Date()) {
             self.id = id
             self.name = name
-            self.rule = rule
+            self.rules = [rule]
+            self.createdAt = createdAt
+        }
+
+        public init(id: UUID = UUID(), name: String, rules: [BatchRenameRule], createdAt: Date = Date()) {
+            self.id = id
+            self.name = name
+            self.rules = rules.isEmpty ? [BatchRenameRule()] : rules
             self.createdAt = createdAt
         }
 
@@ -341,6 +530,7 @@ public enum RenamePresetStore {
             case id
             case name
             case rule
+            case rules
             case createdAt
         }
 
@@ -348,8 +538,23 @@ public enum RenamePresetStore {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
             name = try c.decode(String.self, forKey: .name)
-            rule = try c.decode(BatchRenameRule.self, forKey: .rule)
+            if let decodedRules = try c.decodeIfPresent([BatchRenameRule].self, forKey: .rules), !decodedRules.isEmpty {
+                rules = decodedRules
+            } else {
+                let single = try c.decode(BatchRenameRule.self, forKey: .rule)
+                rules = [single]
+            }
             createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(id, forKey: .id)
+            try c.encode(name, forKey: .name)
+            let normalizedRules = rules.isEmpty ? [BatchRenameRule()] : rules
+            try c.encode(normalizedRules, forKey: .rules)
+            try c.encode(normalizedRules[0], forKey: .rule)
+            try c.encode(createdAt, forKey: .createdAt)
         }
     }
 
@@ -370,12 +575,18 @@ public enum RenamePresetStore {
 
     @discardableResult
     public static func save(name: String, rule: BatchRenameRule, to url: URL = defaultFileURL) -> Bool {
+        save(name: name, rules: [rule], to: url)
+    }
+
+    @discardableResult
+    public static func save(name: String, rules: [BatchRenameRule], to url: URL = defaultFileURL) -> Bool {
+        let normalized = rules.isEmpty ? [BatchRenameRule()] : rules
         var all = loadAll(from: url)
         if let idx = all.firstIndex(where: { $0.name == name }) {
-            all[idx].rule = rule
+            all[idx].rules = normalized
             all[idx].createdAt = Date()
         } else {
-            all.append(Preset(name: name, rule: rule))
+            all.append(Preset(name: name, rules: normalized))
         }
         return write(all, to: url)
     }

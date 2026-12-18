@@ -57,6 +57,26 @@ public struct ImageMetadata: Sendable, Equatable {
     public let colorModel: String?
     public let dpi: Int?
     public let hasAlpha: Bool
+    public let captureDate: Date?
+    public let cameraModel: String?
+
+    public init(
+        width: Int,
+        height: Int,
+        colorModel: String?,
+        dpi: Int?,
+        hasAlpha: Bool,
+        captureDate: Date? = nil,
+        cameraModel: String? = nil
+    ) {
+        self.width = width
+        self.height = height
+        self.colorModel = colorModel
+        self.dpi = dpi
+        self.hasAlpha = hasAlpha
+        self.captureDate = captureDate
+        self.cameraModel = cameraModel
+    }
 
     public var formattedSummary: String {
         var parts = ["\(width) × \(height) px"]
@@ -76,9 +96,41 @@ public struct ImageMetadata: Sendable, Equatable {
 /// 纯 Swift + ImageIO + CoreGraphics 图像处理服务（元数据读取、格式转换/缩放、无损重编码旋转/翻转）。
 public enum ImageToolsService {
 
-    /// 快速读取图片像素宽高与色彩模型（仅解析文件头，自动处理 EXIF 方向 5–8 宽高对调）。
+    private static let exifDateLock = NSLock()
+    nonisolated(unsafe) private static let exifDateFormatters: [DateFormatter] = {
+        let formats = [
+            "yyyy:MM:dd HH:mm:ss",
+            "yyyy:MM:dd HH:mm:ss.SSS",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy:MM:dd HH:mm:ssXXXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXXXX",
+        ]
+        return formats.map { fmt in
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.dateFormat = fmt
+            return df
+        }
+    }()
+
+    /// 解析 EXIF / TIFF 日期字符串（常见格式 `yyyy:MM:dd HH:mm:ss`）。
+    public static func parseExifDate(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("0000:00:00") else { return nil }
+        return exifDateLock.withLock {
+            for formatter in exifDateFormatters {
+                if let parsed = formatter.date(from: trimmed) {
+                    return parsed
+                }
+            }
+            return nil
+        }
+    }
+
+    /// 快速读取图片像素宽高、色彩模型与 EXIF 拍摄元数据（仅解析文件头，自动处理 EXIF 方向 5–8 宽高对调）。
     public static func metadata(for url: URL) -> ImageMetadata? {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+        guard url.isFileURL,
+            let src = CGImageSourceCreateWithURL(url as CFURL, nil),
             let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
             let rawW = props[kCGImagePropertyPixelWidth] as? Int,
             let rawH = props[kCGImagePropertyPixelHeight] as? Int,
@@ -92,7 +144,35 @@ public enum ImageToolsService {
         let dpiNum = (props[kCGImagePropertyDPIWidth] as? Double) ?? (props[kCGImagePropertyDPIHeight] as? Double)
         let dpi = dpiNum.map { Int($0.rounded()) }
         let alpha = (props[kCGImagePropertyHasAlpha] as? Bool) ?? false
-        return ImageMetadata(width: w, height: h, colorModel: color, dpi: dpi, hasAlpha: alpha)
+
+        let exifDict = props[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        let tiffDict = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        let rawDate =
+            (exifDict?[kCGImagePropertyExifDateTimeOriginal] as? String)
+            ?? (exifDict?[kCGImagePropertyExifDateTimeDigitized] as? String)
+            ?? (tiffDict?[kCGImagePropertyTIFFDateTime] as? String)
+        let captureDate = rawDate.flatMap { parseExifDate($0) }
+
+        let rawModel = (tiffDict?[kCGImagePropertyTIFFModel] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawMake = (tiffDict?[kCGImagePropertyTIFFMake] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cameraModel: String?
+        if let rawModel, !rawModel.isEmpty {
+            cameraModel = rawModel
+        } else if let rawMake, !rawMake.isEmpty {
+            cameraModel = rawMake
+        } else {
+            cameraModel = nil
+        }
+
+        return ImageMetadata(
+            width: w,
+            height: h,
+            colorModel: color,
+            dpi: dpi,
+            hasAlpha: alpha,
+            captureDate: captureDate,
+            cameraModel: cameraModel
+        )
     }
 
     /// 格式转换与等比缩放（支持 EXIF 方向修正并保留关键元信息）。
