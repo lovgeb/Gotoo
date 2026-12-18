@@ -4156,39 +4156,6 @@ public enum FileService {
         return (avail, Int64(total))
     }
 
-    public static func mountedVolumes() -> [(name: String, url: URL, freeText: String?)] {
-        let keys: [URLResourceKey] = [
-            .volumeNameKey,
-            .volumeIsInternalKey,
-            .volumeIsBrowsableKey,
-            .volumeIsReadOnlyKey,
-            .volumeAvailableCapacityForImportantUsageKey,
-            .volumeAvailableCapacityKey,
-        ]
-        guard let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) else {
-            return []
-        }
-        return urls.compactMap { url in
-            let p = url.path
-            guard p == "/" || p.hasPrefix("/Volumes/") else { return nil }
-            let vals = try? url.resourceValues(forKeys: Set(keys))
-            if vals?.volumeIsBrowsable == false { return nil }
-            let name = vals?.volumeName ?? url.lastPathComponent
-            let availImportant = vals?.volumeAvailableCapacityForImportantUsage ?? 0
-            let availLegacy = vals?.volumeAvailableCapacity.map(Int64.init) ?? 0
-            let avail = max(availImportant, availLegacy)
-            let freeText: String?
-            if avail > 0 {
-                freeText = FileSizeFormatter.formatSystem(avail)
-            } else if vals?.volumeIsReadOnly == true {
-                freeText = GotooL10n.text("fileService.volume.readOnly", defaultValue: "Read-only")
-            } else {
-                freeText = nil
-            }
-            return (name, url, freeText)
-        }
-    }
-
     public static func mountedVolumeInfos() -> [VolumeInfo] {
         let keys: [URLResourceKey] = [
             .volumeNameKey,
