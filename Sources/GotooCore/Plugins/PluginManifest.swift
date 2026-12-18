@@ -849,6 +849,16 @@ public struct PluginManifest: Codable, Hashable, Sendable {
                     )
                 )
             }
+            guard manifest.hasPermission(.workspaceReadMetadata) else {
+                return .failure(
+                    .invalidSlotConfiguration(
+                        GotooL10n.text(
+                            "plugin.validation.fileAssociationsRequireWorkspacePermission",
+                            defaultValue: "Plugins declaring fileAssociations must include workspace.read.metadata permission"
+                        )
+                    )
+                )
+            }
             for association in manifest.fileAssociations {
                 guard !association.suffixes.isEmpty else {
                     return .failure(

@@ -407,6 +407,9 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     /// 受控推送单个关联文件到插件页面；若页面尚未完成首次加载则缓存并在 `didFinish` 时零竞态补发。
     @discardableResult
     public func deliverOpenedFile(at fileURL: URL) -> Bool {
+        guard plugin.manifest.hasPermission(.workspaceReadMetadata) else {
+            return false
+        }
         guard let entry = PluginBridgeHandler.makeOpenedFileEntry(for: fileURL) else {
             return false
         }
@@ -415,6 +418,9 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
 
     @discardableResult
     internal func deliverOpenedFileEntry(_ entry: PluginBridgeHandler.OpenedFileEntry) -> Bool {
+        guard plugin.manifest.hasPermission(.workspaceReadMetadata) else {
+            return false
+        }
         bridgeHandler.registerHostOpenedFile(canonicalURL: entry.canonicalURL, payload: entry.payload)
         guard let json = PluginBridgeHandler.jsonObjectLiteral(entry.payload) else {
             return false
@@ -569,7 +575,9 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         }
         if let pendingPayload = pendingOpenedFilePayload {
             pendingOpenedFilePayload = nil
-            if let json = PluginBridgeHandler.jsonObjectLiteral(pendingPayload) {
+            if plugin.manifest.hasPermission(.workspaceReadMetadata),
+                let json = PluginBridgeHandler.jsonObjectLiteral(pendingPayload)
+            {
                 let js = "window.__gotooHostDispatch && window.__gotooHostDispatch.openFile(\(json));"
                 webView.evaluateJavaScript(js, completionHandler: nil)
             }
@@ -592,7 +600,9 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
             settings: currentSettings.pluginSystem
         )
         hasFinishedInitialLoad = false
-        if let refreshedPayload = bridgeHandler.refreshOpenedFilePayloadFromDisk() {
+        if plugin.manifest.hasPermission(.workspaceReadMetadata),
+            let refreshedPayload = bridgeHandler.refreshOpenedFilePayloadFromDisk()
+        {
             pendingOpenedFilePayload = refreshedPayload
         }
         loadPluginEntry()

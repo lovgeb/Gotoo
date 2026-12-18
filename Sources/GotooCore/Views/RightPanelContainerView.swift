@@ -295,7 +295,9 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
     /// 确保懒创建目标插件宿主并受控推送单个关联文件内容。
     @discardableResult
     public func openFileInPlugin(at fileURL: URL, pluginID: String) -> Bool {
-        guard let plugin = pluginTabs.first(where: { $0.id == pluginID }) else {
+        guard let plugin = pluginTabs.first(where: { $0.id == pluginID }),
+            plugin.manifest.hasPermission(.workspaceReadMetadata)
+        else {
             return false
         }
         guard let entry = PluginBridgeHandler.makeOpenedFileEntry(for: fileURL) else {

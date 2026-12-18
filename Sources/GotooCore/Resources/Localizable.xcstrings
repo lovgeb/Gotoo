@@ -12905,6 +12905,23 @@
         }
       }
     },
+    "plugin.validation.fileAssociationsRequireWorkspacePermission": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugins declaring fileAssociations must include workspace.read.metadata permission"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "声明 fileAssociations 的插件必须包含 workspace.read.metadata 权限"
+          }
+        }
+      }
+    },
     "plugin.validation.installFailed": {
       "extractionState": "manual",
       "localizations": {
@@ -18552,6 +18569,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "ID：%@ · 槽位：%@ · 权限：%@"
+          }
+        }
+      }
+    },
+    "prefs.plugins.metaLineWithFilesFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · File Associations: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · 文件关联：%@"
           }
         }
       }
