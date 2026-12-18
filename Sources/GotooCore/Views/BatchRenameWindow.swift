@@ -1226,13 +1226,14 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
                 ? GotooL10n.text("batchRename.engine.cloud", defaultValue: "Cloud Engine")
                 : GotooL10n.text("batchRename.engine.local", defaultValue: "Local Engine")
             if let fallback = result.fallbackReason, !fallback.isEmpty {
-                let fallbackMessage = String(
-                    format: GotooL10n.text("batchRename.status.aiSummaryWithFallback", defaultValue: "Will rename %lld items · %@ %@ (%@)"),
-                    changed,
-                    engineKind,
-                    result.providerName,
-                    fallback
-                ) + remoteNoticeSuffix
+                let fallbackMessage =
+                    String(
+                        format: GotooL10n.text("batchRename.status.aiSummaryWithFallback", defaultValue: "Will rename %lld items · %@ %@ (%@)"),
+                        changed,
+                        engineKind,
+                        result.providerName,
+                        fallback
+                    ) + remoteNoticeSuffix
                 summaryLabel.setAccessibleStatus(
                     fallbackMessage,
                     priority: .low,
@@ -1247,13 +1248,14 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
                     target: theme.inkPrimary
                 )
             } else {
-                let aiSummaryMessage = String(
-                    format: GotooL10n.text("batchRename.status.aiSummary", defaultValue: "Will rename %lld of %lld items · %@ %@"),
-                    changed,
-                    entries.count,
-                    engineKind,
-                    result.providerName
-                ) + remoteNoticeSuffix
+                let aiSummaryMessage =
+                    String(
+                        format: GotooL10n.text("batchRename.status.aiSummary", defaultValue: "Will rename %lld of %lld items · %@ %@"),
+                        changed,
+                        entries.count,
+                        engineKind,
+                        result.providerName
+                    ) + remoteNoticeSuffix
                 summaryLabel.setAccessibleStatus(
                     aiSummaryMessage,
                     priority: .low,
