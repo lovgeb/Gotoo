@@ -1346,8 +1346,8 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
                 targetNames: targetNames,
                 context: contextSnapshot,
                 hooks: hooksSnapshot,
-                onProgress: { progress in
-                    Task { @MainActor [weak self] in
+                onProgress: { [weak self] progress in
+                    Task { @MainActor in
                         guard let self, self.isExecutingRename else { return }
                         let msg: String
                         if progress.isIndeterminate || progress.total <= 0 {

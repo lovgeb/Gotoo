@@ -29,11 +29,11 @@ public struct RemotePasteSource: Equatable, Hashable, Sendable {
 /// 解析自 `gotoo-cloud://` 的云端粘贴源项。
 public struct CloudPasteSource: Equatable, Hashable, Sendable {
     public let url: URL
-    public let provider: CloudDriveProvider
+    public let provider: CloudProviderKind
     public let accountID: UUID
     public let remoteID: String
 
-    public init(url: URL, provider: CloudDriveProvider, accountID: UUID, remoteID: String) {
+    public init(url: URL, provider: CloudProviderKind, accountID: UUID, remoteID: String) {
         self.url = url
         self.provider = provider
         self.accountID = accountID

@@ -1965,25 +1965,31 @@ public enum FolderSyncService {
         if isCancelled() { return [] }
         let resolvedLeftRoot = leftRoot.resolvingSymlinksInPath().standardizedFileURL
         let resolvedRightRoot = rightRoot.resolvingSymlinksInPath().standardizedFileURL
-        let hashCompare: ((_ relativePath: String, _ left: SyncFileSnapshot, _ right: SyncFileSnapshot) -> Bool)? =
-            options.compareContentByHash
-            ? { rel, _, _ in
-                guard case .success(let segments) = validatedRelativeSegments(for: rel),
-                    case .success(let lURL) = validateContainedPath(segments: segments, under: resolvedLeftRoot, relativePath: rel),
-                    case .success(let rURL) = validateContainedPath(segments: segments, under: resolvedRightRoot, relativePath: rel)
-                else {
-                    return false
+        return withoutActuallyEscaping(isCancelled) { escapingIsCancelled in
+            let hashCompare: ((_ relativePath: String, _ left: SyncFileSnapshot, _ right: SyncFileSnapshot) -> Bool)? =
+                options.compareContentByHash
+                ? { rel, _, _ in
+                    guard case .success(let segments) = validatedRelativeSegments(for: rel),
+                        case .success(let lURL) = validateContainedPath(segments: segments, under: resolvedLeftRoot, relativePath: rel),
+                        case .success(let rURL) = validateContainedPath(segments: segments, under: resolvedRightRoot, relativePath: rel)
+                    else {
+                        return false
+                    }
+                    return SyncCompareService.filesHaveDifferentContent(
+                        leftURL: lURL,
+                        rightURL: rURL,
+                        isCancelled: escapingIsCancelled
+                    ) == true
                 }
-                return SyncCompareService.filesHaveDifferentContent(leftURL: lURL, rightURL: rURL, isCancelled: isCancelled) == true
-            }
-            : nil
-        return buildDiffItems(
-            leftFiles: leftFiles,
-            rightFiles: rightFiles,
-            options: options,
-            isCancelled: isCancelled,
-            contentDiffers: hashCompare
-        )
+                : nil
+            return buildDiffItems(
+                leftFiles: leftFiles,
+                rightFiles: rightFiles,
+                options: options,
+                isCancelled: escapingIsCancelled,
+                contentDiffers: hashCompare
+            )
+        }
     }
 
     public static func execute(
