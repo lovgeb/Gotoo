@@ -11247,6 +11247,45 @@ struct GotooTests {
     }
 
     @MainActor
+    @Test("MainWindowController preserves reveal pending selection when external reload interrupts in-flight load")
+    func mainWindowRevealPreservesSelectionAcrossInterruptingReload() async throws {
+        let state = AppState.shared
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file1 = dir.appendingPathComponent("first.md")
+        let file2 = dir.appendingPathComponent("second.md")
+        try Data("# first\n".utf8).write(to: file1)
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        controller.revealFileInMiddlePane(at: file1)
+        await controller.waitForPendingDirectoryLoads()
+        #expect(state.activePane?.selectedEntries.map(\.name) == ["first.md"])
+
+        try Data("# second\n".utf8).write(to: file2)
+        let paneID = try #require(state.activePane?.id)
+        controller.revealFileInMiddlePane(at: file2)
+        // 模拟 DirectoryWatcher 在揭露加载尚未完成时立即触发无 selection 的外部重载
+        controller.reloadPane(paneID)
+        await controller.waitForPendingDirectoryLoads()
+
+        #expect(state.activePane?.selectedEntries.map(\.name) == ["second.md"])
+    }
+
+    @MainActor
     @Test("Plugin WebView focus blocks destructive file menu actions, ignores hidden hosts, restores focus on tab switch, and restores .plugin layout")
     func pluginWebViewMenuGuardFocusRestoreAndLayoutPersistence() throws {
         let state = AppState.shared

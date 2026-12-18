@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreML
 import Darwin
 import Foundation
 import ImageIO
@@ -486,19 +487,80 @@ public enum ContentExtractor {
         return CGImageSourceCreateThumbnailAtIndex(src, 0, fallbackOpts as CFDictionary)
     }
 
-    public static func recognizeText(in cgImage: CGImage) -> String {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        do {
-            try handler.perform([request])
-            let strings = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-            return strings.joined(separator: "\n")
-        } catch {
-            return ""
+    private static let isRunningInVirtualMachine: Bool = {
+        var value: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        return sysctlbyname("kern.hv_vmm_present", &value, &size, nil, 0) == 0 && value != 0
+    }()
+
+    private static let primaryRecognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+
+    private static func configureCPUComputeDevice(on request: VNRequest) {
+        if let stageDevices = try? request.supportedComputeStageDevices {
+            for (stage, devices) in stageDevices {
+                if let cpu = devices.first(where: {
+                    if case .cpu = $0 { return true }
+                    return false
+                }) {
+                    request.setComputeDevice(cpu, for: stage)
+                }
+            }
         }
+    }
+
+    private static func performTextRecognition(
+        in cgImage: CGImage,
+        level: VNRequestTextRecognitionLevel,
+        usesLanguageCorrection: Bool,
+        languages: [String],
+        forceCPU: Bool
+    ) throws -> String {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = level
+        request.usesLanguageCorrection = usesLanguageCorrection
+        let supported = (try? request.supportedRecognitionLanguages()) ?? []
+        let filtered = languages.filter { supported.contains($0) }
+        if !filtered.isEmpty {
+            request.recognitionLanguages = filtered
+        }
+        if forceCPU {
+            configureCPUComputeDevice(on: request)
+        }
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        try handler.perform([request])
+        let strings = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        return strings.joined(separator: "\n")
+    }
+
+    public static func recognizeText(in cgImage: CGImage) -> String {
+        if !isRunningInVirtualMachine {
+            if let text = try? performTextRecognition(
+                in: cgImage,
+                level: .accurate,
+                usesLanguageCorrection: true,
+                languages: primaryRecognitionLanguages,
+                forceCPU: false
+            ) {
+                return text
+            }
+        }
+        if let cpuAccurate = try? performTextRecognition(
+            in: cgImage,
+            level: .accurate,
+            usesLanguageCorrection: true,
+            languages: primaryRecognitionLanguages,
+            forceCPU: true
+        ), !cpuAccurate.isEmpty {
+            return cpuAccurate
+        }
+        return
+            (try? performTextRecognition(
+                in: cgImage,
+                level: .fast,
+                usesLanguageCorrection: false,
+                languages: primaryRecognitionLanguages,
+                forceCPU: true
+            )) ?? ""
     }
 
     public static func featurePrintData(for cgImage: CGImage) -> Data? {
@@ -509,7 +571,15 @@ public enum ContentExtractor {
             guard let obs = request.results?.first else { return nil }
             return try NSKeyedArchiver.archivedData(withRootObject: obs, requiringSecureCoding: true)
         } catch {
-            return nil
+            let cpuRequest = VNGenerateImageFeaturePrintRequest()
+            configureCPUComputeDevice(on: cpuRequest)
+            let cpuHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+            guard (try? cpuHandler.perform([cpuRequest])) != nil,
+                let obs = cpuRequest.results?.first
+            else {
+                return nil
+            }
+            return try? NSKeyedArchiver.archivedData(withRootObject: obs, requiringSecureCoding: true)
         }
     }
 

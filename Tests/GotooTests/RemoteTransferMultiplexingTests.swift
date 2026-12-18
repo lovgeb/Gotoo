@@ -125,8 +125,8 @@ struct RemoteTransferMultiplexingTests {
         let sample = SFTPProgressParser.parseLatestSample(from: chunk, knownTotalBytes: 256 * 1024 * 1024)
         #expect(sample != nil)
         #expect(sample?.fraction == 0.5)
-        #expect(sample?.transferredBytes == 128 * 1024 * 1024)
-        #expect(sample?.estimatedTotalBytes == 256 * 1024 * 1024)
+        #expect(sample?.transferredBytes == Int64(128 * 1024 * 1024))
+        #expect(sample?.estimatedTotalBytes == Int64(256 * 1024 * 1024))
     }
 
     // MARK: - 4. SFTP Symlink Directory Probing & Listing

@@ -756,8 +756,14 @@ public enum GotooSymbolMetrics {
             return nil
         }
 
-        let inkW = max(8, round(pointSize * 1.18))
-        let inkH = max(8, round(pointSize * 0.95))
+        let fallbackInkW = max(8, round(pointSize * 1.18))
+        let fallbackInkH = max(8, round(pointSize * 0.95))
+        let refInk: NSRect? = configuredImage("rectangle", pointSize: pointSize, weight: weight).flatMap { ref in
+            let b = inkBounds(for: "rectangle", pointSize: pointSize, weight: weight, image: ref)
+            return (b.width >= 8 && b.height >= 6) ? b : nil
+        }
+        let inkW = max(8, round(refInk?.width ?? fallbackInkW))
+        let inkH = max(8, round(refInk?.height ?? fallbackInkH))
         let padX: CGFloat = pointSize >= 12 ? 2.0 : 1.0
         let padY: CGFloat = 1.0
         let canvasW = inkW + padX * 2
@@ -933,7 +939,7 @@ public enum GotooSymbolMetrics {
         }
         let s = styled.size
         let ink = inkBounds(for: name, pointSize: pointSize, weight: weight, image: styled)
-        let scale = max(1.0, backingScale)
+        let scale = GotooTextMetrics.resolvedBackingScale(fallback: backingScale)
         let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
         let drawX = align(targetRect.midX - ink.midX)
         let inkMidYInView = isFlipped ? (s.height - ink.midY) : ink.midY
@@ -1007,6 +1013,21 @@ public enum GotooTextMetrics {
             pt10: Int(round(font.pointSize * 10)),
             weightRaw: weightRaw
         )
+    }
+
+    /// 从当前绘制上下文的设备坐标变换矩阵解析真实光栅化倍率（如离屏 `@2x` 位图为 `2.0`），
+    /// 避免在 `@1x` 显示器上向 `@2x` 位图绘制时被 `window.backingScaleFactor == 1.0` 误截断为整点取整，
+    /// 同时保留调用方显式要求的更高精度对齐倍率（如无窗口视图默认的 `2.0` 网格）。
+    public static func resolvedBackingScale(fallback: CGFloat = 2.0) -> CGFloat {
+        let base = max(1.0, fallback)
+        if let cg = NSGraphicsContext.current?.cgContext {
+            let unit = cg.convertToDeviceSpace(CGSize(width: 1, height: 1))
+            let detected = max(abs(unit.width), abs(unit.height))
+            if detected.isFinite, detected >= 1.0 {
+                return min(4.0, max(base, detected))
+            }
+        }
+        return min(4.0, base)
     }
 
     public static func opticalInkBounds(for text: String, attributes: [NSAttributedString.Key: Any]) -> CGRect {
@@ -1293,14 +1314,15 @@ public enum GotooTextMetrics {
         in rect: NSRect,
         alignment: NSTextAlignment = .left,
         isFlipped: Bool,
-        backingScale: CGFloat = 2.0
+        backingScale: CGFloat = 2.0,
+        centerByInkContent: Bool = false
     ) -> CGFloat {
         guard !text.isEmpty else { return rect.midY }
-        let scale = max(1.0, backingScale)
+        let scale = resolvedBackingScale(fallback: backingScale)
         let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
         let font = (attributes[.font] as? NSFont) ?? DesignTokens.fontMedium(11)
         let textSize = (text as NSString).size(withAttributes: attributes)
-        let optOff = opticalCenterOffsetFromTop(for: font)
+        let optOff = centerByInkContent ? opticalCenterOffsetFromTop(for: font, text: text) : opticalCenterOffsetFromTop(for: font)
         let drawH = textSize.height + 1
 
         let drawY: CGFloat
@@ -1371,7 +1393,7 @@ public enum GotooTextMetrics {
         isFlipped: Bool,
         backingScale: CGFloat = 2.0
     ) {
-        let scale = max(1.0, backingScale)
+        let scale = resolvedBackingScale(fallback: backingScale)
         let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
 
         var iconVisualW: CGFloat = 0

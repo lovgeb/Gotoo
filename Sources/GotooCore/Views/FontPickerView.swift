@@ -180,7 +180,7 @@ public final class GotooFontPickerButton: NSView {
         }
         path.stroke()
 
-        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+        let scale = GotooTextMetrics.resolvedBackingScale(fallback: window?.backingScaleFactor ?? 2.0)
         let title = SystemFontCatalog.displayTitle(for: selectedFamily, isTerminal: mode == .terminal)
         let labelFont: NSFont = {
             if selectedFamily.isEmpty || !SystemFontCatalog.isFamilyInstalled(selectedFamily) {
@@ -202,7 +202,8 @@ public final class GotooFontPickerButton: NSView {
             attributes: attrs,
             in: NSRect(x: 10, y: 0, width: max(20, bounds.width - 32), height: bounds.height),
             isFlipped: false,
-            backingScale: scale
+            backingScale: scale,
+            centerByInkContent: true
         )
 
         GotooSymbolMetrics.drawCenteredSymbol(
@@ -816,7 +817,7 @@ public final class GotooFontPreviewStripView: NSView {
         path.lineWidth = 0.5
         path.stroke()
 
-        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+        let scale = GotooTextMetrics.resolvedBackingScale(fallback: window?.backingScaleFactor ?? 2.0)
         let badgeText = mode == .terminal ? "终端预览" : "界面预览"
         let badgeFont = DesignTokens.fontMicro(10)
         let badgeAttrs: [NSAttributedString.Key: Any] = [

@@ -64,6 +64,8 @@ public final class AutoStashService {
     private var baselineReadyDirKeys: Set<String> = []
     private var initialBaselineCutoffByDirKey: [String: Date] = [:]
     private var scheduledStabilityCheckDate: Date?
+    private var isEvaluatingStability: Bool = false
+    private var pendingRescheduleAfterEvaluation: Date?
     private var activePollInterval: TimeInterval?
 
     nonisolated(unsafe) private var stabilityTask: Task<Void, Never>?
@@ -187,6 +189,8 @@ public final class AutoStashService {
         stabilityTask?.cancel()
         stabilityTask = nil
         scheduledStabilityCheckDate = nil
+        isEvaluatingStability = false
+        pendingRescheduleAfterEvaluation = nil
         pollTask?.cancel()
         pollTask = nil
         activePollInterval = nil
@@ -454,6 +458,15 @@ public final class AutoStashService {
     private func scheduleNextStabilityCheck(for checkDate: Date) {
         guard isEnabled else { return }
 
+        if isEvaluatingStability {
+            if let existing = pendingRescheduleAfterEvaluation {
+                pendingRescheduleAfterEvaluation = min(existing, checkDate)
+            } else {
+                pendingRescheduleAfterEvaluation = checkDate
+            }
+            return
+        }
+
         if stabilityTask != nil,
             let scheduled = scheduledStabilityCheckDate,
             scheduled <= checkDate.addingTimeInterval(0.002)
@@ -481,6 +494,17 @@ public final class AutoStashService {
         stabilityTask = nil
         scheduledStabilityCheckDate = nil
         guard isEnabled, expectedGeneration == generation else { return }
+        guard !isEvaluatingStability else { return }
+
+        isEvaluatingStability = true
+        pendingRescheduleAfterEvaluation = nil
+        var evaluationCompletedNormally = false
+        defer {
+            if !evaluationCompletedNormally {
+                isEvaluatingStability = false
+                pendingRescheduleAfterEvaluation = nil
+            }
+        }
 
         let activeDirKeys = Set(directoryURLByDirKey.keys)
         let delay = stabilityDelay
@@ -497,6 +521,11 @@ public final class AutoStashService {
             threadCheckObserver: threadObserver
         )
 
+        let deferredDate = pendingRescheduleAfterEvaluation
+        pendingRescheduleAfterEvaluation = nil
+        isEvaluatingStability = false
+        evaluationCompletedNormally = true
+
         guard !Task.isCancelled, isEnabled, result.generation == generation else { return }
 
         if !result.urls.isEmpty {
@@ -504,7 +533,7 @@ public final class AutoStashService {
             onNewURLsDetected?(result.urls)
         }
 
-        if let nextCheckDate = result.nextStabilityCheckDate {
+        if let nextCheckDate = [result.nextStabilityCheckDate, deferredDate].compactMap({ $0 }).min() {
             scheduleNextStabilityCheck(for: nextCheckDate)
         }
     }
@@ -584,12 +613,18 @@ private struct AutoStashDiskScanPayload: Sendable {
     let newCandidates: [AutoStashPendingCandidate]
 }
 
+private struct AutoStashReadyItem: Sendable {
+    let dirKey: String
+    let itemKey: String
+    let identity: AutoStashFileIdentity?
+    let url: URL
+    let entry: FileEntry
+}
+
 private struct AutoStashStabilityWorkOutcome: Sendable {
     let removedKeys: Set<String>
     let updatedCandidates: [String: AutoStashPendingCandidate]
-    let readyItemKeys: [(dirKey: String, itemKey: String, identity: AutoStashFileIdentity?)]
-    let readyURLs: [URL]
-    let readyEntries: [FileEntry]
+    let readyItems: [AutoStashReadyItem]
 }
 
 private actor AutoStashScanActor {
@@ -599,8 +634,9 @@ private actor AutoStashScanActor {
     private var emittedPaths: Set<String> = []
     private var emittedIdentityByItemKey: [String: AutoStashFileIdentity] = [:]
     private var pendingCandidates: [String: AutoStashPendingCandidate] = [:]
-    private var inFlightDirKeys: Set<String> = []
+    private var inFlightGenerationByDirKey: [String: UInt64] = [:]
     private var pendingRequestsByDirKey: [String: AutoStashScanRequest] = [:]
+    private var evaluatingPendingGeneration: UInt64?
 
     func reset(generation: UInt64) {
         guard generation >= currentGeneration else { return }
@@ -632,13 +668,18 @@ private actor AutoStashScanActor {
         }
 
         let dirKey = initialRequest.dirKey
-        if inFlightDirKeys.contains(dirKey) {
+        let scanGeneration = initialRequest.generation
+        if inFlightGenerationByDirKey[dirKey] == scanGeneration {
             pendingRequestsByDirKey[dirKey] = initialRequest
             return nil
         }
 
-        inFlightDirKeys.insert(dirKey)
-        defer { inFlightDirKeys.remove(dirKey) }
+        inFlightGenerationByDirKey[dirKey] = scanGeneration
+        defer {
+            if inFlightGenerationByDirKey[dirKey] == scanGeneration {
+                inFlightGenerationByDirKey.removeValue(forKey: dirKey)
+            }
+        }
 
         var request = initialRequest
         var lastOutcome = AutoStashScanOutcome(
@@ -723,13 +764,19 @@ private actor AutoStashScanActor {
         testingDelayNanos: UInt64,
         threadCheckObserver: (@Sendable (Bool) -> Void)?
     ) async -> AutoStashStabilityResult {
-        guard generation == currentGeneration else {
+        guard generation == currentGeneration, evaluatingPendingGeneration != generation else {
             return AutoStashStabilityResult(
                 generation: generation,
                 entries: [],
                 urls: [],
                 nextStabilityCheckDate: nil
             )
+        }
+        evaluatingPendingGeneration = generation
+        defer {
+            if evaluatingPendingGeneration == generation {
+                evaluatingPendingGeneration = nil
+            }
         }
 
         let now = Date()
@@ -781,19 +828,24 @@ private actor AutoStashScanActor {
                 pendingCandidates[key] = updated
             }
         }
-        for ready in workOutcome.readyItemKeys {
-            pendingCandidates.removeValue(forKey: ready.itemKey)
+        var committedEntries: [FileEntry] = []
+        var committedURLs: [URL] = []
+        for ready in workOutcome.readyItems {
+            guard pendingCandidates.removeValue(forKey: ready.itemKey) != nil else { continue }
+            guard !emittedPaths.contains(ready.itemKey) else { continue }
             knownPathsByDirectory[ready.dirKey, default: []].insert(ready.itemKey)
             emittedPaths.insert(ready.itemKey)
             if let identity = ready.identity {
                 emittedIdentityByItemKey[ready.itemKey] = identity
             }
+            committedEntries.append(ready.entry)
+            committedURLs.append(ready.url)
         }
 
         return AutoStashStabilityResult(
             generation: generation,
-            entries: workOutcome.readyEntries,
-            urls: workOutcome.readyURLs,
+            entries: committedEntries,
+            urls: committedURLs,
             nextStabilityCheckDate: earliestStabilityCheckDate()
         )
     }
@@ -806,7 +858,9 @@ private actor AutoStashScanActor {
         emittedPaths.removeAll()
         emittedIdentityByItemKey.removeAll()
         pendingCandidates.removeAll()
+        inFlightGenerationByDirKey.removeAll()
         pendingRequestsByDirKey.removeAll()
+        evaluatingPendingGeneration = nil
     }
 
     private func earliestStabilityCheckDate() -> Date? {
@@ -974,8 +1028,7 @@ private actor AutoStashScanActor {
 
         var removedKeys: Set<String> = []
         var updatedCandidates: [String: AutoStashPendingCandidate] = [:]
-        var readyItemKeys: [(dirKey: String, itemKey: String, identity: AutoStashFileIdentity?)] = []
-        var readyURLs: [URL] = []
+        var readyRaw: [(dirKey: String, itemKey: String, identity: AutoStashFileIdentity?, url: URL)] = []
 
         for var candidate in dueCandidates {
             let itemKey = candidate.itemKey
@@ -1003,8 +1056,7 @@ private actor AutoStashScanActor {
                 if !alreadyKnown && !emittedPaths.contains(itemKey) {
                     let freshURL = URL(fileURLWithPath: candidate.url.path)
                     let identity = captureFileIdentity(for: freshURL)
-                    readyItemKeys.append((dirKey: candidate.dirKey, itemKey: itemKey, identity: identity))
-                    readyURLs.append(freshURL)
+                    readyRaw.append((dirKey: candidate.dirKey, itemKey: itemKey, identity: identity, url: freshURL))
                 } else {
                     removedKeys.insert(itemKey)
                 }
@@ -1016,22 +1068,25 @@ private actor AutoStashScanActor {
             }
         }
 
-        var readyEntries: [FileEntry] = []
-        if !readyURLs.isEmpty {
-            readyURLs.sort { lhs, rhs in
-                let cmp = lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent)
-                if cmp != .orderedSame { return cmp == .orderedAscending }
-                return lhs.path < rhs.path
-            }
-            readyEntries = readyURLs.map { FileService.makeEntry(for: $0) }
+        readyRaw.sort { lhs, rhs in
+            let cmp = lhs.url.lastPathComponent.localizedStandardCompare(rhs.url.lastPathComponent)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return lhs.url.path < rhs.url.path
+        }
+        let readyItems = readyRaw.map {
+            AutoStashReadyItem(
+                dirKey: $0.dirKey,
+                itemKey: $0.itemKey,
+                identity: $0.identity,
+                url: $0.url,
+                entry: FileService.makeEntry(for: $0.url)
+            )
         }
 
         return AutoStashStabilityWorkOutcome(
             removedKeys: removedKeys,
             updatedCandidates: updatedCandidates,
-            readyItemKeys: readyItemKeys,
-            readyURLs: readyURLs,
-            readyEntries: readyEntries
+            readyItems: readyItems
         )
     }
 
