@@ -452,54 +452,309 @@ public enum PrivacyGuard {
         effectivePathPermissionDetail(for: url, settings: settings).permission
     }
 
-    public static func hasAllowCloudPathRule(matching urls: [URL], settings: AISettings) -> Bool {
-        let fileURLs = urls.filter(\.isFileURL)
-        guard !fileURLs.isEmpty else { return false }
-        var matchedExplicitAllow = false
-        for u in fileURLs {
-            let detail = effectivePathPermissionDetail(for: u, settings: settings)
-            if detail.permission != .allowCloud {
-                return false
-            }
-            if detail.isFromPathRule {
-                matchedExplicitAllow = true
-            }
+    internal struct BatchEvaluationContext: Sendable {
+        internal struct Metrics: Sendable, Equatable {
+            var ruleCanonicalizations: Int = 0
+            var protectedSupportCanonicalizations: Int = 0
+            var fileCanonicalizations: Int = 0
+            var gotooIgnoreDirectoryReads: Int = 0
+            var hasAllowCloudPathRuleEvaluations: Int = 0
+            var cloudAccessEvaluations: Int = 0
         }
-        return matchedExplicitAllow
+
+        private struct NormalizedPathRule: Sendable {
+            let rule: AIPathPermissionRule
+            let stdLower: String
+            let canLower: String?
+        }
+
+        private struct NormalizedSupportDirectory: Sendable {
+            let stdLower: String
+            let resLower: String
+        }
+
+        private enum CachedCanonicalURL: Sendable {
+            case resolved(URL)
+            case unresolvable
+        }
+
+        let settings: AISettings
+        private let normalizedPathRules: [NormalizedPathRule]
+        private let protectedSupportDirectories: [NormalizedSupportDirectory]
+        private let trimmedCustomIgnorePatterns: [String]
+        private var canonicalURLCache: [String: CachedCanonicalURL] = [:]
+        private var directoryIgnoreLinesCache: [String: [String]] = [:]
+        private var aggregatedIgnoreCache: [String: [String]] = [:]
+        internal private(set) var metrics = Metrics()
+
+        init(settings: AISettings) {
+            self.settings = settings
+
+            var ruleCanonicalizationCount = 0
+            self.normalizedPathRules = settings.pathPermissionRules.compactMap { rule in
+                let normalized = AISettings.normalizedPermissionPath(rule.path)
+                guard !normalized.isEmpty else { return nil }
+                let ruleURL = URL(fileURLWithPath: normalized, isDirectory: true)
+                let stdLower = ruleURL.standardizedFileURL.path.lowercased()
+                ruleCanonicalizationCount += 1
+                let canLower = PrivacyGuard.canonicalFileURL(ruleURL)?.path.lowercased()
+                return NormalizedPathRule(rule: rule, stdLower: stdLower, canLower: canLower)
+            }
+
+            var supportCanonicalizationCount = 0
+            self.protectedSupportDirectories = PrivacyGuard.protectedSupportDirectoryURLs.map { dir in
+                let stdLower = dir.standardizedFileURL.path.lowercased()
+                supportCanonicalizationCount += 1
+                let resLower = (PrivacyGuard.canonicalFileURL(dir) ?? dir.resolvingSymlinksInPath()).path.lowercased()
+                return NormalizedSupportDirectory(stdLower: stdLower, resLower: resLower)
+            }
+
+            self.trimmedCustomIgnorePatterns = settings.customIgnorePatterns
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+
+            self.metrics.ruleCanonicalizations = ruleCanonicalizationCount
+            self.metrics.protectedSupportCanonicalizations = supportCanonicalizationCount
+        }
+
+        mutating func canonicalFileURL(_ url: URL) -> URL? {
+            guard url.isFileURL else { return nil }
+            let key = url.absoluteURL.path
+            if let cached = canonicalURLCache[key] {
+                switch cached {
+                case .resolved(let resolved):
+                    return resolved
+                case .unresolvable:
+                    return nil
+                }
+            }
+            metrics.fileCanonicalizations += 1
+            if let resolved = PrivacyGuard.canonicalFileURL(url) {
+                canonicalURLCache[key] = .resolved(resolved)
+                return resolved
+            }
+            canonicalURLCache[key] = .unresolvable
+            return nil
+        }
+
+        private mutating func ignoreLines(in directory: URL) -> [String] {
+            let key = directory.path
+            if let cached = directoryIgnoreLinesCache[key] {
+                return cached
+            }
+            metrics.gotooIgnoreDirectoryReads += 1
+            let ignoreFile = directory.appendingPathComponent(".gotooignore")
+            let lines: [String]
+            if let content = try? String(contentsOf: ignoreFile, encoding: .utf8) {
+                lines = content.components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+            } else {
+                lines = []
+            }
+            directoryIgnoreLinesCache[key] = lines
+            return lines
+        }
+
+        mutating func loadGotooIgnore(around directory: URL) -> [String] {
+            let startDir = directory.standardizedFileURL
+            if let cached = aggregatedIgnoreCache[startDir.path] {
+                return cached
+            }
+            var patterns: [String] = []
+            var cursor = startDir
+            for _ in 0..<32 {
+                let lines = ignoreLines(in: cursor)
+                if !lines.isEmpty {
+                    patterns.append(contentsOf: lines)
+                }
+                let parent = cursor.deletingLastPathComponent()
+                if parent.path == cursor.path { break }
+                cursor = parent
+            }
+            aggregatedIgnoreCache[startDir.path] = patterns
+            return patterns
+        }
+
+        mutating func loadGotooIgnorePatterns(for url: URL, canonicalURL: URL) -> [String] {
+            let lexicalDir = url.standardizedFileURL.deletingLastPathComponent()
+            let canonicalDir = canonicalURL.deletingLastPathComponent().standardizedFileURL
+            var patterns = loadGotooIgnore(around: lexicalDir)
+            if canonicalDir.path != lexicalDir.path {
+                let canonicalPatterns = loadGotooIgnore(around: canonicalDir)
+                if !canonicalPatterns.isEmpty {
+                    patterns.append(contentsOf: canonicalPatterns)
+                }
+            }
+            return patterns
+        }
+
+        func isProtectedSupportPath(_ url: URL) -> Bool {
+            let candidateLower = url.path.lowercased()
+            for dir in protectedSupportDirectories {
+                if PrivacyGuard.isPath(candidateLower, withinNormalizedRoot: dir.stdLower)
+                    || PrivacyGuard.isPath(candidateLower, withinNormalizedRoot: dir.resLower)
+                {
+                    return true
+                }
+            }
+            return false
+        }
+
+        mutating func isSensitive(url: URL) -> Bool {
+            guard url.isFileURL else { return false }
+            let std = url.standardizedFileURL
+            guard let resolved = canonicalFileURL(url) else {
+                return true
+            }
+            let ignorePatterns = loadGotooIgnorePatterns(for: url, canonicalURL: resolved)
+            let urlsToCheck = (std.path == resolved.path) ? [std] : [std, resolved]
+
+            for candidate in urlsToCheck {
+                if isProtectedSupportPath(candidate) { return true }
+                let components = candidate.pathComponents
+                for comp in components {
+                    let compLower = comp.lowercased()
+                    if PrivacyGuard.sensitiveDirectoryNames.contains(compLower) { return true }
+                    if compLower.hasPrefix(".env") { return true }
+                }
+
+                let name = candidate.lastPathComponent
+                let lower = name.lowercased()
+                let ext = candidate.pathExtension.lowercased()
+
+                if PrivacyGuard.sensitiveFileNames.contains(lower) { return true }
+                if PrivacyGuard.sensitiveExtensions.contains(ext) { return true }
+                if lower.contains("secret") || lower.contains("private_key") || lower.contains("api_key") {
+                    return true
+                }
+
+                if !trimmedCustomIgnorePatterns.isEmpty || !ignorePatterns.isEmpty {
+                    let compLowers = components.map { $0.lowercased() }
+                    for pattern in trimmedCustomIgnorePatterns {
+                        if PrivacyGuard.matchesPattern(candidate, name: name, pathComponents: compLowers, pattern: pattern) {
+                            return true
+                        }
+                    }
+                    for pattern in ignorePatterns {
+                        if PrivacyGuard.matchesPattern(candidate, name: name, pathComponents: compLowers, pattern: pattern) {
+                            return true
+                        }
+                    }
+                }
+            }
+            return false
+        }
+
+        mutating func effectivePathPermissionDetail(for url: URL) -> AIPathPermissionResolution {
+            let globalDefault: AIPathPermission = (settings.privacyMode == .hybridOptIn) ? .allowCloud : .localOnly
+            guard url.isFileURL else {
+                return AIPathPermissionResolution(permission: globalDefault, matchedRulePath: nil, isFromPathRule: false)
+            }
+            guard let canonical = canonicalFileURL(url) else {
+                return AIPathPermissionResolution(permission: .localOnly, matchedRulePath: nil, isFromPathRule: false)
+            }
+
+            func bestRule(for candidateLower: String, useCanonical: Bool) -> AIPathPermissionRule? {
+                var best: AIPathPermissionRule?
+                var bestLen = -1
+                for item in normalizedPathRules {
+                    let targetPrefix = useCanonical ? (item.canLower ?? item.stdLower) : item.stdLower
+                    guard PrivacyGuard.isPath(candidateLower, withinNormalizedRoot: targetPrefix) else { continue }
+                    let len = targetPrefix.count
+                    if len > bestLen {
+                        bestLen = len
+                        best = item.rule
+                    } else if len == bestLen, item.rule.permission == .localOnly {
+                        best = item.rule
+                    }
+                }
+                return best
+            }
+
+            let stdPath = url.standardizedFileURL.path.lowercased()
+            let resPath = canonical.path.lowercased()
+            let lexicalRule = bestRule(for: stdPath, useCanonical: false)
+            let canonicalRule = bestRule(for: resPath, useCanonical: true)
+
+            let lexicalPerm = lexicalRule?.permission ?? globalDefault
+            let canonicalPerm = canonicalRule?.permission ?? globalDefault
+
+            // Fail-closed: if either the lexical path or realpath target resolves to .localOnly, deny cloud.
+            if lexicalPerm == .localOnly || canonicalPerm == .localOnly {
+                if let canRule = canonicalRule, canRule.permission == .localOnly {
+                    return AIPathPermissionResolution(permission: .localOnly, matchedRulePath: canRule.path, isFromPathRule: true)
+                }
+                if let lexRule = lexicalRule, lexRule.permission == .localOnly {
+                    return AIPathPermissionResolution(permission: .localOnly, matchedRulePath: lexRule.path, isFromPathRule: true)
+                }
+                return AIPathPermissionResolution(permission: .localOnly, matchedRulePath: nil, isFromPathRule: false)
+            }
+
+            let matchedAllowPath = canonicalRule?.path ?? lexicalRule?.path
+            return AIPathPermissionResolution(
+                permission: .allowCloud,
+                matchedRulePath: matchedAllowPath,
+                isFromPathRule: matchedAllowPath != nil
+            )
+        }
+
+        mutating func hasAllowCloudPathRule(matching urls: [URL]) -> Bool {
+            metrics.hasAllowCloudPathRuleEvaluations += 1
+            let fileURLs = urls.filter(\.isFileURL)
+            guard !fileURLs.isEmpty else { return false }
+            var matchedExplicitAllow = false
+            for u in fileURLs {
+                let detail = effectivePathPermissionDetail(for: u)
+                if detail.permission != .allowCloud {
+                    return false
+                }
+                if detail.isFromPathRule {
+                    matchedExplicitAllow = true
+                }
+            }
+            return matchedExplicitAllow
+        }
+
+        mutating func cloudAccessEvaluation(for urls: [URL]) -> CloudAccessEvaluation {
+            metrics.cloudAccessEvaluations += 1
+            var sensitiveCount = 0
+            let fileURLs = urls.filter(\.isFileURL)
+            for u in fileURLs {
+                if isSensitive(url: u) {
+                    sensitiveCount += 1
+                }
+            }
+            if sensitiveCount > 0 {
+                return .blockedBySensitiveFile(count: sensitiveCount)
+            }
+
+            if fileURLs.isEmpty {
+                return settings.privacyMode == .hybridOptIn ? .allowed : .blockedByGlobalLocalOnly
+            }
+
+            var blockedByGlobal = false
+            for u in fileURLs {
+                let detail = effectivePathPermissionDetail(for: u)
+                if detail.permission == .localOnly {
+                    if detail.isFromPathRule, let rulePath = detail.matchedRulePath {
+                        return .blockedByPathRule(matchedRulePath: rulePath)
+                    }
+                    blockedByGlobal = true
+                }
+            }
+            return blockedByGlobal ? .blockedByGlobalLocalOnly : .allowed
+        }
+    }
+
+    public static func hasAllowCloudPathRule(matching urls: [URL], settings: AISettings) -> Bool {
+        var context = BatchEvaluationContext(settings: settings)
+        return context.hasAllowCloudPathRule(matching: urls)
     }
 
     public static func cloudAccessEvaluation(for urls: [URL], settings: AISettings) -> CloudAccessEvaluation {
-        var sensitiveCount = 0
-        let fileURLs = urls.filter(\.isFileURL)
-        for u in fileURLs {
-            guard let resolved = canonicalFileURL(u) else {
-                sensitiveCount += 1
-                continue
-            }
-            let ignore = loadGotooIgnorePatterns(for: u, canonicalURL: resolved)
-            if isSensitive(url: u, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
-                sensitiveCount += 1
-            }
-        }
-        if sensitiveCount > 0 {
-            return .blockedBySensitiveFile(count: sensitiveCount)
-        }
-
-        if fileURLs.isEmpty {
-            return settings.privacyMode == .hybridOptIn ? .allowed : .blockedByGlobalLocalOnly
-        }
-
-        var blockedByGlobal = false
-        for u in fileURLs {
-            let detail = effectivePathPermissionDetail(for: u, settings: settings)
-            if detail.permission == .localOnly {
-                if detail.isFromPathRule, let rulePath = detail.matchedRulePath {
-                    return .blockedByPathRule(matchedRulePath: rulePath)
-                }
-                blockedByGlobal = true
-            }
-        }
-        return blockedByGlobal ? .blockedByGlobalLocalOnly : .allowed
+        var context = BatchEvaluationContext(settings: settings)
+        return context.cloudAccessEvaluation(for: urls)
     }
 
     public static func canSendToCloud(urls: [URL], settings: AISettings) -> Bool {

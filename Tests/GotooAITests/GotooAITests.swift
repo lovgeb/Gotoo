@@ -2186,4 +2186,264 @@ extension GotooAITests {
         #expect(!insecureRes.isSuccess)
         #expect(insecureRes.errorMessage?.contains("HTTPS") == true)
     }
+
+    @Test("PrivacyGuard.BatchEvaluationContext matches single-file evaluation for symlinks, rules, .gotooignore, and support paths")
+    func batchEvaluationContextMatchesSingleFileSemantics() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let publicDir = dir.appendingPathComponent("work/public", isDirectory: true)
+        let nestedDir = publicDir.appendingPathComponent("nested", isDirectory: true)
+        let privateDir = publicDir.appendingPathComponent("private", isDirectory: true)
+        let outsideDir = dir.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: privateDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+
+        try Data("ignored_*.txt\n# comment line\n".utf8).write(to: publicDir.appendingPathComponent(".gotooignore"))
+
+        let publicDoc = nestedDir.appendingPathComponent("report.txt")
+        let ignoredDoc = nestedDir.appendingPathComponent("ignored_draft.txt")
+        let privateDoc = privateDir.appendingPathComponent("salary.txt")
+        let outsideDoc = outsideDir.appendingPathComponent("notes.txt")
+        let escapeLink = publicDir.appendingPathComponent("escape.txt")
+        let brokenLink = publicDir.appendingPathComponent("broken.txt")
+        let loopA = publicDir.appendingPathComponent("loop_a.txt")
+        let loopB = publicDir.appendingPathComponent("loop_b.txt")
+
+        try Data("report".utf8).write(to: publicDoc)
+        try Data("draft".utf8).write(to: ignoredDoc)
+        try Data("salary".utf8).write(to: privateDoc)
+        try Data("outside".utf8).write(to: outsideDoc)
+        try FileManager.default.createSymbolicLink(at: escapeLink, withDestinationURL: outsideDoc)
+        try FileManager.default.createSymbolicLink(
+            at: brokenLink,
+            withDestinationURL: dir.appendingPathComponent("does-not-exist.txt")
+        )
+        try FileManager.default.createSymbolicLink(at: loopA, withDestinationURL: loopB)
+        try FileManager.default.createSymbolicLink(at: loopB, withDestinationURL: loopA)
+
+        let supportURL = try #require(PrivacyGuard.protectedSupportDirectoryURLs.first)
+            .appendingPathComponent("settings.json")
+
+        var strictSettings = AISettings()
+        strictSettings.privacyMode = .strictLocal
+        strictSettings.customIgnorePatterns = ["  custom_secret_*.txt  ", "# ignored comment"]
+        strictSettings.setPathPermission(.allowCloud, forPath: publicDir.path)
+        strictSettings.setPathPermission(.localOnly, forPath: privateDir.path)
+
+        var hybridSettings = strictSettings
+        hybridSettings.privacyMode = .hybridOptIn
+
+        let candidates = [
+            publicDoc,
+            ignoredDoc,
+            privateDoc,
+            outsideDoc,
+            escapeLink,
+            brokenLink,
+            loopA,
+            supportURL,
+        ]
+
+        for settings in [strictSettings, hybridSettings] {
+            var batch = PrivacyGuard.BatchEvaluationContext(settings: settings)
+            for url in candidates {
+                let singleDetail = PrivacyGuard.effectivePathPermissionDetail(for: url, settings: settings)
+                let batchDetail = batch.effectivePathPermissionDetail(for: url)
+                #expect(batchDetail == singleDetail, "Permission mismatch for \(url.lastPathComponent)")
+
+                let singleSensitive: Bool
+                if let resolved = PrivacyGuard.canonicalFileURL(url) {
+                    let lexDir = url.standardizedFileURL.deletingLastPathComponent()
+                    let canDir = resolved.deletingLastPathComponent().standardizedFileURL
+                    var ignore = PrivacyGuard.loadGotooIgnore(around: lexDir)
+                    if canDir.path != lexDir.path {
+                        ignore.append(contentsOf: PrivacyGuard.loadGotooIgnore(around: canDir))
+                    }
+                    singleSensitive = PrivacyGuard.isSensitive(
+                        url: url,
+                        customPatterns: settings.customIgnorePatterns,
+                        ignorePatterns: ignore
+                    )
+                } else {
+                    singleSensitive = true
+                }
+                #expect(batch.isSensitive(url: url) == singleSensitive, "Sensitivity mismatch for \(url.lastPathComponent)")
+            }
+
+            // Re-evaluating the same URLs must hit the per-request memoization cache.
+            let canonicalBeforeRepeat = batch.metrics.fileCanonicalizations
+            let ignoreReadsBeforeRepeat = batch.metrics.gotooIgnoreDirectoryReads
+            for url in candidates {
+                _ = batch.effectivePathPermissionDetail(for: url)
+                _ = batch.isSensitive(url: url)
+            }
+            #expect(batch.metrics.ruleCanonicalizations == settings.pathPermissionRules.count)
+            #expect(batch.metrics.fileCanonicalizations == canonicalBeforeRepeat)
+            #expect(batch.metrics.gotooIgnoreDirectoryReads == ignoreReadsBeforeRepeat)
+        }
+
+        // Verify exact cloudAccessEvaluation precedence:
+        // 1. blockedBySensitiveFile(count:) across all files first
+        #expect(
+            PrivacyGuard.cloudAccessEvaluation(for: [outsideDoc, privateDoc, ignoredDoc, brokenLink, loopA], settings: strictSettings)
+                == .blockedBySensitiveFile(count: 3)
+        )
+        // 2. First blockedByPathRule takes precedence over blockedByGlobalLocalOnly
+        #expect(
+            PrivacyGuard.cloudAccessEvaluation(for: [outsideDoc, privateDoc], settings: strictSettings)
+                == .blockedByPathRule(matchedRulePath: privateDir.standardizedFileURL.path)
+        )
+        // 3. blockedByGlobalLocalOnly when no sensitive files or explicit localOnly rules match
+        #expect(
+            PrivacyGuard.cloudAccessEvaluation(for: [outsideDoc, publicDoc], settings: strictSettings)
+                == .blockedByGlobalLocalOnly
+        )
+        // 4. allowed when all files are non-sensitive and permitted
+        #expect(
+            PrivacyGuard.cloudAccessEvaluation(for: [publicDoc], settings: strictSettings) == .allowed
+        )
+        #expect(PrivacyGuard.hasAllowCloudPathRule(matching: [publicDoc], settings: strictSettings) == true)
+        #expect(PrivacyGuard.hasAllowCloudPathRule(matching: [publicDoc, escapeLink], settings: strictSettings) == false)
+    }
+
+    @Test("AIProviderRouter canonicalizes rules once and evaluates cloudAccessEvaluation at most once per request")
+    func routerReusesSingleRequestScopedPrivacyContext() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let publicDir = dir.appendingPathComponent("public", isDirectory: true)
+        try FileManager.default.createDirectory(at: publicDir, withIntermediateDirectories: true)
+        try Data("ignored_*.txt\n".utf8).write(to: publicDir.appendingPathComponent(".gotooignore"))
+
+        var fileSummaries: [FileContextSummary] = []
+        for i in 0..<8 {
+            let fileURL = publicDir.appendingPathComponent("doc_\(i).txt")
+            try Data("content \(i)".utf8).write(to: fileURL)
+            fileSummaries.append(
+                FileContextSummary(
+                    path: fileURL.path,
+                    name: fileURL.lastPathComponent,
+                    isDirectory: false,
+                    kind: "txt",
+                    sizeBytes: 12,
+                    modifiedAt: Date(),
+                    ocrSnippet: nil
+                )
+            )
+        }
+        let ignoredURL = publicDir.appendingPathComponent("ignored_secret.txt")
+        try Data("secret".utf8).write(to: ignoredURL)
+        let ignoredSummary = FileContextSummary(
+            path: ignoredURL.path,
+            name: ignoredURL.lastPathComponent,
+            isDirectory: false,
+            kind: "txt",
+            sizeBytes: 6,
+            modifiedAt: Date(),
+            ocrSnippet: nil
+        )
+
+        var settings = AISettings()
+        settings.privacyMode = .strictLocal
+        settings.providerPreference = .cloudBYOK
+        settings.indexedRoots = [dir.path]
+        settings.setPathPermission(.allowCloud, forPath: publicDir.path)
+        for r in 0..<4 {
+            let ruleDir = dir.appendingPathComponent("restricted_\(r)", isDirectory: true)
+            try FileManager.default.createDirectory(at: ruleDir, withIntermediateDirectories: true)
+            settings.setPathPermission(.localOnly, forPath: ruleDir.path)
+        }
+
+        let router = AIProviderRouter()
+        let cloudA = MockFailingAIProvider(
+            providerID: "cloud-a",
+            displayName: "云端模型 A",
+            isCloud: true,
+            errorMessage: "cloud a unavailable"
+        )
+        let cloudB = MockFailingAIProvider(
+            providerID: "cloud-b",
+            displayName: "云端模型 B",
+            isCloud: true,
+            errorMessage: "cloud b unavailable"
+        )
+
+        // 1. planOrganization with multiple cloud providers in chain evaluates cloudAccessEvaluation once
+        let request = AIPlanningRequest(
+            intent: "整理文档",
+            targetDirectory: publicDir,
+            files: fileSummaries + [ignoredSummary]
+        )
+        let multiCloudPlan = await router.planOrganizationWithMetrics(
+            request: request,
+            providers: [cloudA, cloudB, DeterministicPlanner()],
+            settings: settings
+        )
+        #expect(multiCloudPlan.plan.isCloudSuggestion == false)
+        #expect(multiCloudPlan.metrics.ruleCanonicalizations == 5)
+        #expect(multiCloudPlan.metrics.hasAllowCloudPathRuleEvaluations == 1)
+        #expect(multiCloudPlan.metrics.cloudAccessEvaluations == 1)
+        #expect(multiCloudPlan.metrics.fileCanonicalizations <= fileSummaries.count + 1)
+
+        // 2. planOrganization(request:settings:cloudAPIKey:) shares context across buildProviders, recordPreChainSkips, and chain
+        let autoPlan = await router.planOrganizationWithMetrics(
+            request: request,
+            settings: settings,
+            cloudAPIKey: "sk-test-key"
+        )
+        #expect(autoPlan.metrics.ruleCanonicalizations == 5)
+        #expect(autoPlan.metrics.hasAllowCloudPathRuleEvaluations == 1)
+        #expect(autoPlan.metrics.cloudAccessEvaluations == 1)
+
+        // 3. suggestRenames with multiple cloud providers and post-suggestion filtering reuses the same context
+        let mockRenameProvider = MockRenameSuggestionsAIProvider(
+            providerID: "local-mock",
+            displayName: "本地模拟模型",
+            isCloud: false,
+            suggestions: [
+                AIRenameSuggestion(sourceURL: URL(fileURLWithPath: fileSummaries[0].path), suggestedName: "clean_0.txt", rationale: "clean"),
+                AIRenameSuggestion(sourceURL: ignoredURL, suggestedName: "should_be_filtered.txt", rationale: "ignored"),
+            ]
+        )
+        let renameRun = await router.suggestRenamesWithMetrics(
+            files: fileSummaries + [ignoredSummary],
+            pattern: "{name}",
+            providers: [cloudA, cloudB, mockRenameProvider],
+            settings: settings
+        )
+        #expect(renameRun.result.suggestions.count == 1)
+        #expect(renameRun.result.suggestions[0].suggestedName == "clean_0.txt")
+        #expect(renameRun.metrics.ruleCanonicalizations == 5)
+        #expect(renameRun.metrics.hasAllowCloudPathRuleEvaluations == 1)
+        #expect(renameRun.metrics.cloudAccessEvaluations == 1)
+        #expect(renameRun.metrics.fileCanonicalizations == fileSummaries.count + 1)
+    }
+}
+
+private struct MockRenameSuggestionsAIProvider: AIPlanningProvider {
+    let providerID: String
+    let displayName: String
+    let isCloud: Bool
+    let suggestions: [AIRenameSuggestion]
+
+    func availability() async -> AIProviderAvailability {
+        AIProviderAvailability(isAvailable: true, displayName: displayName, reason: "mock ready")
+    }
+
+    func proposeOrganizationPlan(_ request: AIPlanningRequest) async throws -> AIActionPlan {
+        AIActionPlan(
+            origin: request.origin,
+            title: request.intent,
+            summary: "mock",
+            providerName: displayName,
+            isCloudSuggestion: isCloud,
+            operations: []
+        )
+    }
+
+    func suggestSemanticRenames(files: [FileContextSummary], pattern: String) async throws -> [AIRenameSuggestion] {
+        suggestions
+    }
 }

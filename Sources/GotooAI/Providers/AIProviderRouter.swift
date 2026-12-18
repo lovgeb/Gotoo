@@ -11,11 +11,58 @@ public final class AIProviderRouter: Sendable {
 
     public init() {}
 
+    private struct RequestPrivacySession: Sendable {
+        var batchContext: PrivacyGuard.BatchEvaluationContext
+        private var cachedHasAllowCloudPathRule: Bool?
+        private var cachedCloudAccessEvaluation: PrivacyGuard.CloudAccessEvaluation?
+
+        init(settings: AISettings) {
+            self.batchContext = PrivacyGuard.BatchEvaluationContext(settings: settings)
+        }
+
+        mutating func hasAllowCloudPathRule(matching urls: [URL]) -> Bool {
+            if let cached = cachedHasAllowCloudPathRule {
+                return cached
+            }
+            let result = batchContext.hasAllowCloudPathRule(matching: urls)
+            cachedHasAllowCloudPathRule = result
+            return result
+        }
+
+        mutating func cloudAccessEvaluation(for urls: [URL]) -> PrivacyGuard.CloudAccessEvaluation {
+            if let cached = cachedCloudAccessEvaluation {
+                return cached
+            }
+            let result = batchContext.cloudAccessEvaluation(for: urls)
+            cachedCloudAccessEvaluation = result
+            return result
+        }
+
+        mutating func isSensitive(url: URL) -> Bool {
+            batchContext.isSensitive(url: url)
+        }
+    }
+
     public func buildProviders(settings: AISettings, cloudAPIKey: String?, targetURLs: [URL] = []) -> [any AIPlanningProvider] {
+        var privacySession = RequestPrivacySession(settings: settings)
+        return buildProviders(
+            settings: settings,
+            cloudAPIKey: cloudAPIKey,
+            targetURLs: targetURLs,
+            privacySession: &privacySession
+        )
+    }
+
+    private func buildProviders(
+        settings: AISettings,
+        cloudAPIKey: String?,
+        targetURLs: [URL],
+        privacySession: inout RequestPrivacySession
+    ) -> [any AIPlanningProvider] {
         let isLocalHost = PrivacyGuard.isLoopbackEndpoint(settings.ollamaBaseURL)
         let cloudPolicyPermitted =
             (settings.privacyMode == .hybridOptIn)
-            || (!targetURLs.isEmpty && PrivacyGuard.hasAllowCloudPathRule(matching: targetURLs, settings: settings))
+            || (!targetURLs.isEmpty && privacySession.hasAllowCloudPathRule(matching: targetURLs))
         let localOpenAI: OpenAICompatibleProvider?
         if isLocalHost {
             localOpenAI = OpenAICompatibleProvider(
@@ -84,13 +131,35 @@ public final class AIProviderRouter: Sendable {
         settings: AISettings,
         cloudAPIKey: String? = nil
     ) async -> AIActionPlan {
+        await planOrganizationWithMetrics(
+            request: request,
+            settings: settings,
+            cloudAPIKey: cloudAPIKey
+        ).plan
+    }
+
+    internal func planOrganizationWithMetrics(
+        request: AIPlanningRequest,
+        settings: AISettings,
+        cloudAPIKey: String? = nil
+    ) async -> (plan: AIActionPlan, metrics: PrivacyGuard.BatchEvaluationContext.Metrics) {
         let candidateURLs = request.files.map { URL(fileURLWithPath: $0.path) }
         let policyURLs = candidateURLs.isEmpty ? [request.targetDirectory] : candidateURLs
-        let chain = buildProviders(settings: settings, cloudAPIKey: cloudAPIKey, targetURLs: policyURLs)
+        var privacySession = RequestPrivacySession(settings: settings)
+        let chain = buildProviders(
+            settings: settings,
+            cloudAPIKey: cloudAPIKey,
+            targetURLs: policyURLs,
+            privacySession: &privacySession
+        )
         return await planOrganization(
             request: request,
             providers: chain,
-            settings: settings
+            settings: settings,
+            policyURLs: policyURLs,
+            initialAttemptedProviders: [],
+            initialFailureReasons: [],
+            privacySession: privacySession
         )
     }
 
@@ -101,8 +170,46 @@ public final class AIProviderRouter: Sendable {
         initialAttemptedProviders: [String] = [],
         initialFailureReasons: [String] = []
     ) async -> AIActionPlan {
+        await planOrganizationWithMetrics(
+            request: request,
+            providers: chain,
+            settings: settings,
+            initialAttemptedProviders: initialAttemptedProviders,
+            initialFailureReasons: initialFailureReasons
+        ).plan
+    }
+
+    internal func planOrganizationWithMetrics(
+        request: AIPlanningRequest,
+        providers chain: [any AIPlanningProvider],
+        settings: AISettings,
+        initialAttemptedProviders: [String] = [],
+        initialFailureReasons: [String] = []
+    ) async -> (plan: AIActionPlan, metrics: PrivacyGuard.BatchEvaluationContext.Metrics) {
         let candidateURLs = request.files.map { URL(fileURLWithPath: $0.path) }
         let policyURLs = candidateURLs.isEmpty ? [request.targetDirectory] : candidateURLs
+        let privacySession = RequestPrivacySession(settings: settings)
+        return await planOrganization(
+            request: request,
+            providers: chain,
+            settings: settings,
+            policyURLs: policyURLs,
+            initialAttemptedProviders: initialAttemptedProviders,
+            initialFailureReasons: initialFailureReasons,
+            privacySession: privacySession
+        )
+    }
+
+    private func planOrganization(
+        request: AIPlanningRequest,
+        providers chain: [any AIPlanningProvider],
+        settings: AISettings,
+        policyURLs: [URL],
+        initialAttemptedProviders: [String],
+        initialFailureReasons: [String],
+        privacySession initialPrivacySession: RequestPrivacySession
+    ) async -> (plan: AIActionPlan, metrics: PrivacyGuard.BatchEvaluationContext.Metrics) {
+        var privacySession = initialPrivacySession
         var attemptedProviders = initialAttemptedProviders
         var failureReasons = initialFailureReasons
         var privacySkippedCount = 0
@@ -113,7 +220,8 @@ public final class AIProviderRouter: Sendable {
                 targetURLs: policyURLs,
                 attemptedProviders: &attemptedProviders,
                 failureReasons: &failureReasons,
-                privacySkippedCount: &privacySkippedCount
+                privacySkippedCount: &privacySkippedCount,
+                privacySession: &privacySession
             )
         }
 
@@ -123,7 +231,7 @@ public final class AIProviderRouter: Sendable {
             }
             let isDeterministic = provider.providerID == deterministic.providerID
             if provider.isCloud {
-                let evaluation = PrivacyGuard.cloudAccessEvaluation(for: policyURLs, settings: settings)
+                let evaluation = privacySession.cloudAccessEvaluation(for: policyURLs)
                 if evaluation != .allowed {
                     if !attemptedProviders.contains(provider.displayName) {
                         attemptedProviders.append(provider.displayName)
@@ -166,7 +274,7 @@ public final class AIProviderRouter: Sendable {
                             isDeterministic: isDeterministic
                         )
                     }
-                    return validated
+                    return (validated, privacySession.batchContext.metrics)
                 }
                 failureReasons.append("\(provider.displayName)未生成可执行的安全操作")
             } catch is CancellationError {
@@ -181,7 +289,7 @@ public final class AIProviderRouter: Sendable {
         }
 
         if Task.isCancelled {
-            return AIActionPlan(
+            let cancelledPlan = AIActionPlan(
                 origin: request.origin,
                 title: request.intent,
                 summary: "规划已取消",
@@ -192,6 +300,7 @@ public final class AIProviderRouter: Sendable {
                 attemptedProviders: attemptedProviders,
                 privacySkippedCount: privacySkippedCount
             )
+            return (cancelledPlan, privacySession.batchContext.metrics)
         }
 
         let fallback =
@@ -214,7 +323,7 @@ public final class AIProviderRouter: Sendable {
                 isDeterministic: true
             )
         }
-        return validated
+        return (validated, privacySession.batchContext.metrics)
     }
 
     public func suggestRenames(
@@ -223,13 +332,37 @@ public final class AIProviderRouter: Sendable {
         settings: AISettings,
         cloudAPIKey: String? = nil
     ) async -> AIRenameResult {
+        await suggestRenamesWithMetrics(
+            files: files,
+            pattern: pattern,
+            settings: settings,
+            cloudAPIKey: cloudAPIKey
+        ).result
+    }
+
+    internal func suggestRenamesWithMetrics(
+        files: [FileContextSummary],
+        pattern: String,
+        settings: AISettings,
+        cloudAPIKey: String? = nil
+    ) async -> (result: AIRenameRoutingResult, metrics: PrivacyGuard.BatchEvaluationContext.Metrics) {
         let candidateURLs = files.map { URL(fileURLWithPath: $0.path) }
-        let chain = buildProviders(settings: settings, cloudAPIKey: cloudAPIKey, targetURLs: candidateURLs)
+        var privacySession = RequestPrivacySession(settings: settings)
+        let chain = buildProviders(
+            settings: settings,
+            cloudAPIKey: cloudAPIKey,
+            targetURLs: candidateURLs,
+            privacySession: &privacySession
+        )
         return await suggestRenamesWithDiagnostics(
             files: files,
             pattern: pattern,
             providers: chain,
-            settings: settings
+            settings: settings,
+            candidateURLs: candidateURLs,
+            initialAttemptedProviders: [],
+            initialFailureReasons: [],
+            privacySession: privacySession
         )
     }
 
@@ -250,7 +383,49 @@ public final class AIProviderRouter: Sendable {
         initialAttemptedProviders: [String] = [],
         initialFailureReasons: [String] = []
     ) async -> AIRenameRoutingResult {
+        await suggestRenamesWithMetrics(
+            files: files,
+            pattern: pattern,
+            providers: chain,
+            settings: settings,
+            initialAttemptedProviders: initialAttemptedProviders,
+            initialFailureReasons: initialFailureReasons
+        ).result
+    }
+
+    internal func suggestRenamesWithMetrics(
+        files: [FileContextSummary],
+        pattern: String,
+        providers chain: [any AIPlanningProvider],
+        settings: AISettings,
+        initialAttemptedProviders: [String] = [],
+        initialFailureReasons: [String] = []
+    ) async -> (result: AIRenameRoutingResult, metrics: PrivacyGuard.BatchEvaluationContext.Metrics) {
         let candidateURLs = files.map { URL(fileURLWithPath: $0.path) }
+        let privacySession = RequestPrivacySession(settings: settings)
+        return await suggestRenamesWithDiagnostics(
+            files: files,
+            pattern: pattern,
+            providers: chain,
+            settings: settings,
+            candidateURLs: candidateURLs,
+            initialAttemptedProviders: initialAttemptedProviders,
+            initialFailureReasons: initialFailureReasons,
+            privacySession: privacySession
+        )
+    }
+
+    private func suggestRenamesWithDiagnostics(
+        files: [FileContextSummary],
+        pattern: String,
+        providers chain: [any AIPlanningProvider],
+        settings: AISettings,
+        candidateURLs: [URL],
+        initialAttemptedProviders: [String],
+        initialFailureReasons: [String],
+        privacySession initialPrivacySession: RequestPrivacySession
+    ) async -> (result: AIRenameRoutingResult, metrics: PrivacyGuard.BatchEvaluationContext.Metrics) {
+        var privacySession = initialPrivacySession
         var triedDeterministic = false
         var attemptedProviders = initialAttemptedProviders
         var failureReasons = initialFailureReasons
@@ -262,7 +437,8 @@ public final class AIProviderRouter: Sendable {
                 targetURLs: candidateURLs,
                 attemptedProviders: &attemptedProviders,
                 failureReasons: &failureReasons,
-                privacySkippedCount: &privacySkippedCount
+                privacySkippedCount: &privacySkippedCount,
+                privacySession: &privacySession
             )
         }
 
@@ -275,7 +451,7 @@ public final class AIProviderRouter: Sendable {
                 triedDeterministic = true
             }
             if provider.isCloud {
-                let evaluation = PrivacyGuard.cloudAccessEvaluation(for: candidateURLs, settings: settings)
+                let evaluation = privacySession.cloudAccessEvaluation(for: candidateURLs)
                 if evaluation != .allowed {
                     if !attemptedProviders.contains(provider.displayName) {
                         attemptedProviders.append(provider.displayName)
@@ -309,8 +485,7 @@ public final class AIProviderRouter: Sendable {
                 let items = try await provider.suggestSemanticRenames(files: files, pattern: pattern)
                 var skippedHere = 0
                 let safeItems = items.filter { sug in
-                    let ignore = PrivacyGuard.loadGotooIgnore(around: sug.sourceURL.deletingLastPathComponent())
-                    let sensitive = PrivacyGuard.isSensitive(url: sug.sourceURL, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore)
+                    let sensitive = privacySession.isSensitive(url: sug.sourceURL)
                     if sensitive {
                         skippedHere += 1
                     }
@@ -326,7 +501,7 @@ public final class AIProviderRouter: Sendable {
                             activeProviderName: activeName,
                             isDeterministic: isDeterministic
                         )
-                    return AIRenameResult(
+                    let result = AIRenameResult(
                         suggestions: safeItems,
                         providerName: activeName,
                         isCloudSuggestion: provider.isCloud,
@@ -334,6 +509,7 @@ public final class AIProviderRouter: Sendable {
                         attemptedProviders: attemptedProviders,
                         privacySkippedCount: privacySkippedCount + skippedHere
                     )
+                    return (result, privacySession.batchContext.metrics)
                 }
                 failureReasons.append("\(provider.displayName)未生成可用的重命名建议")
             } catch is CancellationError {
@@ -348,7 +524,7 @@ public final class AIProviderRouter: Sendable {
         }
 
         if Task.isCancelled {
-            return AIRenameResult(
+            let cancelledResult = AIRenameResult(
                 suggestions: [],
                 providerName: deterministic.displayName,
                 isCloudSuggestion: false,
@@ -356,6 +532,7 @@ public final class AIProviderRouter: Sendable {
                 attemptedProviders: attemptedProviders,
                 privacySkippedCount: privacySkippedCount
             )
+            return (cancelledResult, privacySession.batchContext.metrics)
         }
 
         let fallbackItems: [AIRenameSuggestion]
@@ -372,7 +549,7 @@ public final class AIProviderRouter: Sendable {
                 activeProviderName: deterministic.displayName,
                 isDeterministic: true
             )
-        return AIRenameResult(
+        let result = AIRenameResult(
             suggestions: fallbackItems,
             providerName: deterministic.displayName,
             isCloudSuggestion: false,
@@ -380,6 +557,7 @@ public final class AIProviderRouter: Sendable {
             attemptedProviders: attemptedProviders,
             privacySkippedCount: privacySkippedCount
         )
+        return (result, privacySession.batchContext.metrics)
     }
 
     // MARK: - 诊断与错误脱敏辅助
@@ -389,11 +567,12 @@ public final class AIProviderRouter: Sendable {
         targetURLs: [URL],
         attemptedProviders: inout [String],
         failureReasons: inout [String],
-        privacySkippedCount: inout Int
+        privacySkippedCount: inout Int,
+        privacySession: inout RequestPrivacySession
     ) {
         let cloudPolicyPermitted =
             (settings.privacyMode == .hybridOptIn)
-            || (!targetURLs.isEmpty && PrivacyGuard.hasAllowCloudPathRule(matching: targetURLs, settings: settings))
+            || (!targetURLs.isEmpty && privacySession.hasAllowCloudPathRule(matching: targetURLs))
         let isLocalHost = PrivacyGuard.isLoopbackEndpoint(settings.ollamaBaseURL)
         if !isLocalHost && !cloudPolicyPermitted
             && (settings.providerPreference == .localOpenAICompatible || settings.providerPreference == .auto)
@@ -405,7 +584,7 @@ public final class AIProviderRouter: Sendable {
         if settings.providerPreference == .cloudBYOK && !cloudPolicyPermitted {
             attemptedProviders.append("云端模型 (BYOK)")
             privacySkippedCount += 1
-            let eval = PrivacyGuard.cloudAccessEvaluation(for: targetURLs, settings: settings)
+            let eval = privacySession.cloudAccessEvaluation(for: targetURLs)
             if case .blockedByPathRule(let rulePath) = eval {
                 let shortPath = (rulePath as NSString).abbreviatingWithTildeInPath
                 failureReasons.append("路径权限规则（\(shortPath) 仅限本地 AI）已阻止发送至云端模型 (BYOK)")
