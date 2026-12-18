@@ -174,16 +174,20 @@ jobs:
           key: xcode-27-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
           restore-keys: |
             xcode-27-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-
+          save-always: true
 
       - name: Build Swift targets and tests
+        id: build-swift
+        timeout-minutes: 10
         run: swift build --build-tests
 
       - name: Run GotooAITests
-        timeout-minutes: 10
+        timeout-minutes: 6
         run: script -q /dev/null swift test --skip-build --no-parallel --filter GotooAITests < /dev/null
 
       - name: Run GotooTests
-        timeout-minutes: 15
+        if: ${{ !cancelled() && steps.build-swift.outcome == 'success' }}
+        timeout-minutes: 12
         run: script -q /dev/null swift test --skip-build --no-parallel --filter GotooTests < /dev/null
 
   plugin-js:
