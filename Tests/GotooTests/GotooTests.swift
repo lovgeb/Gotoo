@@ -1743,7 +1743,7 @@ struct GotooTests {
             }
             if let btn = root as? NSButton,
                 !(btn is GotooPillButton),
-                btn.bezelStyle == .rounded || btn.bezelStyle == .recessed
+                btn.bezelStyle == .push || btn.bezelStyle == .accessoryBar
             {
                 return true
             }
@@ -3307,7 +3307,7 @@ struct GotooTests {
             }
             if let btn = root as? NSButton,
                 !(btn is GotooPillButton),
-                btn.bezelStyle == .rounded || btn.bezelStyle == .recessed
+                btn.bezelStyle == .push || btn.bezelStyle == .accessoryBar
             {
                 return true
             }
@@ -11100,7 +11100,7 @@ struct GotooTests {
             }
             if let btn = root as? NSButton,
                 !(btn is GotooPillButton),
-                btn.bezelStyle == .rounded || btn.bezelStyle == .recessed
+                btn.bezelStyle == .push || btn.bezelStyle == .accessoryBar
             {
                 return true
             }

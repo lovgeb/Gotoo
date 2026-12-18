@@ -648,7 +648,7 @@ private final class TechnicalDetailDisclosureView: NSView {
         self.scrollView = NSScrollView(frame: .zero)
         super.init(frame: NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.collapsedHeight))
 
-        toggleButton.bezelStyle = .inline
+        toggleButton.bezelStyle = .badge
         toggleButton.isBordered = false
         toggleButton.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         toggleButton.contentTintColor = .secondaryLabelColor
