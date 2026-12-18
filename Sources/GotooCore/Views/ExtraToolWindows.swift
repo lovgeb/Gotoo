@@ -1,5 +1,7 @@
 import AppKit
 import Foundation
+import GotooAI
+import UniformTypeIdentifiers
 
 // MARK: - 1. 增强版文件简介窗口 (⌘I)
 
@@ -16,6 +18,12 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     public var entryCount: Int { entries.count }
     public var isMultiSelectionMode: Bool { entries.count > 1 }
     public var isLockedChecked: Bool { lockedCheck.isChecked }
+    public var isHideExtensionChecked: Bool { hideExtensionCheck.isChecked }
+    public var isHideExtensionEnabled: Bool { hideExtensionCheck.isEnabled }
+    public var isOpenWithEnabled: Bool { openWithPopUp.isEnabled }
+    public var isChangeAllEnabled: Bool { changeAllBtn.isEnabled }
+    public var isApplyEnclosedEnabled: Bool { applyEnclosedBtn.isEnabled }
+    public var openWithOptionTitlesForTesting: [String] { openWithPopUp.items }
     public var displayedSizeText: String { sizeValLabel.stringValue }
 
     public var onRenamed: ((FileEntry, String) -> Void)?
@@ -36,11 +44,17 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private let datesValLabel = NSTextField(labelWithString: "")
 
     private let commentField = GotooCapsuleTextField(frame: .zero)
+    private let openWithPopUp = GotooPopUpButton(frame: .zero)
+    private let changeAllBtn = GotooPillButton(title: "全部更改…", style: .neutral)
+    private var openWithAppURLs: [URL] = []
+    private var selectedOpenWithAppURL: URL?
+    private let applyEnclosedBtn = GotooPillButton(title: "应用到包含项…", style: .neutral)
     private let clearTagBtn = GotooPillButton(title: "清除标签", style: .neutral)
     private var tagDotButtons: [(button: GotooHoverButton, name: String, color: NSColor)] = []
     private let tagTokenField = FinderTagTokenField(frame: .zero)
     private var previousCommonTags: [String] = []
     private let lockedCheck = GotooCheckBox(title: "已锁定 (防止修改与删除)", isChecked: false)
+    private let hideExtensionCheck = GotooCheckBox(title: "隐藏扩展名", isChecked: false)
 
     public var tagSelectionStatesForTesting: [String: FileService.FinderTagSelectionState] {
         var result: [String: FileService.FinderTagSelectionState] = [:]
@@ -57,6 +71,11 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private var tertiaryLabels: [NSTextField] = []
     private var sectionDividers: [HairlineView] = []
     private let footerDivider = HairlineView(frame: .zero)
+    nonisolated(unsafe) private var dirSizeTask: Task<Void, Never>?
+
+    deinit {
+        dirSizeTask?.cancel()
+    }
 
     public convenience init(entry: FileEntry) {
         self.init(entries: [entry])
@@ -79,7 +98,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         } else {
             let extraImage: CGFloat = primary.isImage ? 28 : 0
             let extraOrig: CGFloat = origURL != nil ? 28 : 0
-            initialH = 556 + extraImage + extraOrig
+            initialH = 620 + extraImage + extraOrig
         }
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 472, height: initialH),
@@ -135,9 +154,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         nameField.applyTheme()
         commentField.applyTheme()
+        openWithPopUp.applyTheme()
         infoCard.needsDisplay = true
         metaCard.needsDisplay = true
         lockedCheck.needsDisplay = true
+        hideExtensionCheck.needsDisplay = true
+        changeAllBtn.needsDisplay = true
+        applyEnclosedBtn.needsDisplay = true
         clearTagBtn.needsDisplay = true
         for row in permChecks {
             for chip in row {
@@ -165,9 +188,11 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         iconView.frame = NSRect(x: 20, y: y, width: 48, height: 48)
         content.addSubview(iconView)
 
+        let isLocalEditable = !entry.isRemote && !entry.isArchiveMember && entry.url.isFileURL
+
         nameField.stringValue = entry.name
         nameField.font = DesignTokens.fontTitle(14.5)
-        nameField.isEditable = !entry.isRemote
+        nameField.isEditable = isLocalEditable
         nameField.showsBorderOnlyWhenFocused = true
         nameField.setAccessibilityLabel("文件名称")
         nameField.onSubmit = { [weak self] _ in self?.commitRename() }
@@ -298,10 +323,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         secondaryLabels.append(cmtTitle)
         content.addSubview(cmtTitle)
 
-        commentField.stringValue = entry.isRemote ? "" : FileService.readFinderComment(for: entry.url)
+        commentField.stringValue = isLocalEditable ? FileService.readFinderComment(for: entry.url) : ""
         commentField.placeholderString = "输入文件备注（将保存至系统文件简介，可用于搜索）"
         commentField.font = DesignTokens.fontSmall(12)
-        commentField.isEnabled = !entry.isRemote
+        commentField.isEnabled = isLocalEditable
         commentField.onSubmit = { [weak self] _ in
             self?.saveComment()
             self?.window?.makeFirstResponder(nil)
@@ -314,7 +339,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         saveCommentBtn.controlSize = .small
         saveCommentBtn.target = self
         saveCommentBtn.action = #selector(saveComment)
-        saveCommentBtn.isEnabled = !entry.isRemote
+        saveCommentBtn.isEnabled = isLocalEditable
         saveCommentBtn.frame = NSRect(x: W - 104, y: y + 3, width: 76, height: 24)
         content.addSubview(saveCommentBtn)
 
@@ -323,27 +348,62 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         sectionDividers.append(div2)
         content.addSubview(div2)
 
+        // 打开方式区
+        y -= 64
+        let openWithTitle = NSTextField(labelWithString: "打开方式")
+        openWithTitle.font = DesignTokens.fontSmall(11.5)
+        openWithTitle.textColor = theme.inkSecondary
+        openWithTitle.frame = NSRect(x: 28, y: y + 34, width: W - 136, height: 16)
+        secondaryLabels.append(openWithTitle)
+        content.addSubview(openWithTitle)
+
+        openWithPopUp.frame = NSRect(x: 28, y: y + 2, width: W - 140, height: 26)
+        openWithPopUp.onSelect = { [weak self] idx, _ in
+            self?.handleOpenWithSelection(index: idx)
+        }
+        GotooAccessibilityHelpers.associateLabel(openWithTitle, with: openWithPopUp)
+        content.addSubview(openWithPopUp)
+
+        changeAllBtn.controlSize = .small
+        changeAllBtn.target = self
+        changeAllBtn.action = #selector(changeAllOpenWith)
+        changeAllBtn.frame = NSRect(x: W - 104, y: y + 3, width: 76, height: 24)
+        content.addSubview(changeAllBtn)
+        populateOpenWithControls(isLocalEditable: isLocalEditable)
+
+        let divOpenWith = HairlineView(frame: NSRect(x: 28, y: y - 9, width: W - 56, height: 0.5))
+        divOpenWith.lineColor = theme.hairline.scalingAlpha(by: 0.7)
+        sectionDividers.append(divOpenWith)
+        content.addSubview(divOpenWith)
+
         // 读写权限矩阵区
         y -= 124
         let permTitle = NSTextField(labelWithString: "读写权限")
         permTitle.font = DesignTokens.fontSmall(11.5)
         permTitle.textColor = theme.inkSecondary
-        permTitle.frame = NSRect(x: 28, y: y + 92, width: 70, height: 16)
+        permTitle.frame = NSRect(x: 28, y: y + 92, width: 56, height: 16)
         secondaryLabels.append(permTitle)
         content.addSubview(permTitle)
 
-        let currentMode = FileService.readPOSIXPermissions(for: entry.url) ?? 0o644
+        let currentMode = isLocalEditable ? (FileService.readPOSIXPermissions(for: entry.url) ?? 0o644) : 0o644
         permCodeLabel.stringValue = FileService.formatPOSIXPermissions(currentMode)
         permCodeLabel.font = DesignTokens.fontMonoDigits(11.5)
         permCodeLabel.textColor = theme.inkSecondary
-        permCodeLabel.frame = NSRect(x: 104, y: y + 92, width: 180, height: 16)
+        permCodeLabel.frame = NSRect(x: 88, y: y + 92, width: 122, height: 16)
         content.addSubview(permCodeLabel)
+
+        applyEnclosedBtn.controlSize = .small
+        applyEnclosedBtn.target = self
+        applyEnclosedBtn.action = #selector(applyPermissionsToEnclosedItems)
+        applyEnclosedBtn.isEnabled = isLocalEditable && entry.isEffectiveFolder
+        applyEnclosedBtn.frame = NSRect(x: 214, y: y + 88, width: 146, height: 24)
+        content.addSubview(applyEnclosedBtn)
 
         let applyPermBtn = GotooPillButton(title: "应用权限", style: .neutral)
         applyPermBtn.controlSize = .small
         applyPermBtn.target = self
         applyPermBtn.action = #selector(applyPermissions)
-        applyPermBtn.isEnabled = !entry.isRemote
+        applyPermBtn.isEnabled = isLocalEditable
         applyPermBtn.frame = NSRect(x: W - 104, y: y + 88, width: 76, height: 24)
         content.addSubview(applyPermBtn)
 
@@ -366,7 +426,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
                 chip.font = DesignTokens.fontSmall(11)
                 let triad = (currentMode >> role.1) & 0b111
                 chip.isToggledOn = (triad & bit.1) != 0
-                chip.isEnabled = !entry.isRemote
+                chip.isEnabled = isLocalEditable
                 chip.target = self
                 chip.action = #selector(permCheckToggled(_:))
                 chip.frame = NSRect(x: 104 + CGFloat(bIdx) * 86, y: rowY, width: 76, height: 22)
@@ -381,13 +441,26 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         sectionDividers.append(div3)
         content.addSubview(div3)
 
-        lockedCheck.isChecked = !entry.isRemote && FileService.isLocked(at: entry.url)
-        lockedCheck.isEnabled = !entry.isRemote
+        lockedCheck.isChecked = isLocalEditable && FileService.isLocked(at: entry.url)
+        lockedCheck.isEnabled = isLocalEditable
         lockedCheck.onToggle = { [weak self] checked in
             self?.applyLockState(checked)
         }
-        lockedCheck.frame = NSRect(x: 28, y: y - 34, width: W - 56, height: 22)
+        lockedCheck.frame = NSRect(x: 28, y: y - 34, width: 224, height: 22)
         content.addSubview(lockedCheck)
+
+        let canHideExtension = isLocalEditable && (!entry.isDirectory || entry.isPackage) && !entry.fileExtension.isEmpty
+        let initialHiddenExt =
+            canHideExtension
+            ? ((try? entry.url.resourceValues(forKeys: [.hasHiddenExtensionKey]).hasHiddenExtension) ?? entry.hasHiddenExtension)
+            : false
+        hideExtensionCheck.isChecked = initialHiddenExt
+        hideExtensionCheck.isEnabled = canHideExtension
+        hideExtensionCheck.onToggle = { [weak self] checked in
+            self?.applyHiddenExtension(checked)
+        }
+        hideExtensionCheck.frame = NSRect(x: 260, y: y - 34, width: W - 288, height: 22)
+        content.addSubview(hideExtensionCheck)
 
         footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
@@ -402,7 +475,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         let hashBtn = GotooPillButton(title: "计算哈希…", style: .neutral)
         hashBtn.target = self
         hashBtn.action = #selector(openHash)
-        hashBtn.isEnabled = !entry.isDirectory && !entry.isRemote
+        hashBtn.isEnabled = !entry.isDirectory && isLocalEditable
         hashBtn.frame = NSRect(x: W - 202, y: 14, width: 96, height: 28)
         content.addSubview(hashBtn)
 
@@ -602,13 +675,16 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             self?.iconView.image = img
         }
         if entry.isDirectory && !entry.isRemote {
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                let stats = FileService.calculateDirectorySize(at: targetURL)
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
+            dirSizeTask?.cancel()
+            dirSizeTask = Task { @MainActor [weak self] in
+                let stats = await DirectorySizeCache.shared.size(for: targetURL)
+                guard let self, !Task.isCancelled else { return }
+                if let stats {
                     let str = FileSizeFormatter.formatSystem(stats.bytes)
                     self.sizeValLabel.stringValue = "\(str) · 共 \(stats.itemCount) 个子项目"
                     self.subtitleLabel.stringValue = "\(self.entry.localizedKind) · \(str)"
+                } else {
+                    self.sizeValLabel.stringValue = "—"
                 }
             }
         }
@@ -642,6 +718,166 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             statusHintLabel.textColor = AppState.shared.resolvedTheme.success
             onMetadataChanged?()
         case .failure(let err):
+            statusHintLabel.stringValue = err.inlineSummary
+            statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
+        }
+    }
+
+    @objc private func applyPermissionsToEnclosedItems() {
+        guard !entry.isRemote && !entry.isArchiveMember && entry.url.isFileURL && entry.isEffectiveFolder else { return }
+        let mode = currentCheckMode()
+        let formattedMode = FileService.formatPOSIXPermissions(mode)
+        let targetURL = entry.url
+        let entryName = entry.name
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: self.window,
+                title: "应用权限到包含的项目",
+                message: "确定要将权限 \(formattedMode) 应用到「\(entryName)」内的所有项目吗？符号链接将被自动跳过。",
+                confirmTitle: "应用",
+                cancelTitle: "取消",
+                style: .warning
+            )
+            guard confirmed else { return }
+            self.applyEnclosedBtn.isEnabled = false
+            self.statusHintLabel.stringValue = "正在递归应用权限…"
+            self.statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+
+            let result = await Task.detached(priority: .utility) {
+                FileService.setPOSIXPermissions(mode, for: targetURL, recursive: true)
+            }.value
+
+            self.applyEnclosedBtn.isEnabled = true
+            switch result {
+            case .success:
+                self.statusHintLabel.stringValue = "已递归应用权限：\(formattedMode)"
+                self.statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+                self.onMetadataChanged?()
+            case .failure(let err):
+                self.statusHintLabel.stringValue = err.inlineSummary
+                self.statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
+                self.onMetadataChanged?()
+            }
+        }
+    }
+
+    private func contentTypeForEntry() -> UTType? {
+        if let contentType = try? entry.url.resourceValues(forKeys: [.contentTypeKey]).contentType {
+            return contentType
+        }
+        if !entry.fileExtension.isEmpty {
+            return UTType(filenameExtension: entry.fileExtension)
+        }
+        return nil
+    }
+
+    private func displayAppName(for appURL: URL) -> String {
+        let raw = FileManager.default.displayName(atPath: appURL.path)
+        if raw.lowercased().hasSuffix(".app") {
+            return String(raw.dropLast(4))
+        }
+        return raw
+    }
+
+    private func populateOpenWithControls(isLocalEditable: Bool) {
+        openWithAppURLs = []
+        selectedOpenWithAppURL = nil
+
+        guard isLocalEditable && !entry.isEffectiveFolder else {
+            openWithPopUp.setItems(["不适用"], selectedIndex: 0)
+            openWithPopUp.isEnabled = false
+            changeAllBtn.isEnabled = false
+            return
+        }
+
+        let defaultAppURL = NSWorkspace.shared.urlForApplication(toOpen: entry.url)?.standardizedFileURL
+        let candidates = NSWorkspace.shared.urlsForApplications(toOpen: entry.url)
+        var seenPaths: Set<String> = []
+        var uniqueApps: [URL] = []
+
+        if let defaultAppURL {
+            seenPaths.insert(defaultAppURL.path)
+            uniqueApps.append(defaultAppURL)
+        }
+        let sortedOthers =
+            candidates
+            .map(\.standardizedFileURL)
+            .filter { seenPaths.insert($0.path).inserted }
+            .sorted { displayAppName(for: $0).localizedStandardCompare(displayAppName(for: $1)) == .orderedAscending }
+        uniqueApps.append(contentsOf: sortedOthers)
+
+        guard !uniqueApps.isEmpty else {
+            openWithPopUp.setItems(["无可用应用"], selectedIndex: 0)
+            openWithPopUp.isEnabled = false
+            changeAllBtn.isEnabled = false
+            return
+        }
+
+        openWithAppURLs = uniqueApps
+        selectedOpenWithAppURL = uniqueApps.first
+        let titles = uniqueApps.enumerated().map { idx, appURL -> String in
+            let name = displayAppName(for: appURL)
+            if idx == 0, defaultAppURL != nil {
+                return "\(name)（默认）"
+            }
+            return name
+        }
+        openWithPopUp.setItems(titles, selectedIndex: 0)
+        openWithPopUp.isEnabled = true
+        changeAllBtn.isEnabled = contentTypeForEntry() != nil
+    }
+
+    private func handleOpenWithSelection(index: Int) {
+        guard let appURL = openWithAppURLs[safe: index] else { return }
+        selectedOpenWithAppURL = appURL
+        changeAllBtn.isEnabled = contentTypeForEntry() != nil
+        statusHintLabel.stringValue = "已选择打开方式：\(displayAppName(for: appURL))"
+        statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+    }
+
+    @objc private func changeAllOpenWith() {
+        guard !entry.isRemote && !entry.isArchiveMember && entry.url.isFileURL && !entry.isEffectiveFolder,
+            let appURL = selectedOpenWithAppURL,
+            let contentType = contentTypeForEntry()
+        else {
+            return
+        }
+        let appName = displayAppName(for: appURL)
+        let kindName = entry.localizedKind
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: self.window,
+                title: "更改全部打开方式",
+                message: "确定要将所有「\(kindName)」文稿的默认打开方式更改为「\(appName)」吗？",
+                confirmTitle: "全部更改",
+                cancelTitle: "取消",
+                style: .informational
+            )
+            guard confirmed else { return }
+            do {
+                try await NSWorkspace.shared.setDefaultApplication(at: appURL, toOpen: contentType)
+                self.populateOpenWithControls(isLocalEditable: true)
+                self.statusHintLabel.stringValue = "已将全部「\(kindName)」更改为使用「\(appName)」打开"
+                self.statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+            } catch {
+                self.statusHintLabel.stringValue = UserFacingErrorMapper.map(error).inlineSummary
+                self.statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
+            }
+        }
+    }
+
+    private func applyHiddenExtension(_ hidden: Bool) {
+        guard !entry.isRemote && !entry.isArchiveMember && entry.url.isFileURL else { return }
+        switch FileService.setHiddenExtension(hidden, for: entry.url) {
+        case .success:
+            refreshLocalEntriesFromDisk()
+            statusHintLabel.stringValue = hidden ? "已隐藏扩展名" : "已显示扩展名"
+            statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+            onMetadataChanged?()
+        case .failure(let err):
+            hideExtensionCheck.isChecked = !hidden
             statusHintLabel.stringValue = err.inlineSummary
             statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
         }
@@ -1057,7 +1293,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
 // MARK: - 3. 图像格式转换与缩放窗口
 
 @MainActor
-public final class ConvertImageWindowController: GotooAccessibleWindowController, GotooThemeable {
+public final class ConvertImageWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
 
     private let entries: [FileEntry]
     public var onFinished: ((Int, [String]) -> Void)?
@@ -1073,11 +1309,16 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
     private let maxDimLbl = NSTextField(labelWithString: "最大边长 (px)")
     private let maxDimField = GotooCapsuleTextField(frame: .zero)
     private let progressText = NSTextField(labelWithString: "")
+    private let operationBar = ToolOperationBar(frame: .zero)
     private let convertBtn = GotooPillButton(title: "开始转换", style: .accent)
     private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
     private let footerDivider = HairlineView(frame: .zero)
     private let noteLabel = NSTextField(wrappingLabelWithString: "转换后的文件将保存在原目录并自动避免重名覆盖。")
     private var formSecondaryLabels: [NSTextField] = []
+    private var convertTask: Task<Void, Never>?
+    private var convertCancelToken: ToolOperationCancelToken?
+    private var convertGeneration: UInt64 = 0
+    private var isConverting = false
 
     public init(entries: [FileEntry]) {
         self.entries = entries.filter { $0.isImage && !$0.isRemote }
@@ -1090,6 +1331,7 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         win.title = "图像格式转换与缩放"
         win.isReleasedWhenClosed = false
         super.init(window: win)
+        win.delegate = self
         buildUI()
         registerForThemeUpdates()
         applyTheme()
@@ -1122,6 +1364,7 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         resizeSwitch.needsDisplay = true
         cancelBtn.needsDisplay = true
         convertBtn.needsDisplay = true
+        operationBar.applyTheme()
     }
 
     private func buildUI() {
@@ -1228,6 +1471,12 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         progressText.frame = NSRect(x: 18, y: 20, width: W - 210, height: 16)
         content.addSubview(progressText)
 
+        operationBar.frame = NSRect(x: 16, y: 14, width: W - 128, height: 28)
+        operationBar.onCancel = { [weak self] in
+            self?.cancelActiveConversion()
+        }
+        content.addSubview(operationBar)
+
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
         cancelBtn.frame = NSRect(x: W - 190, y: 14, width: 80, height: 28)
@@ -1263,40 +1512,113 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         formatPopUp.selectedCase(from: ImageOutputFormat.allCases) ?? .png
     }
 
-    public override func cancelOperation(_ sender: Any?) { cancel() }
+    public func windowWillClose(_ notification: Notification) {
+        stopConversionTask()
+    }
 
-    @objc private func cancel() { window?.close() }
+    public override func cancelOperation(_ sender: Any?) {
+        if isConverting {
+            cancelActiveConversion()
+        } else {
+            window?.close()
+        }
+    }
+
+    @objc private func cancel() {
+        if isConverting {
+            cancelActiveConversion()
+        } else {
+            window?.close()
+        }
+    }
+
+    private func stopConversionTask() {
+        convertCancelToken?.cancel()
+        convertCancelToken = nil
+        convertTask?.cancel()
+        convertTask = nil
+        convertGeneration &+= 1
+        isConverting = false
+        operationBar.stop(hide: true)
+        cancelBtn.isHidden = false
+        convertBtn.isEnabled = true
+        progressText.isHidden = false
+    }
+
+    public func cancelActiveConversion() {
+        guard isConverting || convertTask != nil else { return }
+        convertCancelToken?.cancel()
+        convertTask?.cancel()
+    }
+
+    internal var operationBarForTesting: ToolOperationBar { operationBar }
+    internal var isConvertingForTesting: Bool { isConverting }
 
     @objc private func startConvert() {
-        guard !entries.isEmpty else { return }
+        guard !entries.isEmpty, !isConverting else { return }
         let fmt = selectedFormat
         let quality = qualitySlider.doubleValue / 100.0
         let maxDim: Int? = resizeSwitch.isOn ? max(16, Int(maxDimField.stringValue) ?? 1920) : nil
         let targets = entries
+        let total = targets.count
 
+        stopConversionTask()
+        let generation = convertGeneration
+        let token = ToolOperationCancelToken()
+        let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
+        convertCancelToken = token
+        isConverting = true
         convertBtn.isEnabled = false
-        progressText.stringValue = "正在转换…"
+        cancelBtn.isHidden = true
+        progressText.isHidden = true
+        operationBar.startDeterminate(status: "0 / \(total)", fraction: 0.0)
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            var okCount = 0
-            var failures: [String] = []
-            for entry in targets {
-                let stem = entry.url.deletingPathExtension().lastPathComponent
-                let dir = entry.url.deletingLastPathComponent()
-                let outURL = FileService.uniqueTarget(dir, "\(stem).\(fmt.fileExtension)")
-                switch ImageToolsService.convertImage(at: entry.url, to: outURL, format: fmt, maxDimension: maxDim, quality: quality) {
-                case .success:
-                    okCount += 1
-                case .failure(let err):
-                    failures.append(err.message)
+        convertTask = Task { @MainActor [weak self] in
+            let outcome: (okCount: Int, failures: [String], cancelled: Bool) = await BlockingIOExecutor.run(qos: .userInitiated) {
+                var okCount = 0
+                var failures: [String] = []
+                var wasCancelled = false
+                for (index, entry) in targets.enumerated() {
+                    if token.isCancelled || Task.isCancelled {
+                        wasCancelled = true
+                        break
+                    }
+                    let stem = entry.url.deletingPathExtension().lastPathComponent
+                    let dir = entry.url.deletingLastPathComponent()
+                    let outURL = FileService.uniqueTarget(dir, "\(stem).\(fmt.fileExtension)")
+                    switch ImageToolsService.convertImage(at: entry.url, to: outURL, format: fmt, maxDimension: maxDim, quality: quality) {
+                    case .success:
+                        okCount += 1
+                    case .failure(let err):
+                        failures.append(err.message)
+                    }
+                    let completed = index + 1
+                    let snapshot = ToolOperationProgress.determinate(
+                        completed: Int64(completed),
+                        total: Int64(total),
+                        message: "\(completed) / \(total)"
+                    )
+                    throttler.emit(snapshot) { progress in
+                        guard let self, !token.isCancelled, self.convertGeneration == generation else { return }
+                        self.operationBar.update(progress: progress)
+                    }
                 }
+                return (okCount, failures, wasCancelled || token.isCancelled || Task.isCancelled)
             }
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.convertBtn.isEnabled = true
-                self.onFinished?(okCount, failures)
-                self.window?.close()
+            guard let self, self.convertGeneration == generation else { return }
+            self.convertTask = nil
+            self.convertCancelToken = nil
+            self.isConverting = false
+            self.operationBar.stop(hide: true)
+            self.cancelBtn.isHidden = false
+            self.convertBtn.isEnabled = true
+            self.progressText.isHidden = false
+            if outcome.cancelled {
+                self.progressText.stringValue = "已取消（已完成 \(outcome.okCount) / \(total) 张）"
+                return
             }
+            self.onFinished?(outcome.okCount, outcome.failures)
+            self.window?.close()
         }
     }
 }

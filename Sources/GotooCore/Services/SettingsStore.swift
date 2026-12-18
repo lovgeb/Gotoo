@@ -299,12 +299,12 @@ public struct UserSettings: Codable, Sendable {
     public var uiFontFamily: String = ""
     public var terminalFontFamily: String = ""
 
-    public static let currentSortDefaultsVersion: Int = 2
+    public static let currentSortDefaultsVersion: Int = 3
 
     public var showHiddenFiles: Bool = false
     public var defaultSortKey: SortKey = .dateAdded
     public var defaultSortAscending: Bool = false
-    public var defaultGroupBy: GroupByKey = .date
+    public var defaultGroupBy: GroupByKey = .dateAdded
     public var folderPlacement: FolderPlacement = .mixed
     public var sortDefaultsVersion: Int = UserSettings.currentSortDefaultsVersion
     public var rememberFolderSort: Bool = true
@@ -364,6 +364,7 @@ public struct UserSettings: Codable, Sendable {
     public var recentLocations: [String] = []
     public var lastPanePaths: [String] = []
     public var savedServers: [ServerConnectionConfig] = []
+    public var shortcutPreset: ShortcutPreset = .gotooDefault
     public var customShortcuts: [String: KeyBinding] = [:]
     public var ai: AISettings = AISettings()
 
@@ -378,6 +379,7 @@ public struct UserSettings: Codable, Sendable {
     public var showHiddenSidebarItems: Bool = false
     public var visibleListColumns: [String] = ["name", "size", "kind", "date"]
     public var autoCloseListColumns: Bool = true
+    public var calculateAllFolderSizes: Bool = false
 
     public var newFileTemplates: [NewFileTemplate] = NewFileTemplate.builtInDefaults
     public var customEditorApp: String = ""
@@ -412,11 +414,12 @@ public struct UserSettings: Codable, Sendable {
             tailscaleEmbeddedOutbound
         case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, showSidebar, showPreview, alwaysShowPaneHeaders, bottomAIPanelHeight,
             bottomAIPanelMode
-        case bookmarks, smartFolders, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths, savedServers, customShortcuts, ai
+        case bookmarks, smartFolders, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths, savedServers, shortcutPreset,
+            customShortcuts, ai
         case cloudAccounts, locationColors, volumeSpaceDisplay, locationIndicationMode
         case showCloudLocations, showVolumesSection, showRemoteLocations
         case hiddenSidebarItemIDs, showHiddenSidebarItems
-        case visibleListColumns, autoCloseListColumns
+        case visibleListColumns, autoCloseListColumns, calculateAllFolderSizes
         case newFileTemplates, customEditorApp, quickLaunchItems
         case fileColoringEnabled, fileColoringIgnoreSelected, fileColorRules
         case autoInstallAppPackages, autoEjectAfterAppInstall
@@ -456,22 +459,31 @@ public struct UserSettings: Codable, Sendable {
         let decodedSortDefaultsVersion = try c.decodeIfPresent(Int.self, forKey: .sortDefaultsVersion) ?? 1
         let decodedSortKey = try c.decodeIfPresent(SortKey.self, forKey: .defaultSortKey) ?? .dateAdded
         let decodedSortAscending = try c.decodeIfPresent(Bool.self, forKey: .defaultSortAscending) ?? decodedSortKey.defaultAscending
-        let decodedGroupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .defaultGroupBy) ?? .date
+        let decodedGroupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .defaultGroupBy) ?? .dateAdded
         let explicitFolderPlacement = try c.decodeIfPresent(FolderPlacement.self, forKey: .folderPlacement)
         let legacyFoldersOnTop = try legacyC.decodeIfPresent(Bool.self, forKey: .foldersOnTop)
         let decodedFolderPlacement: FolderPlacement =
             explicitFolderPlacement
             ?? (legacyFoldersOnTop.map { $0 ? .top : .mixed } ?? .mixed)
 
-        if decodedSortDefaultsVersion < Self.currentSortDefaultsVersion
+        if decodedSortDefaultsVersion < 2
             && decodedSortKey == .name
             && decodedSortAscending == true
             && decodedGroupBy == .none
         {
             defaultSortKey = .dateAdded
             defaultSortAscending = false
-            defaultGroupBy = .date
+            defaultGroupBy = .dateAdded
             folderPlacement = (legacyFoldersOnTop == nil && decodedFolderPlacement == .top) ? .mixed : decodedFolderPlacement
+        } else if decodedSortDefaultsVersion < Self.currentSortDefaultsVersion
+            && decodedSortKey == .dateAdded
+            && decodedSortAscending == false
+            && decodedGroupBy == .date
+        {
+            defaultSortKey = decodedSortKey
+            defaultSortAscending = decodedSortAscending
+            defaultGroupBy = .dateAdded
+            folderPlacement = decodedFolderPlacement
         } else {
             defaultSortKey = decodedSortKey
             defaultSortAscending = decodedSortAscending
@@ -536,6 +548,7 @@ public struct UserSettings: Codable, Sendable {
         recentLocations = try c.decodeIfPresent([String].self, forKey: .recentLocations) ?? []
         lastPanePaths = try c.decodeIfPresent([String].self, forKey: .lastPanePaths) ?? []
         savedServers = try c.decodeIfPresent([ServerConnectionConfig].self, forKey: .savedServers) ?? []
+        shortcutPreset = (try? c.decodeIfPresent(ShortcutPreset.self, forKey: .shortcutPreset)) ?? .gotooDefault
         customShortcuts = try c.decodeIfPresent([String: KeyBinding].self, forKey: .customShortcuts) ?? [:]
         ai = try c.decodeIfPresent(AISettings.self, forKey: .ai) ?? AISettings()
 
@@ -551,6 +564,7 @@ public struct UserSettings: Codable, Sendable {
         let decodedColumns = try c.decodeIfPresent([String].self, forKey: .visibleListColumns) ?? ["name", "size", "kind", "date"]
         visibleListColumns = decodedColumns.isEmpty ? ["name", "size", "kind", "date"] : decodedColumns
         autoCloseListColumns = try c.decodeIfPresent(Bool.self, forKey: .autoCloseListColumns) ?? true
+        calculateAllFolderSizes = try c.decodeIfPresent(Bool.self, forKey: .calculateAllFolderSizes) ?? false
 
         newFileTemplates = try c.decodeIfPresent([NewFileTemplate].self, forKey: .newFileTemplates) ?? NewFileTemplate.builtInDefaults
         customEditorApp = try c.decodeIfPresent(String.self, forKey: .customEditorApp) ?? ""

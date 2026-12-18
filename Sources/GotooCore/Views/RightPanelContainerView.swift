@@ -18,6 +18,7 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
     public weak var pluginHostContext: (any PluginHostContext)?
     public var onModeChanged: ((RightPanelMode) -> Void)?
     public var onActivePluginChanged: ((String?) -> Void)?
+    public var onPluginDirtyStateChanged: ((String, PluginDirtyState) -> Void)?
 
     public private(set) var mode: RightPanelMode = .preview
     public private(set) var pluginTabs: [LoadedPlugin] = []
@@ -28,12 +29,51 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
     private var cachedPluginHosts: [String: CachedPluginHost] = [:]
     private var currentPluginSettings: PluginSystemSettings = AppState.shared.settings.pluginSystem
     private var isContainerVisible: Bool = true
+    private var isConfirmingDirtyPluginAction: Bool = false
+    private var pendingDirtyPluginGuardTask: Task<Void, Never>?
 
     internal var cachedPluginHostCountForTesting: Int { cachedPluginHosts.count }
+    internal var pendingDirtyPluginGuardTaskForTesting: Task<Void, Never>? { pendingDirtyPluginGuardTask }
 
     public var activePluginWebViewHost: PluginWebViewHost? {
         guard mode == .plugin, let activePluginID else { return nil }
         return cachedPluginHosts[activePluginID]?.host
+    }
+
+    public var dirtyPluginHosts: [PluginWebViewHost] {
+        cachedPluginHosts.values
+            .map(\.host)
+            .filter(\.hasUnsavedBoundFileEdits)
+    }
+
+    public var hasDirtyPluginHosts: Bool { !dirtyPluginHosts.isEmpty }
+
+    public var dirtyPluginFileNames: [String] {
+        var names: [String] = []
+        var seen = Set<String>()
+        for host in dirtyPluginHosts {
+            let candidates =
+                !host.dirtyState.dirtyFiles.isEmpty
+                ? host.dirtyState.dirtyFiles
+                : [host.dirtyState.activeFileName ?? host.plugin.manifest.name]
+            for candidate in candidates where !candidate.isEmpty {
+                let displayName = candidate.contains("/") ? URL(fileURLWithPath: candidate).lastPathComponent : candidate
+                if !displayName.isEmpty && seen.insert(displayName).inserted {
+                    names.append(displayName)
+                }
+            }
+        }
+        return names
+    }
+
+    public func teardownAllPluginHosts() {
+        pendingDirtyPluginGuardTask?.cancel()
+        pendingDirtyPluginGuardTask = nil
+        isConfirmingDirtyPluginAction = false
+        let ids = Array(cachedPluginHosts.keys)
+        for id in ids {
+            teardownAndRemoveCachedHost(for: id)
+        }
     }
 
     public init(previewPanel: PreviewPanelView, terminalPanel: EmbeddedTerminalPanelView, frame: NSRect = .zero) {
@@ -81,29 +121,96 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
         applyTheme()
     }
 
-    /// 同步已启用的右栏插件列表与运行时配置：销毁已停用/卸载或旧 revision 宿主，必要时优雅回退。
+    /// 同步已启用的右栏插件列表与运行时配置：销毁已停用/卸载或旧 revision 宿主，必要时优雅回退；存在未保存更改时弹出原生保存/放弃/取消确认。
     public func syncPlugins(
         _ enabledPlugins: [LoadedPlugin],
         pluginSystemSettings: PluginSystemSettings,
         preferredPluginID: String? = nil,
-        notifyOnFallback: Bool = true
+        notifyOnFallback: Bool = true,
+        forceTeardownDirty: Bool = false
     ) {
         currentPluginSettings = pluginSystemSettings
-        pluginTabs = enabledPlugins
 
         let enabledByID = Dictionary(uniqueKeysWithValues: enabledPlugins.map { ($0.id, $0) })
+        var dirtyHostsToGuard: [(id: String, host: PluginWebViewHost)] = []
 
         for (id, cached) in cachedPluginHosts {
-            guard let latest = enabledByID[id] else {
-                teardownAndRemoveCachedHost(for: id)
-                continue
+            let needsTeardown: Bool
+            if let latest = enabledByID[id] {
+                needsTeardown = (latest.revision != cached.revision)
+            } else {
+                needsTeardown = true
             }
-            if latest.revision != cached.revision {
-                teardownAndRemoveCachedHost(for: id)
+
+            if needsTeardown {
+                if !forceTeardownDirty && cached.host.hasUnsavedBoundFileEdits {
+                    dirtyHostsToGuard.append((id: id, host: cached.host))
+                } else {
+                    teardownAndRemoveCachedHost(for: id)
+                }
             } else {
                 cached.host.applyPluginSystemSettings(pluginSystemSettings)
             }
         }
+
+        if !dirtyHostsToGuard.isEmpty {
+            guard !isConfirmingDirtyPluginAction else { return }
+            isConfirmingDirtyPluginAction = true
+            let hosts = dirtyHostsToGuard.map(\.host)
+            let summary = Self.formatDirtyFileSummary(for: hosts)
+            pendingDirtyPluginGuardTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer {
+                    self.isConfirmingDirtyPluginAction = false
+                    self.pendingDirtyPluginGuardTask = nil
+                }
+                let choice = await WindowSheetCoordinator.chooseSaveDiscardCancel(
+                    in: self.window,
+                    title: GotooL10n.text(
+                        "plugin.dirtyGuard.sync.title",
+                        defaultValue: "Save unsaved plugin changes before continuing?"
+                    ),
+                    message: String(
+                        format: GotooL10n.text(
+                            "plugin.dirtyGuard.sync.message",
+                            defaultValue:
+                                "The following files have unsaved changes: %@. Choose whether to save or discard changes before reloading or disabling the plugin."
+                        ),
+                        summary
+                    )
+                )
+                guard !Task.isCancelled else { return }
+                switch choice {
+                case .save:
+                    let saveOK = await self.saveDirtyHosts(hosts)
+                    if saveOK {
+                        self.syncPlugins(
+                            enabledPlugins,
+                            pluginSystemSettings: pluginSystemSettings,
+                            preferredPluginID: preferredPluginID,
+                            notifyOnFallback: notifyOnFallback,
+                            forceTeardownDirty: true
+                        )
+                    }
+                case .discard:
+                    for host in hosts {
+                        await host.discardDirtyBoundFiles()
+                    }
+                    self.syncPlugins(
+                        enabledPlugins,
+                        pluginSystemSettings: pluginSystemSettings,
+                        preferredPluginID: preferredPluginID,
+                        notifyOnFallback: notifyOnFallback,
+                        forceTeardownDirty: true
+                    )
+                case .cancel:
+                    break
+                }
+            }
+            return
+        }
+
+        pluginTabs = enabledPlugins
 
         let previousMode = mode
         let previousPluginID = activePluginID
@@ -199,7 +306,105 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
     }
 
     public func reloadActivePluginIfNeeded() {
-        activePluginWebViewHost?.reload()
+        guard let host = activePluginWebViewHost else { return }
+        guard host.hasUnsavedBoundFileEdits else {
+            host.reload()
+            return
+        }
+        guard !isConfirmingDirtyPluginAction else { return }
+        isConfirmingDirtyPluginAction = true
+        let summary = Self.formatDirtyFileSummary(for: [host])
+        pendingDirtyPluginGuardTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isConfirmingDirtyPluginAction = false
+                self.pendingDirtyPluginGuardTask = nil
+            }
+            let choice = await WindowSheetCoordinator.chooseSaveDiscardCancel(
+                in: self.window,
+                title: GotooL10n.text(
+                    "plugin.dirtyGuard.reload.title",
+                    defaultValue: "Save changes before reloading plugin?"
+                ),
+                message: String(
+                    format: GotooL10n.text(
+                        "plugin.dirtyGuard.reload.message",
+                        defaultValue: "The following files have unsaved changes: %@."
+                    ),
+                    summary
+                )
+            )
+            guard !Task.isCancelled else { return }
+            switch choice {
+            case .save:
+                if await self.saveDirtyHosts([host]) {
+                    host.reload()
+                }
+            case .discard:
+                await host.discardDirtyBoundFiles()
+                host.reload()
+            case .cancel:
+                break
+            }
+        }
+    }
+
+    private func saveDirtyHosts(_ hosts: [PluginWebViewHost]) async -> Bool {
+        for host in hosts {
+            let result = await host.saveDirtyBoundFiles()
+            switch result {
+            case .saved:
+                continue
+            case .conflict:
+                pluginHostContext?.showStatus(
+                    message: GotooL10n.text(
+                        "plugin.dirtyGuard.status.conflict",
+                        defaultValue: "Save aborted due to an external file conflict. Resolve the conflict in the calculator."
+                    ),
+                    severity: .error
+                )
+                return false
+            case .timedOut:
+                pluginHostContext?.showStatus(
+                    message: GotooL10n.text(
+                        "plugin.dirtyGuard.status.timedOut",
+                        defaultValue: "Plugin save timed out; reload cancelled to protect unsaved changes"
+                    ),
+                    severity: .error
+                )
+                return false
+            case .failed(let message):
+                pluginHostContext?.showStatus(
+                    message: String(
+                        format: GotooL10n.text("plugin.dirtyGuard.status.failed", defaultValue: "Save failed: %@"),
+                        message
+                    ),
+                    severity: .error
+                )
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func formatDirtyFileSummary(for hosts: [PluginWebViewHost]) -> String {
+        var names: [String] = []
+        var seen = Set<String>()
+        for host in hosts {
+            let candidates =
+                !host.dirtyState.dirtyFiles.isEmpty
+                ? host.dirtyState.dirtyFiles
+                : [host.dirtyState.activeFileName ?? host.plugin.manifest.name]
+            for candidate in candidates where !candidate.isEmpty {
+                let displayName = candidate.contains("/") ? URL(fileURLWithPath: candidate).lastPathComponent : candidate
+                if !displayName.isEmpty && seen.insert(displayName).inserted {
+                    names.append(displayName)
+                }
+            }
+        }
+        return names.isEmpty
+            ? GotooL10n.text("plugin.dirtyGuard.defaultDocName", defaultValue: "Calculation document")
+            : names.joined(separator: GotooL10n.text("prefs.plugins.listSeparator", defaultValue: ", "))
     }
 
     public func notifyWorkspaceSelectionChanged(activeDirectory: URL?, selectedEntries: [FileEntry]) {
@@ -219,6 +424,12 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
         let settings = AppState.shared.settings
         for cached in cachedPluginHosts.values {
             cached.host.applyTheme(theme, settings: settings)
+        }
+    }
+
+    public func applyLocale(_ locale: String) {
+        for cached in cachedPluginHosts.values {
+            cached.host.applyLocale(locale)
         }
     }
 
@@ -271,6 +482,10 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
             settings: AppState.shared.settings,
             frame: .zero
         )
+        let pluginID = plugin.id
+        host.onDirtyStateChanged = { [weak self] dirtyState in
+            self?.onPluginDirtyStateChanged?(pluginID, dirtyState)
+        }
         host.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.addSubview(host)
         NSLayoutConstraint.activate([

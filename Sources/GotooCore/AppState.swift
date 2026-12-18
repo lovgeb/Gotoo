@@ -1882,17 +1882,13 @@ public final class AppState {
                     tab.customTitle = nil
                     tab.isPinned = false
                     for pIdx in tab.panes.indices {
-                        tab.panes[pIdx].currentURL = home
-                        tab.panes[pIdx].backStack.removeAll()
-                        tab.panes[pIdx].forwardStack.removeAll()
+                        let resetTab = PaneTabItem(currentURL: home)
+                        tab.panes[pIdx].paneTabs = [resetTab]
+                        tab.panes[pIdx].activePaneTabID = resetTab.id
                         tab.panes[pIdx].resetSearchState()
                         tab.panes[pIdx].entries = []
                         tab.panes[pIdx].selection = []
-                        tab.panes[pIdx].activeServerID = nil
-                        tab.panes[pIdx].remotePath = nil
-                        tab.panes[pIdx].activeCloudAccountID = nil
-                        tab.panes[pIdx].cloudFolderID = nil
-                        tab.panes[pIdx].cloudBreadcrumbs = []
+                        tab.panes[pIdx].resolvedSelectedEntries = []
                         tab.panes[pIdx].loadState = .idle
                         tab.panes[pIdx].sortKey = pref.sortKey
                         tab.panes[pIdx].sortAscending = pref.sortAscending
@@ -1929,6 +1925,26 @@ public final class AppState {
         let copiedPanes = src.panes.map { p -> PaneState in
             let newID = UUID()
             idMap[p.id] = newID
+            var paneTabIDMap: [UUID: UUID] = [:]
+            let copiedPaneTabs = p.paneTabs.map { item -> PaneTabItem in
+                let freshTabID = UUID()
+                paneTabIDMap[item.id] = freshTabID
+                return PaneTabItem(
+                    id: freshTabID,
+                    currentURL: item.currentURL,
+                    backStack: preserveHistory ? item.backStack : [],
+                    forwardStack: preserveHistory ? item.forwardStack : [],
+                    customTitle: item.customTitle,
+                    activeServerID: item.activeServerID,
+                    remotePath: item.remotePath,
+                    activeCloudAccountID: item.activeCloudAccountID,
+                    cloudFolderID: item.cloudFolderID,
+                    cloudBreadcrumbs: item.cloudBreadcrumbs,
+                    activeArchiveURL: item.activeArchiveURL,
+                    archiveInternalPath: item.archiveInternalPath
+                )
+            }
+            let copiedActivePaneTabID = paneTabIDMap[p.activePaneTabID] ?? copiedPaneTabs.first?.id
             var copy = PaneState(
                 id: newID,
                 currentURL: p.currentURL,
@@ -1946,12 +1962,10 @@ public final class AppState {
                 archiveInternalPath: p.archiveInternalPath,
                 archiveAllEntries: p.archiveAllEntries,
                 archiveErrorMessage: p.archiveErrorMessage,
-                loadState: p.loadState.sanitizedForCopy
+                loadState: p.loadState.sanitizedForCopy,
+                paneTabs: copiedPaneTabs,
+                activePaneTabID: copiedActivePaneTabID
             )
-            if preserveHistory {
-                copy.backStack = p.backStack
-                copy.forwardStack = p.forwardStack
-            }
             copy.searchScope = p.searchScope
             return copy
         }
@@ -2091,6 +2105,146 @@ public final class AppState {
         emit(.activeTab)
     }
 
+    // MARK: - 窗格内独立标签页（Per-Pane Tabs）
+
+    @discardableResult
+    public func addPaneTab(inPane paneID: UUID, url: URL? = nil, activate: Bool = true) -> PaneTabItem? {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                let sourcePane = tabs[tIdx].panes[pIdx]
+                let targetURL = url ?? sourcePane.currentURL
+                let newItem: PaneTabItem
+                if let url {
+                    newItem = PaneTabItem(currentURL: url)
+                } else {
+                    newItem = PaneTabItem(
+                        currentURL: targetURL,
+                        activeServerID: sourcePane.activeServerID,
+                        remotePath: sourcePane.remotePath,
+                        activeCloudAccountID: sourcePane.activeCloudAccountID,
+                        cloudFolderID: sourcePane.cloudFolderID,
+                        cloudBreadcrumbs: sourcePane.cloudBreadcrumbs,
+                        activeArchiveURL: sourcePane.activeArchiveURL,
+                        archiveInternalPath: sourcePane.archiveInternalPath
+                    )
+                }
+                tabs[tIdx].panes[pIdx].paneTabs.append(newItem)
+                if activate {
+                    tabs[tIdx].panes[pIdx].activePaneTabID = newItem.id
+                    tabs[tIdx].panes[pIdx].resetSearchState()
+                    tabs[tIdx].panes[pIdx].entries = []
+                    tabs[tIdx].panes[pIdx].selection = []
+                    tabs[tIdx].panes[pIdx].resolvedSelectedEntries = []
+                    tabs[tIdx].panes[pIdx].loadState = .idle
+                }
+                emit(.tabs)
+                return newItem
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    public func selectPaneTab(id paneTabID: UUID, inPane paneID: UUID) -> Bool {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                guard tabs[tIdx].panes[pIdx].paneTabs.contains(where: { $0.id == paneTabID }) else {
+                    return false
+                }
+                if tabs[tIdx].panes[pIdx].activePaneTabID == paneTabID {
+                    return false
+                }
+                tabs[tIdx].panes[pIdx].activePaneTabID = paneTabID
+                tabs[tIdx].panes[pIdx].resetSearchState()
+                tabs[tIdx].panes[pIdx].entries = []
+                tabs[tIdx].panes[pIdx].selection = []
+                tabs[tIdx].panes[pIdx].resolvedSelectedEntries = []
+                tabs[tIdx].panes[pIdx].loadState = .idle
+                let updated = tabs[tIdx].panes[pIdx]
+                if updated.activeServerID == nil && updated.activeCloudAccountID == nil && updated.currentURL.isFileURL {
+                    settings.setPanePath(updated.currentURL.path, at: pIdx)
+                    sharedParent?.settings.setPanePath(updated.currentURL.path, at: pIdx)
+                }
+                emit(.tabs)
+                return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func closePaneTab(id paneTabID: UUID, inPane paneID: UUID) -> Bool {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                guard tabs[tIdx].panes[pIdx].paneTabs.count > 1,
+                    let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID })
+                else {
+                    return false
+                }
+                let wasActive = tabs[tIdx].panes[pIdx].activePaneTabID == paneTabID
+                tabs[tIdx].panes[pIdx].paneTabs.remove(at: itemIdx)
+                if wasActive {
+                    let nextIdx = min(itemIdx, tabs[tIdx].panes[pIdx].paneTabs.count - 1)
+                    tabs[tIdx].panes[pIdx].activePaneTabID = tabs[tIdx].panes[pIdx].paneTabs[nextIdx].id
+                    tabs[tIdx].panes[pIdx].resetSearchState()
+                    tabs[tIdx].panes[pIdx].entries = []
+                    tabs[tIdx].panes[pIdx].selection = []
+                    tabs[tIdx].panes[pIdx].resolvedSelectedEntries = []
+                    tabs[tIdx].panes[pIdx].loadState = .idle
+                }
+                emit(.tabs)
+                return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func closeOtherPaneTabs(keeping paneTabID: UUID, inPane paneID: UUID) -> Bool {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                guard tabs[tIdx].panes[pIdx].paneTabs.count > 1,
+                    let target = tabs[tIdx].panes[pIdx].paneTabs.first(where: { $0.id == paneTabID })
+                else {
+                    return false
+                }
+                let changedActive = tabs[tIdx].panes[pIdx].activePaneTabID != paneTabID
+                tabs[tIdx].panes[pIdx].paneTabs = [target]
+                tabs[tIdx].panes[pIdx].activePaneTabID = target.id
+                if changedActive {
+                    tabs[tIdx].panes[pIdx].resetSearchState()
+                    tabs[tIdx].panes[pIdx].entries = []
+                    tabs[tIdx].panes[pIdx].selection = []
+                    tabs[tIdx].panes[pIdx].resolvedSelectedEntries = []
+                    tabs[tIdx].panes[pIdx].loadState = .idle
+                }
+                emit(.tabs)
+                return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func movePaneTab(from sourceIndex: Int, to destinationIndex: Int, inPane paneID: UUID) -> Bool {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                let count = tabs[tIdx].panes[pIdx].paneTabs.count
+                guard sourceIndex != destinationIndex,
+                    sourceIndex >= 0, sourceIndex < count,
+                    destinationIndex >= 0, destinationIndex < count
+                else {
+                    return false
+                }
+                let moved = tabs[tIdx].panes[pIdx].paneTabs.remove(at: sourceIndex)
+                tabs[tIdx].panes[pIdx].paneTabs.insert(moved, at: destinationIndex)
+                emit(.tabs)
+                return true
+            }
+        }
+        return false
+    }
+
     /// 切换多窗格布局：保留已有各格的独立目录路径，新增格位从记住的 lastPanePaths 初始化！
     public func setActiveTabLayout(_ layout: PaneLayout) {
         guard let tIdx = activeTabIndex else { return }
@@ -2116,8 +2270,24 @@ public final class AppState {
         guard let tIdx = activeTabIndex else { return }
         tabs[tIdx].syncBrowsing.toggle()
         let on = tabs[tIdx].syncBrowsing
+        if on {
+            var anchors: [UUID: SyncBrowseAnchor] = [:]
+            for pane in tabs[tIdx].visiblePanes {
+                if let anchor = SyncBrowseAnchor.from(pane: pane) {
+                    anchors[pane.id] = anchor
+                }
+            }
+            tabs[tIdx].syncBrowseAnchors = anchors
+        } else {
+            tabs[tIdx].syncBrowseAnchors.removeAll()
+        }
         setStatus(on ? "已开启双窗格同步浏览" : "已关闭同步浏览", severity: .info)
         emit(.layout)
+    }
+
+    public func recordSyncBrowseAnchor(_ anchor: SyncBrowseAnchor, forPane paneID: UUID) {
+        guard let tIdx = activeTabIndex else { return }
+        tabs[tIdx].syncBrowseAnchors[paneID] = anchor
     }
 
     public func cycleActivePane(reverse: Bool = false) {
@@ -2140,22 +2310,22 @@ public final class AppState {
         else { return }
         var a = tabs[tIdx].panes[firstIdx]
         var b = tabs[tIdx].panes[secondIdx]
-        swap(&a.currentURL, &b.currentURL)
-        swap(&a.backStack, &b.backStack)
-        swap(&a.forwardStack, &b.forwardStack)
+        swap(&a.paneTabs, &b.paneTabs)
+        swap(&a.activePaneTabID, &b.activePaneTabID)
         swap(&a.sortKey, &b.sortKey)
         swap(&a.sortAscending, &b.sortAscending)
         swap(&a.groupBy, &b.groupBy)
         swap(&a.entries, &b.entries)
         swap(&a.selection, &b.selection)
-        swap(&a.activeServerID, &b.activeServerID)
-        swap(&a.remotePath, &b.remotePath)
-        swap(&a.activeCloudAccountID, &b.activeCloudAccountID)
-        swap(&a.cloudFolderID, &b.cloudFolderID)
-        swap(&a.cloudBreadcrumbs, &b.cloudBreadcrumbs)
         swap(&a.loadState, &b.loadState)
         tabs[tIdx].panes[firstIdx] = a
         tabs[tIdx].panes[secondIdx] = b
+        if tabs[tIdx].syncBrowsing {
+            let anchorA = tabs[tIdx].syncBrowseAnchors[a.id]
+            let anchorB = tabs[tIdx].syncBrowseAnchors[b.id]
+            tabs[tIdx].syncBrowseAnchors[a.id] = anchorB
+            tabs[tIdx].syncBrowseAnchors[b.id] = anchorA
+        }
         updateSettings { s in
             if a.currentURL.isFileURL && a.activeServerID == nil && a.activeCloudAccountID == nil {
                 s.setPanePath(a.currentURL.path, at: firstIdx)
@@ -2657,6 +2827,24 @@ public final class AppState {
         tabs.map { tab -> SavedWorkspaceTab in
             let activePanes = tab.visiblePanes
             let activeIdx = activePanes.firstIndex(where: { $0.id == tab.activePaneID }) ?? 0
+            let hasMultiPaneTabs = activePanes.contains { $0.paneTabs.count > 1 }
+            let savedPaneTabs: [[SavedPaneTab]]? =
+                hasMultiPaneTabs
+                ? activePanes.map { pane in
+                    pane.paneTabs.map { item in
+                        SavedPaneTab(
+                            path: item.currentURL.isFileURL ? item.currentURL.path : item.currentURL.absoluteString,
+                            customTitle: item.customTitle
+                        )
+                    }
+                }
+                : nil
+            let activePaneTabIndices: [Int]? =
+                hasMultiPaneTabs
+                ? activePanes.map { pane in
+                    pane.paneTabs.firstIndex(where: { $0.id == pane.activePaneTabID }) ?? 0
+                }
+                : nil
             return SavedWorkspaceTab(
                 layout: tab.effectiveSplitTree.matchingPresetLayout() ?? tab.layout,
                 panePaths: activePanes.map { $0.currentURL.isFileURL ? $0.currentURL.path : $0.currentURL.absoluteString },
@@ -2664,7 +2852,9 @@ public final class AppState {
                 viewModes: activePanes.map(\.viewMode),
                 isPinned: tab.isPinned,
                 syncBrowsing: tab.syncBrowsing,
-                activePaneIndex: activeIdx
+                activePaneIndex: activeIdx,
+                paneTabs: savedPaneTabs,
+                activePaneTabIndices: activePaneTabIndices
             )
         }
     }
@@ -2841,7 +3031,11 @@ public final class AppState {
             if cur.layout != sav.layout || cur.syncBrowsing != sav.syncBrowsing {
                 paneLayoutChanged = true
             }
-            if cur.panePaths.map(normalizedPath) != sav.panePaths.map(normalizedPath) || cur.customTitle != sav.customTitle {
+            if cur.panePaths.map(normalizedPath) != sav.panePaths.map(normalizedPath)
+                || cur.customTitle != sav.customTitle
+                || cur.paneTabs != sav.paneTabs
+                || cur.activePaneTabIndices != sav.activePaneTabIndices
+            {
                 pathOrViewChanged = true
             }
             if !sav.viewModes.isEmpty && Array(cur.viewModes.prefix(sav.viewModes.count)) != sav.viewModes {
@@ -2882,15 +3076,7 @@ public final class AppState {
     public func saveTabGroup(name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let savedTabs = tabs.map { tab -> SavedWorkspaceTab in
-            let activePanes = tab.visiblePanes
-            return SavedWorkspaceTab(
-                layout: tab.effectiveSplitTree.matchingPresetLayout() ?? tab.layout,
-                panePaths: activePanes.map { $0.currentURL.isFileURL ? $0.currentURL.path : $0.currentURL.absoluteString },
-                customTitle: tab.customTitle,
-                viewModes: activePanes.map(\.viewMode)
-            )
-        }
+        let savedTabs = currentWorkspaceTabsSnapshot()
         updateSettings { s in
             s.tabGroups.removeAll { $0.name == trimmed }
             s.tabGroups.append(SavedTabGroup(name: trimmed, tabs: savedTabs))
@@ -2932,6 +3118,36 @@ public final class AppState {
         return makeInitialPane(url: resolvedURL, viewMode: viewMode)
     }
 
+    private func makeRestoredPaneTabItem(from saved: SavedPaneTab, home: URL) -> PaneTabItem {
+        if let cloudURL = URL(string: saved.path),
+            let parsed = CloudLocationURL.parse(cloudURL)
+        {
+            var breadcrumbs: [CloudBreadcrumb]
+            if let account = cloudAccount(id: parsed.accountID) {
+                let rootCrumb = CloudBreadcrumb(id: account.rootFolderID, name: account.displayName)
+                if parsed.remoteID == account.rootFolderID {
+                    breadcrumbs = [rootCrumb]
+                } else if parsed.remoteID == GoogleDriveClient.sharedDrivesVirtualID {
+                    breadcrumbs = [rootCrumb, CloudBreadcrumb(id: parsed.remoteID, name: "共享云端硬盘")]
+                } else {
+                    breadcrumbs = [rootCrumb, CloudBreadcrumb(id: parsed.remoteID, name: parsed.remoteID)]
+                }
+            } else {
+                breadcrumbs = [CloudBreadcrumb(id: parsed.remoteID, name: parsed.remoteID)]
+            }
+            return PaneTabItem(
+                currentURL: cloudURL,
+                customTitle: saved.customTitle,
+                activeCloudAccountID: parsed.accountID,
+                cloudFolderID: parsed.remoteID,
+                cloudBreadcrumbs: breadcrumbs
+            )
+        }
+        let url = URL(fileURLWithPath: saved.path)
+        let resolvedURL = FileManager.default.fileExists(atPath: url.path) ? url : home
+        return PaneTabItem(currentURL: resolvedURL, customTitle: saved.customTitle)
+    }
+
     private func restoreTabs(from saved: [SavedWorkspaceTab], activeTabIndex: Int = 0) {
         guard !saved.isEmpty else { return }
         performBatch {
@@ -2941,7 +3157,14 @@ public final class AppState {
                 var panes: [PaneState] = []
                 for (idx, path) in item.panePaths.enumerated() {
                     let mode = item.viewModes[safe: idx] ?? settings.defaultViewMode
-                    panes.append(makeRestoredPane(from: path, viewMode: mode, home: home))
+                    var pane = makeRestoredPane(from: path, viewMode: mode, home: home)
+                    if let savedTabsForPane = item.paneTabs?[safe: idx], !savedTabsForPane.isEmpty {
+                        let restoredPaneTabs = savedTabsForPane.map { makeRestoredPaneTabItem(from: $0, home: home) }
+                        let activeIdx = item.activePaneTabIndices?[safe: idx] ?? 0
+                        pane.paneTabs = restoredPaneTabs
+                        pane.activePaneTabID = restoredPaneTabs[safe: activeIdx]?.id ?? restoredPaneTabs[0].id
+                    }
+                    panes.append(pane)
                 }
                 if panes.isEmpty {
                     panes.append(makeInitialPane(url: home))
@@ -3286,7 +3509,11 @@ public final class AppState {
     // MARK: - 快捷键自定义
 
     public func binding(for action: ShortcutActionID) -> KeyBinding {
-        ShortcutRegistry.effectiveBinding(for: action, custom: settings.customShortcuts)
+        ShortcutRegistry.effectiveBinding(
+            for: action,
+            preset: settings.shortcutPreset,
+            custom: settings.customShortcuts
+        )
     }
 
     public func setShortcut(_ binding: KeyBinding?, for action: ShortcutActionID, clearConflictingAction: ShortcutActionID? = nil) {
@@ -3298,11 +3525,42 @@ public final class AppState {
             if let conflictID = clearConflictingAction {
                 s.customShortcuts[conflictID.rawValue] = KeyBinding(key: "", modifiers: [])
             }
-            if let binding, binding != ShortcutRegistry.defaultBinding(for: action) {
+            if let binding, binding != ShortcutRegistry.defaultBinding(for: action, preset: s.shortcutPreset) {
                 s.customShortcuts[action.rawValue] = binding
             } else {
                 s.customShortcuts.removeValue(forKey: action.rawValue)
             }
+        }
+        emit(.shortcuts)
+    }
+
+    public func setShortcutPreset(_ preset: ShortcutPreset) {
+        if let sharedParent {
+            sharedParent.setShortcutPreset(preset)
+            return
+        }
+        guard settings.shortcutPreset != preset else { return }
+        updateSettings { s in
+            s.shortcutPreset = preset
+            var sanitized = s.customShortcuts
+            for (rawKey, binding) in s.customShortcuts {
+                guard let action = ShortcutActionID(rawValue: rawKey) else {
+                    sanitized.removeValue(forKey: rawKey)
+                    continue
+                }
+                if binding.keyEquivalent.isEmpty || binding == ShortcutRegistry.defaultBinding(for: action, preset: preset) {
+                    sanitized.removeValue(forKey: rawKey)
+                }
+            }
+            for rawKey in sanitized.keys.sorted() {
+                guard let binding = sanitized[rawKey], let action = ShortcutActionID(rawValue: rawKey) else {
+                    continue
+                }
+                if ShortcutRegistry.findConflict(for: binding, excluding: action, preset: preset, custom: sanitized) != nil {
+                    sanitized.removeValue(forKey: rawKey)
+                }
+            }
+            s.customShortcuts = sanitized
         }
         emit(.shortcuts)
     }

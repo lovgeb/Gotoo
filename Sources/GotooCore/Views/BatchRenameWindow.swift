@@ -418,7 +418,7 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
         // 实时双向预览表
         previewTable.headerView = GotooTableHeaderView()
         previewTable.backgroundColor = .clear
-        previewTable.rowHeight = DesignTokens.scaledRowHeight(25)
+        DesignTokens.configureScaledRowHeight(25, for: previewTable)
         previewTable.intercellSpacing = NSSize(width: 0, height: 1)
         previewTable.dataSource = self
         previewTable.delegate = self
@@ -992,20 +992,9 @@ extension BatchRenameWindowController: NSTableViewDataSource, NSTableViewDelegat
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let item = previews[safe: row] else { return nil }
         let isNew = (tableColumn?.identifier.rawValue == "new")
-        let cell = Reuse.cell(tableView, NSTableCellView.self)
-        let label: NSTextField
-        if let existing = cell.textField {
-            label = existing
-        } else {
-            let tf = NSTextField(labelWithString: "")
-            tf.font = DesignTokens.fontSmall(12)
-            tf.lineBreakMode = .byTruncatingMiddle
-            tf.frame = NSRect(x: isNew ? 10 : 4, y: 4, width: isNew ? 280 : 286, height: 16)
-            tf.autoresizingMask = [.width]
-            cell.addSubview(tf)
-            cell.textField = tf
-            label = tf
-        }
+        let cell = Reuse.cell(tableView, BatchRenamePreviewCell.self)
+        let label = cell.previewLabel
+        cell.setLeftInset(isNew ? 10 : 4)
         let theme = AppState.shared.resolvedTheme
         let changed = (item.old != item.new)
         label.stringValue = isNew ? (changed ? "→ \(item.new)" : item.new) : item.old
@@ -1022,6 +1011,42 @@ extension BatchRenameWindowController: NSTableViewDataSource, NSTableViewDelegat
             label.textColor = theme.inkPrimary
             label.font = DesignTokens.fontSmall(12)
         }
+        cell.needsLayout = true
         return cell
+    }
+}
+
+@MainActor
+private final class BatchRenamePreviewCell: NSTableCellView {
+    let previewLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontSmall(12),
+        lineBreakMode: .byTruncatingMiddle
+    )
+    private var leftInset: CGFloat = 4
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addSubview(previewLabel)
+        textField = previewLabel
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setLeftInset(_ inset: CGFloat) {
+        if leftInset != inset {
+            leftInset = inset
+            needsLayout = true
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        previewLabel.frame = NSRect(
+            x: leftInset,
+            y: 0,
+            width: max(40, bounds.width - leftInset - 4),
+            height: bounds.height
+        )
     }
 }

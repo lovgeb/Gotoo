@@ -30,8 +30,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
     private var shortcutMenuItems: [ShortcutActionID: NSMenuItem] = [:]
     private var shortcutsObserverID: UUID?
-    private let sortSubMenu = NSMenu(title: GotooL10n.text("menu.view.sort", defaultValue: "Sort By", comment: "Sort submenu title"))
-    private let groupSubMenu = NSMenu(title: GotooL10n.text("menu.view.group", defaultValue: "Group By", comment: "Group submenu title"))
+    private var sortSubMenu = NSMenu(title: GotooL10n.text("menu.view.sort", defaultValue: "Sort By", comment: "Sort submenu title"))
+    private var groupSubMenu = NSMenu(title: GotooL10n.text("menu.view.group", defaultValue: "Group By", comment: "Group submenu title"))
     private var sortKeyMenuItems: [(SortKey, NSMenuItem)] = []
     private var sortAscMenuItem: NSMenuItem?
     private var sortDescMenuItem: NSMenuItem?
@@ -39,12 +39,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var rememberFolderSortMenuItem: NSMenuItem?
     private var resetFolderSortMenuItem: NSMenuItem?
     private var groupByMenuItems: [(GroupByKey, NSMenuItem)] = []
-    private let themeSubMenu = NSMenu(title: GotooL10n.text("menu.view.themeAndAppearance", defaultValue: "Theme & Appearance", comment: "Theme submenu title"))
+    private var themeSubMenu = NSMenu(title: GotooL10n.text("menu.view.themeAndAppearance", defaultValue: "Theme & Appearance", comment: "Theme submenu title"))
     private var themePresetMenuItems: [(ThemePreset, NSMenuItem)] = []
     private var appearanceMenuItems: [(AppearanceMode, NSMenuItem)] = []
-    private let layoutSubMenu = NSMenu(title: GotooL10n.text("menu.view.paneLayout", defaultValue: "Pane Layout", comment: "Pane layout submenu title"))
+    private var layoutSubMenu = NSMenu(title: GotooL10n.text("menu.view.paneLayout", defaultValue: "Pane Layout", comment: "Pane layout submenu title"))
     private var layoutMenuItems: [(PaneLayout, NSMenuItem)] = []
-    private let sidebarSectionsSubMenu = NSMenu(
+    private var sidebarSectionsSubMenu = NSMenu(
         title: GotooL10n.text("menu.view.sidebarSections", defaultValue: "Sidebar Sections", comment: "Sidebar sections submenu title"))
     private var sidebarSectionMenuItems: [(SidebarToggleableSection, NSMenuItem)] = []
     private var showHiddenSidebarItemsMenuItem: NSMenuItem?
@@ -52,7 +52,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var systemAppearanceObservation: NSKeyValueObservation?
     private var pendingExternalOpenURLs: [URL] = []
     private var pendingExternalRevealURLs: [URL] = []
+    private var hasFinishedLaunching = false
+    private var isConfirmingTermination = false
     internal var firstResponderOverrideForTesting: NSResponder?
+    internal var replyToApplicationShouldTerminateOverrideForTesting: ((Bool) -> Void)?
+    internal var pendingTerminationTaskForTesting: Task<Void, Never>?
 
     internal func setMainControllerForTesting(_ controller: MainWindowController?) {
         mainController = controller
@@ -82,7 +86,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             }
         }
         let controller = MainWindowController()
+        GotooWindowManager.shared.registerRetained(controller)
         mainController = controller
+        hasFinishedLaunching = true
         NotificationService.shared.registerDelegate()
         NotificationService.shared.onActivateRevealURL = { [weak self] url in
             guard let self else { return }
@@ -163,28 +169,47 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         } else {
             NSApp.activate()
             presentSettingsRecoveryAlertIfNeeded()
-            if Self.shouldPresentPermissionOnboarding(
-                hasCompletedOnboarding: state.settings.hasCompletedPermissionOnboarding,
-                hasFullDiskAccess: FileService.hasFullDiskAccess()
-            ) {
-                controller.presentPermissionOnboardingSheet()
-            }
         }
-    }
-
-    public static func shouldPresentPermissionOnboarding(
-        hasCompletedOnboarding: Bool,
-        hasFullDiskAccess: Bool,
-        environment: [String: String] = ProcessInfo.processInfo.environment
-    ) -> Bool {
-        if environment["GOTOO_SNAPSHOT"] != nil || environment["XCTestConfigurationFilePath"] != nil {
-            return false
-        }
-        return !hasCompletedOnboarding && !hasFullDiskAccess
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        false
+    }
+
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        var controllers = GotooWindowManager.shared.allControllers
+        if let mainController, !controllers.contains(where: { $0 === mainController }) {
+            controllers.append(mainController)
+        }
+        let dirtyControllers = controllers.filter(\.hasDirtyPluginEdits)
+        guard !dirtyControllers.isEmpty else {
+            return .terminateNow
+        }
+        guard !isConfirmingTermination else {
+            return .terminateLater
+        }
+        isConfirmingTermination = true
+        pendingTerminationTaskForTesting = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var shouldTerminate = true
+            for controller in dirtyControllers {
+                controller.showWindow(nil)
+                controller.window?.makeKeyAndOrderFront(nil)
+                let resolved = await controller.resolveDirtyPluginEditsBeforeCloseOrQuit(terminatingApp: true)
+                if !resolved {
+                    shouldTerminate = false
+                    break
+                }
+            }
+            self.isConfirmingTermination = false
+            self.pendingTerminationTaskForTesting = nil
+            if let override = self.replyToApplicationShouldTerminateOverrideForTesting {
+                override(shouldTerminate)
+            } else {
+                sender.reply(toApplicationShouldTerminate: shouldTerminate)
+            }
+        }
+        return .terminateLater
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
@@ -211,7 +236,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     public func application(_ application: NSApplication, open urls: [URL]) {
         let fileURLs = urls.filter(\.isFileURL).map(Self.normalizeFileURL)
         guard !fileURLs.isEmpty else { return }
-        if mainController != nil || GotooWindowManager.shared.primaryController != nil {
+        if hasFinishedLaunching || mainController != nil || GotooWindowManager.shared.primaryController != nil {
             let controller = ensurePrimaryController()
             controller.openExternalURLs(fileURLs)
         } else {
@@ -223,7 +248,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         guard let directObj = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)) else { return }
         let urls = Self.extractFileURLs(from: directObj)
         guard !urls.isEmpty else { return }
-        if mainController != nil || GotooWindowManager.shared.primaryController != nil {
+        if hasFinishedLaunching || mainController != nil || GotooWindowManager.shared.primaryController != nil {
             let controller = ensurePrimaryController()
             controller.revealExternalURLs(urls)
         } else {
@@ -232,10 +257,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     private func ensurePrimaryController() -> MainWindowController {
-        if let existing = GotooWindowManager.shared.primaryController ?? mainController {
+        if let existing = GotooWindowManager.shared.primaryController {
             mainController = existing
             return existing
         }
+        if let existing = mainController,
+            existing.window?.isVisible == true
+        {
+            GotooWindowManager.shared.registerRetained(existing)
+            return existing
+        }
+        mainController = nil
         let created = GotooWindowManager.shared.createNewWindow(parent: .shared)
         mainController = created
         if !created.hasBootstrapped {
@@ -337,6 +369,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private func buildMainMenu() {
         let app = NSApplication.shared
         shortcutMenuItems.removeAll()
+        sortSubMenu = NSMenu(title: GotooL10n.text("menu.view.sort", defaultValue: "Sort By", comment: "Sort submenu title"))
+        groupSubMenu = NSMenu(title: GotooL10n.text("menu.view.group", defaultValue: "Group By", comment: "Group submenu title"))
+        themeSubMenu = NSMenu(title: GotooL10n.text("menu.view.themeAndAppearance", defaultValue: "Theme & Appearance", comment: "Theme submenu title"))
+        layoutSubMenu = NSMenu(title: GotooL10n.text("menu.view.paneLayout", defaultValue: "Pane Layout", comment: "Pane layout submenu title"))
+        sidebarSectionsSubMenu = NSMenu(
+            title: GotooL10n.text("menu.view.sidebarSections", defaultValue: "Sidebar Sections", comment: "Sidebar sections submenu title"))
         let mainMenu = NSMenu()
 
         // 0. App menu
@@ -395,8 +433,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 mods: [.command], actionID: .closeTab))
         fileMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.file.closeWindow", defaultValue: "Close Window", comment: "Close window menu item"),
+                #selector(closeWindow), key: "w", mods: [.command, .shift], actionID: .closeWindow))
+        fileMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.file.closeWholeTab", defaultValue: "Close Entire Tab", comment: "Close entire tab menu item"),
-                #selector(closeWholeTab), key: "w", mods: [.command, .shift]))
+                #selector(closeWholeTab), key: "w", mods: [.command, .option]))
         fileMenu.addItem(.separator())
         fileMenu.addItem(
             makeItem(
@@ -485,7 +527,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 GotooL10n.text("menu.edit.duplicate", defaultValue: "Duplicate", comment: "Duplicate menu item"), #selector(duplicateSelected), key: "b",
                 mods: [.command, .option], actionID: .duplicate))
         editMenu.addItem(.separator())
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.rename", defaultValue: "Rename", comment: "Rename menu item"), #selector(renameSelected)))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.rename", defaultValue: "Rename", comment: "Rename menu item"), #selector(renameSelected), key: "\u{F705}",
+                mods: [], actionID: .rename))
         editMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.edit.batchRename", defaultValue: "Batch Rename…", comment: "Batch rename menu item"), #selector(batchRename), key: "r",
@@ -561,15 +606,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         viewMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.view.zoomInText", defaultValue: "Larger Text", comment: "Larger text menu item"), #selector(zoomInText), key: "=",
-                mods: [.command]))
+                mods: [.control, .command], actionID: .zoomInText))
         viewMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.view.zoomOutText", defaultValue: "Smaller Text", comment: "Smaller text menu item"), #selector(zoomOutText), key: "-",
-                mods: [.command]))
+                mods: [.control, .command], actionID: .zoomOutText))
         viewMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.view.resetTextSize", defaultValue: "Actual Size", comment: "Actual text size menu item"), #selector(resetTextSize),
-                key: "0", mods: [.command]))
+                key: "0", mods: [.control, .command], actionID: .resetTextSize))
         viewMenu.addItem(.separator())
         viewMenu.addItem(
             makeItem(
@@ -892,7 +937,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         goMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.go.desktop", defaultValue: "Desktop", comment: "Desktop menu item"), #selector(goDesktop), key: "d",
-                mods: [.control, .command], actionID: .goDesktop))
+                mods: [.command, .option, .shift], actionID: .goDesktop))
         goMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.go.documents", defaultValue: "Documents", comment: "Documents menu item"), #selector(goDocuments), key: "o",
@@ -922,7 +967,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         goMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.go.goToFolder", defaultValue: "Go to Folder…", comment: "Go to folder menu item"), #selector(focusPath), key: "g",
-                mods: [.command, .shift]))
+                mods: [.command, .shift], actionID: .goToFolder))
         goMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.go.connectServer", defaultValue: "Connect to Server…", comment: "Connect to server menu item"), #selector(connectServer),
@@ -977,7 +1022,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         toolsMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.tools.calcHash", defaultValue: "Calculate File Hash…", comment: "Calculate file hash menu item"), #selector(calcHash),
-                key: "h", mods: [.command, .option], actionID: .calcHash))
+                key: "h", mods: [.command, .option, .shift], actionID: .calcHash))
         toolsMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.tools.convertImages", defaultValue: "Convert Image Format & Size…", comment: "Convert images menu item"),
@@ -1083,7 +1128,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     public func applyShortcuts(from settings: UserSettings) {
         for (actionID, item) in shortcutMenuItems {
-            let binding = ShortcutRegistry.effectiveBinding(for: actionID, custom: settings.customShortcuts)
+            let binding = ShortcutRegistry.effectiveBinding(
+                for: actionID,
+                preset: settings.shortcutPreset,
+                custom: settings.customShortcuts
+            )
             item.keyEquivalent = binding.menuKeyEquivalent
             item.keyEquivalentModifierMask = binding.modifierFlags
         }
@@ -1418,21 +1467,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 menuItem.title = GotooL10n.text("menu.file.closeWindow", defaultValue: "Close Window", comment: "Close window menu item")
                 return true
             }
+            if let activePane = currentState.activePane, activePane.paneTabs.count > 1 {
+                menuItem.title = GotooL10n.text("menu.file.closeTab", defaultValue: "Close Tab", comment: "Close tab menu item")
+                return true
+            }
             if currentState.activeTab?.isMultiPane == true {
                 menuItem.title = GotooL10n.text("menu.file.closePane", defaultValue: "Close Pane", comment: "Close active split pane menu item")
                 return true
             }
             if currentState.tabs.count <= 1 {
-                if GotooWindowManager.shared.allControllers.count > 1 {
-                    menuItem.title = GotooL10n.text("menu.file.closeWindow", defaultValue: "Close Window", comment: "Close window menu item")
-                } else {
-                    menuItem.title = GotooL10n.text(
-                        "menu.file.closeApp", defaultValue: "Close Gotoo", comment: "Close app menu item when on last remaining pane")
-                }
+                menuItem.title = GotooL10n.text("menu.file.closeWindow", defaultValue: "Close Window", comment: "Close window menu item")
                 return true
             }
             menuItem.title = GotooL10n.text("menu.file.closeTab", defaultValue: "Close Tab", comment: "Close tab menu item")
             return true
+        case #selector(closeWindow):
+            return NSApp.keyWindow != nil || activeController != nil
         case #selector(closeWholeTab):
             return currentState.activeTab?.isMultiPane == true || currentState.tabs.count > 1
         case #selector(closeActivePane):
@@ -1504,6 +1554,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return
         }
         activeController?.closeCurrentPaneOrTab()
+    }
+    @objc private func closeWindow() {
+        if let keyWin = NSApp.keyWindow {
+            if let controller = GotooWindowManager.shared.controller(for: keyWin) {
+                controller.closeWindowWithConfirmation()
+                return
+            }
+            if keyWin !== mainController?.window {
+                keyWin.performClose(nil)
+                return
+            }
+        }
+        activeController?.closeWindowWithConfirmation()
     }
     @objc private func closeWholeTab() { activeController?.closeCurrentTab() }
     @objc private func nextTab() { activeController?.selectNextTab() }
@@ -1689,30 +1752,33 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         panel.nameFieldStringValue = DiagnosticsService.defaultExportFilename()
         panel.allowedContentTypes = [.json]
         panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
-        do {
-            try DiagnosticsService.exportDiagnosticsBundle(settings: state.settings, to: destinationURL)
-            NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
-            state.setStatus(
-                String(
-                    format: GotooL10n.text("diagnostics.status.exported", defaultValue: "Exported diagnostics: %@", comment: "Diagnostics exported status"),
-                    destinationURL.lastPathComponent
-                ),
-                severity: .success
-            )
-        } catch {
-            DiagnosticsService.diagnosticsLogger.error("Diagnostics export failed: \(error.localizedDescription, privacy: .public)")
-            let errText = error.localizedDescription
-            Task { @MainActor [weak self] in
-                let host = self?.activeController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
-                _ = await WindowSheetCoordinator.confirm(
-                    in: host,
+        let hostWindow = activeController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
+        Task { @MainActor [weak self] in
+            guard let destinationURL = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            do {
+                try DiagnosticsService.exportDiagnosticsBundle(settings: self.state.settings, to: destinationURL)
+                NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text("diagnostics.status.exported", defaultValue: "Exported diagnostics: %@", comment: "Diagnostics exported status"),
+                        destinationURL.lastPathComponent
+                    ),
+                    severity: .success
+                )
+            } catch {
+                DiagnosticsService.diagnosticsLogger.error("Diagnostics export failed: \(error.localizedDescription, privacy: .public)")
+                let alertHost = self.activeController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
+                UserFacingErrorMapper.presentAlert(
                     title: GotooL10n.text(
-                        "diagnostics.alert.exportFailed.title", defaultValue: "Failed to Export Diagnostics", comment: "Export diagnostics failed title"),
-                    message: errText,
-                    confirmTitle: GotooL10n.text("common.ok", defaultValue: "OK", comment: "OK button title"),
-                    cancelTitle: GotooL10n.text("common.close", defaultValue: "Close", comment: "Close button title"),
-                    style: .warning
+                        "diagnostics.alert.exportFailed.title",
+                        defaultValue: "Failed to Export Diagnostics",
+                        comment: "Export diagnostics failed title"
+                    ),
+                    error: error,
+                    action: GotooL10n.text("diagnostics.action.export", defaultValue: "Export diagnostics"),
+                    style: .warning,
+                    for: alertHost
                 )
             }
         }

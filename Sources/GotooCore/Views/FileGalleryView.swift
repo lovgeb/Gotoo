@@ -547,33 +547,20 @@ public final class FileGalleryView: NSView {
     }
 
     private func validateContainerDrop(_ info: NSDraggingInfo) -> NSDragOperation {
-        let urls = FileDragDrop.fileURLs(from: info)
-        guard let dest = currentDirectory, !urls.isEmpty else {
-            clearDropHighlights()
-            return []
-        }
-        let isCopy = FileDragDrop.isCopyForced(info: info)
-        let op = FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy)
-        if op.isEmpty {
+        let result = FileDragDrop.validateDrop(info: info, hoveredEntry: nil, fallbackDirectory: currentDirectory, allowPromises: false)
+        guard !result.operation.isEmpty else {
             clearDropHighlights()
             return []
         }
         dropHighlightIndexPath = nil
         dropHighlightHero = true
         refreshDropHighlights()
-        return op
+        return result.operation
     }
 
     private func performContainerDrop(_ info: NSDraggingInfo) -> Bool {
         defer { clearDropHighlights() }
-        let urls = FileDragDrop.fileURLs(from: info)
-        guard let dest = currentDirectory, !urls.isEmpty else { return false }
-        let isCopy = FileDragDrop.isCopyForced(info: info)
-        guard !FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy).isEmpty else {
-            return false
-        }
-        onDropURLs?(urls, dest, isCopy)
-        return true
+        return FileDragDrop.acceptDrop(info: info, hoveredEntry: nil, fallbackDirectory: currentDirectory, allowPromises: false, onDropURLs: onDropURLs)
     }
 
     private func updateHero(index: Int) {
@@ -678,74 +665,38 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
         _ collectionView: NSCollectionView, validateDrop draggingInfo: NSDraggingInfo, proposedIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
         dropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>
     ) -> NSDragOperation {
-        let urls = FileDragDrop.fileURLs(from: draggingInfo)
-        let promises = urls.isEmpty ? FileDragDrop.filePromiseReceivers(from: draggingInfo) : []
-        guard !urls.isEmpty || !promises.isEmpty else {
-            clearDropHighlights()
-            return []
-        }
-
         let ip = proposedIndexPath.pointee as IndexPath
-        let targetDir: URL?
-        let highlightIP: IndexPath?
-        let highlightHero: Bool
-        if dropOperation.pointee == .on, let entry = entries[safe: ip.item], entry.isDirectory && !entry.isRemote && !entry.isArchiveMember {
-            targetDir = entry.url
-            highlightIP = ip
-            highlightHero = false
-        } else {
-            targetDir = currentDirectory
-            highlightIP = nil
-            highlightHero = true
-        }
-
-        guard let dest = targetDir else {
+        let hovered = (dropOperation.pointee == .on) ? entries[safe: ip.item] : nil
+        let result = FileDragDrop.validateDrop(
+            info: draggingInfo,
+            hoveredEntry: hovered,
+            fallbackDirectory: currentDirectory,
+            allowPromises: true,
+            allowWritableArchive: true
+        )
+        guard !result.operation.isEmpty else {
             clearDropHighlights()
             return []
         }
-
-        let op: NSDragOperation
-        if !urls.isEmpty {
-            let isCopy = FileDragDrop.isCopyForced(info: draggingInfo)
-            op = FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy)
-        } else {
-            op = (dest.isFileURL && !ArchiveLocationURL.isArchiveURL(dest)) ? .copy : []
-        }
-        if op.isEmpty {
-            clearDropHighlights()
-            return []
-        }
-
-        dropHighlightIndexPath = highlightIP
-        dropHighlightHero = highlightHero
+        dropHighlightIndexPath = result.targetsHoveredEntry ? ip : nil
+        dropHighlightHero = !result.targetsHoveredEntry
         refreshDropHighlights()
-        return op
+        return result.operation
     }
 
     public func collectionView(
         _ collectionView: NSCollectionView, acceptDrop draggingInfo: NSDraggingInfo, indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation
     ) -> Bool {
         defer { clearDropHighlights() }
-        let urls = FileDragDrop.fileURLs(from: draggingInfo)
-        let promises = urls.isEmpty ? FileDragDrop.filePromiseReceivers(from: draggingInfo) : []
-        guard !urls.isEmpty || !promises.isEmpty else { return false }
-
-        let target: URL?
-        if dropOperation == .on, let entry = entries[safe: indexPath.item], entry.isDirectory && !entry.isRemote && !entry.isArchiveMember {
-            target = entry.url
-        } else {
-            target = currentDirectory
-        }
-        guard let dest = target else { return false }
-        if !urls.isEmpty {
-            let isCopy = FileDragDrop.isCopyForced(info: draggingInfo)
-            guard !FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy).isEmpty else {
-                return false
-            }
-            onDropURLs?(urls, dest, isCopy)
-            return true
-        }
-        return FileDragDrop.receiveFilePromises(promises, to: dest)
+        let hovered = (dropOperation == .on) ? entries[safe: indexPath.item] : nil
+        return FileDragDrop.acceptDrop(
+            info: draggingInfo,
+            hoveredEntry: hovered,
+            fallbackDirectory: currentDirectory,
+            allowPromises: true,
+            allowWritableArchive: true,
+            onDropURLs: onDropURLs
+        )
     }
 
     public func collectionView(

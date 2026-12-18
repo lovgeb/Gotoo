@@ -1,5 +1,4 @@
 import CryptoKit
-import Darwin
 import Foundation
 import GotooAI
 
@@ -12,11 +11,11 @@ public enum PluginSource: String, Codable, Hashable, Sendable {
     public var displayTitle: String {
         switch self {
         case .builtIn:
-            return "内置"
+            return GotooL10n.text("plugin.source.builtIn", defaultValue: "Built-in")
         case .installed:
-            return "已安装"
+            return GotooL10n.text("plugin.source.installed", defaultValue: "Installed")
         case .localDev:
-            return "本地开发"
+            return GotooL10n.text("plugin.source.localDev", defaultValue: "Local Dev")
         }
     }
 
@@ -42,6 +41,8 @@ public struct LoadedPlugin: Identifiable, Equatable, Sendable {
     public let loadedAt: Date
     public let revision: Int
 
+    public var localizedName: String { manifest.localizedName() }
+    public var localizedDescription: String? { manifest.localizedDescription() }
     public var tabTitle: String { manifest.resolvedTabTitle }
     public var resolvedSymbolName: String { manifest.resolvedSymbolName }
     public var hasRightPanelTab: Bool { manifest.hasRightPanelTab }
@@ -272,11 +273,12 @@ public final class PluginManager {
 
         func ingestPluginRoot(_ candidateURL: URL, source: PluginSource) {
             guard let canonicalRoot = PrivacyGuard.canonicalFileURL(candidateURL) else {
+                let err = PluginValidationError.symlinkEscape(candidateURL.path)
                 collectedDiagnostics.append(
                     PluginLoadDiagnostic(
                         path: candidateURL.path,
                         source: source,
-                        message: PluginValidationError.symlinkEscape(candidateURL.path).localizedDescription,
+                        message: UserFacingErrorMapper.map(err).inlineSummary,
                         occurredAt: now
                     )
                 )
@@ -289,7 +291,7 @@ public final class PluginManager {
                         PluginLoadDiagnostic(
                             path: canonicalRoot.path,
                             source: source,
-                            message: containmentError.localizedDescription,
+                            message: UserFacingErrorMapper.map(containmentError).inlineSummary,
                             occurredAt: now
                         )
                     )
@@ -326,7 +328,7 @@ public final class PluginManager {
                     PluginLoadDiagnostic(
                         path: canonicalRoot.path,
                         source: source,
-                        message: error.localizedDescription,
+                        message: UserFacingErrorMapper.map(error).inlineSummary,
                         occurredAt: now
                     )
                 )
@@ -346,7 +348,13 @@ public final class PluginManager {
                         PluginLoadDiagnostic(
                             path: rawPath,
                             source: .localDev,
-                            message: "本地开发插件目录不存在：\(rawPath)",
+                            message: String(
+                                format: GotooL10n.text(
+                                    "plugin.manager.error.devDirMissing",
+                                    defaultValue: "Local dev plugin directory does not exist: %@"
+                                ),
+                                rawPath
+                            ),
                             occurredAt: now
                         )
                     )
@@ -393,7 +401,7 @@ public final class PluginManager {
         }
 
         plugins = loadedByID.values.sorted { lhs, rhs in
-            let nameOrder = lhs.manifest.name.localizedStandardCompare(rhs.manifest.name)
+            let nameOrder = lhs.localizedName.localizedStandardCompare(rhs.localizedName)
             if nameOrder != .orderedSame {
                 return nameOrder == .orderedAscending
             }
@@ -529,24 +537,55 @@ public final class PluginManager {
         expectedSHA256: String? = nil
     ) -> Result<PluginInstallResult, PluginValidationError> {
         guard sourceURL.isFileURL else {
-            return .failure(.unsupportedPackageFormat("仅支持本地文件或目录"))
+            return .failure(
+                .unsupportedPackageFormat(
+                    GotooL10n.text("plugin.manager.error.localOnly", defaultValue: "Only local files or directories are supported")
+                )
+            )
         }
         var isDir: ObjCBool = false
         guard fileManager.fileExists(atPath: sourceURL.path, isDirectory: &isDir) else {
-            return .failure(.installFailed("源路径不存在：\(sourceURL.path)"))
+            return .failure(
+                .installFailed(
+                    String(
+                        format: GotooL10n.text("plugin.manager.error.sourceNotFound", defaultValue: "Source path does not exist: %@"),
+                        sourceURL.path
+                    )
+                )
+            )
         }
 
         do {
             try fileManager.createDirectory(at: installedDirectoryURL, withIntermediateDirectories: true)
         } catch {
-            return .failure(.ioError(error.localizedDescription))
+            DiagnosticsService.pluginLogger.error(
+                "Failed to create installed plugins directory: \(error.localizedDescription, privacy: .public)"
+            )
+            return .failure(
+                .ioError(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("plugin.manager.action.createPluginDir", defaultValue: "Create plugins folder")
+                    ).inlineSummary
+                )
+            )
         }
 
         let stagingRoot: URL
         do {
             stagingRoot = try ArchiveBrowseService.makeStagingDirectory(appropriateFor: installedDirectoryURL)
         } catch {
-            return .failure(.ioError(error.localizedDescription))
+            DiagnosticsService.pluginLogger.error(
+                "Failed to create plugin staging directory: \(error.localizedDescription, privacy: .public)"
+            )
+            return .failure(
+                .ioError(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("plugin.manager.action.createStagingDir", defaultValue: "Create temporary install folder")
+                    ).inlineSummary
+                )
+            )
         }
         defer { try? fileManager.removeItem(at: stagingRoot) }
 
@@ -555,7 +594,11 @@ public final class PluginManager {
 
         if isDir.boolValue {
             if let expectedSHA256, !expectedSHA256.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .failure(.unsupportedPackageFormat("SHA-256 校验仅适用于归档文件"))
+                return .failure(
+                    .unsupportedPackageFormat(
+                        GotooL10n.text("plugin.manager.error.sha256ArchivesOnly", defaultValue: "SHA-256 verification applies only to archive files")
+                    )
+                )
             }
             guard let canonicalSource = PrivacyGuard.canonicalFileURL(sourceURL) else {
                 return .failure(.symlinkEscape(sourceURL.path))
@@ -567,7 +610,17 @@ public final class PluginManager {
             do {
                 try fileManager.copyItem(at: canonicalSource, to: copiedDir)
             } catch {
-                return .failure(.installFailed(error.localizedDescription))
+                DiagnosticsService.pluginLogger.error(
+                    "Failed to copy plugin directory from \(canonicalSource.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                )
+                return .failure(
+                    .installFailed(
+                        UserFacingErrorMapper.map(
+                            error,
+                            action: GotooL10n.text("plugin.manager.action.copyPluginDir", defaultValue: "Copy plugin folder")
+                        ).inlineSummary
+                    )
+                )
             }
             if case .failure(let containmentError) = Self.verifyDirectoryContainment(rootURL: copiedDir, fileManager: fileManager) {
                 return .failure(containmentError)
@@ -576,14 +629,31 @@ public final class PluginManager {
         } else {
             let lowerName = sourceURL.lastPathComponent.lowercased()
             guard lowerName.hasSuffix(".zip") else {
-                return .failure(.unsupportedPackageFormat("仅支持插件目录、.gotooplugin 或 .zip 归档"))
+                return .failure(
+                    .unsupportedPackageFormat(
+                        GotooL10n.text(
+                            "plugin.manager.error.supportedFormats",
+                            defaultValue: "Only plugin directories, .gotooplugin, or .zip archives are supported"
+                        )
+                    )
+                )
             }
 
             let actualSHA: String
             do {
                 actualSHA = try Self.computeSHA256(of: sourceURL)
             } catch {
-                return .failure(.ioError(error.localizedDescription))
+                DiagnosticsService.pluginLogger.error(
+                    "Failed to compute plugin archive SHA-256: \(error.localizedDescription, privacy: .public)"
+                )
+                return .failure(
+                    .ioError(
+                        UserFacingErrorMapper.map(
+                            error,
+                            action: GotooL10n.text("plugin.manager.action.verifyPackage", defaultValue: "Verify plugin package")
+                        ).inlineSummary
+                    )
+                )
             }
             computedSHA256 = actualSHA
 
@@ -597,7 +667,17 @@ public final class PluginManager {
             do {
                 try fileManager.createDirectory(at: extractDir, withIntermediateDirectories: true)
             } catch {
-                return .failure(.ioError(error.localizedDescription))
+                DiagnosticsService.pluginLogger.error(
+                    "Failed to create plugin extraction directory: \(error.localizedDescription, privacy: .public)"
+                )
+                return .failure(
+                    .ioError(
+                        UserFacingErrorMapper.map(
+                            error,
+                            action: GotooL10n.text("plugin.manager.action.prepareExtractDir", defaultValue: "Prepare extraction folder")
+                        ).inlineSummary
+                    )
+                )
             }
 
             if case .failure(let safetyErr) = ArchiveBrowseService.validateSafeExtraction(of: sourceURL, to: extractDir) {
@@ -647,7 +727,17 @@ public final class PluginManager {
                 try fileManager.moveItem(at: stagedPluginRoot, to: destinationURL)
             }
         } catch {
-            return .failure(.installFailed(error.localizedDescription))
+            DiagnosticsService.pluginLogger.error(
+                "Failed to install plugin \(manifest.id, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            return .failure(
+                .installFailed(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("prefs.plugins.action.install", defaultValue: "Install plugin")
+                    ).inlineSummary
+                )
+            )
         }
 
         reloadAll()
@@ -691,7 +781,17 @@ public final class PluginManager {
         do {
             try fileManager.removeItem(at: targetURL)
         } catch {
-            return .failure(.ioError(error.localizedDescription))
+            DiagnosticsService.pluginLogger.error(
+                "Failed to uninstall plugin \(id, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            return .failure(
+                .ioError(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("prefs.plugins.action.uninstall", defaultValue: "Uninstall plugin")
+                    ).inlineSummary
+                )
+            )
         }
 
         reloadAll()
@@ -701,9 +801,19 @@ public final class PluginManager {
     private func uninstallRestrictionError(for loaded: LoadedPlugin) -> PluginValidationError {
         switch loaded.source {
         case .builtIn:
-            return .uninstallNotAllowed("无法卸载内置插件「\(loaded.manifest.name)」")
+            return .uninstallNotAllowed(
+                String(
+                    format: GotooL10n.text("plugin.manager.error.cannotUninstallBuiltIn", defaultValue: "Cannot uninstall built-in plugin \"%@\""),
+                    loaded.localizedName
+                )
+            )
         case .localDev:
-            return .uninstallNotAllowed("本地开发插件请在开发者设置中移除挂载目录")
+            return .uninstallNotAllowed(
+                GotooL10n.text(
+                    "plugin.manager.error.cannotUninstallLocalDev",
+                    defaultValue: "Remove mounted local dev plugins in Developer Settings"
+                )
+            )
         case .installed:
             return .pluginNotFound(loaded.id)
         }
@@ -721,7 +831,11 @@ public final class PluginManager {
         {
             return .success(only)
         }
-        return .failure(.manifestNotFound("归档内未找到有效的顶层 manifest.json"))
+        return .failure(
+            .manifestNotFound(
+                GotooL10n.text("plugin.manager.error.archiveMissingManifest", defaultValue: "No valid top-level manifest.json found in archive")
+            )
+        )
     }
 
     /// 递归检查目录中全部节点（含隐藏文件与符号链接），防止符号链接越界或断裂链接逃逸。
@@ -739,7 +853,14 @@ public final class PluginManager {
                 options: []
             )
         else {
-            return .failure(.ioError("无法遍历插件目录：\(canonicalRoot.path)"))
+            return .failure(
+                .ioError(
+                    String(
+                        format: GotooL10n.text("plugin.manager.error.cannotEnumerateDir", defaultValue: "Unable to enumerate plugin directory: %@"),
+                        canonicalRoot.path
+                    )
+                )
+            )
         }
 
         while let next = enumerator.nextObject() as? URL {
@@ -767,15 +888,29 @@ public final class PluginManager {
         do {
             try process.run()
         } catch {
-            return .failure(.installFailed("无法启动 unzip：\(error.localizedDescription)"))
+            DiagnosticsService.pluginLogger.error(
+                "Failed to launch unzip for plugin archive: \(error.localizedDescription, privacy: .public)"
+            )
+            return .failure(
+                .installFailed(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("plugin.manager.action.extractArchive", defaultValue: "Extract plugin archive")
+                    ).inlineSummary
+                )
+            )
         }
 
-        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
         process.waitUntilExit()
 
         guard process.terminationStatus == 0 else {
             let errMsg = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            return .failure(.installFailed(errMsg.isEmpty ? "unzip 解压失败（退出码 \(process.terminationStatus)）" : errMsg))
+            let fallbackMsg = String(
+                format: GotooL10n.text("plugin.manager.error.unzipFailed", defaultValue: "unzip extraction failed (exit code %lld)"),
+                Int64(process.terminationStatus)
+            )
+            return .failure(.installFailed(errMsg.isEmpty ? fallbackMsg : errMsg))
         }
         return .success(())
     }

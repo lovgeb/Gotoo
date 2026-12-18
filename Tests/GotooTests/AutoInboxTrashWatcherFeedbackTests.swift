@@ -220,4 +220,54 @@ struct AutoInboxTrashWatcherFeedbackTests {
             _ = journal.rollback(transactionID: tx.id)
         }
     }
+
+    @MainActor
+    @Test("Editing and switching rule execution mode keeps execModePop synced by typed case and localized title")
+    func editingAndSwitchingRuleSyncsExecModePopByCase() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("edit-mode-pop.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+        let ctrl = AutoInboxRulesWindowController(engine: engine, embedded: true)
+        ctrl.confirmAutoExecution = { _ in true }
+
+        ctrl.setPromptAndModeForTesting(
+            prompt: "监控 \(dir.path) 中超过 30 天的 dmg 安装包移入废纸篓",
+            mode: .autoWithJournal
+        )
+        #expect(ctrl.selectedExecutionModeForTesting == .autoWithJournal)
+        #expect(ctrl.selectedExecutionModeTitleForTesting == RuleExecutionMode.autoWithJournal.localizedTitle)
+        #expect(ctrl.selectedExecutionModeTitleForTesting != RuleExecutionMode.autoWithJournal.rawValue)
+
+        ctrl.triggerAddRuleForTesting()
+        #expect(try engine.listRules().first?.executionMode == .autoWithJournal)
+
+        // Reset popup to .reviewFirst, then begin editing the .autoWithJournal rule
+        ctrl.setPromptAndModeForTesting(prompt: "", mode: .reviewFirst)
+        #expect(ctrl.selectedExecutionModeForTesting == .reviewFirst)
+
+        ctrl.editRuleRowForTesting(0)
+        #expect(ctrl.selectedExecutionModeForTesting == .autoWithJournal)
+        #expect(ctrl.selectedExecutionModeTitleForTesting == RuleExecutionMode.autoWithJournal.localizedTitle)
+
+        // Saving the edit without manually changing execModePop preserves .autoWithJournal
+        ctrl.promptTextForTesting = "监控 \(dir.path) 中超过 30 天的 dmg/pkg 安装包移入废纸篓"
+        ctrl.submitPromptForTesting()
+        #expect(try engine.listRules().first?.executionMode == .autoWithJournal)
+
+        // Switching the rule's mode while editing keeps execModePop synchronized
+        ctrl.editRuleRowForTesting(0)
+        #expect(ctrl.selectedExecutionModeForTesting == .autoWithJournal)
+
+        ctrl.switchRuleModeRowForTesting(0)
+        #expect(try engine.listRules().first?.executionMode == .reviewFirst)
+        #expect(ctrl.selectedExecutionModeForTesting == .reviewFirst)
+        #expect(ctrl.selectedExecutionModeTitleForTesting == RuleExecutionMode.reviewFirst.localizedTitle)
+
+        ctrl.switchRuleModeRowForTesting(0)
+        #expect(try engine.listRules().first?.executionMode == .autoWithJournal)
+        #expect(ctrl.selectedExecutionModeForTesting == .autoWithJournal)
+        #expect(ctrl.selectedExecutionModeTitleForTesting == RuleExecutionMode.autoWithJournal.localizedTitle)
+    }
 }

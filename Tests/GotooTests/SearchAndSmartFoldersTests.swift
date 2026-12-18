@@ -561,4 +561,394 @@ struct SearchAndSmartFoldersTests {
         #expect(isolatedState.activePane?.searchMatchContent == false)
         #expect(isolatedState.activePane?.isSearchFilterBarVisible == false)
     }
+
+    @Test("SearchQuery expands localized Finder color tag aliases in Spotlight predicates and supports negation")
+    func searchQuerySpotlightTagAliasesAndNegation() throws {
+        let aliases = try #require(FileService.standardTagAliases(for: "Red"))
+        #expect(aliases.count > 1)
+
+        let englishPred = try #require(SearchQuery(rawQuery: "tag:Red").spotlightPredicate(matchContent: false))
+        let englishFormat = englishPred.predicateFormat
+        #expect(englishFormat.contains("OR"))
+        for alias in aliases {
+            #expect(englishFormat.contains(alias))
+        }
+
+        let localizedPred = try #require(SearchQuery(rawQuery: "tag:红色").spotlightPredicate(matchContent: false))
+        let localizedFormat = localizedPred.predicateFormat
+        #expect(localizedFormat.contains("OR"))
+        for alias in aliases {
+            #expect(localizedFormat.contains(alias))
+        }
+
+        let negatedPred = try #require(SearchQuery(rawQuery: "-tag:Red").spotlightPredicate(matchContent: false))
+        let negatedFormat = negatedPred.predicateFormat
+        #expect(negatedFormat.contains("NOT"))
+        for alias in aliases {
+            #expect(negatedFormat.contains(alias))
+        }
+    }
+
+    @Test("SpotlightSearchSession.composePredicate combines Smart Folder raw predicate with refinement query via AND")
+    func spotlightSessionComposePredicateCombinesSmartFolderAndRefinement() throws {
+        let rawPredicate = try #require(
+            SearchQuery.spotlightPredicate(fromRawQuery: "kMDItemContentTypeTree == 'com.adobe.pdf'")
+        )
+
+        let unrefined = try #require(
+            SpotlightSearchSession.composePredicate(
+                rawPredicate: rawPredicate,
+                tagFilter: nil,
+                queryText: "",
+                searchQuery: nil,
+                matchContent: false
+            )
+        )
+        #expect(unrefined.predicateFormat == rawPredicate.predicateFormat)
+
+        let refinement = SearchQuery(rawQuery: "report size:>1MB")
+        let combined = try #require(
+            SpotlightSearchSession.composePredicate(
+                rawPredicate: rawPredicate,
+                tagFilter: nil,
+                queryText: refinement.rawQuery,
+                searchQuery: refinement,
+                matchContent: false
+            )
+        )
+        let compound = try #require(combined as? NSCompoundPredicate)
+        #expect(compound.compoundPredicateType == .and)
+        let format = compound.predicateFormat
+        #expect(format.contains("com.adobe.pdf"))
+        #expect(format.contains("kMDItemFSName"))
+        #expect(format.contains("kMDItemFSSize"))
+    }
+
+    @Test("SearchQuery.cloudSearchQuery extracts positive search terms and post-filters structured cloud results")
+    func cloudSearchQueryExtractionAndPostFiltering() {
+        #expect(SearchQuery(rawQuery: "report ext:pdf size:>1MB -draft").cloudSearchQuery == "report")
+        #expect(SearchQuery(rawQuery: "ext:pdf size:>1MB").cloudSearchQuery == ".pdf")
+        #expect(SearchQuery(rawQuery: "-draft size:>1MB").cloudSearchQuery == "")
+
+        let accountID = UUID()
+        let makeCloudEntry: (String, Int64) -> FileEntry = { name, size in
+            FileEntry(
+                url: CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: name),
+                name: name,
+                isDirectory: false,
+                fileSize: size,
+                modificationDate: Date(),
+                isRemote: true
+            )
+        }
+
+        let candidates = [
+            makeCloudEntry("quarterly-report.pdf", 2 * 1024 * 1024),
+            makeCloudEntry("quarterly-report-draft.pdf", 2 * 1024 * 1024),
+            makeCloudEntry("small-report.pdf", 128 * 1024),
+            makeCloudEntry("quarterly-notes.txt", 3 * 1024 * 1024),
+        ]
+
+        let structured = SearchQuery(rawQuery: "ext:pdf size:>1MB -draft")
+        let matched = candidates.filter { structured.matches($0) }
+        #expect(matched.map(\.name) == ["quarterly-report.pdf"])
+    }
+
+    @Test("SearchService.searchDirectoryPage and searchRemoteDirectoryPage report limit and depth truncation accurately")
+    func searchDirectoryPageAndRemotePageReportTruncationMetadata() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-search-page-\(UUID().uuidString)", isDirectory: true)
+        let nested = root.appendingPathComponent("level1/level2", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        for idx in 1...5 {
+            try Data("file-\(idx)".utf8).write(to: root.appendingPathComponent("doc-\(idx).txt"))
+        }
+        try Data("deep".utf8).write(to: nested.appendingPathComponent("deep.txt"))
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let txtQuery = SearchQuery(rawQuery: "ext:txt")
+
+        let limitPage = SearchService.searchDirectoryPage(
+            at: root,
+            query: txtQuery,
+            showHidden: false,
+            maxDepth: 5,
+            limit: 3,
+            isCancelled: { false }
+        )
+        #expect(limitPage.entries.count == 3)
+        #expect(limitPage.isTruncated == true)
+        #expect(limitPage.reachedLimit == true)
+        #expect(limitPage.reachedDepthLimit == false)
+
+        let depthPage = SearchService.searchDirectoryPage(
+            at: root,
+            query: txtQuery,
+            showHidden: false,
+            maxDepth: 0,
+            limit: 100,
+            isCancelled: { false }
+        )
+        #expect(depthPage.entries.count == 5)
+        #expect(depthPage.isTruncated == true)
+        #expect(depthPage.reachedLimit == false)
+        #expect(depthPage.reachedDepthLimit == true)
+
+        let fullPage = SearchService.searchDirectoryPage(
+            at: root,
+            query: txtQuery,
+            showHidden: false,
+            maxDepth: 5,
+            limit: 100,
+            isCancelled: { false }
+        )
+        #expect(fullPage.entries.count == 6)
+        #expect(fullPage.isTruncated == false)
+        #expect(fullPage.reachedLimit == false)
+        #expect(fullPage.reachedDepthLimit == false)
+
+        // Remote pagination metadata
+        let serverID = UUID()
+        let config = ServerConnectionConfig(
+            id: serverID,
+            name: "Page SFTP",
+            kind: .sftp,
+            host: "10.0.0.8",
+            port: 22,
+            username: "ops",
+            basePath: "/srv"
+        )
+        let makeRemoteEntry: (String, String, Bool) -> FileEntry = { path, name, isDir in
+            FileEntry(
+                url: RemoteLocationURL.make(serverID: serverID, remotePath: path),
+                name: name,
+                isDirectory: isDir,
+                fileSize: isDir ? 0 : 1024,
+                modificationDate: Date(),
+                isRemote: true
+            )
+        }
+        let remoteTree: [String: [FileEntry]] = [
+            "/srv": [
+                makeRemoteEntry("/srv/a.txt", "a.txt", false),
+                makeRemoteEntry("/srv/b.txt", "b.txt", false),
+                makeRemoteEntry("/srv/sub", "sub", true),
+            ],
+            "/srv/sub": [
+                makeRemoteEntry("/srv/sub/c.txt", "c.txt", false)
+            ],
+        ]
+        let lister: SearchService.RemoteDirectoryLister = { _, path, _, _ in
+            .success(remoteTree[path] ?? [])
+        }
+
+        let remoteLimitPage = try await SearchService.searchRemoteDirectoryPage(
+            config: config,
+            rootPath: "/srv",
+            query: txtQuery,
+            password: nil,
+            maxDepth: 4,
+            limit: 1,
+            isCancelled: { false },
+            listDirectory: lister
+        ).get()
+        #expect(remoteLimitPage.entries.count == 1)
+        #expect(remoteLimitPage.isTruncated == true)
+        #expect(remoteLimitPage.reachedLimit == true)
+
+        let remoteDepthPage = try await SearchService.searchRemoteDirectoryPage(
+            config: config,
+            rootPath: "/srv",
+            query: txtQuery,
+            password: nil,
+            maxDepth: 0,
+            limit: 100,
+            isCancelled: { false },
+            listDirectory: lister
+        ).get()
+        #expect(remoteDepthPage.entries.count == 2)
+        #expect(remoteDepthPage.isTruncated == true)
+        #expect(remoteDepthPage.reachedLimit == false)
+        #expect(remoteDepthPage.reachedDepthLimit == true)
+
+        let remoteFullPage = try await SearchService.searchRemoteDirectoryPage(
+            config: config,
+            rootPath: "/srv",
+            query: txtQuery,
+            password: nil,
+            maxDepth: 4,
+            limit: 100,
+            isCancelled: { false },
+            listDirectory: lister
+        ).get()
+        #expect(remoteFullPage.entries.count == 3)
+        #expect(remoteFullPage.isTruncated == false)
+        #expect(remoteFullPage.reachedLimit == false)
+        #expect(remoteFullPage.reachedDepthLimit == false)
+    }
+
+    @MainActor
+    @Test("MainWindowController preserves Smart Folder predicate on refinement, honors remote scope switch, and loads more truncated results")
+    func mainWindowControllerSearchRoutingRefinementAndLoadMore() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-search-routing-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for idx in 1...5 {
+            try Data("item-\(idx)".utf8).write(to: dir.appendingPathComponent("item-\(idx).txt"))
+        }
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+
+        let controller = MainWindowController()
+        controller.screenVisibleWidthOverrideForTesting = 1728
+        controller.previewPanel.disableLiveQuickLookView = true
+        let win = try #require(controller.window)
+        defer {
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        controller.bootstrap()
+        let tab = state.addTab(url: dir, layout: .single, activate: true)
+        let paneID = try #require(tab.panes.first?.id)
+        controller.navigatePane(paneID, to: dir, recordHistory: false)
+
+        // 1. Smart Folder refinement preserves raw Spotlight predicate & scopes until cleared
+        let smartFolder = SmartFolder(
+            name: "PDF Smart",
+            query: "",
+            scope: .spotlight,
+            matchContent: false,
+            rawSpotlightPredicate: "kMDItemContentTypeTree == 'com.adobe.pdf'",
+            rawSpotlightScopes: ["kMDQueryScopeHome"],
+            isReadOnly: true
+        )
+        controller.openSmartFolder(smartFolder, in: paneID)
+        controller.performSearch(query: "ext:pdf", scope: .spotlight, paneID: paneID)
+        #expect(state.activePane?.activeRawSpotlightPredicate == "kMDItemContentTypeTree == 'com.adobe.pdf'")
+        #expect(state.activePane?.activeRawSpotlightScopes == ["kMDQueryScopeHome"])
+
+        controller.performSearch(query: "", scope: .spotlight, paneID: paneID)
+        #expect(state.activePane?.activeRawSpotlightPredicate == nil)
+        #expect(state.activePane?.activeRawSpotlightScopes == nil)
+
+        // 2. Remote pane normalizes .currentFolder to .remote, and local pane normalizes .remote back to .currentFolder
+        let serverID = UUID()
+        state.updatePane(id: paneID) { p in
+            p.backStack = [dir]
+            p.currentURL = RemoteLocationURL.make(serverID: serverID, remotePath: "/srv")
+            p.activeServerID = serverID
+            p.remotePath = "/srv"
+            p.searchScope = .remote
+            p.entries = []
+        }
+        controller.performSearch(query: "ext:txt", scope: .currentFolder, paneID: paneID)
+        #expect(state.activePane?.searchScope == .remote)
+
+        controller.navigatePane(paneID, to: dir, recordHistory: false)
+        controller.performSearch(query: "ext:txt", scope: .remote, paneID: paneID)
+        #expect(state.activePane?.searchScope == .currentFolder)
+
+        for _ in 0..<50 {
+            if state.activePane?.entries.count == 5 { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(state.activePane?.entries.count == 5)
+
+        // 3. Truncated local search exposes status bar Load More action and expands limit on click
+        controller.navigatePane(paneID, to: dir, recordHistory: false)
+        controller.performSearch(query: "ext:txt", scope: .currentFolder, paneID: paneID, limitOverride: 2)
+        for _ in 0..<50 {
+            if state.activePane?.entries.count == 2 && !controller.statusBar.isInlineActionButtonHiddenForTesting {
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(state.activePane?.entries.count == 2)
+        #expect(controller.statusBar.isInlineActionButtonHiddenForTesting == false)
+        #expect(controller.statusBar.inlineActionButtonTitleForTesting == "加载更多")
+
+        controller.statusBar.triggerInlineActionForTesting()
+        for _ in 0..<50 {
+            if state.activePane?.entries.count == 4 { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(state.activePane?.entries.count == 4)
+    }
+
+    @MainActor
+    @Test("PaneSearchBackend restricts SearchFilterBarView and CompactSearchPopoverController scopes by local, remote, and cloud panes")
+    func paneSearchBackendRestrictsScopesAndNormalizesIncomingValues() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let localPane = PaneState(currentURL: home)
+        let remotePane = PaneState(currentURL: home, activeServerID: UUID(), remotePath: "/srv")
+        let cloudPane = PaneState(currentURL: home, activeCloudAccountID: UUID(), cloudFolderID: "root")
+
+        #expect(localPane.searchBackend == .local)
+        #expect(remotePane.searchBackend == .remote)
+        #expect(cloudPane.searchBackend == .cloud)
+
+        #expect(PaneSearchBackend.local.normalizedScope(.remote) == .currentFolder)
+        #expect(PaneSearchBackend.local.normalizedScope(.spotlight) == .spotlight)
+        #expect(PaneSearchBackend.local.normalizedScope(.semantic) == .semantic)
+        #expect(PaneSearchBackend.remote.normalizedScope(.currentFolder) == .remote)
+        #expect(PaneSearchBackend.remote.normalizedScope(.spotlight) == .remote)
+        #expect(PaneSearchBackend.cloud.normalizedScope(.semantic) == .remote)
+
+        let bar = SearchFilterBarView(frame: NSRect(x: 0, y: 0, width: 720, height: SearchFilterBarView.barHeight))
+        var emittedScopes: [SearchScope] = []
+        bar.onScopeChanged = { emittedScopes.append($0) }
+
+        // Local pane exposes all three local scopes
+        bar.update(queryText: "report", scope: .currentFolder, matchContent: false, searchBackend: .local)
+        #expect(bar.displayedScopesForTesting == [.currentFolder, .spotlight, .semantic])
+        #expect(bar.scopeButtonTitlesForTesting == ["当前目录", "本机", "语义"])
+        #expect(bar.currentScope == .currentFolder)
+
+        // Remote SFTP/WebDAV pane exposes only the remote scope pill
+        bar.update(queryText: "report", scope: .spotlight, matchContent: false, searchBackend: .remote)
+        #expect(bar.displayedScopesForTesting == [.remote])
+        #expect(bar.scopeButtonTitlesForTesting == ["远程"])
+        #expect(bar.currentScope == .remote)
+        bar.scopeButtonsForTesting.first?.performClick(nil)
+        #expect(emittedScopes.isEmpty)
+
+        // Cloud pane exposes only the cloud scope indicator and hides all local scopes
+        let cloudScopeTitle = GotooL10n.text("search.scope.cloud.title", defaultValue: "Cloud")
+        let remoteDirScopeTitle = GotooL10n.text("search.scope.remoteDir.title", defaultValue: "Remote Folder")
+        bar.update(queryText: "report", scope: .semantic, matchContent: false, searchBackend: .cloud)
+        #expect(bar.displayedScopesForTesting == [.remote])
+        #expect(bar.scopeButtonTitlesForTesting == [cloudScopeTitle])
+        #expect(bar.currentScope == .remote)
+        bar.scopeButtonsForTesting.first?.performClick(nil)
+        #expect(emittedScopes.isEmpty)
+
+        // Switching back to local normalizes stale .remote scope to .currentFolder
+        bar.update(queryText: "report", scope: .remote, matchContent: false, searchBackend: .local)
+        #expect(bar.displayedScopesForTesting == [.currentFolder, .spotlight, .semantic])
+        #expect(bar.currentScope == .currentFolder)
+
+        // CompactSearchPopoverController mirrors local, remote, and cloud scope restrictions
+        let popover = CompactSearchPopoverController()
+        _ = popover.view
+        popover.updateState(query: "", scope: .currentFolder, matchContent: false, searchBackend: .local)
+        #expect(popover.visibleScopeTitlesForTesting == ["当前文件夹", "全盘 Spotlight"])
+        #expect(popover.isContentToggleHiddenForTesting == false)
+
+        popover.updateState(query: "", scope: .spotlight, matchContent: true, searchBackend: .remote)
+        #expect(popover.visibleScopeTitlesForTesting == [remoteDirScopeTitle])
+        #expect(popover.isContentToggleHiddenForTesting == true)
+
+        popover.updateState(query: "", scope: .semantic, matchContent: true, searchBackend: .cloud)
+        #expect(popover.visibleScopeTitlesForTesting == [cloudScopeTitle])
+        #expect(popover.isContentToggleHiddenForTesting == true)
+    }
 }

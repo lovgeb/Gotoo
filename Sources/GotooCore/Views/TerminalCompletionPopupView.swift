@@ -25,8 +25,7 @@ public final class TerminalCompletionPopupView: NSView {
     }
     public private(set) var typographyTier: TypographyTier = .standard
 
-    private let shadowHost = ShadowCardHostView(frame: .zero)
-    private let cardContainer = InnerRimCardView(frame: .zero)
+    private let panelCard = FramedPanelCardView(frame: .zero)
     private let contentHost = FlippedView(frame: .zero)
 
     private let searchHeader = FlippedView(frame: .zero)
@@ -62,16 +61,12 @@ public final class TerminalCompletionPopupView: NSView {
         wantsLayer = true
         clipsToBounds = false
 
-        shadowHost.cornerRadius = DesignTokens.radiusPanel
-        shadowHost.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(shadowHost)
-
-        cardContainer.cornerRadius = DesignTokens.radiusPanel
-        cardContainer.translatesAutoresizingMaskIntoConstraints = false
-        shadowHost.addSubview(cardContainer)
+        panelCard.cornerRadius = DesignTokens.radiusPanel
+        panelCard.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(panelCard)
 
         contentHost.translatesAutoresizingMaskIntoConstraints = false
-        cardContainer.addSubview(contentHost)
+        panelCard.contentContainer.addSubview(contentHost)
 
         searchHeader.wantsLayer = true
         let searchCell = HistorySearchTextFieldCell(textCell: "")
@@ -129,20 +124,15 @@ public final class TerminalCompletionPopupView: NSView {
         contentHost.addSubview(footerView)
 
         NSLayoutConstraint.activate([
-            shadowHost.topAnchor.constraint(equalTo: topAnchor),
-            shadowHost.leadingAnchor.constraint(equalTo: leadingAnchor),
-            shadowHost.trailingAnchor.constraint(equalTo: trailingAnchor),
-            shadowHost.bottomAnchor.constraint(equalTo: bottomAnchor),
+            panelCard.topAnchor.constraint(equalTo: topAnchor),
+            panelCard.leadingAnchor.constraint(equalTo: leadingAnchor),
+            panelCard.trailingAnchor.constraint(equalTo: trailingAnchor),
+            panelCard.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            cardContainer.topAnchor.constraint(equalTo: shadowHost.topAnchor),
-            cardContainer.leadingAnchor.constraint(equalTo: shadowHost.leadingAnchor),
-            cardContainer.trailingAnchor.constraint(equalTo: shadowHost.trailingAnchor),
-            cardContainer.bottomAnchor.constraint(equalTo: shadowHost.bottomAnchor),
-
-            contentHost.topAnchor.constraint(equalTo: cardContainer.topAnchor),
-            contentHost.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
-            contentHost.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
-            contentHost.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor),
+            contentHost.topAnchor.constraint(equalTo: panelCard.contentContainer.topAnchor),
+            contentHost.leadingAnchor.constraint(equalTo: panelCard.contentContainer.leadingAnchor),
+            contentHost.trailingAnchor.constraint(equalTo: panelCard.contentContainer.trailingAnchor),
+            contentHost.bottomAnchor.constraint(equalTo: panelCard.contentContainer.bottomAnchor),
         ])
 
         applyTheme()
@@ -222,15 +212,7 @@ public final class TerminalCompletionPopupView: NSView {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
-        shadowHost.layer?.shadowColor = theme.shadowColor.cgColor
-        shadowHost.layer?.shadowOpacity = theme.isDark ? 0.42 : 0.20
-        shadowHost.layer?.shadowRadius = 10
-        shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -4)
-
-        cardContainer.layer?.backgroundColor = theme.surfaceRaised.cgColor
-        cardContainer.layer?.borderWidth = 0.75
-        cardContainer.layer?.borderColor = theme.paneBorderOuter.cgColor
-        cardContainer.innerRimLayer.borderColor = theme.paneInnerRim.cgColor
+        panelCard.applyTheme(theme, style: .floatingPopup, surfaceColor: theme.surfaceRaised)
 
         headerHairline.lineColor = theme.hairline
         footerHairline.lineColor = theme.hairline
@@ -289,8 +271,7 @@ public final class TerminalCompletionPopupView: NSView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        shadowHost.frame = bounds
-        cardContainer.frame = bounds
+        panelCard.frame = bounds
         contentHost.frame = bounds
         let footerH: CGFloat = 22
         let headerH: CGFloat = (mode == .historySearch) ? 38 : 0

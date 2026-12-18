@@ -254,10 +254,25 @@ struct GotooTests {
             }
         }
 
-        // Items from different parent directories must be rejected
+        // Items from different local parent directories succeed via staged multi-parent compression
         let mixedEntries = [FileService.makeEntry(for: normalFile), FileService.makeEntry(for: otherFile)]
-        if case .success = FileService.compress(mixedEntries, to: dir.appendingPathComponent("mixed.zip"), format: .zip) {
-            Issue.record("Expected compress to reject items from different parent directories")
+        let mixedZip = dir.appendingPathComponent("mixed.zip")
+        if case .failure(let err) = FileService.compress(mixedEntries, to: mixedZip, format: .zip) {
+            Issue.record("Expected multi-parent compression to succeed: \(err.message)")
+        } else {
+            let outMixed = dir.appendingPathComponent("out-mixed-zip")
+            if case .failure(let err) = FileService.extract(FileService.makeEntry(for: mixedZip), to: outMixed) {
+                Issue.record("Expected multi-parent zip extraction to succeed: \(err.message)")
+            } else {
+                #expect(FileManager.default.fileExists(atPath: outMixed.appendingPathComponent("normal.txt").path))
+                #expect(FileManager.default.fileExists(atPath: outMixed.appendingPathComponent("elsewhere.txt").path))
+            }
+        }
+
+        // Non-local remote URLs must still be rejected
+        let remoteEntry = FileEntry(url: URL(string: "sftp://example.com/remote.txt")!, name: "remote.txt", isDirectory: false, isRemote: true)
+        if case .success = FileService.compress([remoteEntry], to: dir.appendingPathComponent("remote.zip"), format: .zip) {
+            Issue.record("Expected compress to reject non-file URLs")
         }
 
         // Invalid zip exclude patterns must be rejected
@@ -3025,7 +3040,7 @@ struct GotooTests {
         #expect(decoded.foldersOnTop == false)
         #expect(decoded.defaultSortKey == .dateAdded)
         #expect(decoded.defaultSortAscending == false)
-        #expect(decoded.defaultGroupBy == .date)
+        #expect(decoded.defaultGroupBy == .dateAdded)
         #expect(decoded.rememberFolderSort == true)
 
         var settings = UserSettings()
@@ -5764,14 +5779,128 @@ struct GotooTests {
 
     // MARK: - 14. Fundamental File Manager Capabilities Coverage
 
-    @Test("ShortcutRegistry guarantees zero conflicts across all default action bindings")
+    @MainActor
+    @Test("ShortcutRegistry guarantees zero conflicts across all presets and NSMenu items")
     func shortcutRegistryAllDefaultsHaveZeroConflicts() {
-        for action in ShortcutActionID.allCases {
-            let binding = ShortcutRegistry.defaultBinding(for: action)
-            #expect(!binding.keyEquivalent.isEmpty, "Missing default binding for \(action.rawValue)")
-            let conflict = ShortcutRegistry.findConflict(for: binding, excluding: action, custom: [:])
-            #expect(conflict == nil, "Default binding conflict between \(action.rawValue) and \(conflict?.rawValue ?? "")")
+        let forbiddenLookUp = KeyBinding(key: "d", modifiers: [.control, .command])
+        for preset in ShortcutPreset.allCases {
+            for action in ShortcutActionID.allCases {
+                let binding = ShortcutRegistry.defaultBinding(for: action, preset: preset)
+                #expect(!binding.keyEquivalent.isEmpty, "Missing default binding for \(action.rawValue) in \(preset.rawValue)")
+                #expect(binding != forbiddenLookUp, "Action \(action.rawValue) in \(preset.rawValue) collides with macOS Look Up (⌃⌘D)")
+                let conflict = ShortcutRegistry.findConflict(for: binding, excluding: action, preset: preset, custom: [:])
+                #expect(conflict == nil, "Default binding conflict in \(preset.rawValue) between \(action.rawValue) and \(conflict?.rawValue ?? "")")
+            }
         }
+
+        let prevPreset = AppState.shared.settings.shortcutPreset
+        let prevCustom = AppState.shared.settings.customShortcuts
+        defer {
+            AppState.shared.updateSettings {
+                $0.shortcutPreset = prevPreset
+                $0.customShortcuts = prevCustom
+            }
+        }
+
+        func collectMenuBindings(in menu: NSMenu, prefix: String = "") -> [(path: String, key: String, mods: UInt)] {
+            var results: [(path: String, key: String, mods: UInt)] = []
+            for item in menu.items {
+                let itemPath = prefix.isEmpty ? item.title : "\(prefix) > \(item.title)"
+                if !item.keyEquivalent.isEmpty {
+                    let allowed: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+                    let normalizedMods = item.keyEquivalentModifierMask.intersection(allowed).rawValue
+                    results.append((itemPath, item.keyEquivalent.lowercased(), normalizedMods))
+                }
+                if let sub = item.submenu {
+                    results.append(contentsOf: collectMenuBindings(in: sub, prefix: itemPath))
+                }
+            }
+            return results
+        }
+
+        let delegate = AppDelegate()
+        for preset in ShortcutPreset.allCases {
+            AppState.shared.updateSettings {
+                $0.shortcutPreset = preset
+                $0.customShortcuts.removeAll()
+            }
+            let mainMenu = delegate.buildMainMenuForTesting()
+            let allBindings = collectMenuBindings(in: mainMenu)
+            var seen: [String: String] = [:]
+            for entry in allBindings {
+                let sig = "\(entry.key)|\(entry.mods)"
+                if let existing = seen[sig] {
+                    Issue.record("Duplicate menu shortcut in \(preset.rawValue): \(existing) vs \(entry.path) (\(sig))")
+                } else {
+                    seen[sig] = entry.path
+                }
+            }
+        }
+    }
+
+    @MainActor
+    @Test("UserSettings decodes missing shortcutPreset to gotooDefault and setShortcutPreset updates live menu bindings")
+    func shortcutPresetDecodingAndLiveMenuUpdates() throws {
+        // 1. Legacy settings.json without shortcutPreset decodes cleanly to .gotooDefault
+        let legacyJSON = Data("{\"showHiddenFiles\":true}".utf8)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: legacyJSON)
+        #expect(decoded.shortcutPreset == .gotooDefault)
+        #expect(decoded.showHiddenFiles == true)
+
+        let prevPreset = AppState.shared.settings.shortcutPreset
+        let prevCustom = AppState.shared.settings.customShortcuts
+        defer {
+            AppState.shared.updateSettings {
+                $0.shortcutPreset = prevPreset
+                $0.customShortcuts = prevCustom
+            }
+        }
+
+        // 2. Preserve non-conflicting custom override and clear conflicting override when switching preset
+        AppState.shared.updateSettings {
+            $0.shortcutPreset = .gotooDefault
+            $0.customShortcuts = [:]
+        }
+        let nonConflictingCustom = KeyBinding(key: "j", modifiers: [.command, .option, .shift])
+        let conflictingWithFinderDuplicate = KeyBinding(key: "d", modifiers: [.command])
+        AppState.shared.setShortcut(nonConflictingCustom, for: .refresh)
+        AppState.shared.setShortcut(conflictingWithFinderDuplicate, for: .goHome, clearConflictingAction: .cycleLayout)
+
+        let delegate = AppDelegate()
+        let mainMenu = delegate.buildMainMenuForTesting()
+
+        AppState.shared.setShortcutPreset(.finderCompatible)
+        #expect(AppState.shared.settings.shortcutPreset == .finderCompatible)
+        #expect(AppState.shared.binding(for: .refresh) == nonConflictingCustom)
+        #expect(AppState.shared.binding(for: .duplicate) == KeyBinding(key: "d", modifiers: [.command]))
+        #expect(AppState.shared.binding(for: .goDesktop) == KeyBinding(key: "d", modifiers: [.command, .shift]))
+        #expect(AppState.shared.binding(for: .connectServer) == KeyBinding(key: "k", modifiers: [.command, .shift]))
+        #expect(AppState.shared.binding(for: .cycleLayout) == KeyBinding(key: "b", modifiers: [.command, .option]))
+        #expect(AppState.shared.binding(for: .toggleDarkMode) == KeyBinding(key: "d", modifiers: [.command, .option, .shift]))
+        #expect(AppState.shared.binding(for: .goHome) == ShortcutRegistry.defaultBinding(for: .goHome, preset: .finderCompatible))
+
+        // 3. Live menu update via applyShortcuts reflects Finder bindings
+        delegate.applyShortcuts(from: AppState.shared.settings)
+
+        func findMenuItem(in menu: NSMenu, action: Selector) -> NSMenuItem? {
+            for item in menu.items {
+                if item.action == action { return item }
+                if let sub = item.submenu, let hit = findMenuItem(in: sub, action: action) {
+                    return hit
+                }
+            }
+            return nil
+        }
+
+        let dupItem = findMenuItem(in: mainMenu, action: NSSelectorFromString("duplicateSelected"))
+        let desktopItem = findMenuItem(in: mainMenu, action: NSSelectorFromString("goDesktop"))
+        let connectItem = findMenuItem(in: mainMenu, action: NSSelectorFromString("connectServer"))
+        #expect(dupItem?.keyEquivalent == "d")
+        #expect(dupItem?.keyEquivalentModifierMask == [.command])
+        #expect(desktopItem?.keyEquivalent == "d")
+        #expect(desktopItem?.keyEquivalentModifierMask == [.command, .shift])
+        #expect(connectItem?.keyEquivalent == "k")
+        #expect(connectItem?.keyEquivalentModifierMask == [.command, .shift])
     }
 
     @Test("FileService resolves symlink and Finder alias originals, locks files, and empties trash directory")
@@ -8677,26 +8806,7 @@ struct GotooTests {
         let appearanceTexts = prefs.renderedTextsInBodyForTesting
         #expect(appearanceTexts.contains(GotooL10n.text("prefs.section.themes.fonts", defaultValue: "Custom Fonts")))
         #expect(appearanceTexts.contains(uiFontTitle))
-        #expect(appearanceTexts.contains(terminalFontTitle))
-
-        func screenMidY(forLabel text: String, in root: NSView?) -> CGFloat? {
-            guard let root else { return nil }
-            if let tf = root as? NSTextField, tf.stringValue == text {
-                return tf.convert(tf.bounds, to: nil).midY
-            }
-            for sub in root.subviews {
-                if let hit = screenMidY(forLabel: text, in: sub) { return hit }
-            }
-            return nil
-        }
-        if let uiMidY = screenMidY(forLabel: uiFontTitle, in: prefs.window?.contentView),
-            let termMidY = screenMidY(forLabel: terminalFontTitle, in: prefs.window?.contentView)
-        {
-            // 窗口根坐标自底向上，界面字体应位于终端字体上方（midY 更大）
-            #expect(uiMidY > termMidY)
-        } else {
-            Issue.record("Expected both Interface Font and Terminal Font labels in Preferences window")
-        }
+        #expect(!appearanceTexts.contains(terminalFontTitle))
 
         prefs.showPage(.terminal)
         let behaviorTexts = prefs.renderedTextsInBodyForTesting
@@ -8823,38 +8933,40 @@ struct GotooTests {
         #expect(prefs.selectedPageID == .developer)
 
         prefs.applySettingsSearchForTesting("MCP")
-        #expect(prefs.searchResultPageIDsForTesting.first == .serviceHub)
+        #expect(prefs.searchResultPageIDsForTesting.first == .developer)
         prefs.selectSearchHitForTesting(at: 0)
-        #expect(prefs.selectedPageID == .serviceHub)
+        #expect(prefs.selectedPageID == .developer)
 
         prefs.applySettingsSearchForTesting(GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics"))
-        #expect(prefs.searchResultPageIDsForTesting.first == .serviceHub)
+        #expect(prefs.searchResultPageIDsForTesting.first == .developer)
         prefs.selectSearchHitForTesting(at: 0)
-        #expect(prefs.selectedPageID == .serviceHub)
+        #expect(prefs.selectedPageID == .developer)
 
         prefs.applySettingsSearchForTesting("")
         #expect(prefs.searchResultPageIDsForTesting.isEmpty)
 
-        // Verify Service Hub renders overview + live plugin status + diagnostics
+        // Verify Service Hub renders overview + live plugin status + link to Developer diagnostics
         prefs.showPage(.serviceHub)
         let hubTexts = prefs.renderedTextsInBodyForTesting
         #expect(hubTexts.contains(GotooL10n.text("prefs.section.serviceHub.overview", defaultValue: "Runtime Overview")))
         #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.ai", defaultValue: "Local AI & Semantic Index")))
         #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.plugins", defaultValue: "Plugin Runtime & Community")))
-        #expect(hubTexts.contains(GotooL10n.text("prefs.section.serviceHub.dataAndMcp", defaultValue: "Data Folders & MCP Diagnostics")))
-        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.dataDirs", defaultValue: "Config & Index Data Folders")))
-        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.mcpDiag", defaultValue: "MCP Pending Queue & CLI Diagnostics")))
-        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.diagBundle", defaultValue: "System & Log Diagnostic Bundle")))
+        #expect(hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.diagnosticsLink", defaultValue: "Data Folders & Diagnostics")))
+        #expect(!hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.dataDirs", defaultValue: "Config & Index Data Folders")))
+        #expect(!hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.mcpDiag", defaultValue: "MCP Pending Queue & CLI Diagnostics")))
+        #expect(!hubTexts.contains(GotooL10n.text("prefs.serviceHub.row.diagBundle", defaultValue: "System & Log Diagnostic Bundle")))
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.reloadPlugins", defaultValue: "Reload Plugins")) == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.openPlugins", defaultValue: "Plugins & Community…")) == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec")) == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.plugins.openDevBtn", defaultValue: "Developer Tools…")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec")) == nil)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.exportDiag", defaultValue: "Export Diagnostics…")) == nil)
 
         // Verify live Plugins page renders built-in calculator without preview labels
         prefs.showPage(.plugins)
         let pluginTexts = prefs.renderedTextsInBodyForTesting
-        #expect(pluginTexts.contains("灵算计算器"))
-        #expect(pluginTexts.contains("内置"))
+        let expectedCalculatorName = PluginManager.shared.plugin(id: "com.gotoo.calculator")?.localizedName ?? "Soulver Calculator"
+        #expect(pluginTexts.contains(expectedCalculatorName))
+        #expect(pluginTexts.contains(PluginSource.builtIn.displayTitle))
         #expect(!pluginTexts.contains("P1 预览"))
 
         // Verify wired Notifications page includes live plugin reminders & delivery style
@@ -10208,26 +10320,26 @@ struct GotooTests {
         #expect(abs(DesignTokens.activeTextScale - 1.0) < 0.001)
     }
 
-    @Test("App default sort is dateAdded descending grouped by date with mixed folders and v1->v2 migration preserves explicit choices")
+    @Test("App default sort is dateAdded descending grouped by dateAdded with mixed folders and v1/v2->v3 migration preserves explicit choices")
     func defaultSortAndMigrationTests() throws {
         let defaults = UserSettings()
         #expect(defaults.defaultSortKey == .dateAdded)
         #expect(defaults.defaultSortAscending == false)
-        #expect(defaults.defaultGroupBy == .date)
+        #expect(defaults.defaultGroupBy == .dateAdded)
         #expect(defaults.folderPlacement == .mixed)
-        #expect(defaults.sortDefaultsVersion == 2)
+        #expect(defaults.sortDefaultsVersion == 3)
 
         let pref = FolderSortPreference()
         #expect(pref.sortKey == .dateAdded)
         #expect(pref.sortAscending == false)
-        #expect(pref.groupBy == .date)
+        #expect(pref.groupBy == .dateAdded)
 
         let pane = PaneState(currentURL: URL(fileURLWithPath: "/tmp"))
         #expect(pane.sortKey == .dateAdded)
         #expect(pane.sortAscending == false)
-        #expect(pane.groupBy == .date)
+        #expect(pane.groupBy == .dateAdded)
 
-        // 1. v1 settings.json with untouched v1 defaults migrates to v2 defaults
+        // 1. v1 settings.json with untouched v1 defaults migrates to v3 defaults
         let v1UntouchedJSON = """
             {
                 "defaultSortKey": "名称",
@@ -10236,14 +10348,31 @@ struct GotooTests {
                 "folderPlacement": "文件夹置顶"
             }
             """
-        let migrated = try JSONDecoder().decode(UserSettings.self, from: Data(v1UntouchedJSON.utf8))
-        #expect(migrated.defaultSortKey == .dateAdded)
-        #expect(migrated.defaultSortAscending == false)
-        #expect(migrated.defaultGroupBy == .date)
-        #expect(migrated.folderPlacement == .mixed)
-        #expect(migrated.sortDefaultsVersion == 2)
+        let migratedV1 = try JSONDecoder().decode(UserSettings.self, from: Data(v1UntouchedJSON.utf8))
+        #expect(migratedV1.defaultSortKey == .dateAdded)
+        #expect(migratedV1.defaultSortAscending == false)
+        #expect(migratedV1.defaultGroupBy == .dateAdded)
+        #expect(migratedV1.folderPlacement == .mixed)
+        #expect(migratedV1.sortDefaultsVersion == 3)
 
-        // 2. v2 settings.json with explicit name/asc/none/top choice is preserved
+        // 2. v2 settings.json with untouched v2 defaults migrates defaultGroupBy to .dateAdded
+        let v2UntouchedJSON = """
+            {
+                "sortDefaultsVersion": 2,
+                "defaultSortKey": "dateAdded",
+                "defaultSortAscending": false,
+                "defaultGroupBy": "date",
+                "folderPlacement": "mixed"
+            }
+            """
+        let migratedV2 = try JSONDecoder().decode(UserSettings.self, from: Data(v2UntouchedJSON.utf8))
+        #expect(migratedV2.defaultSortKey == .dateAdded)
+        #expect(migratedV2.defaultSortAscending == false)
+        #expect(migratedV2.defaultGroupBy == .dateAdded)
+        #expect(migratedV2.folderPlacement == .mixed)
+        #expect(migratedV2.sortDefaultsVersion == 3)
+
+        // 3. v2 settings.json with explicit name/asc/none/top choice is preserved
         let v2ExplicitJSON = """
             {
                 "sortDefaultsVersion": 2,
@@ -10258,9 +10387,9 @@ struct GotooTests {
         #expect(preservedV2.defaultSortAscending == true)
         #expect(preservedV2.defaultGroupBy == .none)
         #expect(preservedV2.folderPlacement == .top)
-        #expect(preservedV2.sortDefaultsVersion == 2)
+        #expect(preservedV2.sortDefaultsVersion == 3)
 
-        // 3. v1 settings.json with custom sort key is preserved
+        // 4. v1 settings.json with custom sort key is preserved
         let v1CustomJSON = """
             {
                 "defaultSortKey": "大小",
@@ -10274,7 +10403,86 @@ struct GotooTests {
         #expect(preservedCustom.defaultSortAscending == false)
         #expect(preservedCustom.defaultGroupBy == .kind)
         #expect(preservedCustom.folderPlacement == .top)
-        #expect(preservedCustom.sortDefaultsVersion == 2)
+        #expect(preservedCustom.sortDefaultsVersion == 3)
+
+        // 5. v3 settings.json with explicit dateAdded + date grouping is preserved
+        let v3ExplicitJSON = """
+            {
+                "sortDefaultsVersion": 3,
+                "defaultSortKey": "dateAdded",
+                "defaultSortAscending": false,
+                "defaultGroupBy": "date",
+                "folderPlacement": "mixed"
+            }
+            """
+        let preservedV3 = try JSONDecoder().decode(UserSettings.self, from: Data(v3ExplicitJSON.utf8))
+        #expect(preservedV3.defaultSortKey == .dateAdded)
+        #expect(preservedV3.defaultSortAscending == false)
+        #expect(preservedV3.defaultGroupBy == .date)
+        #expect(preservedV3.folderPlacement == .mixed)
+        #expect(preservedV3.sortDefaultsVersion == 3)
+    }
+
+    @Test("FileService.groupEntries by dateAdded buckets newly added files in Today, falls back to modificationDate, and reverses on ascending")
+    func groupEntriesDateAddedFallbackAndReversal() {
+        let cal = Calendar.current
+        let refDate = cal.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 12)) ?? Date()
+        let today = refDate.addingTimeInterval(-3600)
+        let yesterday = refDate.addingTimeInterval(-24 * 3600)
+        let lastYear = cal.date(byAdding: .year, value: -1, to: refDate) ?? refDate.addingTimeInterval(-400 * 86400)
+        let base = URL(fileURLWithPath: "/tmp/date-added-group-test")
+
+        let newlyAddedOldMod = FileEntry(
+            url: base.appendingPathComponent("downloaded-archive.zip"),
+            isDirectory: false,
+            modificationDate: lastYear,
+            addedDate: today
+        )
+        let addedYesterday = FileEntry(
+            url: base.appendingPathComponent("notes.txt"),
+            isDirectory: false,
+            modificationDate: yesterday,
+            addedDate: yesterday
+        )
+        let remoteNoAddedDate = FileEntry(
+            url: base.appendingPathComponent("remote-report.pdf"),
+            isDirectory: false,
+            modificationDate: lastYear,
+            addedDate: nil,
+            isRemote: true
+        )
+        let undated = FileEntry(
+            url: base.appendingPathComponent("mystery.bin"),
+            isDirectory: false,
+            modificationDate: nil,
+            addedDate: nil
+        )
+
+        let entries = [undated, remoteNoAddedDate, addedYesterday, newlyAddedOldMod]
+
+        let descGroups = FileService.groupEntries(
+            entries,
+            by: .dateAdded,
+            sortKey: .dateAdded,
+            ascending: false,
+            folderPlacement: .mixed,
+            referenceDate: refDate
+        )
+        #expect(descGroups.map(\.id) == ["date:0", "date:1", "date:5", "date:7"])
+        #expect(descGroups[0].entries.map(\.name) == ["downloaded-archive.zip"])
+        #expect(descGroups[1].entries.map(\.name) == ["notes.txt"])
+        #expect(descGroups[2].entries.map(\.name) == ["remote-report.pdf"])
+        #expect(descGroups[3].entries.map(\.name) == ["mystery.bin"])
+
+        let ascGroups = FileService.groupEntries(
+            entries,
+            by: .dateAdded,
+            sortKey: .dateAdded,
+            ascending: true,
+            folderPlacement: .mixed,
+            referenceDate: refDate
+        )
+        #expect(ascGroups.map(\.id) == ["date:5", "date:1", "date:0", "date:7"])
     }
 
     @Test("FinderFavoritesService parses SFL bookmarks, skips hidden and non-directory entries, and deduplicates paths")
@@ -11589,5 +11797,315 @@ struct GotooTests {
         controller.handleSelectionChangedForTesting(paneID: paneID, entries: [calcEntry])
         #expect(controller.rightPanelContainer.isHidden == true)
         #expect(controller.rightPanelContainer.mode == .preview)
+    }
+
+    @MainActor
+    @Test("MainWindowController supports concurrent Get Info windows, cascades new windows, focuses existing, and cleans up on close")
+    func concurrentGetInfoWindowsLifecycle() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("alpha.txt")
+        let fileB = dir.appendingPathComponent("beta.txt")
+        try Data("a".utf8).write(to: fileA)
+        try Data("b".utf8).write(to: fileB)
+
+        let entryA = FileService.makeEntry(for: fileA)
+        let entryB = FileService.makeEntry(for: fileB)
+
+        let controller = MainWindowController()
+        defer {
+            controller.window?.close()
+        }
+
+        controller.showInfoDialog(for: entryA)
+        let winA = try #require(controller.currentFileInfoWindow)
+        #expect(controller.openFileInfoWindowCount == 1)
+
+        controller.showInfoDialog(for: entryB)
+        let winB = try #require(controller.currentFileInfoWindow)
+        #expect(controller.openFileInfoWindowCount == 2)
+        #expect(winA !== winB)
+        if let frameA = winA.window?.frame, let frameB = winB.window?.frame {
+            #expect(frameA.origin != frameB.origin)
+        }
+
+        // Re-invoking for entryA focuses existing window instead of opening a third
+        controller.showInfoDialog(for: entryA)
+        #expect(controller.openFileInfoWindowCount == 2)
+
+        winB.close()
+        #expect(controller.openFileInfoWindowCount == 1)
+        #expect(controller.currentFileInfoWindow === winA)
+
+        winA.close()
+        #expect(controller.openFileInfoWindowCount == 0)
+        #expect(controller.currentFileInfoWindow == nil)
+    }
+
+    @Test("Recursive setPOSIXPermissions updates enclosed items and skips symlinks safely")
+    func recursivePOSIXPermissionsSkipsSymlinks() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let targetFolder = dir.appendingPathComponent("folder", isDirectory: true)
+        let nestedDir = targetFolder.appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+
+        let innerFile = nestedDir.appendingPathComponent("script.sh")
+        try Data("#!/bin/sh\n".utf8).write(to: innerFile)
+
+        let outsideFile = dir.appendingPathComponent("outside.txt")
+        try Data("outside".utf8).write(to: outsideFile)
+        _ = FileService.setPOSIXPermissions(0o600, for: outsideFile)
+
+        let symlinkURL = targetFolder.appendingPathComponent("escape-link.txt")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: outsideFile)
+
+        let res = FileService.setPOSIXPermissions(0o755, for: targetFolder, recursive: true)
+        if case .failure(let err) = res {
+            Issue.record("Recursive setPOSIXPermissions failed: \(err.message)")
+        }
+
+        #expect(FileService.readPOSIXPermissions(for: targetFolder) == 0o755)
+        #expect(FileService.readPOSIXPermissions(for: nestedDir) == 0o755)
+        #expect(FileService.readPOSIXPermissions(for: innerFile) == 0o755)
+        // Symlink target outside folder must remain untouched
+        #expect(FileService.readPOSIXPermissions(for: outsideFile) == 0o600)
+    }
+
+    @MainActor
+    @Test("hasHiddenExtension hides file extension in displayName and FileInfoWindowController disables controls for remote/archive entries")
+    func hiddenExtensionAndInfoWindowControlStates() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let file = dir.appendingPathComponent("report.pdf")
+        try Data("pdf".utf8).write(to: file)
+
+        let res = FileService.setHiddenExtension(true, for: file)
+        if case .failure(let err) = res {
+            Issue.record("setHiddenExtension failed: \(err.message)")
+        }
+        let hiddenEntry = FileService.makeEntry(for: file)
+        #expect(hiddenEntry.hasHiddenExtension == true)
+        #expect(hiddenEntry.displayName(showExtension: true) == "report")
+        #expect(hiddenEntry.displayName(showExtension: false) == "report")
+
+        let fileInfo = FileInfoWindowController(entry: hiddenEntry)
+        defer { fileInfo.close() }
+        #expect(fileInfo.isHideExtensionEnabled == true)
+        #expect(fileInfo.isHideExtensionChecked == true)
+        #expect(fileInfo.isApplyEnclosedEnabled == false)
+
+        let folderEntry = FileService.makeEntry(for: dir)
+        let folderInfo = FileInfoWindowController(entry: folderEntry)
+        defer { folderInfo.close() }
+        #expect(folderInfo.isApplyEnclosedEnabled == true)
+        #expect(folderInfo.isOpenWithEnabled == false)
+        #expect(folderInfo.isHideExtensionEnabled == false)
+
+        let remoteEntry = FileEntry(
+            url: URL(string: "sftp://example.com/report.pdf")!,
+            name: "report.pdf",
+            isDirectory: false,
+            isRemote: true
+        )
+        let remoteInfo = FileInfoWindowController(entry: remoteEntry)
+        defer { remoteInfo.close() }
+        #expect(remoteInfo.isOpenWithEnabled == false)
+        #expect(remoteInfo.isChangeAllEnabled == false)
+        #expect(remoteInfo.isHideExtensionEnabled == false)
+        #expect(remoteInfo.isApplyEnclosedEnabled == false)
+
+        let archiveMember = FileEntry(
+            url: ArchiveLocationURL.make(archiveURL: dir.appendingPathComponent("pack.zip"), internalPath: "inner.txt"),
+            name: "inner.txt",
+            isDirectory: false
+        )
+        let archiveInfo = FileInfoWindowController(entry: archiveMember)
+        defer { archiveInfo.close() }
+        #expect(archiveInfo.isOpenWithEnabled == false)
+        #expect(archiveInfo.isChangeAllEnabled == false)
+        #expect(archiveInfo.isHideExtensionEnabled == false)
+        #expect(archiveInfo.isApplyEnclosedEnabled == false)
+    }
+
+    @MainActor
+    @Test("FileListView supports optional tags and comments columns with lazy Finder comment loading")
+    func fileListViewTagsAndCommentsColumns() throws {
+        _ = NSApplication.shared
+        #expect(SortKey.tag.listColumnID == "tags")
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let file = dir.appendingPathComponent("notes.txt")
+        try Data("hello".utf8).write(to: file)
+        try FileService.writeFinderTagMetadata(names: ["Project", "Urgent"], colorIndices: ["Project": 2, "Urgent": 4], for: file)
+        _ = FileService.writeFinderComment("Quarterly budget review", for: file)
+        let entry = FileService.makeEntry(for: file)
+
+        let prevCols = AppState.shared.settings.visibleListColumns
+        let prevAutoClose = AppState.shared.settings.autoCloseListColumns
+        defer {
+            AppState.shared.updateSettings { s in
+                s.visibleListColumns = prevCols
+                s.autoCloseListColumns = prevAutoClose
+            }
+        }
+
+        // Default columns omit tags and comments -> zero Finder comment reads
+        AppState.shared.updateSettings { s in
+            s.visibleListColumns = ["name", "size", "kind", "date"]
+            s.autoCloseListColumns = false
+        }
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 1080, height: 320))
+        listView.syncColumnsFromSettings()
+        listView.setEntries([entry], sortKey: .name, ascending: true)
+        listView.layoutSubtreeIfNeeded()
+        #expect(listView.cachedFinderCommentCountForTesting == 0)
+
+        // Enable tags and comments columns and verify cell rendering
+        AppState.shared.updateSettings { s in
+            s.visibleListColumns = ["name", "size", "kind", "date", "tags", "comments"]
+            s.autoCloseListColumns = false
+        }
+        listView.syncColumnsFromSettings()
+        listView.layoutSubtreeIfNeeded()
+
+        func collectSubviews<T: NSView>(ofType type: T.Type, in root: NSView) -> [T] {
+            var result: [T] = []
+            if let matched = root as? T {
+                result.append(matched)
+            }
+            for sub in root.subviews {
+                result.append(contentsOf: collectSubviews(ofType: type, in: sub))
+            }
+            return result
+        }
+
+        guard let table = collectSubviews(ofType: NSTableView.self, in: listView).first else {
+            Issue.record("Expected NSTableView inside FileListView")
+            return
+        }
+        let tagsCol = try #require(table.tableColumns.first { $0.identifier.rawValue == "tags" })
+        let commentsCol = try #require(table.tableColumns.first { $0.identifier.rawValue == "comments" })
+        #expect(tagsCol.isHidden == false)
+        #expect(commentsCol.isHidden == false)
+
+        if let tagsCell = listView.tableView(table, viewFor: tagsCol, row: 0) {
+            let texts = collectSubviews(ofType: NSTextField.self, in: tagsCell).map(\.stringValue)
+            #expect(texts.contains("Project, Urgent"))
+        } else {
+            Issue.record("Expected tags cell view")
+        }
+
+        if let commentsCell = listView.tableView(table, viewFor: commentsCol, row: 0) {
+            let texts = collectSubviews(ofType: NSTextField.self, in: commentsCell).map(\.stringValue)
+            #expect(texts.contains("Quarterly budget review"))
+        } else {
+            Issue.record("Expected comments cell view")
+        }
+        #expect(listView.cachedFinderCommentCountForTesting == 1)
+    }
+
+    @MainActor
+    @Test("DesignTokens.scaledRowHeight returns exact base at 1.0 and ceil(base * scale) at 1.5 and 2.0")
+    func designTokensScaledRowHeightFormula() {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        DesignTokens.configureTextScale(1.0)
+        #expect(DesignTokens.scaledRowHeight(14) == 14)
+        #expect(DesignTokens.scaledRowHeight(25) == 25)
+        #expect(DesignTokens.scaledRowHeight(38) == 38)
+        #expect(DesignTokens.scaledRowHeight(54) == 54)
+
+        #expect(DesignTokens.scaledRowHeight(25, for: 1.5) == 38)
+        #expect(DesignTokens.scaledRowHeight(36, for: 1.5) == 54)
+        #expect(DesignTokens.scaledRowHeight(14, for: 1.5) == 21)
+        #expect(DesignTokens.scaledRowHeight(25, for: 2.0) == 50)
+        #expect(DesignTokens.scaledRowHeight(54, for: 2.0) == 108)
+
+        DesignTokens.configureTextScale(1.5)
+        #expect(DesignTokens.scaledRowHeight(25) == 38)
+        #expect(DesignTokens.scaledRowHeight(40) == 60)
+
+        DesignTokens.configureTextScale(2.0)
+        #expect(DesignTokens.scaledRowHeight(38) == 76)
+        #expect(DesignTokens.scaledRowHeight(46) == 92)
+    }
+
+    @MainActor
+    @Test("DesignTokens.refreshFonts(in:) updates registered uniform tables and recalculates delegate-driven table heights")
+    func refreshFontsUpdatesRegisteredAndDelegateTableRowHeights() {
+        @MainActor
+        final class VariableRowHeightDelegateSpy: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+            var heightQueryCount = 0
+            var lastQueriedHeights: [Int: CGFloat] = [:]
+
+            func numberOfRows(in tableView: NSTableView) -> Int {
+                2
+            }
+
+            func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+                heightQueryCount += 1
+                let height = DesignTokens.scaledRowHeight(row == 0 ? 24 : 44)
+                lastQueriedHeights[row] = height
+                return height
+            }
+
+            func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+                NSTableCellView(frame: .zero)
+            }
+        }
+
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        DesignTokens.configureTextScale(1.0)
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+
+        let uniformTable = NSTableView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        uniformTable.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("col")))
+        DesignTokens.configureScaledRowHeight(38, for: uniformTable)
+        container.addSubview(uniformTable)
+
+        #expect(DesignTokens.baseRowHeight(for: uniformTable) == 38)
+        #expect(uniformTable.rowHeight == 38)
+
+        let delegateTable = NSTableView(frame: NSRect(x: 0, y: 120, width: 320, height: 120))
+        delegateTable.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("col")))
+        let spy = VariableRowHeightDelegateSpy()
+        delegateTable.dataSource = spy
+        delegateTable.delegate = spy
+        container.addSubview(delegateTable)
+        delegateTable.reloadData()
+        delegateTable.layoutSubtreeIfNeeded()
+
+        #expect(spy.lastQueriedHeights[0] == 24)
+        #expect(spy.lastQueriedHeights[1] == 44)
+
+        spy.heightQueryCount = 0
+        DesignTokens.configureTextScale(2.0)
+        DesignTokens.refreshFonts(in: container)
+        delegateTable.layoutSubtreeIfNeeded()
+
+        #expect(uniformTable.rowHeight == 76)
+        #expect(spy.heightQueryCount > 0)
+        #expect(spy.lastQueriedHeights[0] == 48)
+        #expect(spy.lastQueriedHeights[1] == 88)
+
+        DesignTokens.configureTextScale(1.0)
+        DesignTokens.refreshFonts(in: container)
+        delegateTable.layoutSubtreeIfNeeded()
+
+        #expect(uniformTable.rowHeight == 38)
+        #expect(spy.lastQueriedHeights[0] == 24)
+        #expect(spy.lastQueriedHeights[1] == 44)
     }
 }

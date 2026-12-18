@@ -154,7 +154,7 @@ public enum SortKey: String, CaseIterable, LegacyRawValueDecodable {
         case .date: return "date"
         case .created: return "created"
         case .dateAdded: return "dateAdded"
-        case .tag: return nil
+        case .tag: return "tags"
         }
     }
 
@@ -247,7 +247,7 @@ public struct FolderSortPreference: Codable, Equatable, Sendable {
     public var sortAscending: Bool
     public var groupBy: GroupByKey
 
-    public init(sortKey: SortKey = .dateAdded, sortAscending: Bool = false, groupBy: GroupByKey = .date) {
+    public init(sortKey: SortKey = .dateAdded, sortAscending: Bool = false, groupBy: GroupByKey = .dateAdded) {
         self.sortKey = sortKey
         self.sortAscending = sortAscending
         self.groupBy = groupBy
@@ -257,7 +257,7 @@ public struct FolderSortPreference: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sortKey = try c.decodeIfPresent(SortKey.self, forKey: .sortKey) ?? .dateAdded
         sortAscending = try c.decodeIfPresent(Bool.self, forKey: .sortAscending) ?? sortKey.defaultAscending
-        groupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .groupBy) ?? .date
+        groupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .groupBy) ?? .dateAdded
     }
 }
 
@@ -634,6 +634,38 @@ public enum SearchScope: String, CaseIterable, LegacyRawValueDecodable {
         case .semantic: return "语义"
         case .spotlight: return "全盘"
         case .remote: return "远程"
+        }
+    }
+}
+
+public enum PaneSearchBackend: String, Equatable, Hashable, Sendable {
+    case local
+    case remote
+    case cloud
+
+    public var availableScopes: [SearchScope] {
+        switch self {
+        case .local:
+            return [.currentFolder, .spotlight, .semantic]
+        case .remote, .cloud:
+            return [.remote]
+        }
+    }
+
+    public var allowsScopeSelection: Bool {
+        self == .local
+    }
+
+    public var allowsMatchContent: Bool {
+        self == .local
+    }
+
+    public func normalizedScope(_ scope: SearchScope) -> SearchScope {
+        switch self {
+        case .local:
+            return scope == .remote ? .currentFolder : scope
+        case .remote, .cloud:
+            return .remote
         }
     }
 }
@@ -1089,6 +1121,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public let localizedKind: String
     public let fileExtension: String
     public let tagNames: [String]
+    public let tagColorIndices: [String: Int]
+    public let hasHiddenExtension: Bool
     public let isExecutable: Bool
     public let isRemote: Bool
     public let remoteID: String?
@@ -1110,6 +1144,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         addedDate: Date? = nil,
         localizedKind: String? = nil,
         tagNames: [String] = [],
+        tagColorIndices: [String: Int] = [:],
+        hasHiddenExtension: Bool = false,
         isExecutable: Bool = false,
         isRemote: Bool = false,
         remoteID: String? = nil,
@@ -1138,6 +1174,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         self.fileExtension = resolvedExt
         self.localizedKind = localizedKind ?? (isDirectory ? "文件夹" : (resolvedExt.isEmpty ? "文稿" : "\(resolvedExt.uppercased()) 文件"))
         self.tagNames = tagNames
+        self.tagColorIndices = tagColorIndices
+        self.hasHiddenExtension = hasHiddenExtension
         self.isExecutable = isExecutable
         self.isRemote = isRemote
         self.remoteID = remoteID
@@ -1202,6 +1240,15 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         return formattedSize
     }
 
+    public func formattedSizeOnDisk(cachedDirectorySize: Int64?) -> String {
+        if isDirectory && !isPackage {
+            guard let cachedDirectorySize else { return "—" }
+            if cachedDirectorySize <= 0 { return "0 字节" }
+            return FileSizeFormatter.formatSystem(cachedDirectorySize)
+        }
+        return formattedSizeOnDisk
+    }
+
     public var availabilityText: String {
         if isArchiveMember { return "只读归档" }
         return cloudSyncState?.displayLabel ?? (isRemote ? "仅云端" : "本地")
@@ -1217,11 +1264,29 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         ["jpg", "jpeg", "png", "gif", "webp", "tiff", "tif", "heic", "heif", "bmp", "svg", "icns"].contains(fileExtension)
     }
 
+    public func tagColorIndex(for tagName: String) -> Int? {
+        if let direct = tagColorIndices[tagName] {
+            return direct
+        }
+        let lower = tagName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return nil }
+        for (key, value) in tagColorIndices where key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower {
+            return value
+        }
+        return nil
+    }
+
     public func displayName(showExtension: Bool) -> String {
-        if showExtension || isDirectory || fileExtension.isEmpty {
+        if isDirectory || fileExtension.isEmpty {
+            if isPackage && hasHiddenExtension && !fileExtension.isEmpty {
+                return (name as NSString).deletingPathExtension
+            }
             return name
         }
-        return (name as NSString).deletingPathExtension
+        if !showExtension || hasHiddenExtension {
+            return (name as NSString).deletingPathExtension
+        }
+        return name
     }
 
     private static let dateFormatStyle = Date.VerbatimFormatStyle(
@@ -1235,6 +1300,14 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         if isDirectory && !isPackage { return "—" }
         guard let fileSize else { return "—" }
         return FileSizeFormatter.formatCompact(fileSize)
+    }
+
+    public func formattedSize(cachedDirectorySize: Int64?) -> String {
+        if isDirectory && !isPackage {
+            guard let cachedDirectorySize else { return "—" }
+            return FileSizeFormatter.formatCompact(cachedDirectorySize)
+        }
+        return formattedSize
     }
 
     public var formattedDate: String {
@@ -1287,6 +1360,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
             && fileSize == other.fileSize
             && modificationDate == other.modificationDate
             && tagNames == other.tagNames
+            && tagColorIndices == other.tagColorIndices
+            && hasHiddenExtension == other.hasHiddenExtension
             && cloudSyncState == other.cloudSyncState
             && sizeOnDisk == other.sizeOnDisk
     }
@@ -1484,6 +1559,16 @@ public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
     }
 }
 
+public struct SavedPaneTab: Codable, Hashable, Sendable {
+    public var path: String
+    public var customTitle: String?
+
+    public init(path: String, customTitle: String? = nil) {
+        self.path = path
+        self.customTitle = customTitle
+    }
+}
+
 public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
     public var layout: PaneLayout
     public var panePaths: [String]
@@ -1492,6 +1577,8 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
     public var isPinned: Bool
     public var syncBrowsing: Bool
     public var activePaneIndex: Int
+    public var paneTabs: [[SavedPaneTab]]?
+    public var activePaneTabIndices: [Int]?
 
     public init(
         layout: PaneLayout,
@@ -1500,7 +1587,9 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
         viewModes: [ViewMode] = [],
         isPinned: Bool = false,
         syncBrowsing: Bool = false,
-        activePaneIndex: Int = 0
+        activePaneIndex: Int = 0,
+        paneTabs: [[SavedPaneTab]]? = nil,
+        activePaneTabIndices: [Int]? = nil
     ) {
         self.layout = layout
         self.panePaths = panePaths
@@ -1509,10 +1598,12 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
         self.isPinned = isPinned
         self.syncBrowsing = syncBrowsing
         self.activePaneIndex = activePaneIndex
+        self.paneTabs = paneTabs
+        self.activePaneTabIndices = activePaneTabIndices
     }
 
     private enum CodingKeys: String, CodingKey {
-        case layout, panePaths, customTitle, viewModes, isPinned, syncBrowsing, activePaneIndex
+        case layout, panePaths, customTitle, viewModes, isPinned, syncBrowsing, activePaneIndex, paneTabs, activePaneTabIndices
     }
 
     public init(from decoder: Decoder) throws {
@@ -1524,6 +1615,8 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         syncBrowsing = try c.decodeIfPresent(Bool.self, forKey: .syncBrowsing) ?? false
         activePaneIndex = try c.decodeIfPresent(Int.self, forKey: .activePaneIndex) ?? 0
+        paneTabs = try c.decodeIfPresent([[SavedPaneTab]].self, forKey: .paneTabs)
+        activePaneTabIndices = try c.decodeIfPresent([Int].self, forKey: .activePaneTabIndices)
     }
 }
 
@@ -2059,15 +2152,81 @@ public enum PaneLoadState: Equatable, Sendable {
     }
 }
 
-public struct PaneState: Identifiable, Sendable {
+public struct PaneTabItem: Identifiable, Hashable, Sendable {
     public let id: UUID
     public var currentURL: URL
-    public var backStack: [URL] = []
-    public var forwardStack: [URL] = []
+    public var backStack: [URL]
+    public var forwardStack: [URL]
+    public var customTitle: String?
+    public var activeServerID: UUID?
+    public var remotePath: String?
+    public var activeCloudAccountID: UUID?
+    public var cloudFolderID: String?
+    public var cloudBreadcrumbs: [CloudBreadcrumb]
+    public var activeArchiveURL: URL?
+    public var archiveInternalPath: String
+
+    public init(
+        id: UUID = UUID(),
+        currentURL: URL,
+        backStack: [URL] = [],
+        forwardStack: [URL] = [],
+        customTitle: String? = nil,
+        activeServerID: UUID? = nil,
+        remotePath: String? = nil,
+        activeCloudAccountID: UUID? = nil,
+        cloudFolderID: String? = nil,
+        cloudBreadcrumbs: [CloudBreadcrumb] = [],
+        activeArchiveURL: URL? = nil,
+        archiveInternalPath: String = ""
+    ) {
+        self.id = id
+        self.currentURL = currentURL
+        self.backStack = backStack
+        self.forwardStack = forwardStack
+        self.customTitle = customTitle
+        self.activeServerID = activeServerID
+        self.remotePath = remotePath
+        self.activeCloudAccountID = activeCloudAccountID
+        self.cloudFolderID = cloudFolderID
+        self.cloudBreadcrumbs = cloudBreadcrumbs
+        self.activeArchiveURL = activeArchiveURL
+        self.archiveInternalPath = archiveInternalPath
+    }
+
+    public var displayTitle: String {
+        if let customTitle, !customTitle.isEmpty { return customTitle }
+        if activeCloudAccountID != nil {
+            return cloudBreadcrumbs.last?.name ?? currentURL.lastPathComponent
+        }
+        if let archiveURL = activeArchiveURL ?? ArchiveLocationURL.parse(currentURL)?.archiveURL {
+            let internalPath =
+                archiveInternalPath.isEmpty
+                ? (ArchiveLocationURL.parse(currentURL)?.internalPath ?? "")
+                : archiveInternalPath
+            if !internalPath.isEmpty {
+                return (internalPath as NSString).lastPathComponent
+            }
+            return archiveURL.lastPathComponent
+        }
+        if let remotePath, activeServerID != nil {
+            let trimmed = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed == "/" { return "/" }
+            return (trimmed as NSString).lastPathComponent
+        }
+        let name = currentURL.lastPathComponent
+        return name.isEmpty ? currentURL.path : name
+    }
+}
+
+public struct PaneState: Identifiable, Sendable {
+    public let id: UUID
+    public var paneTabs: [PaneTabItem]
+    public var activePaneTabID: UUID
     public var viewMode: ViewMode
     public var sortKey: SortKey = .dateAdded
     public var sortAscending: Bool = false
-    public var groupBy: GroupByKey = .date
+    public var groupBy: GroupByKey = .dateAdded
     public var searchQuery: String = ""
     public var searchScope: SearchScope = .currentFolder
     public var searchMatchContent: Bool = false
@@ -2079,17 +2238,95 @@ public struct PaneState: Identifiable, Sendable {
     public var activeRawSpotlightScopes: [String]? = nil
     public var entries: [FileEntry] = []
     public var selection: Set<URL> = []
-    public var activeServerID: UUID?
-    public var remotePath: String?
     public var resolvedSelectedEntries: [FileEntry] = []
-    public var activeCloudAccountID: UUID? = nil
-    public var cloudFolderID: String? = nil
-    public var cloudBreadcrumbs: [CloudBreadcrumb] = []
-    public var activeArchiveURL: URL? = nil
-    public var archiveInternalPath: String = ""
     public var archiveAllEntries: [ArchiveEntry] = []
     public var archiveErrorMessage: String? = nil
     public var loadState: PaneLoadState = .idle
+
+    private var activePaneTabIndex: Int {
+        paneTabs.firstIndex(where: { $0.id == activePaneTabID }) ?? 0
+    }
+
+    public var activePaneTab: PaneTabItem {
+        get {
+            paneTabs[safe: activePaneTabIndex] ?? PaneTabItem(id: activePaneTabID, currentURL: FileManager.default.homeDirectoryForCurrentUser)
+        }
+        set {
+            if let idx = paneTabs.firstIndex(where: { $0.id == activePaneTabID }) {
+                paneTabs[idx] = newValue
+            } else if !paneTabs.isEmpty {
+                paneTabs[0] = newValue
+                activePaneTabID = newValue.id
+            } else {
+                paneTabs = [newValue]
+                activePaneTabID = newValue.id
+            }
+        }
+    }
+
+    private mutating func mutateActivePaneTab(_ body: (inout PaneTabItem) -> Void) {
+        if let idx = paneTabs.firstIndex(where: { $0.id == activePaneTabID }) {
+            body(&paneTabs[idx])
+        } else if !paneTabs.isEmpty {
+            activePaneTabID = paneTabs[0].id
+            body(&paneTabs[0])
+        } else {
+            var tab = PaneTabItem(id: activePaneTabID, currentURL: FileManager.default.homeDirectoryForCurrentUser)
+            body(&tab)
+            paneTabs = [tab]
+            activePaneTabID = tab.id
+        }
+    }
+
+    public var currentURL: URL {
+        get { activePaneTab.currentURL }
+        set { mutateActivePaneTab { $0.currentURL = newValue } }
+    }
+
+    public var backStack: [URL] {
+        get { activePaneTab.backStack }
+        set { mutateActivePaneTab { $0.backStack = newValue } }
+    }
+
+    public var forwardStack: [URL] {
+        get { activePaneTab.forwardStack }
+        set { mutateActivePaneTab { $0.forwardStack = newValue } }
+    }
+
+    public var activeServerID: UUID? {
+        get { activePaneTab.activeServerID }
+        set { mutateActivePaneTab { $0.activeServerID = newValue } }
+    }
+
+    public var remotePath: String? {
+        get { activePaneTab.remotePath }
+        set { mutateActivePaneTab { $0.remotePath = newValue } }
+    }
+
+    public var activeCloudAccountID: UUID? {
+        get { activePaneTab.activeCloudAccountID }
+        set { mutateActivePaneTab { $0.activeCloudAccountID = newValue } }
+    }
+
+    public var cloudFolderID: String? {
+        get { activePaneTab.cloudFolderID }
+        set { mutateActivePaneTab { $0.cloudFolderID = newValue } }
+    }
+
+    public var cloudBreadcrumbs: [CloudBreadcrumb] {
+        get { activePaneTab.cloudBreadcrumbs }
+        set { mutateActivePaneTab { $0.cloudBreadcrumbs = newValue } }
+    }
+
+    public var activeArchiveURL: URL? {
+        get { activePaneTab.activeArchiveURL }
+        set { mutateActivePaneTab { $0.activeArchiveURL = newValue } }
+    }
+
+    public var archiveInternalPath: String {
+        get { activePaneTab.archiveInternalPath }
+        set { mutateActivePaneTab { $0.archiveInternalPath = newValue } }
+    }
 
     public static func makeLocalLoadErrorState(error: DirectoryLoadError, canGoUp: Bool) -> PaneLoadState {
         var actions: [PaneLoadAction] = []
@@ -2110,6 +2347,16 @@ public struct PaneState: Identifiable, Sendable {
 
     public var isBrowsingArchive: Bool {
         activeArchiveURL != nil || ArchiveLocationURL.isArchiveURL(currentURL)
+    }
+
+    public var searchBackend: PaneSearchBackend {
+        if activeCloudAccountID != nil {
+            return .cloud
+        }
+        if activeServerID != nil {
+            return .remote
+        }
+        return .local
     }
 
     public var localLoadError: DirectoryLoadError? {
@@ -2211,7 +2458,7 @@ public struct PaneState: Identifiable, Sendable {
         viewMode: ViewMode = .list,
         sortKey: SortKey = .dateAdded,
         sortAscending: Bool = false,
-        groupBy: GroupByKey = .date,
+        groupBy: GroupByKey = .dateAdded,
         activeServerID: UUID? = nil,
         remotePath: String? = nil,
         activeCloudAccountID: UUID? = nil,
@@ -2224,21 +2471,36 @@ public struct PaneState: Identifiable, Sendable {
         archiveInternalPath: String = "",
         archiveAllEntries: [ArchiveEntry] = [],
         archiveErrorMessage: String? = nil,
-        loadState: PaneLoadState = .idle
+        loadState: PaneLoadState = .idle,
+        paneTabs: [PaneTabItem]? = nil,
+        activePaneTabID: UUID? = nil
     ) {
         self.id = id
-        self.currentURL = currentURL
+        if let paneTabs, !paneTabs.isEmpty {
+            self.paneTabs = paneTabs
+            if let activePaneTabID, paneTabs.contains(where: { $0.id == activePaneTabID }) {
+                self.activePaneTabID = activePaneTabID
+            } else {
+                self.activePaneTabID = paneTabs[0].id
+            }
+        } else {
+            let initialTab = PaneTabItem(
+                currentURL: currentURL,
+                activeServerID: activeServerID,
+                remotePath: remotePath,
+                activeCloudAccountID: activeCloudAccountID,
+                cloudFolderID: cloudFolderID,
+                cloudBreadcrumbs: cloudBreadcrumbs,
+                activeArchiveURL: activeArchiveURL,
+                archiveInternalPath: archiveInternalPath
+            )
+            self.paneTabs = [initialTab]
+            self.activePaneTabID = initialTab.id
+        }
         self.viewMode = viewMode
         self.sortKey = sortKey
         self.sortAscending = sortAscending
         self.groupBy = groupBy
-        self.activeServerID = activeServerID
-        self.remotePath = remotePath
-        self.activeCloudAccountID = activeCloudAccountID
-        self.cloudFolderID = cloudFolderID
-        self.cloudBreadcrumbs = cloudBreadcrumbs
-        self.activeArchiveURL = activeArchiveURL
-        self.archiveInternalPath = archiveInternalPath
         self.archiveAllEntries = archiveAllEntries
         self.archiveErrorMessage = archiveErrorMessage
         if loadState != .idle {
@@ -2280,6 +2542,163 @@ public struct PaneState: Identifiable, Sendable {
     public var canGoForward: Bool { !forwardStack.isEmpty }
 }
 
+public struct SyncRelativeDelta: Equatable, Hashable, Sendable {
+    public let upLevels: Int
+    public let downSegments: [String]
+
+    public init(upLevels: Int = 0, downSegments: [String] = []) {
+        self.upLevels = max(0, upLevels)
+        self.downSegments = downSegments
+    }
+}
+
+public enum SyncBrowseAnchor: Equatable, Hashable, Sendable {
+    case local(URL)
+    case remote(serverID: UUID, basePath: String)
+    case cloud(accountID: UUID, rootFolderID: String, breadcrumbs: [CloudBreadcrumb])
+
+    public static func from(pane: PaneState) -> SyncBrowseAnchor? {
+        if pane.isBrowsingArchive {
+            return nil
+        }
+        if let cloudID = pane.activeCloudAccountID {
+            let folderID = pane.cloudFolderID ?? pane.cloudBreadcrumbs.last?.id ?? "root"
+            let crumbs: [CloudBreadcrumb]
+            if pane.cloudBreadcrumbs.isEmpty {
+                crumbs = [CloudBreadcrumb(id: folderID, name: folderID)]
+            } else {
+                crumbs = pane.cloudBreadcrumbs
+            }
+            return .cloud(accountID: cloudID, rootFolderID: folderID, breadcrumbs: crumbs)
+        }
+        if let serverID = pane.activeServerID {
+            let normalized = normalizeRemotePath(pane.remotePath ?? "/")
+            return .remote(serverID: serverID, basePath: normalized)
+        }
+        if pane.currentURL.isFileURL {
+            return .local(pane.currentURL.standardizedFileURL)
+        }
+        return nil
+    }
+
+    public static func normalizeRemotePath(_ path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "/" else { return "/" }
+        let parts = trimmed.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." }
+        guard !parts.isEmpty else { return "/" }
+        return "/" + parts.joined(separator: "/")
+    }
+
+    public static func remoteSegments(_ path: String) -> [String] {
+        let normalized = normalizeRemotePath(path)
+        guard normalized != "/" else { return [] }
+        return normalized.split(separator: "/").map(String.init).filter { !$0.isEmpty }
+    }
+
+    private static func localSegments(_ url: URL) -> [String] {
+        url.standardizedFileURL.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+    }
+
+    /// Computes the relative path delta from `self` (the anchor) to `current` (the current location).
+    /// Returns `nil` when `current` belongs to a different backend, server, or cloud account.
+    public func relativeDelta(to current: SyncBrowseAnchor) -> SyncRelativeDelta? {
+        switch (self, current) {
+        case (.local(let anchorURL), .local(let currentURL)):
+            let anchorParts = Self.localSegments(anchorURL)
+            let currentParts = Self.localSegments(currentURL)
+            var common = 0
+            while common < anchorParts.count, common < currentParts.count, anchorParts[common] == currentParts[common] {
+                common += 1
+            }
+            return SyncRelativeDelta(
+                upLevels: anchorParts.count - common,
+                downSegments: Array(currentParts.dropFirst(common))
+            )
+
+        case (.remote(let anchorSrv, let anchorPath), .remote(let currentSrv, let currentPath)):
+            guard anchorSrv == currentSrv else { return nil }
+            let anchorParts = Self.remoteSegments(anchorPath)
+            let currentParts = Self.remoteSegments(currentPath)
+            var common = 0
+            while common < anchorParts.count, common < currentParts.count, anchorParts[common] == currentParts[common] {
+                common += 1
+            }
+            return SyncRelativeDelta(
+                upLevels: anchorParts.count - common,
+                downSegments: Array(currentParts.dropFirst(common))
+            )
+
+        case (.cloud(let anchorAcc, _, let anchorCrumbs), .cloud(let currentAcc, _, let currentCrumbs)):
+            guard anchorAcc == currentAcc else { return nil }
+            var common = 0
+            while common < anchorCrumbs.count, common < currentCrumbs.count, anchorCrumbs[common].id == currentCrumbs[common].id {
+                common += 1
+            }
+            guard common > 0 else { return nil }
+            let down = currentCrumbs.dropFirst(common).map(\.name)
+            return SyncRelativeDelta(
+                upLevels: anchorCrumbs.count - common,
+                downSegments: down
+            )
+
+        default:
+            return nil
+        }
+    }
+
+    /// Applies `delta` to a `.local` anchor, returning the target local URL if within root bounds.
+    public func applyingLocal(_ delta: SyncRelativeDelta) -> URL? {
+        guard case .local(let anchorURL) = self else { return nil }
+        var parts = Self.localSegments(anchorURL)
+        guard delta.upLevels <= parts.count else { return nil }
+        if delta.upLevels > 0 {
+            parts.removeLast(delta.upLevels)
+        }
+        for seg in delta.downSegments {
+            guard !seg.isEmpty, seg != ".", seg != "..", !seg.contains("/") else { return nil }
+            parts.append(seg)
+        }
+        var result = URL(fileURLWithPath: "/", isDirectory: true)
+        for seg in parts {
+            result.appendPathComponent(seg, isDirectory: true)
+        }
+        return result.standardizedFileURL
+    }
+
+    /// Applies `delta` to a `.remote` anchor, returning `(serverID, targetRemotePath)` if within root bounds.
+    public func applyingRemote(_ delta: SyncRelativeDelta) -> (serverID: UUID, path: String)? {
+        guard case .remote(let serverID, let basePath) = self else { return nil }
+        var parts = Self.remoteSegments(basePath)
+        guard delta.upLevels <= parts.count else { return nil }
+        if delta.upLevels > 0 {
+            parts.removeLast(delta.upLevels)
+        }
+        for seg in delta.downSegments {
+            guard !seg.isEmpty, seg != ".", seg != "..", !seg.contains("/") else { return nil }
+            parts.append(seg)
+        }
+        let targetPath = parts.isEmpty ? "/" : "/" + parts.joined(separator: "/")
+        return (serverID, targetPath)
+    }
+
+    /// Applies `delta` to a `.cloud` anchor, returning the starting folder ID, base breadcrumbs, and remaining child segments to resolve.
+    public func applyingCloud(_ delta: SyncRelativeDelta) -> (
+        accountID: UUID, startFolderID: String, baseBreadcrumbs: [CloudBreadcrumb], downSegments: [String]
+    )? {
+        guard case .cloud(let accountID, let rootFolderID, let breadcrumbs) = self else { return nil }
+        for seg in delta.downSegments {
+            guard !seg.isEmpty, seg != ".", seg != "..", !seg.contains("/") else { return nil }
+        }
+        if delta.upLevels == 0 {
+            return (accountID, rootFolderID, breadcrumbs, delta.downSegments)
+        }
+        guard delta.upLevels < breadcrumbs.count else { return nil }
+        let trimmed = Array(breadcrumbs.dropLast(delta.upLevels))
+        guard let last = trimmed.last else { return nil }
+        return (accountID, last.id, trimmed, delta.downSegments)
+    }
+}
+
 public struct WindowTab: Identifiable, Sendable {
     public static let maxFreeLayoutPaneCount = 6
 
@@ -2290,6 +2709,7 @@ public struct WindowTab: Identifiable, Sendable {
     public var panes: [PaneState]
     public var activePaneID: UUID
     public var syncBrowsing: Bool = false
+    public var syncBrowseAnchors: [UUID: SyncBrowseAnchor] = [:]
     public var customSplitTree: PaneSplitNode? = nil
 
     public init(
@@ -2300,6 +2720,7 @@ public struct WindowTab: Identifiable, Sendable {
         panes: [PaneState],
         activePaneID: UUID? = nil,
         syncBrowsing: Bool = false,
+        syncBrowseAnchors: [UUID: SyncBrowseAnchor] = [:],
         customSplitTree: PaneSplitNode? = nil
     ) {
         self.id = id
@@ -2309,6 +2730,7 @@ public struct WindowTab: Identifiable, Sendable {
         self.panes = panes
         self.activePaneID = activePaneID ?? panes.first?.id ?? UUID()
         self.syncBrowsing = syncBrowsing
+        self.syncBrowseAnchors = syncBrowseAnchors
         self.customSplitTree = customSplitTree
     }
 

@@ -28,6 +28,7 @@ struct PluginSystemTests {
         var activeDir: URL?
         var selectedEntries: [FileEntry] = []
         var chosenFolderToReturn: URL?
+        var chooseFolderAsyncDelayNanoseconds: UInt64 = 0
         var lastChooseFolderDefault: URL?
         var lastChooseFolderTitle: String?
         var revealedURLs: [URL] = []
@@ -39,9 +40,12 @@ struct PluginSystemTests {
 
         func activeSelectedEntries() -> [FileEntry] { selectedEntries }
 
-        func chooseFolder(defaultDirectory: URL?, title: String?) -> URL? {
+        func chooseFolder(defaultDirectory: URL?, title: String?) async -> URL? {
             lastChooseFolderDefault = defaultDirectory
             lastChooseFolderTitle = title
+            if chooseFolderAsyncDelayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: chooseFolderAsyncDelayNanoseconds)
+            }
             return chosenFolderToReturn
         }
 
@@ -188,6 +192,29 @@ struct PluginSystemTests {
                 zf.writestr('manifest.json', '{}')
             """,
             zipURL.path,
+        ]
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+    }
+
+    private static func createTarArchive(from sourceDir: URL, to archiveURL: URL) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = [
+            "-c",
+            """
+            import os, sys, tarfile
+            src, dst = sys.argv[1], sys.argv[2]
+            with tarfile.open(dst, 'w') as tf:
+                for root, _, files in os.walk(src):
+                    for f in files:
+                        full = os.path.join(root, f)
+                        rel = os.path.relpath(full, src)
+                        tf.add(full, arcname=rel)
+            """,
+            sourceDir.path,
+            archiveURL.path,
         ]
         try process.run()
         process.waitUntilExit()
@@ -458,6 +485,39 @@ struct PluginSystemTests {
         }
     }
 
+    @MainActor
+    @Test("PluginManager returns installFailed when unzip fails to extract a .zip archive")
+    func managerFailingZipExtractionReturnsInstallFailed() throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-manager-unzip-fail-test")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let builtInDir = workspace.appendingPathComponent("BuiltIn", isDirectory: true)
+        let installedDir = workspace.appendingPathComponent("Installed", isDirectory: true)
+        let dataDir = workspace.appendingPathComponent("PluginData", isDirectory: true)
+        let sourceDir = workspace.appendingPathComponent("tar-src", isDirectory: true)
+        try Self.writePluginFixture(at: sourceDir, id: "com.gotoo.badzip", name: "Bad Zip", version: "1.0.0")
+
+        // Valid tar archive with a .zip suffix passes tar -tvf safety validation, then fails in /usr/bin/unzip.
+        let nonZipArchive = workspace.appendingPathComponent("not-a-zip.gotooplugin.zip")
+        try Self.createTarArchive(from: sourceDir, to: nonZipArchive)
+
+        let settingsBox = SettingsBox(PluginSystemSettings(enabled: true))
+        let manager = PluginManager(
+            builtInDirectory: builtInDir,
+            installedDirectory: installedDir,
+            pluginDataDirectory: dataDir,
+            settingsProvider: { settingsBox.value },
+            settingsUpdater: { mutate in mutate(&settingsBox.value) }
+        )
+
+        let result = manager.installPlugin(from: nonZipArchive)
+        if case .failure(.installFailed(let message)) = result {
+            #expect(!message.isEmpty)
+        } else {
+            Issue.record("Expected installFailed when unzip fails to extract archive, got \(result)")
+        }
+    }
+
     // MARK: - 4. PluginSchemeHandler 资源加载、防穿越与 CSP
 
     @MainActor
@@ -629,8 +689,9 @@ struct PluginSystemTests {
             Issue.record("Expected storage_limit_exceeded for > 4 MB payload")
         }
 
-        // 2.5) workspace.chooseFolder 正常选择与取消
+        // 2.5) workspace.chooseFolder 正常选择（含异步挂起）与取消
         hostContext.chosenFolderToReturn = saveDir
+        hostContext.chooseFolderAsyncDelayNanoseconds = 1_000_000
         let chosenRes = try await bridge.handleRequest(
             method: "workspace.chooseFolder",
             params: ["defaultPath": saveDir.path, "title": "选择保存目录"]
@@ -640,6 +701,7 @@ struct PluginSystemTests {
         #expect(hostContext.lastChooseFolderTitle == "选择保存目录")
 
         hostContext.chosenFolderToReturn = nil
+        hostContext.chooseFolderAsyncDelayNanoseconds = 0
         let cancelledRes = try await bridge.handleRequest(method: "workspace.chooseFolder", params: [:]).get()
         #expect((cancelledRes["cancelled"] as? Bool) == true)
         #expect(cancelledRes["path"] is NSNull)
@@ -785,6 +847,103 @@ struct PluginSystemTests {
                 Issue.record("Expected unsafe_path for system/symlink dir \(dirPath)")
             }
         }
+
+        // 4.5) 目录白名单授权：未选择目录被 directory_not_authorized 拦截；chooseFolder 授权后放行；切栏后仍允许原地覆写已打开文件
+        let unchosenDir = workspace.appendingPathComponent("unchosen", isDirectory: true)
+        try FileManager.default.createDirectory(at: unchosenDir, withIntermediateDirectories: true)
+
+        let deniedUnchosen = await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": unchosenDir.path,
+                "suggestedFileName": "blocked.md",
+                "content": "should not write",
+            ]
+        )
+        if case .failure(let err) = deniedUnchosen {
+            #expect(err.code == "directory_not_authorized")
+        } else {
+            Issue.record("Expected directory_not_authorized for unchosen directory outside activeDir")
+        }
+        #expect(!FileManager.default.fileExists(atPath: unchosenDir.appendingPathComponent("blocked.md").path))
+
+        hostContext.chosenFolderToReturn = unchosenDir
+        _ = try await bridge.handleRequest(
+            method: "workspace.chooseFolder",
+            params: ["defaultPath": unchosenDir.path]
+        ).get()
+        hostContext.chosenFolderToReturn = nil
+
+        let savedAfterChoose = try await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": unchosenDir.path,
+                "suggestedFileName": "authorized.md",
+                "content": "ok after chooseFolder",
+                "revealInMiddlePane": false,
+            ]
+        ).get()
+        #expect((savedAfterChoose["saved"] as? Bool) == true)
+        #expect(try String(contentsOf: unchosenDir.appendingPathComponent("authorized.md"), encoding: .utf8) == "ok after chooseFolder")
+
+        // 宿主打开另一个未授权目录中的文件后，切走 activeDir，原地 overwrite 该文件仍放行，但在同目录新建文件被拒
+        let openedOnlyDir = workspace.appendingPathComponent("opened-only", isDirectory: true)
+        try FileManager.default.createDirectory(at: openedOnlyDir, withIntermediateDirectories: true)
+        let hostOpenedFile = openedOnlyDir.appendingPathComponent("ledger.calc.md")
+        try Data("1 + 1\n".utf8).write(to: hostOpenedFile)
+        let hostOpenedPayload = try #require(PluginBridgeHandler.makeOpenedFilePayload(for: hostOpenedFile))
+        bridge.registerHostOpenedFile(canonicalURL: hostOpenedFile, payload: hostOpenedPayload)
+
+        let otherActiveDir = workspace.appendingPathComponent("other-active", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherActiveDir, withIntermediateDirectories: true)
+        let symlinkToOtherActive = workspace.appendingPathComponent("link-to-other-active", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkToOtherActive, withDestinationURL: otherActiveDir)
+        hostContext.activeDir = symlinkToOtherActive
+
+        let inPlaceAfterSwitch = try await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": openedOnlyDir.path,
+                "suggestedFileName": "ledger.calc.md",
+                "content": "2 + 2\n",
+                "conflictPolicy": "overwrite",
+                "revealInMiddlePane": false,
+            ]
+        ).get()
+        #expect((inPlaceAfterSwitch["overwritten"] as? Bool) == true)
+        #expect(try String(contentsOf: hostOpenedFile, encoding: .utf8) == "2 + 2\n")
+
+        let newFileInOpenedOnlyDir = await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": openedOnlyDir.path,
+                "suggestedFileName": "sneaky.md",
+                "content": "blocked",
+                "conflictPolicy": "overwrite",
+                "revealInMiddlePane": false,
+            ]
+        )
+        if case .failure(let err) = newFileInOpenedOnlyDir {
+            #expect(err.code == "directory_not_authorized")
+        } else {
+            Issue.record("Expected directory_not_authorized when creating new file in non-authorized opened-file parent dir")
+        }
+        #expect(!FileManager.default.fileExists(atPath: openedOnlyDir.appendingPathComponent("sneaky.md").path))
+
+        // 符号链接 activeDir 与真实路径 canonicalDir 匹配放行
+        let savedViaCanonicalActive = try await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": otherActiveDir.path,
+                "suggestedFileName": "via-symlink-active.md",
+                "content": "symlink ok",
+                "revealInMiddlePane": false,
+            ]
+        ).get()
+        #expect((savedViaCanonicalActive["saved"] as? Bool) == true)
+
+        // 恢复原 activeDir
+        hostContext.activeDir = saveDir
 
         // clipboard & ui.showStatus
         _ = try await bridge.handleRequest(method: "clipboard.writeText", params: ["text": "700.11"]).get()
@@ -1589,5 +1748,459 @@ struct PluginSystemTests {
             ) as? String
         #expect(unauthorizedMessage?.contains("overwrite_not_authorized") == true, "Got: \(String(describing: unauthorizedMessage))")
         #expect(try String(contentsOf: unopenedFile, encoding: .utf8) == "DO NOT OVERWRITE\n")
+    }
+
+    // MARK: - 12. 乐观冲突检测、内容哈希、脏态通道与关闭/退出/重载守卫
+
+    @MainActor
+    @Test("PluginBridgeHandler reports contentHash, enforces optimistic file_conflict checks, refreshes opened file, and tracks dirty state")
+    func bridgeContentHashConflictDetectionRefreshAndDirtyState() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-conflict-bridge-test")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let pluginDir = workspace.appendingPathComponent("calc-plugin", isDirectory: true)
+        try Self.writePluginFixture(
+            at: pluginDir,
+            id: "com.gotoo.calculator",
+            permissions: ["theme.read", "storage.local", "workspace.read.metadata", "workspace.saveFile"]
+        )
+        let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let loaded = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .builtIn, isEnabled: true)
+
+        let docsDir = workspace.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        let calcFile = docsDir.appendingPathComponent("budget.calc.md")
+        let siblingFile = docsDir.appendingPathComponent("unopened.calc.md")
+        let initialContent = "# budget\n\n<!-- gotoo-calculator-raw\n100 + 200\n-->\n"
+        try Data(initialContent.utf8).write(to: calcFile)
+        try Data("KEEP ME\n".utf8).write(to: siblingFile)
+
+        let hostContext = MockPluginHostContext()
+        hostContext.activeDir = docsDir
+        let bridge = PluginBridgeHandler(
+            plugin: loaded,
+            hostContext: hostContext,
+            pluginDataDirectory: workspace.appendingPathComponent("data", isDirectory: true)
+        )
+
+        // 1) makeOpenedFileEntry 返回 SHA-256 contentHash 与 modifiedAt
+        let openedEntry = try #require(PluginBridgeHandler.makeOpenedFileEntry(for: calcFile))
+        let expectedInitialHash = PluginBridgeHandler.sha256Hex(of: Data(initialContent.utf8))
+        let initialHash = try #require(openedEntry.payload["contentHash"] as? String)
+        let initialModifiedAt = try #require(openedEntry.payload["modifiedAt"] as? String)
+        #expect(initialHash == expectedInitialHash)
+        #expect(!initialModifiedAt.isEmpty)
+
+        bridge.registerHostOpenedFile(canonicalURL: openedEntry.canonicalURL, payload: openedEntry.payload)
+
+        // 2) 匹配 expectedContentHash + expectedModifiedAt 的覆写成功并返回新哈希与修改时间
+        let v2Content = "# budget\n\n<!-- gotoo-calculator-raw\n100 + 250\n-->\n"
+        let saveV2 = try await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": docsDir.path,
+                "suggestedFileName": "budget.calc.md",
+                "content": v2Content,
+                "conflictPolicy": "overwrite",
+                "expectedModifiedAt": initialModifiedAt,
+                "expectedContentHash": initialHash,
+                "revealInMiddlePane": false,
+            ]
+        ).get()
+        let v2Hash = try #require(saveV2["contentHash"] as? String)
+        let v2ModifiedAt = try #require(saveV2["modifiedAt"] as? String)
+        #expect(v2Hash == PluginBridgeHandler.sha256Hex(of: Data(v2Content.utf8)))
+        #expect(v2Hash != initialHash)
+        #expect(!v2ModifiedAt.isEmpty)
+
+        // 3) 外部进程修改磁盘文件后，携带旧 expectedContentHash/expectedModifiedAt 的覆写必须返回 file_conflict 且不破坏磁盘
+        let externalContent = "# budget\n\n<!-- gotoo-calculator-raw\n999 + 1\n-->\n"
+        try Data(externalContent.utf8).write(to: calcFile)
+        let conflictResult = await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": docsDir.path,
+                "suggestedFileName": "budget.calc.md",
+                "content": "LOCAL STALE OVERWRITE",
+                "conflictPolicy": "overwrite",
+                "expectedModifiedAt": v2ModifiedAt,
+                "expectedContentHash": v2Hash,
+                "revealInMiddlePane": false,
+            ]
+        )
+        if case .failure(let err) = conflictResult {
+            #expect(err.code == "file_conflict")
+        } else {
+            Issue.record("Expected file_conflict when disk content diverged from expectedContentHash")
+        }
+        #expect(try String(contentsOf: calcFile, encoding: .utf8) == externalContent)
+
+        // 4) workspace.getOpenedFile(refresh: true) 重新读取磁盘最新内容与哈希
+        let refreshedPayload = try await bridge.handleRequest(
+            method: "workspace.getOpenedFile",
+            params: ["refresh": true]
+        ).get()
+        let refreshedFile = try #require(refreshedPayload["file"] as? [String: Any])
+        #expect((refreshedFile["content"] as? String) == externalContent)
+        #expect((refreshedFile["contentHash"] as? String) == PluginBridgeHandler.sha256Hex(of: Data(externalContent.utf8)))
+
+        // 5) 未授权的同目录兄弟文件即使在显式覆写模式下仍被 overwrite_not_authorized 拦截
+        let unauthorized = await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": docsDir.path,
+                "suggestedFileName": "unopened.calc.md",
+                "content": "BAD",
+                "conflictPolicy": "overwrite",
+                "revealInMiddlePane": false,
+            ]
+        )
+        if case .failure(let err) = unauthorized {
+            #expect(err.code == "overwrite_not_authorized")
+        } else {
+            Issue.record("Expected overwrite_not_authorized for unopened sibling file")
+        }
+        #expect(try String(contentsOf: siblingFile, encoding: .utf8) == "KEEP ME\n")
+
+        // 6) workspace.setDirtyState 更新 bridge.dirtyState 并回调 onDirtyStateChanged
+        var observedStates: [PluginDirtyState] = []
+        bridge.onDirtyStateChanged = { observedStates.append($0) }
+
+        _ = try await bridge.handleRequest(
+            method: "workspace.setDirtyState",
+            params: [
+                "isDirty": true,
+                "dirtyFiles": [calcFile.path],
+                "activeFilePath": calcFile.path,
+                "activeFileName": "budget.calc.md",
+            ]
+        ).get()
+        #expect(bridge.dirtyState.isDirty)
+        #expect(bridge.dirtyState.dirtyFiles == [calcFile.path])
+        #expect(bridge.dirtyState.activeFileName == "budget.calc.md")
+        #expect(observedStates.last == bridge.dirtyState)
+
+        _ = try await bridge.handleRequest(
+            method: "workspace.setDirtyState",
+            params: [
+                "isDirty": false,
+                "dirtyFiles": [],
+                "activeFilePath": calcFile.path,
+                "activeFileName": "budget.calc.md",
+            ]
+        ).get()
+        #expect(!bridge.dirtyState.isDirty)
+        #expect(observedStates.count == 2)
+    }
+
+    @MainActor
+    @Test("RightPanelContainerView guards dirty plugin teardown on syncPlugins and reloadActivePluginIfNeeded")
+    func rightPanelDirtyGuardsForSyncAndReload() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-rightpanel-dirty-guard")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let pluginDir = workspace.appendingPathComponent("calc", isDirectory: true)
+        try Self.writePluginFixture(at: pluginDir, id: "com.gotoo.calculator", name: "灵算", permissions: ["theme.read"])
+        let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let loaded = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .builtIn, isEnabled: true)
+
+        let previewPanel = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
+        let terminalPanel = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
+        let container = RightPanelContainerView(
+            previewPanel: previewPanel,
+            terminalPanel: terminalPanel,
+            frame: NSRect(x: 0, y: 0, width: 300, height: 480)
+        )
+        defer {
+            WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = nil
+            container.teardownAllPluginHosts()
+        }
+
+        let settings = PluginSystemSettings()
+        container.syncPlugins([loaded], pluginSystemSettings: settings, notifyOnFallback: false)
+        #expect(container.showPlugin(id: loaded.id, notify: false))
+        let host = try #require(container.activePluginWebViewHost)
+
+        // 标记插件存在未保存绑定文件改动
+        host.bridgeHandler.updateDirtyState(
+            PluginDirtyState(
+                isDirty: true,
+                dirtyFiles: ["/tmp/budget.calc.md"],
+                activeFilePath: "/tmp/budget.calc.md",
+                activeFileName: "budget.calc.md"
+            )
+        )
+        #expect(container.hasDirtyPluginHosts)
+        #expect(container.dirtyPluginFileNames == ["budget.calc.md"])
+
+        // 1) syncPlugins 停用插件时选择 Cancel -> 保留脏宿主不被销毁
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, _, _, _, _ in .cancel }
+        container.syncPlugins([], pluginSystemSettings: settings, notifyOnFallback: false)
+        await container.pendingDirtyPluginGuardTaskForTesting?.value
+        #expect(container.cachedPluginHostCountForTesting == 1)
+        #expect(container.hasDirtyPluginHosts)
+
+        // 2) reloadActivePluginIfNeeded 选择 Cancel -> 不重载、保持脏态
+        var discardCalled = false
+        host.discardDirtyOverrideForTesting = {
+            discardCalled = true
+            host.bridgeHandler.updateDirtyState(PluginDirtyState())
+        }
+        container.reloadActivePluginIfNeeded()
+        await container.pendingDirtyPluginGuardTaskForTesting?.value
+        #expect(!discardCalled)
+        #expect(container.hasDirtyPluginHosts)
+
+        // 3) syncPlugins 选择 Save -> 调用 saveDirtyBoundFiles 并在成功后销毁宿主
+        var saveCalled = false
+        host.saveDirtyOverrideForTesting = {
+            saveCalled = true
+            host.bridgeHandler.updateDirtyState(PluginDirtyState())
+            return .saved
+        }
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, _, _, _, _ in .save }
+        container.syncPlugins([], pluginSystemSettings: settings, notifyOnFallback: false)
+        await container.pendingDirtyPluginGuardTaskForTesting?.value
+        #expect(saveCalled)
+        #expect(container.cachedPluginHostCountForTesting == 0)
+        #expect(!container.hasDirtyPluginHosts)
+    }
+
+    @MainActor
+    @Test("MainWindowController protects dirty auto-opened calculator, opens .calc.md into hidden right panel, and guards close/quit")
+    func mainWindowDirtyGuardsAutoOpenOpenEntryAndAppTerminate() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-mwc-dirty-guard")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let calcFile = workspace.appendingPathComponent("travel.calc.md")
+        let otherFile = workspace.appendingPathComponent("notes.txt")
+        try Data("# travel\n\n<!-- gotoo-calculator-raw\n50 + 25\n-->\n".utf8).write(to: calcFile)
+        try Data("plain text\n".utf8).write(to: otherFile)
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        controller.bootstrap()
+        let appDelegate = AppDelegate()
+        appDelegate.setMainControllerForTesting(controller)
+        defer {
+            WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = nil
+            appDelegate.replyToApplicationShouldTerminateOverrideForTesting = nil
+            appDelegate.setMainControllerForTesting(nil)
+            controller.rightPanelContainer.teardownAllPluginHosts()
+            controller.close()
+        }
+
+        // 1) 右栏隐藏时通过 openEntry 打开 .calc.md -> 自动展开右栏并切到灵算插件
+        controller.setRightPanelVisible(false)
+        #expect(!controller.isRightPanelVisible)
+        let activePaneID = try #require(controller.state.activePane?.id)
+        controller.openEntry(FileEntry(url: calcFile, isDirectory: false), inPane: activePaneID)
+        #expect(controller.isRightPanelVisible)
+        let host = try #require(controller.rightPanelContainer.activePluginWebViewHost)
+
+        // 2) 在已展开的检查器右栏中选中 .calc.md 自动切入灵算插件后，一旦插件变脏，清空 rightPanelAutoOpenedFromFileSelection，点击其他文件不再自动回退
+        controller.setRightPanelVisible(true)
+        controller.rightPanelContainer.setMode(.preview, notify: true)
+        controller.handleSelectionChangedForTesting(
+            paneID: activePaneID,
+            entries: [FileEntry(url: calcFile, isDirectory: false)]
+        )
+        #expect(controller.isRightPanelVisible)
+        #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting)
+
+        let autoHost = try #require(controller.rightPanelContainer.activePluginWebViewHost)
+        autoHost.bridgeHandler.updateDirtyState(
+            PluginDirtyState(
+                isDirty: true,
+                dirtyFiles: [calcFile.path],
+                activeFilePath: calcFile.path,
+                activeFileName: "travel.calc.md"
+            )
+        )
+        #expect(!controller.rightPanelAutoOpenedFromFileSelectionForTesting)
+
+        controller.handleSelectionChangedForTesting(
+            paneID: activePaneID,
+            entries: [FileEntry(url: otherFile, isDirectory: false)]
+        )
+        #expect(controller.isRightPanelVisible, "Dirty calculator must stay visible when another file is selected")
+        #expect(controller.rightPanelContainer.mode == .plugin)
+        _ = host
+
+        // 3) windowShouldClose 在存在未保存改动时拦截关闭并尊重 Cancel
+        let window = try #require(controller.window)
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, _, _, _, _ in .cancel }
+        let immediateClose = controller.windowShouldClose(window)
+        #expect(!immediateClose)
+        await controller.pendingCloseConfirmationTaskForTesting?.value
+        #expect(controller.hasDirtyPluginEdits)
+
+        // 4) AppDelegate.applicationShouldTerminate 在存在未保存改动时返回 .terminateLater 并执行保存确认
+        var terminateReplies: [Bool] = []
+        appDelegate.replyToApplicationShouldTerminateOverrideForTesting = { terminateReplies.append($0) }
+        var saveInvokedOnQuit = false
+        autoHost.saveDirtyOverrideForTesting = {
+            saveInvokedOnQuit = true
+            autoHost.bridgeHandler.updateDirtyState(PluginDirtyState())
+            return .saved
+        }
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, _, _, _, _ in .save }
+
+        let reply = appDelegate.applicationShouldTerminate(NSApp)
+        #expect(reply == .terminateLater)
+        await appDelegate.pendingTerminationTaskForTesting?.value
+        #expect(saveInvokedOnQuit)
+        #expect(terminateReplies == [true])
+
+        // 5) 清理干净后再次退出立即返回 .terminateNow
+        #expect(!controller.hasDirtyPluginEdits)
+        #expect(appDelegate.applicationShouldTerminate(NSApp) == .terminateNow)
+    }
+
+    // MARK: - 13. Manifest Localizations & Host Locale Bridge
+
+    @MainActor
+    @Test("PluginManifest decodes optional localizations map and resolves en/zh-Hans with schemaVersion 1 compatibility")
+    func pluginManifestLocalizationsResolution() throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-plugin-l10n")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let entryURL = workspace.appendingPathComponent("ui/index.html")
+        try FileManager.default.createDirectory(at: entryURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("<!doctype html><html><body>ok</body></html>".utf8).write(to: entryURL)
+
+        let manifestJSON = """
+            {
+              "schemaVersion": 1,
+              "id": "com.gotoo.localized-sample",
+              "name": "示例插件",
+              "version": "1.0.0",
+              "description": "默认中文描述",
+              "kind": ["widget"],
+              "slots": ["slot.rightPanel.tab"],
+              "widget": {
+                "entry": "ui/index.html",
+                "tabTitle": "示例",
+                "symbolName": "sparkles"
+              },
+              "fileAssociations": [
+                {
+                  "suffixes": [".demo.md"],
+                  "autoOpenOnSelect": true,
+                  "displayName": "示例文档"
+                }
+              ],
+              "permissions": ["theme.read"],
+              "settingsSchema": [
+                {
+                  "key": "precision",
+                  "title": "小数精度",
+                  "type": "number",
+                  "description": "保留的小数位数"
+                }
+              ],
+              "localizations": {
+                "en": {
+                  "name": "Sample Plugin",
+                  "description": "English plugin description",
+                  "widget": {
+                    "tabTitle": "Sample"
+                  },
+                  "fileAssociations": {
+                    ".demo.md": "Sample Document"
+                  },
+                  "settingsSchema": {
+                    "precision": {
+                      "title": "Decimal Precision",
+                      "description": "Number of decimal places to keep"
+                    }
+                  }
+                },
+                "zh-Hans": {
+                  "name": "示例插件",
+                  "description": "简体中文描述",
+                  "widget": {
+                    "tabTitle": "示例"
+                  },
+                  "fileAssociations": {
+                    ".demo.md": "示例文档"
+                  },
+                  "settingsSchema": {
+                    "precision": {
+                      "title": "小数精度",
+                      "description": "保留的小数位数"
+                    }
+                  }
+                }
+              }
+            }
+            """
+        try Data(manifestJSON.utf8).write(to: workspace.appendingPathComponent("manifest.json"))
+
+        let manifest = try PluginManifest.loadAndValidate(from: workspace).get()
+        #expect(manifest.localizedName(for: "en") == "Sample Plugin")
+        #expect(manifest.localizedName(for: "zh-Hans") == "示例插件")
+        #expect(manifest.localizedName(for: "en-US") == "Sample Plugin")
+        #expect(manifest.localizedName(for: "zh-CN") == "示例插件")
+        #expect(manifest.localizedDescription(for: "en") == "English plugin description")
+        #expect(manifest.localizedDescription(for: "zh-Hans") == "简体中文描述")
+        #expect(manifest.resolvedTabTitle(for: "en") == "Sample")
+        #expect(manifest.resolvedTabTitle(for: "zh-Hans") == "示例")
+
+        let assoc = try #require(manifest.fileAssociations.first)
+        #expect(manifest.localizedDisplayName(for: assoc, localeIdentifier: "en") == "Sample Document")
+        #expect(manifest.localizedDisplayName(for: assoc, localeIdentifier: "zh-Hans") == "示例文档")
+
+        let setting = try #require(manifest.settingsSchema.first)
+        #expect(manifest.localizedSettingTitle(for: setting, localeIdentifier: "en") == "Decimal Precision")
+        #expect(manifest.localizedSettingDescription(for: setting, localeIdentifier: "en") == "Number of decimal places to keep")
+        #expect(manifest.localizedSettingTitle(for: setting, localeIdentifier: "zh-Hans") == "小数精度")
+
+        // Built-in soulver-calculator manifest must resolve both en and zh-Hans
+        let builtInCalc = try #require(PluginManager.shared.plugin(id: "com.gotoo.calculator"))
+        #expect(builtInCalc.manifest.localizedName(for: "en") == "Soulver Calculator")
+        #expect(builtInCalc.manifest.localizedName(for: "zh-Hans") == "灵算计算器")
+        #expect(builtInCalc.manifest.resolvedTabTitle(for: "en") == "Calculator")
+        #expect(builtInCalc.manifest.resolvedTabTitle(for: "zh-Hans") == "计算器")
+    }
+
+    @MainActor
+    @Test("PluginBridgeHandler injects resolved locale and runtime locale dispatcher into bootstrap script")
+    func pluginBridgeBootstrapInjectsLocale() throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-plugin-locale-bridge")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        try Self.writePluginFixture(at: workspace, id: "com.gotoo.locale.test", name: "Locale Test")
+        let manifest = try PluginManifest.loadAndValidate(from: workspace).get()
+        let plugin = LoadedPlugin(manifest: manifest, rootURL: workspace, source: .localDev, isEnabled: true)
+        let storageRoot = workspace.appendingPathComponent("PluginData", isDirectory: true)
+        let host = MockPluginHostContext()
+
+        let enBridge = PluginBridgeHandler(
+            plugin: plugin,
+            hostContext: host,
+            pluginDataDirectory: storageRoot,
+            locale: "en"
+        )
+        let enScript = enBridge.makeBootstrapScriptSource()
+        #expect(enScript.contains(#"let currentLocale = "en";"#))
+        #expect(enScript.contains("root.lang = resolved;"))
+        #expect(enScript.contains("get locale() {"))
+        #expect(enScript.contains("return currentLocale;"))
+        #expect(enScript.contains("gotoo-locale"))
+        #expect(enScript.contains("i18n: Object.freeze"))
+
+        let zhBridge = PluginBridgeHandler(
+            plugin: plugin,
+            hostContext: host,
+            pluginDataDirectory: storageRoot,
+            locale: "zh-Hans-CN"
+        )
+        #expect(zhBridge.localeIdentifier == "zh-Hans")
+        let zhScript = zhBridge.makeBootstrapScriptSource()
+        #expect(zhScript.contains(#"let currentLocale = "zh-Hans";"#))
+
+        zhBridge.updateLocale("en-US")
+        #expect(zhBridge.localeIdentifier == "en")
     }
 }

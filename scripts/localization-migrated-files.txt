@@ -8,10 +8,18 @@ Sources/GotooCore/Views/BatchRenameWindow.swift
 # Wave 2 migrated files: errors, onboarding, shortcuts, preferences, context menu, sidebar, and file service.
 Sources/GotooAI/Support/UserFacingErrorCore.swift
 Sources/GotooCore/Services/UserFacingErrorMapper.swift
-Sources/GotooCore/Views/PermissionOnboardingSheet.swift
 Sources/GotooCore/Services/ShortcutRegistry.swift
 Sources/GotooCore/Views/PreferencesCatalog.swift
 Sources/GotooCore/Views/FileContextMenu.swift
 Sources/GotooCore/Views/SidebarView.swift
 Sources/GotooCore/Services/FileService.swift
 Sources/GotooCore/Views/PreferencesWindowController.swift
+
+# Wave 3 migrated files: shared sheet coordinator and plugin system host files.
+Sources/GotooCore/Views/WindowSheetCoordinator.swift
+Sources/GotooCore/Views/RightPanelContainerView.swift
+Sources/GotooCore/Plugins/PluginManifest.swift
+Sources/GotooCore/Plugins/PluginManager.swift
+Sources/GotooCore/Plugins/PluginSchemeHandler.swift
+Sources/GotooCore/Plugins/PluginBridgeHandler.swift
+Sources/GotooCore/Plugins/PluginWebViewHost.swift

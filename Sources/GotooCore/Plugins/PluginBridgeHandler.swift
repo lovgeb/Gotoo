@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Darwin
 import Foundation
 import GotooAI
@@ -9,7 +10,7 @@ import WebKit
 public protocol PluginHostContext: AnyObject {
     func activeLocalDirectory() -> URL?
     func activeSelectedEntries() -> [FileEntry]
-    func chooseFolder(defaultDirectory: URL?, title: String?) -> URL?
+    func chooseFolder(defaultDirectory: URL?, title: String?) async -> URL?
     func revealFileInMiddlePane(at fileURL: URL)
     func showStatus(message: String, severity: StatusSeverity)
     func writeClipboardText(_ text: String)
@@ -22,6 +23,26 @@ public protocol PluginHostContext: AnyObject {
         urgent: Bool
     ) -> PluginReminderDeliveryResult
     func pluginReminderPolicy() -> PluginReminderPolicySnapshot
+}
+
+/// 插件上报的绑定文件脏状态快照。
+public struct PluginDirtyState: Equatable, Sendable {
+    public let isDirty: Bool
+    public let dirtyFiles: [String]
+    public let activeFilePath: String?
+    public let activeFileName: String?
+
+    public init(
+        isDirty: Bool = false,
+        dirtyFiles: [String] = [],
+        activeFilePath: String? = nil,
+        activeFileName: String? = nil
+    ) {
+        self.isDirty = isDirty
+        self.dirtyFiles = dirtyFiles
+        self.activeFilePath = activeFilePath
+        self.activeFileName = activeFileName
+    }
 }
 
 /// 插件桥接调用结构化错误。
@@ -76,17 +97,23 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         "/cores",
     ]
 
-    public private(set) var plugin: LoadedPlugin
+    public let plugin: LoadedPlugin
     public weak var hostContext: (any PluginHostContext)?
     public let pluginDataDirectory: URL
 
     private let fileManager: FileManager
     private var currentTheme: ResolvedTheme
     private var currentSettings: UserSettings
+    private var currentLocale: String
     private let reduceMotionProvider: @MainActor () -> Bool
     private var authorizedDirectories: Set<String> = []
     private var authorizedEditableFilePaths: Set<String> = []
     private var openedFilePayload: [String: Any]?
+    private var openedFileCanonicalURL: URL?
+    public private(set) var dirtyState = PluginDirtyState()
+    public var onDirtyStateChanged: ((PluginDirtyState) -> Void)?
+
+    public var localeIdentifier: String { currentLocale }
 
     public init(
         plugin: LoadedPlugin,
@@ -94,6 +121,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         pluginDataDirectory: URL,
         theme: ResolvedTheme? = nil,
         settings: UserSettings? = nil,
+        locale: String? = nil,
         fileManager: FileManager = .default,
         reduceMotionProvider: @escaping @MainActor () -> Bool = {
             NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -104,18 +132,19 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         self.pluginDataDirectory = pluginDataDirectory
         self.currentTheme = theme ?? AppState.shared.resolvedTheme
         self.currentSettings = settings ?? AppState.shared.settings
+        self.currentLocale = GotooL10n.normalizeLocaleIdentifier(locale ?? GotooL10n.currentLocaleIdentifier)
         self.fileManager = fileManager
         self.reduceMotionProvider = reduceMotionProvider
         super.init()
     }
 
-    public func updatePlugin(_ updated: LoadedPlugin) {
-        plugin = updated
-    }
-
     public func updateTheme(_ theme: ResolvedTheme, settings: UserSettings) {
         currentTheme = theme
         currentSettings = settings
+    }
+
+    public func updateLocale(_ locale: String) {
+        currentLocale = GotooL10n.normalizeLocaleIdentifier(locale)
     }
 
     public func updatePluginSystemSettings(_ pluginSettings: PluginSystemSettings) {
@@ -129,12 +158,39 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             return
         }
         authorizedEditableFilePaths.insert(canonical.path)
+        openedFileCanonicalURL = canonical
         openedFilePayload = payload
     }
 
     /// 返回当前由宿主推送或本插件最近保存/更新的文件载荷。
     public func currentOpenedFilePayload() -> [String: Any]? {
         openedFilePayload
+    }
+
+    /// 重新从磁盘刷新当前已打开文件载荷（用于外部变更重载或 WebContent 崩溃恢复）。
+    @discardableResult
+    public func refreshOpenedFilePayloadFromDisk() -> [String: Any]? {
+        guard let canonicalURL = openedFileCanonicalURL else {
+            return openedFilePayload
+        }
+        if let entry = Self.makeOpenedFileEntry(for: canonicalURL, fileManager: fileManager) {
+            openedFileCanonicalURL = entry.canonicalURL
+            openedFilePayload = entry.payload
+            return entry.payload
+        }
+        return openedFilePayload
+    }
+
+    /// 供宿主或单元测试显式同步插件脏状态。
+    public func updateDirtyState(_ nextState: PluginDirtyState) {
+        guard dirtyState != nextState else { return }
+        dirtyState = nextState
+        onDirtyStateChanged?(nextState)
+    }
+
+    public static func sha256Hex(of data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: - 主题快照与 CSS 变量
@@ -265,6 +321,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         let pluginIDLiteral = Self.jsonLiteral(plugin.id)
         let versionLiteral = Self.jsonLiteral(plugin.manifest.version)
         let channelLiteral = Self.jsonLiteral(Self.channelName)
+        let initialLocaleLiteral = Self.jsonLiteral(currentLocale)
         let initialThemeLiteral: String
         if plugin.manifest.hasPermission(.themeRead) {
             initialThemeLiteral = Self.jsonObjectLiteral(currentThemePayload()) ?? "null"
@@ -281,9 +338,38 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
               const CAN_READ_THEME = \(hasThemePermission);
               const CAN_READ_WORKSPACE = \(hasWorkspaceMetaPermission);
               const themeListeners = new Set();
+              const localeListeners = new Set();
               const selectionListeners = new Set();
               const openFileListeners = new Set();
+              let lifecycleHandlers = { flushDirty: null, saveDirty: null, discardDirty: null };
+              let currentLocale = \(initialLocaleLiteral);
               let lastOpenedFile = null;
+
+              function normalizeLocale(raw) {
+                if (typeof raw !== "string") { return "en"; }
+                const cleaned = raw.trim().replace(/_/g, "-").toLowerCase();
+                if (!cleaned) { return "en"; }
+                return (cleaned === "zh" || cleaned.startsWith("zh-")) ? "zh-Hans" : "en";
+              }
+
+              function applyLocaleDOM(locale) {
+                const resolved = normalizeLocale(locale);
+                currentLocale = resolved;
+                const root = document.documentElement;
+                if (root) {
+                  root.lang = resolved;
+                  if (root.dataset) {
+                    root.dataset.gotooLocale = resolved;
+                  }
+                }
+              }
+
+              applyLocaleDOM(currentLocale);
+              if (document && typeof document.addEventListener === "function") {
+                document.addEventListener("DOMContentLoaded", function() {
+                  applyLocaleDOM(currentLocale);
+                }, { once: true });
+              }
 
               function applyThemeCSS(theme) {
                 if (!theme || typeof theme !== "object") { return; }
@@ -356,6 +442,16 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                     try { cb(payload); } catch (_) {}
                   });
                 },
+                locale: function(nextLocale) {
+                  if (typeof nextLocale !== "string" || !nextLocale.trim()) { return; }
+                  applyLocaleDOM(nextLocale);
+                  localeListeners.forEach(function(cb) {
+                    try { cb(currentLocale); } catch (_) {}
+                  });
+                  try {
+                    window.dispatchEvent(new CustomEvent("gotoo-locale", { detail: { locale: currentLocale } }));
+                  } catch (_) {}
+                },
                 selection: function(payload) {
                   if (!CAN_READ_WORKSPACE) { return; }
                   selectionListeners.forEach(function(cb) {
@@ -378,6 +474,36 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                   try {
                     window.dispatchEvent(new CustomEvent("gotoo-shortcut", { detail: detail, cancelable: true }));
                   } catch (_) {}
+                },
+                flushDirty: function() {
+                  if (typeof lifecycleHandlers.flushDirty === "function") {
+                    try {
+                      return Promise.resolve(lifecycleHandlers.flushDirty());
+                    } catch (err) {
+                      return Promise.reject(err);
+                    }
+                  }
+                  return Promise.resolve({ ok: true });
+                },
+                saveDirty: function() {
+                  if (typeof lifecycleHandlers.saveDirty === "function") {
+                    try {
+                      return Promise.resolve(lifecycleHandlers.saveDirty());
+                    } catch (err) {
+                      return Promise.reject(err);
+                    }
+                  }
+                  return Promise.resolve({ saved: true, conflict: false });
+                },
+                discardDirty: function() {
+                  if (typeof lifecycleHandlers.discardDirty === "function") {
+                    try {
+                      return Promise.resolve(lifecycleHandlers.discardDirty());
+                    } catch (err) {
+                      return Promise.reject(err);
+                    }
+                  }
+                  return Promise.resolve({ ok: true });
                 }
               });
 
@@ -391,6 +517,21 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
               const api = Object.freeze({
                 pluginId: \(pluginIDLiteral),
                 version: \(versionLiteral),
+                get locale() {
+                  return currentLocale;
+                },
+                i18n: Object.freeze({
+                  getLocale: function() {
+                    return currentLocale;
+                  },
+                  onChange: function(cb) {
+                    if (typeof cb !== "function") {
+                      return function() {};
+                    }
+                    localeListeners.add(cb);
+                    return function() { localeListeners.delete(cb); };
+                  }
+                }),
                 theme: Object.freeze({
                   getCurrent: function() {
                     return invoke("theme.getCurrent", {}).then(function(theme) {
@@ -436,13 +577,26 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                     selectionListeners.add(cb);
                     return function() { selectionListeners.delete(cb); };
                   },
-                  getOpenedFile: function() {
-                    return invoke("workspace.getOpenedFile", {}).then(function(res) {
+                  getOpenedFile: function(options) {
+                    const normalized = (options && typeof options === "object") ? options : {};
+                    return invoke("workspace.getOpenedFile", normalized).then(function(res) {
                       if (res && Object.prototype.hasOwnProperty.call(res, "file")) {
                         return res.file;
                       }
                       return (res && typeof res.path === "string") ? res : null;
                     });
+                  },
+                  setDirtyState: function(state) {
+                    const normalized = (state && typeof state === "object") ? state : { isDirty: Boolean(state) };
+                    return invoke("workspace.setDirtyState", normalized);
+                  },
+                  registerLifecycleHandlers: function(handlers) {
+                    if (!handlers || typeof handlers !== "object") { return; }
+                    lifecycleHandlers = {
+                      flushDirty: typeof handlers.flushDirty === "function" ? handlers.flushDirty : lifecycleHandlers.flushDirty,
+                      saveDirty: typeof handlers.saveDirty === "function" ? handlers.saveDirty : lifecycleHandlers.saveDirty,
+                      discardDirty: typeof handlers.discardDirty === "function" ? handlers.discardDirty : lifecycleHandlers.discardDirty
+                    };
                   },
                   onOpenFile: function(cb) {
                     if (typeof cb !== "function") {
@@ -614,6 +768,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         guard !isBlockedSystemDirectory(canonicalParent) else { return nil }
 
         let readOnly = !fileManager.isWritableFile(atPath: canonicalURL.path)
+        let contentHash = sha256Hex(of: data)
         let modifiedAt: Any
         if let modDate = attrs[.modificationDate] as? Date {
             let formatter = ISO8601DateFormatter()
@@ -630,6 +785,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             "content": content,
             "readOnly": readOnly,
             "modifiedAt": modifiedAt,
+            "contentHash": contentHash,
         ]
         return OpenedFileEntry(canonicalURL: canonicalURL, payload: payload)
     }
@@ -688,7 +844,12 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     public static func validateSafeFileName(_ rawName: String) -> Result<(fileName: String, stem: String, ext: String), PluginBridgeError> {
         let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return .failure(PluginBridgeError(code: "invalid_params", message: "文件名不能为空"))
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text("plugin.bridge.error.emptyFileName", defaultValue: "File name cannot be empty")
+                )
+            )
         }
         if trimmed.contains("/")
             || trimmed.contains("\\")
@@ -696,28 +857,65 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             || trimmed.contains("\0")
             || trimmed.contains("..")
         {
-            return .failure(PluginBridgeError(code: "unsafe_path", message: "文件名包含非法路径字符：\(trimmed)"))
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: String(
+                        format: GotooL10n.text("plugin.bridge.error.illegalPathChars", defaultValue: "File name contains illegal path characters: %@"),
+                        trimmed
+                    )
+                )
+            )
         }
         for scalar in trimmed.unicodeScalars where scalar.value < 0x20 || scalar.value == 0x7F {
-            return .failure(PluginBridgeError(code: "unsafe_path", message: "文件名包含非法控制字符"))
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text("plugin.bridge.error.controlChars", defaultValue: "File name contains illegal control characters")
+                )
+            )
         }
         if trimmed.hasPrefix(".") {
-            return .failure(PluginBridgeError(code: "unsafe_path", message: "禁止保存隐藏点文件：\(trimmed)"))
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: String(
+                        format: GotooL10n.text("plugin.bridge.error.hiddenDotFile", defaultValue: "Saving hidden dotfiles is not allowed: %@"),
+                        trimmed
+                    )
+                )
+            )
         }
         if trimmed.utf8.count > 200 {
-            return .failure(PluginBridgeError(code: "invalid_params", message: "文件名过长（上限 200 字节）"))
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text("plugin.bridge.error.fileNameTooLong", defaultValue: "File name is too long (limit: 200 bytes)")
+                )
+            )
         }
 
         let ext = (trimmed as NSString).pathExtension.lowercased()
         let stem = (trimmed as NSString).deletingPathExtension
         guard !stem.isEmpty, !ext.isEmpty else {
-            return .failure(PluginBridgeError(code: "unsafe_path", message: "文件名必须包含主名称与有效扩展名"))
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text("plugin.bridge.error.missingStemOrExt", defaultValue: "File name must include a base name and valid extension")
+                )
+            )
         }
         guard allowedSaveExtensions.contains(ext) else {
             return .failure(
                 PluginBridgeError(
                     code: "unsafe_path",
-                    message: "不允许保存 .\(ext) 文件（仅允许 .md/.txt/.csv/.tsv/.json/.soulver）"
+                    message: String(
+                        format: GotooL10n.text(
+                            "plugin.bridge.error.disallowedExtension",
+                            defaultValue: "Saving .%@ files is not allowed (only .md/.txt/.csv/.tsv/.json/.soulver)"
+                        ),
+                        ext
+                    )
                 )
             )
         }
@@ -752,10 +950,18 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             return requirePermission(.workspaceReadMetadata).map { handleGetActiveSelection() }
 
         case "workspace.getOpenedFile":
-            return .success(handleGetOpenedFile())
+            return .success(handleGetOpenedFile(params: params))
+
+        case "workspace.setDirtyState":
+            return .success(handleSetDirtyState(params: params))
 
         case "workspace.chooseFolder":
-            return requirePermission(.workspaceChooseFolder).flatMap { handleChooseFolder(params: params) }
+            switch requirePermission(.workspaceChooseFolder) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleChooseFolder(params: params)
+            }
 
         case "workspace.saveFile":
             return requirePermission(.workspaceSaveFile).flatMap { handleSaveFile(params: params) }
@@ -778,7 +984,15 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             return requirePermission(.remindersSchedule).flatMap { handleRemindersNotify(params: params) }
 
         default:
-            return .failure(PluginBridgeError(code: "unsupported_method", message: "不支持的桥接方法：\(method)"))
+            return .failure(
+                PluginBridgeError(
+                    code: "unsupported_method",
+                    message: String(
+                        format: GotooL10n.text("plugin.bridge.error.unsupportedMethod", defaultValue: "Unsupported bridge method: %@"),
+                        method
+                    )
+                )
+            )
         }
     }
 
@@ -787,7 +1001,14 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             return .failure(
                 PluginBridgeError(
                     code: "permission_denied",
-                    message: "插件「\(plugin.id)」未声明权限：\(permission.rawValue)"
+                    message: String(
+                        format: GotooL10n.text(
+                            "plugin.bridge.error.missingPermission",
+                            defaultValue: "Plugin \"%@\" does not declare permission: %@"
+                        ),
+                        plugin.id,
+                        permission.rawValue
+                    )
                 )
             )
         }
@@ -802,7 +1023,14 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         return .failure(
             PluginBridgeError(
                 code: "permission_denied",
-                message: "插件「\(plugin.id)」缺少所需权限（需具备其一：\(joined)）"
+                message: String(
+                    format: GotooL10n.text(
+                        "plugin.bridge.error.missingAnyPermission",
+                        defaultValue: "Plugin \"%@\" lacks required permission (requires one of: %@)"
+                    ),
+                    plugin.id,
+                    joined
+                )
             )
         )
     }
@@ -813,16 +1041,33 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         do {
             try fileManager.createDirectory(at: pluginDataDirectory, withIntermediateDirectories: true)
         } catch {
-            return .failure(PluginBridgeError(code: "io_error", message: error.localizedDescription))
+            DiagnosticsService.pluginLogger.error(
+                "Plugin \(self.plugin.id, privacy: .public) storage directory error: \(error.localizedDescription, privacy: .public)"
+            )
+            let mapped = UserFacingErrorMapper.map(
+                error,
+                action: GotooL10n.text("plugin.bridge.action.prepareStorageDir", defaultValue: "Prepare plugin storage folder")
+            )
+            return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
         }
         guard let canonicalDir = PrivacyGuard.canonicalFileURL(pluginDataDirectory) else {
-            return .failure(PluginBridgeError(code: "unsafe_path", message: "无法解析插件数据目录"))
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text("plugin.bridge.error.resolveDataDirFailed", defaultValue: "Unable to resolve plugin data directory")
+                )
+            )
         }
         let kvURL = canonicalDir.appendingPathComponent("kv.json", isDirectory: false)
         guard let canonicalKV = PrivacyGuard.canonicalFileURL(kvURL),
             PluginManifest.isPath(canonicalKV, containedWithin: canonicalDir)
         else {
-            return .failure(PluginBridgeError(code: "unsafe_path", message: "插件存储路径越界"))
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text("plugin.bridge.error.storagePathEscape", defaultValue: "Plugin storage path is out of bounds")
+                )
+            )
         }
         return .success(canonicalKV)
     }
@@ -840,33 +1085,70 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             }
             return .success(dict)
         } catch {
-            return .failure(PluginBridgeError(code: "io_error", message: "读取插件存储失败：\(error.localizedDescription)"))
+            DiagnosticsService.pluginLogger.error(
+                "Plugin \(self.plugin.id, privacy: .public) storage read error: \(error.localizedDescription, privacy: .public)"
+            )
+            let mapped = UserFacingErrorMapper.map(
+                error,
+                action: GotooL10n.text("plugin.bridge.action.readStorage", defaultValue: "Read plugin storage")
+            )
+            return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
         }
     }
 
     private func writeStorageDictionary(_ dict: [String: Any], to kvURL: URL) -> Result<Void, PluginBridgeError> {
         guard JSONSerialization.isValidJSONObject(dict) else {
-            return .failure(PluginBridgeError(code: "invalid_params", message: "存储值包含不支持的 JSON 类型"))
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text("plugin.bridge.error.storageUnsupportedJSON", defaultValue: "Storage value contains unsupported JSON types")
+                )
+            )
         }
         do {
             let data = try JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])
             guard data.count <= Self.maxStorageBytes else {
-                return .failure(PluginBridgeError(code: "storage_limit_exceeded", message: "插件本地存储已超过 4 MB 上限"))
+                return .failure(
+                    PluginBridgeError(
+                        code: "storage_limit_exceeded",
+                        message: GotooL10n.text("plugin.bridge.error.storageLimitExceeded", defaultValue: "Plugin local storage exceeds the 4 MB limit")
+                    )
+                )
             }
             try data.write(to: kvURL, options: .atomic)
             return .success(())
         } catch {
-            return .failure(PluginBridgeError(code: "io_error", message: "写入插件存储失败：\(error.localizedDescription)"))
+            DiagnosticsService.pluginLogger.error(
+                "Plugin \(self.plugin.id, privacy: .public) storage write error: \(error.localizedDescription, privacy: .public)"
+            )
+            let mapped = UserFacingErrorMapper.map(
+                error,
+                action: GotooL10n.text("plugin.bridge.action.writeStorage", defaultValue: "Write plugin storage")
+            )
+            return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
         }
     }
 
     private func validatedStorageKey(from params: [String: Any]) -> Result<String, PluginBridgeError> {
         guard let rawKey = params["key"] as? String else {
-            return .failure(PluginBridgeError(code: "invalid_params", message: "缺少存储键 key"))
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text("plugin.bridge.error.missingStorageKey", defaultValue: "Missing storage key")
+                )
+            )
         }
         let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty, key.count <= 256 else {
-            return .failure(PluginBridgeError(code: "invalid_params", message: "存储键长度无效（需 1-256 字符）"))
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.bridge.error.invalidStorageKeyLength",
+                        defaultValue: "Invalid storage key length (must be 1–256 characters)"
+                    )
+                )
+            )
         }
         return .success(key)
     }
@@ -891,7 +1173,12 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                         updated.removeValue(forKey: key)
                     } else {
                         guard JSONSerialization.isValidJSONObject(["v": value]) else {
-                            return .failure(PluginBridgeError(code: "invalid_params", message: "存储值必须为有效 JSON 类型"))
+                            return .failure(
+                                PluginBridgeError(
+                                    code: "invalid_params",
+                                    message: GotooL10n.text("plugin.bridge.error.storageInvalidJSON", defaultValue: "Storage value must be a valid JSON type")
+                                )
+                            )
                         }
                         updated[key] = value
                     }
@@ -933,13 +1220,44 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         return Self.makeSelectionPayload(activeDirectory: activeDir, selectedEntries: selected, fileManager: fileManager)
     }
 
-    private func handleGetOpenedFile() -> [String: Any] {
-        ["file": openedFilePayload ?? NSNull()]
+    private func handleGetOpenedFile(params: [String: Any]) -> [String: Any] {
+        let shouldRefresh = (params["refresh"] as? Bool) ?? false
+        if shouldRefresh {
+            let refreshed = refreshOpenedFilePayloadFromDisk()
+            return ["file": refreshed ?? NSNull()]
+        }
+        return ["file": openedFilePayload ?? NSNull()]
     }
 
-    private func handleChooseFolder(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
+    private func handleSetDirtyState(params: [String: Any]) -> [String: Any] {
+        let isDirty = (params["isDirty"] as? Bool) ?? false
+        let rawDirtyFiles = (params["dirtyFiles"] as? [String]) ?? []
+        let dirtyFiles =
+            rawDirtyFiles
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let activeFilePath = (params["activeFilePath"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeFileName = (params["activeFileName"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextState = PluginDirtyState(
+            isDirty: isDirty,
+            dirtyFiles: dirtyFiles,
+            activeFilePath: activeFilePath?.isEmpty == true ? nil : activeFilePath,
+            activeFileName: activeFileName?.isEmpty == true ? nil : activeFileName
+        )
+        updateDirtyState(nextState)
+        return ["ok": true]
+    }
+
+    private func handleChooseFolder(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
         guard let hostContext else {
-            return .failure(PluginBridgeError(code: "host_unavailable", message: "宿主窗口不可用"))
+            return .failure(
+                PluginBridgeError(
+                    code: "host_unavailable",
+                    message: GotooL10n.text("plugin.bridge.error.hostUnavailable", defaultValue: "Host window is unavailable")
+                )
+            )
         }
 
         var defaultURL: URL?
@@ -959,7 +1277,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         }
 
         let title = (params["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let chosen = hostContext.chooseFolder(defaultDirectory: defaultURL, title: title?.isEmpty == true ? nil : title) else {
+        guard let chosen = await hostContext.chooseFolder(defaultDirectory: defaultURL, title: title?.isEmpty == true ? nil : title) else {
             return .success([
                 "path": NSNull(),
                 "cancelled": true,
@@ -967,7 +1285,15 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         }
 
         guard let canonical = PrivacyGuard.canonicalFileURL(chosen), !Self.isBlockedSystemDirectory(canonical) else {
-            return .failure(PluginBridgeError(code: "unsafe_path", message: "不允许选择系统或敏感目录作为保存路径"))
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text(
+                        "plugin.bridge.error.disallowedFolder",
+                        defaultValue: "System or sensitive directories cannot be selected as a save location"
+                    )
+                )
+            )
         }
 
         authorizedDirectories.insert(canonical.path)
@@ -979,15 +1305,30 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     private func handleSaveFile(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
         guard let suggestedRaw = params["suggestedFileName"] as? String else {
-            return .failure(PluginBridgeError(code: "invalid_params", message: "缺少 suggestedFileName"))
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text("plugin.bridge.error.missingSuggestedFileName", defaultValue: "Missing suggestedFileName")
+                )
+            )
         }
         guard let content = params["content"] as? String else {
-            return .failure(PluginBridgeError(code: "invalid_params", message: "缺少 content"))
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text("plugin.bridge.error.missingContent", defaultValue: "Missing content")
+                )
+            )
         }
 
         let contentData = Data(content.utf8)
         guard contentData.count <= Self.maxSaveFileBytes else {
-            return .failure(PluginBridgeError(code: "file_too_large", message: "保存内容超过 10 MB 上限"))
+            return .failure(
+                PluginBridgeError(
+                    code: "file_too_large",
+                    message: GotooL10n.text("plugin.bridge.error.contentTooLarge", defaultValue: "Saved content exceeds the 10 MB limit")
+                )
+            )
         }
 
         let validatedName: (fileName: String, stem: String, ext: String)
@@ -1002,34 +1343,91 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         guard conflictPolicy == "rename" || conflictPolicy == "overwrite" || conflictPolicy == "fail" else {
-            return .failure(PluginBridgeError(code: "invalid_params", message: "不支持的 conflictPolicy：\(conflictPolicy)"))
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: String(
+                        format: GotooL10n.text("plugin.bridge.error.unsupportedConflictPolicy", defaultValue: "Unsupported conflictPolicy: %@"),
+                        conflictPolicy
+                    )
+                )
+            )
         }
 
+        let explicitDirectoryRaw = (params["directory"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasExplicitDirectory = explicitDirectoryRaw.map { !$0.isEmpty } ?? false
+
         let rawDirectoryURL: URL
-        if let rawDir = params["directory"] as? String, !rawDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let expanded = (rawDir.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+        if let rawDir = explicitDirectoryRaw, !rawDir.isEmpty {
+            let expanded = (rawDir as NSString).expandingTildeInPath
             rawDirectoryURL = URL(fileURLWithPath: expanded, isDirectory: true)
         } else if let activeDir = hostContext?.activeLocalDirectory() {
             rawDirectoryURL = activeDir
         } else {
-            rawDirectoryURL =
-                fileManager.urls(for: .documentDirectory, in: .userDomainMask).first
-                ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Documents", isDirectory: true)
+            rawDirectoryURL = defaultDocumentsDirectoryURL()
         }
 
         guard let canonicalDir = PrivacyGuard.canonicalFileURL(rawDirectoryURL) else {
-            return .failure(PluginBridgeError(code: "unsafe_path", message: "无法规范化目标保存目录"))
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text("plugin.bridge.error.cannotCanonicalizeDir", defaultValue: "Unable to canonicalize target save directory")
+                )
+            )
         }
         guard !Self.isBlockedSystemDirectory(rawDirectoryURL), !Self.isBlockedSystemDirectory(canonicalDir) else {
-            return .failure(PluginBridgeError(code: "unsafe_path", message: "拒绝向系统或敏感目录保存文件"))
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text("plugin.bridge.error.blockedSaveDir", defaultValue: "Refused to save file into a system or sensitive directory")
+                )
+            )
+        }
+        guard
+            isAuthorizedSaveDirectory(
+                canonicalDir,
+                hasExplicitDirectory: hasExplicitDirectory,
+                conflictPolicy: conflictPolicy,
+                fileName: validatedName.fileName
+            )
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "directory_not_authorized",
+                    message: String(
+                        format: GotooL10n.text(
+                            "plugin.bridge.error.directoryNotAuthorized",
+                            defaultValue: "Target save directory is not authorized for this session. Please authorize it by choosing a folder first: %@"
+                        ),
+                        canonicalDir.path
+                    )
+                )
+            )
         }
 
         var isDir: ObjCBool = false
         guard fileManager.fileExists(atPath: canonicalDir.path, isDirectory: &isDir), isDir.boolValue else {
-            return .failure(PluginBridgeError(code: "io_error", message: "目标保存目录不存在：\(canonicalDir.path)"))
+            return .failure(
+                PluginBridgeError(
+                    code: "io_error",
+                    message: String(
+                        format: GotooL10n.text("plugin.bridge.error.saveDirNotFound", defaultValue: "Target save directory does not exist: %@"),
+                        canonicalDir.path
+                    )
+                )
+            )
         }
         guard fileManager.isWritableFile(atPath: canonicalDir.path) else {
-            return .failure(PluginBridgeError(code: "io_error", message: "目标保存目录不可写：\(canonicalDir.path)"))
+            return .failure(
+                PluginBridgeError(
+                    code: "io_error",
+                    message: String(
+                        format: GotooL10n.text("plugin.bridge.error.saveDirNotWritable", defaultValue: "Target save directory is not writable: %@"),
+                        canonicalDir.path
+                    )
+                )
+            )
         }
 
         var finalFileName = validatedName.fileName
@@ -1039,30 +1437,111 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
         if nodeExists(at: finalURL) {
             if conflictPolicy == "fail" {
-                return .failure(PluginBridgeError(code: "file_exists", message: "目标文件已存在：\(finalFileName)"))
+                return .failure(
+                    PluginBridgeError(
+                        code: "file_exists",
+                        message: String(
+                            format: GotooL10n.text("plugin.bridge.error.fileExists", defaultValue: "Target file already exists: %@"),
+                            finalFileName
+                        )
+                    )
+                )
             }
             if conflictPolicy == "overwrite" {
                 var targetIsDir: ObjCBool = false
                 if fileManager.fileExists(atPath: finalURL.path, isDirectory: &targetIsDir), targetIsDir.boolValue {
-                    return .failure(PluginBridgeError(code: "unsafe_path", message: "无法覆盖同名目录：\(finalFileName)"))
+                    return .failure(
+                        PluginBridgeError(
+                            code: "unsafe_path",
+                            message: String(
+                                format: GotooL10n.text("plugin.bridge.error.cannotOverwriteDir", defaultValue: "Cannot overwrite directory with same name: %@"),
+                                finalFileName
+                            )
+                        )
+                    )
                 }
                 guard let canonicalExistingURL = PrivacyGuard.canonicalFileURL(finalURL),
                     PluginManifest.isPath(canonicalExistingURL, containedWithin: canonicalDir),
                     !PrivacyGuard.isSensitive(url: canonicalExistingURL),
                     !Self.isBlockedSystemDirectory(canonicalExistingURL)
                 else {
-                    return .failure(PluginBridgeError(code: "unsafe_path", message: "目标文件路径越界或命中隐私保护规则"))
+                    return .failure(
+                        PluginBridgeError(
+                            code: "unsafe_path",
+                            message: GotooL10n.text(
+                                "plugin.bridge.error.targetPathBlocked",
+                                defaultValue: "Target file path is out of bounds or blocked by privacy rules"
+                            )
+                        )
+                    )
                 }
                 guard authorizedEditableFilePaths.contains(canonicalExistingURL.path) else {
                     return .failure(
                         PluginBridgeError(
                             code: "overwrite_not_authorized",
-                            message: "未获原地覆写授权，仅允许更新本次打开或创建的文件：\(finalFileName)"
+                            message: String(
+                                format: GotooL10n.text(
+                                    "plugin.bridge.error.overwriteNotAuthorized",
+                                    defaultValue: "In-place overwrite is not authorized; only files opened or created in this session can be updated: %@"
+                                ),
+                                finalFileName
+                            )
                         )
                     )
                 }
                 guard fileManager.isWritableFile(atPath: canonicalExistingURL.path) else {
-                    return .failure(PluginBridgeError(code: "io_error", message: "目标文件为只读，无法原地保存：\(finalFileName)"))
+                    return .failure(
+                        PluginBridgeError(
+                            code: "io_error",
+                            message: String(
+                                format: GotooL10n.text(
+                                    "plugin.bridge.error.targetReadOnly",
+                                    defaultValue: "Target file is read-only and cannot be saved in place: %@"
+                                ),
+                                finalFileName
+                            )
+                        )
+                    )
+                }
+                let expectedModifiedAt = (params["expectedModifiedAt"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let expectedContentHash = (params["expectedContentHash"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                let hasExpectedModifiedAt = expectedModifiedAt?.isEmpty == false
+                let hasExpectedContentHash = expectedContentHash?.isEmpty == false
+                if hasExpectedModifiedAt || hasExpectedContentHash {
+                    let diskAttrs = try? fileManager.attributesOfItem(atPath: canonicalExistingURL.path)
+                    let diskModifiedAt: String?
+                    if let modDate = diskAttrs?[.modificationDate] as? Date {
+                        let formatter = ISO8601DateFormatter()
+                        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                        diskModifiedAt = formatter.string(from: modDate)
+                    } else {
+                        diskModifiedAt = nil
+                    }
+                    let diskContentHash: String?
+                    if let diskData = try? Data(contentsOf: canonicalExistingURL) {
+                        diskContentHash = Self.sha256Hex(of: diskData)
+                    } else {
+                        diskContentHash = nil
+                    }
+                    let hashMismatch = hasExpectedContentHash && diskContentHash != expectedContentHash
+                    let modifiedAtMismatch = hasExpectedModifiedAt && diskModifiedAt != expectedModifiedAt
+                    if hashMismatch || modifiedAtMismatch {
+                        return .failure(
+                            PluginBridgeError(
+                                code: "file_conflict",
+                                message: String(
+                                    format: GotooL10n.text(
+                                        "plugin.bridge.error.fileConflict",
+                                        defaultValue: "File was modified externally; save aborted to prevent overwriting: %@"
+                                    ),
+                                    finalFileName
+                                )
+                            )
+                        )
+                    }
                 }
                 overwritten = true
             } else {
@@ -1080,7 +1559,15 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                     }
                 }
                 guard foundFreeSlot else {
-                    return .failure(PluginBridgeError(code: "file_exists", message: "同名冲突过多，无法自动重命名保存"))
+                    return .failure(
+                        PluginBridgeError(
+                            code: "file_exists",
+                            message: GotooL10n.text(
+                                "plugin.bridge.error.tooManyConflicts",
+                                defaultValue: "Too many filename conflicts to auto-rename and save"
+                            )
+                        )
+                    )
                 }
             }
         }
@@ -1089,28 +1576,50 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             PluginManifest.isPath(canonicalFinalURL, containedWithin: canonicalDir),
             !PrivacyGuard.isSensitive(url: canonicalFinalURL)
         else {
-            return .failure(PluginBridgeError(code: "unsafe_path", message: "目标文件路径越界或命中隐私保护规则"))
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text(
+                        "plugin.bridge.error.targetPathBlocked",
+                        defaultValue: "Target file path is out of bounds or blocked by privacy rules"
+                    )
+                )
+            )
         }
 
         do {
             try contentData.write(to: canonicalFinalURL, options: .atomic)
         } catch {
-            return .failure(PluginBridgeError(code: "io_error", message: "写入文件失败：\(error.localizedDescription)"))
+            DiagnosticsService.pluginLogger.error(
+                "Plugin \(self.plugin.id, privacy: .public) file save error: \(error.localizedDescription, privacy: .public)"
+            )
+            let mapped = UserFacingErrorMapper.map(
+                error,
+                action: GotooL10n.text("plugin.bridge.action.saveFile", defaultValue: "Save file")
+            )
+            return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
         }
 
         authorizedEditableFilePaths.insert(canonicalFinalURL.path)
+        openedFileCanonicalURL = canonicalFinalURL
+        let savedContentHash = Self.sha256Hex(of: contentData)
+        let savedModifiedAt: Any
         if let refreshedPayload = Self.makeOpenedFilePayload(for: canonicalFinalURL, fileManager: fileManager) {
             openedFilePayload = refreshedPayload
+            savedModifiedAt = refreshedPayload["modifiedAt"] ?? NSNull()
         } else {
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let fallbackModifiedAt = formatter.string(from: Date())
+            savedModifiedAt = fallbackModifiedAt
             openedFilePayload = [
                 "path": canonicalFinalURL.path,
                 "fileName": finalFileName,
                 "directory": canonicalDir.path,
                 "content": content,
                 "readOnly": false,
-                "modifiedAt": formatter.string(from: Date()),
+                "modifiedAt": fallbackModifiedAt,
+                "contentHash": savedContentHash,
             ]
         }
 
@@ -1126,10 +1635,50 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             "path": canonicalFinalURL.path,
             "fileName": finalFileName,
             "directory": canonicalDir.path,
+            "modifiedAt": savedModifiedAt,
+            "contentHash": savedContentHash,
             "renamedFromConflict": renamedFromConflict,
             "overwritten": overwritten,
             "revealed": revealed,
         ])
+    }
+
+    private func defaultDocumentsDirectoryURL() -> URL {
+        fileManager.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Documents", isDirectory: true)
+    }
+
+    private func isAuthorizedSaveDirectory(
+        _ canonicalDir: URL,
+        hasExplicitDirectory: Bool,
+        conflictPolicy: String,
+        fileName: String
+    ) -> Bool {
+        if authorizedDirectories.contains(canonicalDir.path) {
+            return true
+        }
+        if let activeDir = hostContext?.activeLocalDirectory(),
+            let canonicalActiveDir = PrivacyGuard.canonicalFileURL(activeDir),
+            canonicalActiveDir.path == canonicalDir.path
+        {
+            return true
+        }
+        if !hasExplicitDirectory,
+            let canonicalDocumentsDir = PrivacyGuard.canonicalFileURL(defaultDocumentsDirectoryURL()),
+            canonicalDocumentsDir.path == canonicalDir.path
+        {
+            return true
+        }
+        if conflictPolicy == "overwrite" {
+            let candidateFileURL = canonicalDir.appendingPathComponent(fileName, isDirectory: false)
+            if let canonicalFileURL = PrivacyGuard.canonicalFileURL(candidateFileURL),
+                canonicalFileURL.deletingLastPathComponent().path == canonicalDir.path,
+                authorizedEditableFilePaths.contains(canonicalFileURL.path)
+            {
+                return true
+            }
+        }
+        return false
     }
 
     private func splitForConflictRename(
@@ -1163,14 +1712,29 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     private func handleRevealInGotoo(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
         guard let hostContext else {
-            return .failure(PluginBridgeError(code: "host_unavailable", message: "宿主窗口不可用"))
+            return .failure(
+                PluginBridgeError(
+                    code: "host_unavailable",
+                    message: GotooL10n.text("plugin.bridge.error.hostUnavailable", defaultValue: "Host window is unavailable")
+                )
+            )
         }
         guard let rawPath = params["path"] as? String else {
-            return .failure(PluginBridgeError(code: "invalid_params", message: "缺少 path"))
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text("plugin.bridge.error.missingPath", defaultValue: "Missing path")
+                )
+            )
         }
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return .failure(PluginBridgeError(code: "invalid_params", message: "path 不能为空"))
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text("plugin.bridge.error.emptyPath", defaultValue: "path cannot be empty")
+                )
+            )
         }
         let expanded = (trimmed as NSString).expandingTildeInPath
         let rawURL = URL(fileURLWithPath: expanded)
@@ -1178,10 +1742,20 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             !PrivacyGuard.isSensitive(url: rawURL),
             !PrivacyGuard.isSensitive(url: canonical)
         else {
-            return .failure(PluginBridgeError(code: "unsafe_path", message: "拒绝定位受保护的敏感路径"))
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text("plugin.bridge.error.revealSensitivePath", defaultValue: "Refused to reveal a protected sensitive path")
+                )
+            )
         }
         guard fileManager.fileExists(atPath: canonical.path) else {
-            return .failure(PluginBridgeError(code: "io_error", message: "目标文件或目录不存在"))
+            return .failure(
+                PluginBridgeError(
+                    code: "io_error",
+                    message: GotooL10n.text("plugin.bridge.error.revealTargetNotFound", defaultValue: "Target file or directory does not exist")
+                )
+            )
         }
         hostContext.revealFileInMiddlePane(at: canonical)
         return .success(["ok": true])
@@ -1199,13 +1773,28 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     private func handleClipboardWrite(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
         guard let hostContext else {
-            return .failure(PluginBridgeError(code: "host_unavailable", message: "宿主窗口不可用"))
+            return .failure(
+                PluginBridgeError(
+                    code: "host_unavailable",
+                    message: GotooL10n.text("plugin.bridge.error.hostUnavailable", defaultValue: "Host window is unavailable")
+                )
+            )
         }
         guard let text = params["text"] as? String else {
-            return .failure(PluginBridgeError(code: "invalid_params", message: "缺少 text"))
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text("plugin.bridge.error.missingText", defaultValue: "Missing text")
+                )
+            )
         }
         guard text.utf8.count <= Self.maxClipboardBytes else {
-            return .failure(PluginBridgeError(code: "invalid_params", message: "剪贴板文本超过 2 MB 上限"))
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text("plugin.bridge.error.clipboardTooLarge", defaultValue: "Clipboard text exceeds the 2 MB limit")
+                )
+            )
         }
         hostContext.writeClipboardText(text)
         return .success(["ok": true])
@@ -1213,14 +1802,29 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     private func handleShowStatus(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
         guard let hostContext else {
-            return .failure(PluginBridgeError(code: "host_unavailable", message: "宿主窗口不可用"))
+            return .failure(
+                PluginBridgeError(
+                    code: "host_unavailable",
+                    message: GotooL10n.text("plugin.bridge.error.hostUnavailable", defaultValue: "Host window is unavailable")
+                )
+            )
         }
         guard let rawMessage = params["message"] as? String else {
-            return .failure(PluginBridgeError(code: "invalid_params", message: "缺少 message"))
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text("plugin.bridge.error.missingMessage", defaultValue: "Missing message")
+                )
+            )
         }
         let cleaned = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else {
-            return .failure(PluginBridgeError(code: "invalid_params", message: "状态栏消息不能为空"))
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text("plugin.bridge.error.emptyStatusMessage", defaultValue: "Status bar message cannot be empty")
+                )
+            )
         }
         let clamped = String(cleaned.prefix(Self.maxStatusMessageChars))
         let severityRaw = ((params["severity"] as? String) ?? "info").lowercased()
@@ -1239,7 +1843,12 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     private func handleRemindersGetPolicy() -> Result<[String: Any], PluginBridgeError> {
         guard let hostContext else {
-            return .failure(PluginBridgeError(code: "host_unavailable", message: "宿主窗口不可用"))
+            return .failure(
+                PluginBridgeError(
+                    code: "host_unavailable",
+                    message: GotooL10n.text("plugin.bridge.error.hostUnavailable", defaultValue: "Host window is unavailable")
+                )
+            )
         }
         let policy = hostContext.pluginReminderPolicy()
         return .success([
@@ -1251,7 +1860,12 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     private func handleRemindersNotify(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
         guard let hostContext else {
-            return .failure(PluginBridgeError(code: "host_unavailable", message: "宿主窗口不可用"))
+            return .failure(
+                PluginBridgeError(
+                    code: "host_unavailable",
+                    message: GotooL10n.text("plugin.bridge.error.hostUnavailable", defaultValue: "Host window is unavailable")
+                )
+            )
         }
         let title = (params["title"] as? String) ?? ""
         let body = (params["body"] as? String) ?? ""
@@ -1265,14 +1879,22 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 !PrivacyGuard.isSensitive(url: candidate),
                 !PrivacyGuard.isSensitive(url: canonical)
             else {
-                return .failure(PluginBridgeError(code: "unsafe_path", message: "提醒定位路径命中隐私保护规则"))
+                return .failure(
+                    PluginBridgeError(
+                        code: "unsafe_path",
+                        message: GotooL10n.text(
+                            "plugin.bridge.error.reminderSensitivePath",
+                            defaultValue: "Reminder reveal path is blocked by privacy rules"
+                        )
+                    )
+                )
             }
             revealURL = canonical
         }
 
         let result = hostContext.notifyPluginReminder(
             pluginID: plugin.id,
-            pluginName: plugin.manifest.name,
+            pluginName: plugin.localizedName,
             title: title,
             body: body,
             revealURL: revealURL,

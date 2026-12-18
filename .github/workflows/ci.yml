@@ -13,7 +13,7 @@ on:
         type: string
         default: ''
       run_all:
-        description: 'Bypass changed-path filtering and run both Go and Swift jobs'
+        description: 'Bypass changed-path filtering and run Go, Swift, and Plugin JS jobs'
         required: false
         type: boolean
         default: false
@@ -33,6 +33,7 @@ jobs:
     outputs:
       go: ${{ steps.filter.outputs.go }}
       swift: ${{ steps.filter.outputs.swift }}
+      plugin_js: ${{ steps.filter.outputs.plugin_js }}
     steps:
       - name: Checkout repository
         if: ${{ !(inputs.run_all == true) && inputs.ref == '' }}
@@ -55,10 +56,11 @@ jobs:
           set -euo pipefail
 
           if [ "$RUN_ALL" = "true" ]; then
-            echo "workflow_call / run_all requested: enabling both go and swift jobs."
+            echo "workflow_call / run_all requested: enabling go, swift, and plugin_js jobs."
             {
               echo "go=true"
               echo "swift=true"
+              echo "plugin_js=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -89,12 +91,14 @@ jobs:
             {
               echo "go=true"
               echo "swift=true"
+              echo "plugin_js=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           GO_CHANGED="false"
           SWIFT_CHANGED="false"
+          PLUGIN_JS_CHANGED="false"
 
           if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(Tools/gotoo-tsnet/|\.github/workflows/ci\.yml$)'; then
             GO_CHANGED="true"
@@ -104,11 +108,16 @@ jobs:
             SWIFT_CHANGED="true"
           fi
 
+          if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(Tests/PluginJSTests/|Sources/GotooCore/BuiltInPlugins/|\.github/workflows/ci\.yml$)'; then
+            PLUGIN_JS_CHANGED="true"
+          fi
+
           FILE_COUNT="$(printf '%s\n' "$CHANGED_FILES" | grep -c . || true)"
-          echo "Changed files (${FILE_COUNT}); go=${GO_CHANGED}, swift=${SWIFT_CHANGED}"
+          echo "Changed files (${FILE_COUNT}); go=${GO_CHANGED}, swift=${SWIFT_CHANGED}, plugin_js=${PLUGIN_JS_CHANGED}"
           {
             echo "go=${GO_CHANGED}"
             echo "swift=${SWIFT_CHANGED}"
+            echo "plugin_js=${PLUGIN_JS_CHANGED}"
           } >> "$GITHUB_OUTPUT"
 
   go:
@@ -176,3 +185,32 @@ jobs:
       - name: Run GotooTests
         timeout-minutes: 15
         run: script -q /dev/null swift test --skip-build --no-parallel --filter GotooTests < /dev/null
+
+  plugin-js:
+    name: Plugin JS (PluginJSTests)
+    needs: changes
+    if: needs.changes.outputs.plugin_js == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Run Plugin JS tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          test_files=(Tests/PluginJSTests/*.test.mjs)
+          if [ "${#test_files[@]}" -eq 0 ]; then
+            echo "No JavaScript test files found under Tests/PluginJSTests/" >&2
+            exit 1
+          fi
+          node --test "${test_files[@]}"

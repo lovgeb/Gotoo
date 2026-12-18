@@ -35,17 +35,17 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
     // Google Drive 表单控件
     private let googleFormBox = NSView(frame: .zero)
     private let googleNameField = GotooCapsuleTextField(frame: .zero)
-    private let googleCustomOAuthToggleBtn = GotooPillButton(title: "自定义 OAuth 凭据（可选，默认使用内置桌面 OAuth）", symbol: "chevron.right", style: .ghost)
+    private let googleCustomOAuthToggleBtn = GotooPillButton(title: "自定义登录凭据（可选，默认使用内置配置）", symbol: "chevron.right", style: .ghost)
     private let googleOAuthGuideBox = NSView(frame: .zero)
     private let googleOAuthGuideLabel = NSTextField(
-        wrappingLabelWithString: "当前构建未内置 Google OAuth 凭据。请前往 Google Cloud Console 创建「桌面应用」OAuth 凭据，并填入下方 Client ID 与 Client Secret："
+        wrappingLabelWithString: "当前构建未内置 Google 登录配置。请前往 Google Cloud Console 创建「桌面应用」凭据，并填入下方应用 ID 与密钥："
     )
     private let googleOAuthGuideBtn = GotooPillButton(title: "打开 Google Cloud Console 创建凭据 ↗", symbol: "safari", style: .ghost)
     private let googleCustomOAuthBox = NSView(frame: .zero)
     private let googleClientIDField = GotooCapsuleTextField(frame: .zero)
     private let googleClientSecretField = GotooCapsuleTextField(secure: true, frame: .zero)
-    private let googleOAuthBtn = GotooPillButton(title: "使用浏览器授权 (OAuth PKCE)", symbol: "safari", style: .accent)
-    private let googleManualToggleBtn = GotooPillButton(title: "手动授权码 / Bearer Token（备用）", symbol: "chevron.right", style: .ghost)
+    private let googleOAuthBtn = GotooPillButton(title: "使用浏览器登录并授权", symbol: "safari", style: .accent)
+    private let googleManualToggleBtn = GotooPillButton(title: "手动填写访问凭证（备用）", symbol: "chevron.right", style: .ghost)
     private let googleManualBox = NSView(frame: .zero)
     private let googleAccessTokenField = GotooCapsuleTextField(secure: true, frame: .zero)
     private let googleRefreshTokenField = GotooCapsuleTextField(secure: true, frame: .zero)
@@ -105,7 +105,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         applyTheme()
         relayout()
         setStatus(
-            hasBundledGoogleOAuth ? "请选择云盘服务并完成授权连接" : "当前构建未内置 Google OAuth 凭据，请先填写自定义 Client ID",
+            hasBundledGoogleOAuth ? "请选择云盘服务并完成授权连接" : "当前构建未内置 Google 登录配置，请先填写自定义凭据",
             kind: hasBundledGoogleOAuth ? .info : .warning,
             announce: false
         )
@@ -348,13 +348,13 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         googleNameField.placeholderString = "例如：我的 Google Drive"
         googleNameField.setAccessibilityLabel("显示名称")
         if hasBundledGoogleOAuth {
-            googleClientIDField.placeholderString = "可选自定义 Client ID（留空使用内置桌面 OAuth）"
-            googleClientSecretField.placeholderString = "可选 OAuth Client Secret（存系统钥匙串）"
-            googleCustomOAuthToggleBtn.title = "自定义 OAuth 凭据（可选，默认使用内置桌面 OAuth）"
+            googleClientIDField.placeholderString = "可选自定义 Client ID（留空使用内置配置）"
+            googleClientSecretField.placeholderString = "可选 Client Secret（存系统钥匙串）"
+            googleCustomOAuthToggleBtn.title = "自定义登录凭据（可选，默认使用内置配置）"
         } else {
-            googleClientIDField.placeholderString = "必填：Google OAuth 桌面应用 Client ID"
-            googleClientSecretField.placeholderString = "建议填写：Google OAuth Client Secret（存系统钥匙串）"
-            googleCustomOAuthToggleBtn.title = "自定义 Google OAuth 凭据（当前构建需手动配置）"
+            googleClientIDField.placeholderString = "必填：Google 桌面应用 Client ID"
+            googleClientSecretField.placeholderString = "建议填写：Google 桌面应用 Client Secret（存系统钥匙串）"
+            googleCustomOAuthToggleBtn.title = "自定义 Google 登录凭据（当前构建需手动配置）"
         }
         googleClientIDField.onTextChanged = { [weak self] _ in
             self?.updateGoogleOAuthButtonState()

@@ -320,7 +320,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         tableView.headerView = nil
         tableView.style = .plain
         tableView.backgroundColor = .clear
-        tableView.rowHeight = DesignTokens.scaledRowHeight(34)
+        DesignTokens.configureScaledRowHeight(34, for: tableView)
         tableView.intercellSpacing = NSSize(width: 0, height: 1)
         tableView.selectionHighlightStyle = .none
         tableView.dataSource = self
@@ -681,13 +681,16 @@ private final class FontOptionRowCell: NSView {
         checkIcon.isHidden = !isSelected
         checkIcon.tintColor = theme.accent
 
+        let scale = DesignTokens.activeTextScale
         titleLabel.stringValue = option.displayName
         titleLabel.font =
             option.isSystemDefault
-            ? (isTerminal ? NSFont.monospacedSystemFont(ofSize: 12.5, weight: .medium) : NSFont.systemFont(ofSize: 12.5, weight: .medium))
+            ? (isTerminal
+                ? NSFont.monospacedSystemFont(ofSize: 12.5 * scale, weight: .medium)
+                : NSFont.systemFont(ofSize: 12.5 * scale, weight: .medium))
             : SystemFontCatalog.resolveFont(
                 familyName: option.familyName,
-                size: 13,
+                size: 13 * scale,
                 weight: .regular,
                 monospacedFallback: isTerminal
             )
@@ -750,8 +753,9 @@ private final class FontOptionRowCell: NSView {
 
         var rightEdge = W - 10
         if showsMonoBadge {
-            let badgeW = max(30, ceil(monoBadgeLabel.intrinsicContentSize.width) + 10)
-            let badgeH = DesignTokens.scaledDimension(16)
+            let badgeSize = monoBadgeLabel.intrinsicContentSize
+            let badgeW = max(30, ceil(badgeSize.width) + 10)
+            let badgeH = min(H - 4, max(DesignTokens.scaledDimension(16), ceil(badgeSize.height) + 2))
             rightEdge -= badgeW
             monoBadgeBg.frame = NSRect(x: rightEdge, y: floor((H - badgeH) / 2), width: badgeW, height: badgeH)
             monoBadgeLabel.frame = NSRect(x: 0, y: 0, width: badgeW, height: badgeH)
@@ -759,7 +763,8 @@ private final class FontOptionRowCell: NSView {
         }
 
         if !secondaryLabel.isHidden {
-            let secW = min(105, ceil(secondaryLabel.intrinsicContentSize.width) + 2)
+            let maxSecW = max(105, floor(W * 0.4))
+            let secW = min(maxSecW, ceil(secondaryLabel.intrinsicContentSize.width) + 2)
             rightEdge -= secW
             secondaryLabel.frame = NSRect(x: rightEdge, y: 0, width: secW, height: H)
             rightEdge -= 6

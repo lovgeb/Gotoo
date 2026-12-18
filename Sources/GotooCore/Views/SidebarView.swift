@@ -103,7 +103,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private var currentIsSearching = false
     private var currentSearchMatchContent = false
     private var currentHasActiveSmartFolder = false
-    private var currentIsRemotePane = false
+    private var currentSearchBackend: PaneSearchBackend = .local
     private var isUpdatingSearchFieldProgrammatically = false
     private var lastPlaceholderText: String?
     private var lastPlaceholderFont: NSFont?
@@ -113,6 +113,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private var pendingHoverExpandSectionID: String?
     private var hoverExpandTask: Task<Void, Never>?
     private var hoverCollapseTask: Task<Void, Never>?
+    private var springLoadingState = SpringLoadingState<String>()
     private var searchDebounceWorkItem: DispatchWorkItem?
     private var pendingDebouncedSearch: (query: String, scope: SearchScope)?
     internal var searchDebounceInterval: TimeInterval = AppState.isRunningUnitTests ? 0 : 0.25
@@ -344,6 +345,21 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             self.activateNode(node)
         }
         outline.registerForDraggedTypes([.fileURL])
+        outline.onSpringLoadingEntered = { [weak self] info in
+            self?.handleSpringLoadingEntered(info) ?? []
+        }
+        outline.onSpringLoadingUpdated = { [weak self] info in
+            self?.handleSpringLoadingUpdated(info) ?? []
+        }
+        outline.onSpringLoadingHighlightChanged = { [weak self] info in
+            self?.handleSpringLoadingHighlightChanged(info)
+        }
+        outline.onSpringLoadingActivated = { [weak self] activated, info in
+            self?.handleSpringLoadingActivated(activated, draggingInfo: info)
+        }
+        outline.onSpringLoadingExited = { [weak self] info in
+            self?.handleSpringLoadingExited(info)
+        }
         outline.menu = NSMenu()
         outline.menu?.delegate = self
         outline.onPrepareContextMenuForRow = { [weak self] targetRow in
@@ -487,14 +503,14 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         isSearching: Bool,
         matchContent: Bool,
         hasActiveSmartFolder: Bool,
-        isRemotePane: Bool
+        searchBackend: PaneSearchBackend
     ) {
         currentSearchQuery = query
-        currentSearchScope = scope
+        currentSearchScope = searchBackend.normalizedScope(scope)
         currentIsSearching = isSearching
-        currentSearchMatchContent = matchContent
+        currentSearchMatchContent = searchBackend.allowsMatchContent ? matchContent : false
         currentHasActiveSmartFolder = hasActiveSmartFolder
-        currentIsRemotePane = isRemotePane
+        currentSearchBackend = searchBackend
 
         if searchField.currentEditor() == nil && searchField.stringValue != query {
             isUpdatingSearchFieldProgrammatically = true
@@ -515,20 +531,38 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if compactSearchPopover?.isShown == true {
             compactSearchPopover?.updateState(
                 query: query,
-                scope: scope,
-                matchContent: matchContent,
-                isRemotePane: isRemotePane
+                scope: currentSearchScope,
+                matchContent: currentSearchMatchContent,
+                searchBackend: searchBackend
             )
         }
         refreshSearchUIState()
         needsLayout = true
     }
 
+    public func syncSearchState(
+        query: String,
+        scope: SearchScope,
+        isSearching: Bool,
+        matchContent: Bool,
+        hasActiveSmartFolder: Bool,
+        isRemotePane: Bool
+    ) {
+        syncSearchState(
+            query: query,
+            scope: scope,
+            isSearching: isSearching,
+            matchContent: matchContent,
+            hasActiveSmartFolder: hasActiveSmartFolder,
+            searchBackend: isRemotePane ? .remote : .local
+        )
+    }
+
     public func setSearchQueryText(_ text: String, scope: SearchScope? = nil) {
         cancelPendingSearchDebounce()
         currentSearchQuery = text
         if let scope {
-            currentSearchScope = scope
+            currentSearchScope = currentSearchBackend.normalizedScope(scope)
         }
         isUpdatingSearchFieldProgrammatically = true
         searchField.isSuppressingResignFocus = true
@@ -546,7 +580,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 query: text,
                 scope: currentSearchScope,
                 matchContent: currentSearchMatchContent,
-                isRemotePane: currentIsRemotePane
+                searchBackend: currentSearchBackend
             )
         }
         refreshSearchUIState()
@@ -676,7 +710,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             query: query,
             scope: currentSearchScope,
             matchContent: currentSearchMatchContent,
-            isRemotePane: currentIsRemotePane
+            searchBackend: currentSearchBackend
         )
         refreshSearchUIState()
         needsLayout = true
@@ -1845,6 +1879,96 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
         if let owner = GotooTooltipController.shared.currentOwnerView, owner is SidebarCellView {
             GotooTooltipController.shared.hideForFocus(for: owner)
         }
+    }
+
+    private func springLoadingTargetNode(for draggingInfo: NSDraggingInfo) -> SidebarNode? {
+        let urls = FileDragDrop.fileURLs(from: draggingInfo)
+        guard !urls.isEmpty else { return nil }
+        let pt = outline.convert(draggingInfo.draggingLocation, from: nil)
+        let row = outline.row(at: pt)
+        guard row >= 0, let node = outline.item(atRow: row) as? SidebarNode else { return nil }
+        switch node.kind {
+        case .section:
+            guard !node.children.isEmpty, !outline.isItemExpanded(node) else { return nil }
+            return node
+        case .location, .bookmark, .volume, .cloud:
+            guard !node.isUnavailable, let path = node.path else { return nil }
+            let dest = URL(fileURLWithPath: path)
+            let isCopy = FileDragDrop.isCopyForced(info: draggingInfo)
+            guard !FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy).isEmpty else {
+                return nil
+            }
+            return node
+        case .cloudAccount:
+            guard !node.isUnavailable, urls.contains(where: \.isFileURL) else { return nil }
+            return node
+        default:
+            return nil
+        }
+    }
+
+    private func updateSpringLoadingRowHighlights() {
+        let targetID = springLoadingState.target
+        let highlight = springLoadingState.highlight
+        let rowCount = outline.numberOfRows
+        guard rowCount > 0 else { return }
+        for row in 0..<rowCount {
+            guard let rowView = outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView else {
+                continue
+            }
+            if let targetID,
+                let node = outline.item(atRow: row) as? SidebarNode,
+                node.id == targetID
+            {
+                rowView.springLoadingHighlight = highlight
+            } else if rowView.springLoadingHighlight != .none {
+                rowView.springLoadingHighlight = .none
+            }
+        }
+    }
+
+    private func handleSpringLoadingEntered(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
+        let target = springLoadingTargetNode(for: draggingInfo)?.id
+        let options = springLoadingState.enter(target: target)
+        updateSpringLoadingRowHighlights()
+        return options
+    }
+
+    private func handleSpringLoadingUpdated(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
+        let target = springLoadingTargetNode(for: draggingInfo)?.id
+        let (options, targetChanged) = springLoadingState.update(target: target)
+        if targetChanged {
+            draggingInfo.resetSpringLoading()
+            updateSpringLoadingRowHighlights()
+        }
+        return options
+    }
+
+    private func handleSpringLoadingHighlightChanged(_ draggingInfo: NSDraggingInfo) {
+        if springLoadingState.updateHighlight(draggingInfo.springLoadingHighlight) {
+            updateSpringLoadingRowHighlights()
+        }
+    }
+
+    private func handleSpringLoadingActivated(_ activated: Bool, draggingInfo: NSDraggingInfo) {
+        let targetID = springLoadingState.activate(activated)
+        updateSpringLoadingRowHighlights()
+        guard let targetID else { return }
+        for row in 0..<outline.numberOfRows {
+            guard let node = outline.item(atRow: row) as? SidebarNode, node.id == targetID else { continue }
+            if node.kind == .section {
+                collapsedSectionIDs.remove(node.id)
+                outline.expandItem(node)
+            } else {
+                activateNode(node)
+            }
+            break
+        }
+    }
+
+    private func handleSpringLoadingExited(_ draggingInfo: NSDraggingInfo) {
+        springLoadingState.exit()
+        updateSpringLoadingRowHighlights()
     }
 
     // MARK: - 拖放接收（拖拽文件到目录/废纸篓/云端账号，或拖拽文件夹添加到个人收藏）
@@ -3048,6 +3172,13 @@ public final class SidebarRowView: NSTableRowView {
             }
         }
     }
+    public var springLoadingHighlight: NSSpringLoadingHighlight = .none {
+        didSet {
+            if springLoadingHighlight != oldValue {
+                needsDisplay = true
+            }
+        }
+    }
 
     public override var isSelected: Bool { didSet { needsDisplay = true } }
 
@@ -3058,6 +3189,7 @@ public final class SidebarRowView: NSTableRowView {
     public override func prepareForReuse() {
         super.prepareForReuse()
         isHovered = false
+        springLoadingHighlight = .none
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -3085,7 +3217,7 @@ public final class SidebarRowView: NSTableRowView {
                 return
             }
 
-            guard isHovered else { return }
+            guard isHovered || springLoadingHighlight != .none else { return }
             let pill =
                 isFirstSectionRow
                 ? bounds.insetBy(dx: DesignTokens.sidebarPillInset, dy: 1)
@@ -3095,8 +3227,18 @@ public final class SidebarRowView: NSTableRowView {
                     width: max(20, bounds.width - DesignTokens.sidebarPillInset * 2),
                     height: min(22, bounds.height)
                 )
-            theme.rowHover.scalingAlpha(by: 0.65).setFill()
-            NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow).fill()
+            let sectionPath = NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
+            if springLoadingHighlight != .none {
+                let alpha: CGFloat = springLoadingHighlight == .emphasized ? 0.24 : 0.14
+                theme.accent.withAlphaComponent(alpha).setFill()
+                sectionPath.fill()
+                theme.accent.setStroke()
+                sectionPath.lineWidth = springLoadingHighlight == .emphasized ? 1.5 : 1.0
+                sectionPath.stroke()
+            } else {
+                theme.rowHover.scalingAlpha(by: 0.65).setFill()
+                sectionPath.fill()
+            }
             return
         }
 
@@ -3113,7 +3255,14 @@ public final class SidebarRowView: NSTableRowView {
             pill = bounds.insetBy(dx: DesignTokens.sidebarPillInset, dy: 1.5)
         }
         let path = NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
-        if isSelected {
+        if springLoadingHighlight != .none {
+            let alpha: CGFloat = springLoadingHighlight == .emphasized ? 0.24 : 0.14
+            theme.accent.withAlphaComponent(alpha).setFill()
+            path.fill()
+            theme.accent.setStroke()
+            path.lineWidth = springLoadingHighlight == .emphasized ? 1.5 : 1.0
+            path.stroke()
+        } else if isSelected {
             if isSidebarFocused {
                 theme.rowSelected.setFill()
                 path.fill()
@@ -3940,7 +4089,7 @@ private final class SidebarIndicatorBadgeView: NSView {
 }
 
 @MainActor
-private final class SidebarOutlineView: NSOutlineView {
+private final class SidebarOutlineView: NSOutlineView, NSSpringLoadingDestination {
     var isCompactRail: Bool = false
     var onToggleSection: ((SidebarNode) -> Void)?
     var onActivateEmptySection: ((SidebarNode) -> Void)?
@@ -3952,6 +4101,31 @@ private final class SidebarOutlineView: NSOutlineView {
     var onFocusChanged: ((Bool) -> Void)?
     var onActivateSelected: (() -> Void)?
     var onPrepareContextMenuForRow: ((Int) -> Void)?
+    var onSpringLoadingEntered: ((NSDraggingInfo) -> NSSpringLoadingOptions)?
+    var onSpringLoadingUpdated: ((NSDraggingInfo) -> NSSpringLoadingOptions)?
+    var onSpringLoadingHighlightChanged: ((NSDraggingInfo) -> Void)?
+    var onSpringLoadingActivated: ((Bool, NSDraggingInfo) -> Void)?
+    var onSpringLoadingExited: ((NSDraggingInfo) -> Void)?
+
+    func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
+        onSpringLoadingEntered?(draggingInfo) ?? []
+    }
+
+    func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
+        onSpringLoadingUpdated?(draggingInfo) ?? []
+    }
+
+    func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
+        onSpringLoadingHighlightChanged?(draggingInfo)
+    }
+
+    func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
+        onSpringLoadingActivated?(activated, draggingInfo)
+    }
+
+    func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
+        onSpringLoadingExited?(draggingInfo)
+    }
     private(set) var hoveredRow: Int = -1
     private var hoverTrackingArea: NSTrackingArea?
     private weak var observedWindow: NSWindow?

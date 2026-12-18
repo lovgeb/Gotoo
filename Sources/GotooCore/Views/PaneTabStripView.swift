@@ -1,0 +1,364 @@
+import AppKit
+
+/// 窗格顶部紧凑标签栏（26pt 高），当窗格仅有一个标签页时自动隐藏。
+/// 支持在当前窗格内新建、切换、关闭和拖拽重排独立标签页。
+@MainActor
+public final class PaneTabStripView: NSView {
+
+    public static let preferredHeight: CGFloat = 26
+
+    public var onSelectPaneTab: ((UUID) -> Void)?
+    public var onClosePaneTab: ((UUID) -> Void)?
+    public var onCloseOtherPaneTabs: ((UUID) -> Void)?
+    public var onNewPaneTab: (() -> Void)?
+    public var onMovePaneTab: ((Int, Int) -> Void)?
+    public var onActivatePane: (() -> Void)?
+
+    private var tabs: [PaneTabItem] = []
+    private var activeID: UUID?
+    private var tabRects: [(id: UUID, rect: NSRect)] = []
+    private var plusRect: NSRect = .zero
+    private var hoverPoint: NSPoint?
+    private var trackingArea: NSTrackingArea?
+    private var typographyTier: TypographyTier = .standard
+
+    private var pendingDragTabID: UUID?
+    private var pendingDragIndex: Int?
+    private var pendingDragDownPoint: NSPoint = .zero
+    private var isDraggingTab = false
+    private var dropInsertionIndex: Int?
+
+    public var renderedTabIDsForTesting: [UUID] { tabs.map(\.id) }
+    public var renderedActiveTabIDForTesting: UUID? { activeID }
+    public var tabRectsForTesting: [(id: UUID, rect: NSRect)] {
+        recomputeRects()
+        return tabRects
+    }
+    public var plusRectForTesting: NSRect {
+        recomputeRects()
+        return plusRect
+    }
+
+    public override var isFlipped: Bool { false }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.tabGroup)
+        setAccessibilityLabel("窗格标签栏")
+    }
+
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public func update(tabs: [PaneTabItem], activeID: UUID?) {
+        self.tabs = tabs
+        self.activeID = activeID
+        isHidden = tabs.count <= 1
+        recomputeRects()
+        needsDisplay = true
+    }
+
+    public func applyTheme() {
+        needsDisplay = true
+    }
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        needsDisplay = true
+    }
+
+    public override func layout() {
+        super.layout()
+        recomputeRects()
+    }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+            trackingArea = nil
+        }
+        guard !isHidden, bounds.width > 8, bounds.height > 8 else { return }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    private func recomputeRects() {
+        tabRects.removeAll()
+        let h = bounds.height
+        guard h > 0, bounds.width > 0 else {
+            plusRect = .zero
+            return
+        }
+        let sidePad: CGFloat = 6
+        let plusSize: CGFloat = 20
+        let gap: CGFloat = 3
+        let count = max(1, tabs.count)
+        let availableW = max(24, bounds.width - sidePad * 2 - plusSize - gap)
+        let rawW = (availableW - CGFloat(max(0, count - 1)) * gap) / CGFloat(count)
+        let tabW = max(56, min(176, rawW))
+        let pillH = max(18, h - 6)
+        let pillY = floor((h - pillH) * 0.5)
+        var x = sidePad
+        for tab in tabs {
+            let maxAllowedW = max(24, bounds.width - sidePad - plusSize - gap - x)
+            let w = min(tabW, maxAllowedW)
+            tabRects.append((tab.id, NSRect(x: x, y: pillY, width: w, height: pillH)))
+            x += w + gap
+            if x >= bounds.width - sidePad - plusSize {
+                break
+            }
+        }
+        let plusX = min(x + 1, bounds.width - sidePad - plusSize)
+        plusRect = NSRect(x: max(sidePad, plusX), y: floor((h - plusSize) * 0.5), width: plusSize, height: plusSize)
+    }
+
+    private func closeHitRect(for tabRect: NSRect) -> NSRect {
+        let size: CGFloat = 16
+        return NSRect(
+            x: tabRect.maxX - size - 3,
+            y: floor(tabRect.midY - size * 0.5),
+            width: size,
+            height: size
+        )
+    }
+
+    private func insertionIndex(forLocalPoint pt: NSPoint) -> Int {
+        guard !tabRects.isEmpty else { return 0 }
+        for (idx, item) in tabRects.enumerated() where pt.x < item.rect.midX {
+            return idx
+        }
+        return tabRects.count
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        recomputeRects()
+        let theme = AppState.shared.resolvedTheme
+        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+
+        theme.tabBarBackground.withAlphaComponent(theme.isDark ? 0.52 : 0.72).setFill()
+        bounds.fill()
+
+        theme.hairline.setFill()
+        NSRect(x: 0, y: 0, width: bounds.width, height: DesignTokens.strokeHairline).fill()
+
+        let typeScale = DesignTokens.typography(for: typographyTier)
+        for (idx, item) in tabRects.enumerated() {
+            guard let tab = tabs[safe: idx] else { continue }
+            let rect = item.rect
+            let isActive = tab.id == activeID
+            let isHovered = hoverPoint.map { rect.contains($0) } ?? false
+            let isDraggingSource = isDraggingTab && pendingDragTabID == tab.id
+
+            let pill = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
+            if isDraggingSource {
+                theme.controlHover.withAlphaComponent(0.55).setFill()
+                pill.fill()
+            } else if isActive {
+                theme.surfaceRaised.setFill()
+                pill.fill()
+                theme.tabActiveBorder.setStroke()
+                pill.lineWidth = DesignTokens.strokeHairline
+                pill.stroke()
+            } else if isHovered {
+                theme.controlHover.setFill()
+                pill.fill()
+            }
+
+            let showClose = (isActive || isHovered) && tabs.count > 1 && !isDraggingSource
+            let textStartX = rect.minX + 8
+            let trailingReserve: CGFloat = showClose ? 20 : 8
+            let textEndX = rect.maxX - trailingReserve
+            let textColor: NSColor = isActive ? theme.inkPrimary : theme.inkSecondary
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: isActive ? typeScale.chromeTabMediumFont : typeScale.chromeTabRegularFont,
+                .foregroundColor: textColor,
+            ]
+            let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
+                tab.displayTitle,
+                attributes: attrs,
+                in: NSRect(x: textStartX, y: rect.minY, width: max(12, textEndX - textStartX), height: rect.height),
+                isFlipped: false,
+                backingScale: scale
+            )
+
+            if showClose {
+                let closeHit = closeHitRect(for: rect)
+                let closeVisual = NSRect(x: closeHit.midX - 7, y: textMidY - 7, width: 14, height: 14)
+                let closeHovered = hoverPoint.map { closeHit.contains($0) } ?? false
+                if closeHovered {
+                    theme.controlPressed.setFill()
+                    NSBezierPath(roundedRect: closeVisual, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro).fill()
+                }
+                GotooSymbolMetrics.drawCenteredSymbol(
+                    "xmark",
+                    pointSize: 8.5,
+                    weight: .semibold,
+                    tint: theme.inkSecondary,
+                    in: closeVisual,
+                    accessibilityDescription: "关闭窗格标签",
+                    backingScale: scale,
+                    isFlipped: false
+                )
+            }
+        }
+
+        let plusHovered = hoverPoint.map { plusRect.contains($0) } ?? false
+        if plusHovered {
+            theme.controlHover.setFill()
+            NSBezierPath(roundedRect: plusRect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl).fill()
+        }
+        GotooSymbolMetrics.drawCenteredSymbol(
+            "plus",
+            pointSize: 10.5,
+            weight: .medium,
+            tint: theme.inkSecondary,
+            in: plusRect,
+            accessibilityDescription: "在此窗格新建标签页",
+            backingScale: scale,
+            isFlipped: false
+        )
+
+        if isDraggingTab, let insertIdx = dropInsertionIndex {
+            let insertX: CGFloat
+            if tabRects.isEmpty || insertIdx <= 0 {
+                insertX = (tabRects.first?.rect.minX ?? 6) - 1.5
+            } else if insertIdx >= tabRects.count {
+                insertX = (tabRects.last?.rect.maxX ?? 6) + 1.5
+            } else {
+                insertX = 0.5 * (tabRects[insertIdx - 1].rect.maxX + tabRects[insertIdx].rect.minX)
+            }
+            let barRect = NSRect(x: insertX - 1.0, y: 4, width: 2.0, height: max(8, bounds.height - 8))
+            theme.accent.setFill()
+            NSBezierPath(roundedRect: barRect, xRadius: 1.0, yRadius: 1.0).fill()
+        }
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        hoverPoint = convert(event.locationInWindow, from: nil)
+        needsDisplay = true
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        hoverPoint = nil
+        needsDisplay = true
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        onActivatePane?()
+        let pt = convert(event.locationInWindow, from: nil)
+        if plusRect.contains(pt) {
+            onNewPaneTab?()
+            return
+        }
+        for (idx, item) in tabRects.enumerated() where item.rect.contains(pt) {
+            guard let tab = tabs[safe: idx] else { return }
+            if tabs.count > 1 && closeHitRect(for: item.rect).contains(pt) {
+                onClosePaneTab?(tab.id)
+                return
+            }
+            pendingDragTabID = tab.id
+            pendingDragIndex = idx
+            pendingDragDownPoint = pt
+            isDraggingTab = false
+            dropInsertionIndex = nil
+            return
+        }
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        guard pendingDragTabID != nil, pendingDragIndex != nil else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        if !isDraggingTab {
+            let dist = hypot(pt.x - pendingDragDownPoint.x, pt.y - pendingDragDownPoint.y)
+            guard dist >= TabDragGeometry.dragThreshold else { return }
+            isDraggingTab = true
+        }
+        let nextInsert = insertionIndex(forLocalPoint: pt)
+        if dropInsertionIndex != nextInsert {
+            dropInsertionIndex = nextInsert
+            needsDisplay = true
+        }
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        let wasDragging = isDraggingTab
+        let clickedID = pendingDragTabID
+        let fromIdx = pendingDragIndex
+        let insertIdx = dropInsertionIndex
+
+        pendingDragTabID = nil
+        pendingDragIndex = nil
+        isDraggingTab = false
+        dropInsertionIndex = nil
+        needsDisplay = true
+
+        if wasDragging, let fromIdx, let insertIdx {
+            let targetIdx = insertIdx > fromIdx ? insertIdx - 1 : insertIdx
+            let clamped = min(max(0, targetIdx), max(0, tabs.count - 1))
+            if clamped != fromIdx {
+                onMovePaneTab?(fromIdx, clamped)
+            }
+            return
+        }
+
+        if let clickedID, clickedID != activeID {
+            onSelectPaneTab?(clickedID)
+        }
+    }
+
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        onActivatePane?()
+        let pt = convert(event.locationInWindow, from: nil)
+        let targetTab = tabRects.first(where: { $0.rect.contains(pt) }).flatMap { item in
+            tabs.first(where: { $0.id == item.id })
+        }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let newItem = NSMenuItem(title: "在此窗格新建标签页", action: #selector(actNewPaneTab), keyEquivalent: "")
+        newItem.target = self
+        menu.addItem(newItem)
+
+        if let tab = targetTab {
+            menu.addItem(.separator())
+            let closeItem = NSMenuItem(title: "关闭此窗格标签页", action: #selector(actClosePaneTab(_:)), keyEquivalent: "")
+            closeItem.target = self
+            closeItem.representedObject = tab.id
+            closeItem.isEnabled = tabs.count > 1
+            menu.addItem(closeItem)
+
+            let closeOthersItem = NSMenuItem(title: "关闭此窗格其他标签页", action: #selector(actCloseOtherPaneTabs(_:)), keyEquivalent: "")
+            closeOthersItem.target = self
+            closeOthersItem.representedObject = tab.id
+            closeOthersItem.isEnabled = tabs.count > 1
+            menu.addItem(closeOthersItem)
+        }
+        return menu
+    }
+
+    @objc private func actNewPaneTab() {
+        onNewPaneTab?()
+    }
+
+    @objc private func actClosePaneTab(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID {
+            onClosePaneTab?(id)
+        }
+    }
+
+    @objc private func actCloseOtherPaneTabs(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID {
+            onCloseOtherPaneTabs?(id)
+        }
+    }
+}

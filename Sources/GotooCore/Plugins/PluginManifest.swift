@@ -36,27 +36,27 @@ public enum PluginPermission: String, CaseIterable, Codable, Hashable, Sendable 
     public var displayTitle: String {
         switch self {
         case .themeRead:
-            return "读取主题外观"
+            return GotooL10n.text("plugin.permission.themeRead", defaultValue: "Read theme appearance")
         case .workspaceReadMetadata:
-            return "读取当前目录与选中元信息"
+            return GotooL10n.text("plugin.permission.workspaceReadMetadata", defaultValue: "Read active directory and selection metadata")
         case .workspaceChooseFolder:
-            return "选择保存文件夹"
+            return GotooL10n.text("plugin.permission.workspaceChooseFolder", defaultValue: "Choose save folder")
         case .workspaceSaveFile:
-            return "保存文稿到选定目录"
+            return GotooL10n.text("plugin.permission.workspaceSaveFile", defaultValue: "Save documents to selected folder")
         case .storageLocal:
-            return "本地持久化存储"
+            return GotooL10n.text("plugin.permission.storageLocal", defaultValue: "Local persistent storage")
         case .clipboardWrite:
-            return "写入剪贴板"
+            return GotooL10n.text("plugin.permission.clipboardWrite", defaultValue: "Write to clipboard")
         case .uiStatus:
-            return "显示状态栏提示"
+            return GotooL10n.text("plugin.permission.uiStatus", defaultValue: "Show status bar messages")
         case .remindersSchedule:
-            return "发送提醒通知"
+            return GotooL10n.text("plugin.permission.remindersSchedule", defaultValue: "Send reminder notifications")
         case .aiChat:
-            return "调用本地 AI 对话"
+            return GotooL10n.text("plugin.permission.aiChat", defaultValue: "Invoke local AI chat")
         case .mcpInvoke:
-            return "调用 MCP 工具"
+            return GotooL10n.text("plugin.permission.mcpInvoke", defaultValue: "Invoke MCP tools")
         case .networkOutbound:
-            return "访问外部网络"
+            return GotooL10n.text("plugin.permission.networkOutbound", defaultValue: "Access external network")
         }
     }
 }
@@ -253,6 +253,62 @@ public struct PluginSettingDefinition: Codable, Hashable, Sendable {
     }
 }
 
+/// 插件微件单语言本地化覆盖。
+public struct PluginWidgetLocalization: Codable, Hashable, Sendable {
+    public let tabTitle: String?
+
+    public init(tabTitle: String? = nil) {
+        self.tabTitle = tabTitle
+    }
+}
+
+/// 插件设置项单语言本地化覆盖。
+public struct PluginSettingLocalization: Codable, Hashable, Sendable {
+    public let title: String?
+    public let description: String?
+
+    public init(title: String? = nil, description: String? = nil) {
+        self.title = title
+        self.description = description
+    }
+}
+
+/// 插件清单单语言本地化映射（可选，向后兼容 `schemaVersion: 1`）。
+public struct PluginManifestLocalization: Codable, Hashable, Sendable {
+    public let name: String?
+    public let description: String?
+    public let tabTitle: String?
+    public let widget: PluginWidgetLocalization?
+    public let fileAssociations: [String: String]?
+    public let settingsSchema: [String: PluginSettingLocalization]?
+
+    public init(
+        name: String? = nil,
+        description: String? = nil,
+        tabTitle: String? = nil,
+        widget: PluginWidgetLocalization? = nil,
+        fileAssociations: [String: String]? = nil,
+        settingsSchema: [String: PluginSettingLocalization]? = nil
+    ) {
+        self.name = name
+        self.description = description
+        self.tabTitle = tabTitle
+        self.widget = widget
+        self.fileAssociations = fileAssociations
+        self.settingsSchema = settingsSchema
+    }
+
+    public var resolvedTabTitle: String? {
+        if let widgetTitle = widget?.tabTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !widgetTitle.isEmpty {
+            return widgetTitle
+        }
+        if let flatTitle = tabTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !flatTitle.isEmpty {
+            return flatTitle
+        }
+        return nil
+    }
+}
+
 /// 插件清单校验与安装/卸载错误。
 public enum PluginValidationError: Error, LocalizedError, Equatable, Sendable {
     case manifestNotFound(String)
@@ -275,37 +331,95 @@ public enum PluginValidationError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .manifestNotFound(let detail):
-            return "未找到插件清单 manifest.json：\(detail)"
+            return String(
+                format: GotooL10n.text("plugin.validation.manifestNotFound", defaultValue: "Plugin manifest.json not found: %@"),
+                detail
+            )
         case .manifestDecodeFailed(let detail):
-            return "插件清单 JSON 解析失败：\(detail)"
+            return String(
+                format: GotooL10n.text("plugin.validation.manifestDecodeFailed", defaultValue: "Failed to parse plugin manifest JSON: %@"),
+                detail
+            )
         case .unsupportedSchemaVersion(let version):
-            return "不支持的插件 schemaVersion：\(version)（仅支持 1）"
+            return String(
+                format: GotooL10n.text(
+                    "plugin.validation.unsupportedSchemaVersion",
+                    defaultValue: "Unsupported plugin schemaVersion: %lld (only 1 is supported)"
+                ),
+                Int64(version)
+            )
         case .invalidPluginID(let id):
-            return "无效的插件 ID「\(id)」（需符合反向域名格式，如 com.example.plugin）"
+            return String(
+                format: GotooL10n.text(
+                    "plugin.validation.invalidPluginID",
+                    defaultValue: "Invalid plugin ID \"%@\" (must use reverse-DNS format such as com.example.plugin)"
+                ),
+                id
+            )
         case .missingRequiredField(let field):
-            return "插件清单缺少必填字段：\(field)"
+            return String(
+                format: GotooL10n.text("plugin.validation.missingRequiredField", defaultValue: "Plugin manifest is missing required field: %@"),
+                field
+            )
         case .invalidSlotConfiguration(let detail):
-            return "插件槽位配置无效：\(detail)"
+            return String(
+                format: GotooL10n.text("plugin.validation.invalidSlotConfiguration", defaultValue: "Invalid plugin slot configuration: %@"),
+                detail
+            )
         case .unsafeRelativePath(let path):
-            return "拒绝不安全的插件相对路径：\(path)"
+            return String(
+                format: GotooL10n.text("plugin.validation.unsafeRelativePath", defaultValue: "Rejected unsafe plugin relative path: %@"),
+                path
+            )
         case .missingReferencedFile(let path):
-            return "插件清单引用的文件不存在：\(path)"
+            return String(
+                format: GotooL10n.text("plugin.validation.missingReferencedFile", defaultValue: "File referenced by plugin manifest does not exist: %@"),
+                path
+            )
         case .checksumMismatch(let expected, let actual):
-            return "插件包 SHA-256 校验失败（期望 \(expected)，实际 \(actual)）"
+            return String(
+                format: GotooL10n.text(
+                    "plugin.validation.checksumMismatch",
+                    defaultValue: "Plugin package SHA-256 verification failed (expected %@, got %@)"
+                ),
+                expected,
+                actual
+            )
         case .unsafeArchive(let detail):
-            return "拒绝不安全的插件归档：\(detail)"
+            return String(
+                format: GotooL10n.text("plugin.validation.unsafeArchive", defaultValue: "Rejected unsafe plugin archive: %@"),
+                detail
+            )
         case .symlinkEscape(let detail):
-            return "检测到越界或损坏符号链接：\(detail)"
+            return String(
+                format: GotooL10n.text("plugin.validation.symlinkEscape", defaultValue: "Detected out-of-bounds or broken symlink: %@"),
+                detail
+            )
         case .unsupportedPackageFormat(let detail):
-            return "不支持的插件包格式：\(detail)"
+            return String(
+                format: GotooL10n.text("plugin.validation.unsupportedPackageFormat", defaultValue: "Unsupported plugin package format: %@"),
+                detail
+            )
         case .installFailed(let detail):
-            return "插件安装失败：\(detail)"
+            return String(
+                format: GotooL10n.text("plugin.validation.installFailed", defaultValue: "Plugin installation failed: %@"),
+                detail
+            )
         case .uninstallNotAllowed(let detail):
-            return "无法卸载插件：\(detail)"
+            return String(
+                format: GotooL10n.text("plugin.validation.uninstallNotAllowed", defaultValue: "Cannot uninstall plugin: %@"),
+                detail
+            )
         case .pluginNotFound(let id):
-            return "未找到插件：\(id)"
+            return String(
+                format: GotooL10n.text("plugin.validation.pluginNotFound", defaultValue: "Plugin not found: %@"),
+                id
+            )
         case .ioError(let detail):
-            return "插件读写错误：\(detail)"
+            return String(
+                format: GotooL10n.text("plugin.validation.ioError", defaultValue: "Plugin I/O error: %@"),
+                detail
+            )
         }
     }
 }
@@ -331,6 +445,7 @@ public struct PluginManifest: Codable, Hashable, Sendable {
     public let permissions: [PluginPermission]
     public let settingsSchema: [PluginSettingDefinition]
     public let fileAssociations: [PluginFileAssociation]
+    public let localizations: [String: PluginManifestLocalization]
 
     public init(
         schemaVersion: Int = PluginManifest.supportedSchemaVersion,
@@ -347,7 +462,8 @@ public struct PluginManifest: Codable, Hashable, Sendable {
         widget: PluginWidgetConfig? = nil,
         permissions: [PluginPermission] = [],
         settingsSchema: [PluginSettingDefinition] = [],
-        fileAssociations: [PluginFileAssociation] = []
+        fileAssociations: [PluginFileAssociation] = [],
+        localizations: [String: PluginManifestLocalization] = [:]
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -364,6 +480,7 @@ public struct PluginManifest: Codable, Hashable, Sendable {
         self.permissions = permissions
         self.settingsSchema = settingsSchema
         self.fileAssociations = fileAssociations
+        self.localizations = localizations
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -382,6 +499,7 @@ public struct PluginManifest: Codable, Hashable, Sendable {
         case permissions
         case settingsSchema
         case fileAssociations
+        case localizations
     }
 
     public init(from decoder: Decoder) throws {
@@ -401,6 +519,7 @@ public struct PluginManifest: Codable, Hashable, Sendable {
         permissions = try c.decodeIfPresent([PluginPermission].self, forKey: .permissions) ?? []
         settingsSchema = try c.decodeIfPresent([PluginSettingDefinition].self, forKey: .settingsSchema) ?? []
         fileAssociations = try c.decodeIfPresent([PluginFileAssociation].self, forKey: .fileAssociations) ?? []
+        localizations = try c.decodeIfPresent([String: PluginManifestLocalization].self, forKey: .localizations) ?? [:]
     }
 
     public func hasPermission(_ permission: PluginPermission) -> Bool {
@@ -411,11 +530,107 @@ public struct PluginManifest: Codable, Hashable, Sendable {
         slots.contains(.rightPanelTab)
     }
 
-    public var resolvedTabTitle: String {
+    public func localization(for localeIdentifier: String = GotooL10n.currentLocaleIdentifier) -> PluginManifestLocalization? {
+        guard !localizations.isEmpty else { return nil }
+        if let exact = localizations[localeIdentifier] {
+            return exact
+        }
+        let normalized = GotooL10n.normalizeLocaleIdentifier(localeIdentifier)
+        if let matched = localizations[normalized] {
+            return matched
+        }
+        let loweredTarget = normalized.lowercased()
+        if let caseInsensitive = localizations.first(where: { $0.key.lowercased() == loweredTarget })?.value {
+            return caseInsensitive
+        }
+        if let baseLang = loweredTarget.split(separator: "-").first {
+            let prefix = String(baseLang)
+            if let prefixMatch = localizations.first(where: {
+                let lowered = $0.key.lowercased()
+                return lowered == prefix || lowered.hasPrefix(prefix + "-")
+            })?.value {
+                return prefixMatch
+            }
+        }
+        return nil
+    }
+
+    public func localizedName(for localeIdentifier: String = GotooL10n.currentLocaleIdentifier) -> String {
+        if let localized = localization(for: localeIdentifier)?.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !localized.isEmpty
+        {
+            return localized
+        }
+        return name
+    }
+
+    public func localizedDescription(for localeIdentifier: String = GotooL10n.currentLocaleIdentifier) -> String? {
+        if let localized = localization(for: localeIdentifier)?.description?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !localized.isEmpty
+        {
+            return localized
+        }
+        return description
+    }
+
+    public func resolvedTabTitle(for localeIdentifier: String) -> String {
+        if let localizedTitle = localization(for: localeIdentifier)?.resolvedTabTitle {
+            return localizedTitle
+        }
         if let tabTitle = widget?.tabTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !tabTitle.isEmpty {
             return tabTitle
         }
-        return name
+        return localizedName(for: localeIdentifier)
+    }
+
+    public var resolvedTabTitle: String {
+        resolvedTabTitle(for: GotooL10n.currentLocaleIdentifier)
+    }
+
+    public func localizedDisplayName(
+        for association: PluginFileAssociation,
+        localeIdentifier: String = GotooL10n.currentLocaleIdentifier
+    ) -> String? {
+        if let localizedMap = localization(for: localeIdentifier)?.fileAssociations, !localizedMap.isEmpty {
+            for suffix in association.suffixes {
+                if let direct = localizedMap[suffix]?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty {
+                    return direct
+                }
+                if let matched = localizedMap.first(where: { $0.key.lowercased() == suffix })?.value
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                    !matched.isEmpty
+                {
+                    return matched
+                }
+            }
+        }
+        return association.displayName
+    }
+
+    public func localizedSettingTitle(
+        for setting: PluginSettingDefinition,
+        localeIdentifier: String = GotooL10n.currentLocaleIdentifier
+    ) -> String {
+        if let localized = localization(for: localeIdentifier)?.settingsSchema?[setting.key]?.title?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !localized.isEmpty
+        {
+            return localized
+        }
+        return setting.title
+    }
+
+    public func localizedSettingDescription(
+        for setting: PluginSettingDefinition,
+        localeIdentifier: String = GotooL10n.currentLocaleIdentifier
+    ) -> String? {
+        if let localized = localization(for: localeIdentifier)?.settingsSchema?[setting.key]?.description?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !localized.isEmpty
+        {
+            return localized
+        }
+        return setting.description
     }
 
     public var resolvedSymbolName: String {
@@ -546,21 +761,49 @@ public struct PluginManifest: Codable, Hashable, Sendable {
         do {
             let attrs = try fileManager.attributesOfItem(atPath: manifestURL.path)
             if let fileSize = attrs[.size] as? NSNumber, fileSize.intValue > maxManifestByteSize {
-                return .failure(.manifestDecodeFailed("manifest.json 超过大小上限（1 MB）"))
+                return .failure(
+                    .manifestDecodeFailed(
+                        GotooL10n.text("plugin.validation.manifestTooLarge", defaultValue: "manifest.json exceeds the 1 MB size limit")
+                    )
+                )
             }
             data = try Data(contentsOf: manifestURL)
             if data.count > maxManifestByteSize {
-                return .failure(.manifestDecodeFailed("manifest.json 超过大小上限（1 MB）"))
+                return .failure(
+                    .manifestDecodeFailed(
+                        GotooL10n.text("plugin.validation.manifestTooLarge", defaultValue: "manifest.json exceeds the 1 MB size limit")
+                    )
+                )
             }
         } catch {
-            return .failure(.ioError(error.localizedDescription))
+            DiagnosticsService.pluginLogger.error(
+                "Failed to read plugin manifest at \(manifestURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            return .failure(
+                .ioError(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("plugin.manifest.action.readManifest", defaultValue: "Read plugin manifest")
+                    ).inlineSummary
+                )
+            )
         }
 
         let manifest: PluginManifest
         do {
             manifest = try JSONDecoder().decode(PluginManifest.self, from: data)
         } catch {
-            return .failure(.manifestDecodeFailed(error.localizedDescription))
+            DiagnosticsService.pluginLogger.error(
+                "Failed to decode plugin manifest at \(manifestURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            return .failure(
+                .manifestDecodeFailed(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("plugin.manifest.action.parseManifest", defaultValue: "Parse plugin manifest")
+                    ).inlineSummary
+                )
+            )
         }
 
         guard manifest.schemaVersion == supportedSchemaVersion else {
@@ -584,21 +827,52 @@ public struct PluginManifest: Codable, Hashable, Sendable {
 
         if manifest.slots.contains(.rightPanelTab) {
             guard let widget = manifest.widget, !widget.entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return .failure(.invalidSlotConfiguration("声明 slot.rightPanel.tab 的插件必须提供 widget.entry"))
+                return .failure(
+                    .invalidSlotConfiguration(
+                        GotooL10n.text(
+                            "plugin.validation.missingWidgetEntry",
+                            defaultValue: "Plugins declaring slot.rightPanel.tab must provide widget.entry"
+                        )
+                    )
+                )
             }
         }
 
         if !manifest.fileAssociations.isEmpty {
             guard manifest.slots.contains(.rightPanelTab) else {
-                return .failure(.invalidSlotConfiguration("声明 fileAssociations 的插件必须包含 slot.rightPanel.tab"))
+                return .failure(
+                    .invalidSlotConfiguration(
+                        GotooL10n.text(
+                            "plugin.validation.fileAssociationsRequireRightPanel",
+                            defaultValue: "Plugins declaring fileAssociations must include slot.rightPanel.tab"
+                        )
+                    )
+                )
             }
             for association in manifest.fileAssociations {
                 guard !association.suffixes.isEmpty else {
-                    return .failure(.invalidSlotConfiguration("fileAssociations.suffixes 不能为空"))
+                    return .failure(
+                        .invalidSlotConfiguration(
+                            GotooL10n.text(
+                                "plugin.validation.emptyFileAssociationSuffixes",
+                                defaultValue: "fileAssociations.suffixes cannot be empty"
+                            )
+                        )
+                    )
                 }
                 for suffix in association.suffixes {
                     guard PluginFileAssociation.isValidSuffix(suffix) else {
-                        return .failure(.invalidSlotConfiguration("无效的文件关联后缀：\(suffix)"))
+                        return .failure(
+                            .invalidSlotConfiguration(
+                                String(
+                                    format: GotooL10n.text(
+                                        "plugin.validation.invalidFileAssociationSuffix",
+                                        defaultValue: "Invalid file association suffix: %@"
+                                    ),
+                                    suffix
+                                )
+                            )
+                        )
                     }
                 }
             }

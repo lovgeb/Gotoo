@@ -239,4 +239,227 @@ struct UserFacingErrorMapperTests {
             #expect(!entry.subtitle.contains("stdio MCP"))
         }
     }
+
+    @Test("PreferenceSearchIndex indexes Global Text Scale on .interface, Diagnostics Export on .developer, and omits stale Service Hub diagnostics")
+    func preferenceSearchIndexConsolidation() {
+        let textScaleEnglishHits = PreferenceSearchIndex.search("text scale")
+        #expect(textScaleEnglishHits.contains { $0.pageID == .interface })
+
+        let textScaleChineseHits = PreferenceSearchIndex.search("文字缩放")
+        #expect(textScaleChineseHits.contains { $0.pageID == .interface })
+
+        let diagnosticsExportHits = PreferenceSearchIndex.search("diagnostics")
+        #expect(diagnosticsExportHits.contains { $0.pageID == .developer })
+        #expect(!diagnosticsExportHits.contains { $0.pageID == .serviceHub })
+
+        let diagnosticsLogHits = PreferenceSearchIndex.search("logs")
+        #expect(diagnosticsLogHits.contains { $0.pageID == .developer })
+
+        let diagnosticsChineseHits = PreferenceSearchIndex.search("诊断包")
+        #expect(diagnosticsChineseHits.contains { $0.pageID == .developer })
+        #expect(!diagnosticsChineseHits.contains { $0.pageID == .serviceHub })
+
+        let serviceHubEntries = PreferenceSearchIndex.entries.filter { $0.pageID == .serviceHub }
+        #expect(serviceHubEntries.count == 1)
+        let serviceHubKeywords = Set(serviceHubEntries.flatMap { $0.keywords.map { $0.lowercased() } })
+        #expect(!serviceHubKeywords.contains("diagnostics"))
+        #expect(!serviceHubKeywords.contains("application support"))
+        #expect(!serviceHubKeywords.contains("ghost-diff"))
+    }
+
+    @Test("Maps PluginValidationError cases to plain copy with recovery guidance and filters raw system errors")
+    func mapsPluginValidationErrors() {
+        let decodeErr = PluginValidationError.manifestDecodeFailed(
+            "Error Domain=NSCocoaErrorDomain Code=3840 \"The data couldn't be read because it isn't in the correct format.\""
+        )
+        let mappedDecode = UserFacingErrorMapper.map(decodeErr, action: "安装插件")
+        let expectedDecodeReason = GotooL10n.text(
+            "errorMapper.plugin.manifestDecodeFailed.message",
+            defaultValue: "The plugin manifest (manifest.json) is invalid or unreadable"
+        )
+        #expect(mappedDecode.message.contains(expectedDecodeReason))
+        #expect(!mappedDecode.message.contains("NSCocoaErrorDomain"))
+        #expect(!mappedDecode.message.contains("Code=3840"))
+        #expect(mappedDecode.recoverySuggestion?.isEmpty == false)
+        #expect(mappedDecode.technicalDetail?.contains("NSCocoaErrorDomain") == true)
+
+        let rawIOErr = PluginValidationError.ioError(
+            "The operation couldn’t be completed. (NSPOSIXErrorDomain error 13 - Permission denied)"
+        )
+        let mappedIO = UserFacingErrorMapper.map(rawIOErr)
+        #expect(
+            mappedIO.message
+                == GotooL10n.text(
+                    "errorMapper.plugin.ioError.message",
+                    defaultValue: "Could not read or write plugin files"
+                )
+        )
+        #expect(!UserFacingErrorCore.looksLikeRawSystemError(mappedIO.inlineSummary))
+        #expect(mappedIO.recoverySuggestion?.isEmpty == false)
+        #expect(mappedIO.technicalDetail?.contains("NSPOSIXErrorDomain") == true)
+
+        let rawInstallErr = PluginValidationError.installFailed(
+            "Error Domain=NSCocoaErrorDomain Code=513 \"You don’t have permission to save the file.\""
+        )
+        let mappedInstall = UserFacingErrorMapper.map(rawInstallErr)
+        #expect(
+            mappedInstall.message
+                == GotooL10n.text(
+                    "errorMapper.plugin.installFailed.message",
+                    defaultValue: "Could not install the plugin"
+                )
+        )
+        #expect(!UserFacingErrorCore.looksLikeRawSystemError(mappedInstall.inlineSummary))
+        #expect(mappedInstall.recoverySuggestion?.isEmpty == false)
+        #expect(mappedInstall.technicalDetail?.contains("NSCocoaErrorDomain") == true)
+
+        let checksumErr = PluginValidationError.checksumMismatch(expected: "aaa", actual: "bbb")
+        let mappedChecksum = UserFacingErrorMapper.map(checksumErr)
+        #expect(
+            mappedChecksum.message
+                == GotooL10n.text(
+                    "errorMapper.plugin.checksumMismatch.message",
+                    defaultValue: "The plugin package failed integrity verification"
+                )
+        )
+        #expect(mappedChecksum.recoverySuggestion?.isEmpty == false)
+        #expect(mappedChecksum.technicalDetail == "expected=aaa, actual=bbb")
+
+        let archiveErr = PluginValidationError.unsafeArchive("../evil")
+        let mappedArchive = UserFacingErrorMapper.map(archiveErr)
+        #expect(
+            mappedArchive.message
+                == GotooL10n.text(
+                    "errorMapper.plugin.unsafeArchive.message",
+                    defaultValue: "The plugin archive failed security checks"
+                )
+        )
+        #expect(mappedArchive.recoverySuggestion?.isEmpty == false)
+    }
+
+    @Test("Maps PluginBridgeError codes to plain copy and filters raw system error strings")
+    func mapsPluginBridgeErrors() {
+        let rawIOBridge = PluginBridgeError(
+            code: "io_error",
+            message: "Error Domain=NSCocoaErrorDomain Code=513 \"Permission denied\""
+        )
+        let mappedIO = UserFacingErrorMapper.map(rawIOBridge)
+        #expect(
+            mappedIO.message
+                == GotooL10n.text(
+                    "errorMapper.pluginBridge.ioError.message",
+                    defaultValue: "Could not read or write plugin data"
+                )
+        )
+        #expect(!UserFacingErrorCore.looksLikeRawSystemError(mappedIO.inlineSummary))
+        #expect(mappedIO.recoverySuggestion?.isEmpty == false)
+        #expect(mappedIO.technicalDetail?.contains("NSCocoaErrorDomain") == true)
+
+        let storageLimit = PluginBridgeError(code: "storage_limit_exceeded", message: "limit exceeded")
+        let mappedLimit = UserFacingErrorMapper.map(storageLimit)
+        #expect(
+            mappedLimit.message
+                == GotooL10n.text(
+                    "errorMapper.pluginBridge.storageLimit.message",
+                    defaultValue: "Plugin local storage has reached its 4 MB limit"
+                )
+        )
+        #expect(mappedLimit.recoverySuggestion?.isEmpty == false)
+
+        let overwriteErr = PluginBridgeError(code: "overwrite_not_authorized", message: "denied")
+        let mappedOverwrite = UserFacingErrorMapper.map(overwriteErr)
+        #expect(
+            mappedOverwrite.message
+                == GotooL10n.text(
+                    "errorMapper.pluginBridge.overwriteDenied.message",
+                    defaultValue: "Saving over this file is not authorized"
+                )
+        )
+        #expect(mappedOverwrite.recoverySuggestion?.isEmpty == false)
+
+        let unknownRaw = PluginBridgeError(
+            code: "unexpected_failure",
+            message: "The operation couldn't be completed. (NSURLErrorDomain error -1009.)"
+        )
+        let mappedUnknown = UserFacingErrorMapper.map(unknownRaw)
+        #expect(
+            mappedUnknown.message
+                == GotooL10n.text(
+                    "errorMapper.pluginBridge.generic.message",
+                    defaultValue: "The plugin action could not be completed"
+                )
+        )
+        #expect(!UserFacingErrorCore.looksLikeRawSystemError(mappedUnknown.inlineSummary))
+        #expect(mappedUnknown.technicalDetail?.contains("NSURLErrorDomain") == true)
+    }
+
+    @Test("PluginManifest.loadAndValidate maps malformed JSON decode errors without exposing raw system strings")
+    func pluginManifestDecodeErrorUsesPlainCopy() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-bad-manifest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let manifestURL = dir.appendingPathComponent("manifest.json")
+        try Data("{ invalid json".utf8).write(to: manifestURL)
+
+        let result = PluginManifest.loadAndValidate(from: dir)
+        if case .failure(let err) = result {
+            if case .manifestDecodeFailed(let detail) = err {
+                #expect(!UserFacingErrorCore.looksLikeRawSystemError(detail))
+            } else {
+                Issue.record("Expected manifestDecodeFailed, got \(err)")
+            }
+            let mapped = UserFacingErrorMapper.map(err)
+            #expect(!UserFacingErrorCore.looksLikeRawSystemError(mapped.inlineSummary))
+            #expect(mapped.recoverySuggestion?.isEmpty == false)
+        } else {
+            Issue.record("Expected manifest decode failure for malformed JSON")
+        }
+    }
+
+    @Test("PluginBridgeHandler maps storage I/O failures without exposing raw OS error domains")
+    @MainActor
+    func pluginBridgeIOErrorUsesPlainCopy() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-bridge-io-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        // Place a regular file where pluginDataDirectory expects a directory so createDirectory fails.
+        let blockingFile = tempRoot.appendingPathComponent("not-a-directory", isDirectory: false)
+        try Data("occupied".utf8).write(to: blockingFile)
+
+        let manifest = PluginManifest(
+            id: "com.gotoo.test.io",
+            name: "IO Test Plugin",
+            version: "1.0.0",
+            kind: [.widget],
+            slots: [.rightPanelTab],
+            widget: PluginWidgetConfig(entry: "ui/index.html"),
+            permissions: [.storageLocal]
+        )
+        let loaded = LoadedPlugin(
+            manifest: manifest,
+            rootURL: tempRoot,
+            source: .localDev,
+            isEnabled: true
+        )
+        let bridge = PluginBridgeHandler(
+            plugin: loaded,
+            hostContext: nil,
+            pluginDataDirectory: blockingFile
+        )
+
+        let res = await bridge.handleRequest(method: "storage.set", params: ["key": "draft", "value": "1"])
+        if case .failure(let err) = res {
+            #expect(err.code == "io_error")
+            #expect(!err.message.isEmpty)
+            #expect(!UserFacingErrorCore.looksLikeRawSystemError(err.message))
+            #expect(!err.message.contains("NSCocoaErrorDomain"))
+            #expect(!err.message.contains("NSPOSIXErrorDomain"))
+        } else {
+            Issue.record("Expected io_error when pluginDataDirectory is blocked by a regular file")
+        }
+    }
 }

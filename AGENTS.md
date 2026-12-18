@@ -71,6 +71,7 @@ Shared instructions and local verification commands for contributors and coding 
   - Products: `GotooAI` (`Sources/GotooAI`), `GotooCore` (`Sources/GotooCore`), `Gotoo` (`Sources/GotooApp`)
   - Test targets: `GotooAITests` (`Tests/GotooAITests/`), `GotooTests` (`Tests/GotooTests/`)
 - **Go Helper (`Tools/gotoo-tsnet/`)**: Go 1.27.4+ module (`gotoo-tsnet`) providing the bundled Tailscale `tsnet` helper binary and unit tests (`Tools/gotoo-tsnet/main_test.go`).
+- **Plugin JS Tests (`Tests/PluginJSTests/`)**: Node.js 22 `node:test` unit tests (zero external npm dependencies) covering the built-in `soulver-calculator` plugin (`Sources/GotooCore/BuiltInPlugins/soulver-calculator/`).
 - **Packaging Script (`scripts/build-app.sh`)**: Bash script that builds Swift targets, builds/bundles `gotoo-tsnet`, generates/copies icons, and signs `dist/Gotoo.app`.
 
 ## Local Build & Verification Commands
@@ -135,10 +136,19 @@ shellcheck scripts/build-app.sh
 python3 scripts/check-localization.py
 ```
 
+### 6. Plugin JS (`Tests/PluginJSTests/`)
+
+Prerequisites: Node.js 22 (`node --version`), zero external npm dependencies.
+
+```bash
+# Run built-in plugin JavaScript tests (e.g., soulver-calculator)
+node --test Tests/PluginJSTests/*.test.mjs
+```
+
 ## Guidelines
 
 - Keep `Package.swift` free of third-party SwiftPM runtime dependencies (system `sqlite3` only) and keep code pure Swift 6 / AppKit.
-- Do not modify or weaken existing tests in `Tests/GotooAITests/`, `Tests/GotooTests/`, or `Tools/gotoo-tsnet/main_test.go` to mask failures.
+- Do not modify or weaken existing tests in `Tests/GotooAITests/`, `Tests/GotooTests/`, `Tests/PluginJSTests/`, or `Tools/gotoo-tsnet/main_test.go` to mask failures.
 - Never commit secrets, API keys, certificates, personal home paths (`/Users/<name>/...`), or real host/IP credentials.
 - Do not disable core linter safety rules, skip pre-commit hooks, or mask command failures with `|| true`, `continue-on-error: true`, or unchecked stderr redirection.
 - Security-sensitive changes (file operations, archive extraction, shell/PTY invocation, network redirects, MCP root containment) must include unit tests.

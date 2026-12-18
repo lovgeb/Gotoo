@@ -72,6 +72,7 @@ public final class FileIconsView: NSView {
     private var hasLoadedOnce: Bool = false
     private var dropHighlightIndexPath: IndexPath?
     private var dropHighlightAll: Bool = false
+    private var springLoadingState = SpringLoadingState<IndexPath>()
     private weak var activeRenameField: InlineRenameOverlayField?
     private let typeAheadMatcher = TypeAheadMatcher()
 
@@ -192,6 +193,21 @@ public final class FileIconsView: NSView {
         }
         collection.onEmptyDropPerform = { [weak self] info in
             self?.performEmptyDrop(info) ?? false
+        }
+        collection.onSpringLoadingEntered = { [weak self] info in
+            self?.handleSpringLoadingEntered(info) ?? []
+        }
+        collection.onSpringLoadingUpdated = { [weak self] info in
+            self?.handleSpringLoadingUpdated(info) ?? []
+        }
+        collection.onSpringLoadingHighlightChanged = { [weak self] info in
+            self?.handleSpringLoadingHighlightChanged(info)
+        }
+        collection.onSpringLoadingActivated = { [weak self] activated, info in
+            self?.handleSpringLoadingActivated(activated, draggingInfo: info)
+        }
+        collection.onSpringLoadingExited = { [weak self] info in
+            self?.handleSpringLoadingExited(info)
         }
 
         let menu = NSMenu()
@@ -680,74 +696,38 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
         _ collectionView: NSCollectionView, validateDrop draggingInfo: NSDraggingInfo, proposedIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
         dropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>
     ) -> NSDragOperation {
-        let urls = FileDragDrop.fileURLs(from: draggingInfo)
-        let promises = urls.isEmpty ? FileDragDrop.filePromiseReceivers(from: draggingInfo) : []
-        guard !urls.isEmpty || !promises.isEmpty else {
-            clearDropHighlights()
-            return []
-        }
-
         let ip = proposedIndexPath.pointee as IndexPath
-        let targetDir: URL?
-        let highlightIP: IndexPath?
-        let highlightAll: Bool
-        if dropOperation.pointee == .on, let entry = entry(at: ip), entry.isDirectory && !entry.isRemote && !entry.isArchiveMember {
-            targetDir = entry.url
-            highlightIP = ip
-            highlightAll = false
-        } else {
-            targetDir = currentDirectory
-            highlightIP = nil
-            highlightAll = true
-        }
-
-        guard let dest = targetDir else {
+        let hovered = (dropOperation.pointee == .on) ? entry(at: ip) : nil
+        let result = FileDragDrop.validateDrop(
+            info: draggingInfo,
+            hoveredEntry: hovered,
+            fallbackDirectory: currentDirectory,
+            allowPromises: true,
+            allowWritableArchive: true
+        )
+        guard !result.operation.isEmpty else {
             clearDropHighlights()
             return []
         }
-
-        let op: NSDragOperation
-        if !urls.isEmpty {
-            let isCopy = FileDragDrop.isCopyForced(info: draggingInfo)
-            op = FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy)
-        } else {
-            op = (dest.isFileURL && !ArchiveLocationURL.isArchiveURL(dest)) ? .copy : []
-        }
-        if op.isEmpty {
-            clearDropHighlights()
-            return []
-        }
-
-        dropHighlightIndexPath = highlightIP
-        dropHighlightAll = highlightAll
+        dropHighlightIndexPath = result.targetsHoveredEntry ? ip : nil
+        dropHighlightAll = !result.targetsHoveredEntry
         refreshDropHighlights()
-        return op
+        return result.operation
     }
 
     public func collectionView(
         _ collectionView: NSCollectionView, acceptDrop draggingInfo: NSDraggingInfo, indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation
     ) -> Bool {
         defer { clearDropHighlights() }
-        let urls = FileDragDrop.fileURLs(from: draggingInfo)
-        let promises = urls.isEmpty ? FileDragDrop.filePromiseReceivers(from: draggingInfo) : []
-        guard !urls.isEmpty || !promises.isEmpty else { return false }
-
-        let target: URL?
-        if dropOperation == .on, let entry = entry(at: indexPath), entry.isDirectory && !entry.isRemote && !entry.isArchiveMember {
-            target = entry.url
-        } else {
-            target = currentDirectory
-        }
-        guard let dest = target else { return false }
-        if !urls.isEmpty {
-            let isCopy = FileDragDrop.isCopyForced(info: draggingInfo)
-            guard !FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy).isEmpty else {
-                return false
-            }
-            onDropURLs?(urls, dest, isCopy)
-            return true
-        }
-        return FileDragDrop.receiveFilePromises(promises, to: dest)
+        let hovered = (dropOperation == .on) ? entry(at: indexPath) : nil
+        return FileDragDrop.acceptDrop(
+            info: draggingInfo,
+            hoveredEntry: hovered,
+            fallbackDirectory: currentDirectory,
+            allowPromises: true,
+            allowWritableArchive: true,
+            onDropURLs: onDropURLs
+        )
     }
 
     public func collectionView(
@@ -757,40 +737,34 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
     }
 
     private func validateEmptyDrop(_ info: NSDraggingInfo) -> NSDragOperation {
-        let urls = FileDragDrop.fileURLs(from: info)
-        guard let dest = currentDirectory, !urls.isEmpty else {
-            clearDropHighlights()
-            return []
-        }
-        let isCopy = FileDragDrop.isCopyForced(info: info)
-        let op = FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy)
-        if op.isEmpty {
+        let result = FileDragDrop.validateDrop(info: info, hoveredEntry: nil, fallbackDirectory: currentDirectory, allowPromises: false)
+        guard !result.operation.isEmpty else {
             clearDropHighlights()
             return []
         }
         dropHighlightIndexPath = nil
         dropHighlightAll = true
         refreshDropHighlights()
-        return op
+        return result.operation
     }
 
     private func performEmptyDrop(_ info: NSDraggingInfo) -> Bool {
         defer { clearDropHighlights() }
-        let urls = FileDragDrop.fileURLs(from: info)
-        guard let dest = currentDirectory, !urls.isEmpty else { return false }
-        let isCopy = FileDragDrop.isCopyForced(info: info)
-        guard !FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy).isEmpty else {
-            return false
-        }
-        onDropURLs?(urls, dest, isCopy)
-        return true
+        return FileDragDrop.acceptDrop(info: info, hoveredEntry: nil, fallbackDirectory: currentDirectory, allowPromises: false, onDropURLs: onDropURLs)
     }
 
     private func refreshDropHighlights() {
         let sel = collection.selectionIndexPaths
         for ip in collection.indexPathsForVisibleItems() {
             if let item = collection.item(at: ip) as? FileIconGridItem, let entry = entry(at: ip) {
-                item.setDropTarget(dropHighlightIndexPath == ip, selected: sel.contains(ip), entry: entry)
+                let springHighlight: NSSpringLoadingHighlight =
+                    (springLoadingState.target == ip) ? springLoadingState.highlight : .none
+                item.setDropTarget(
+                    dropHighlightIndexPath == ip,
+                    selected: sel.contains(ip),
+                    entry: entry,
+                    springLoadingHighlight: springHighlight
+                )
             }
         }
         if dropHighlightAll {
@@ -802,15 +776,77 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
     }
 
     private func clearDropHighlights() {
-        if dropHighlightIndexPath != nil || dropHighlightAll {
+        let hadSpring = springLoadingState.target != nil || springLoadingState.highlight != .none
+        springLoadingState.exit()
+        if dropHighlightIndexPath != nil || dropHighlightAll || hadSpring {
             dropHighlightIndexPath = nil
             dropHighlightAll = false
             refreshDropHighlights()
         }
     }
+
+    private func springLoadingTargetIndexPath(for draggingInfo: NSDraggingInfo) -> IndexPath? {
+        let pt = collection.convert(draggingInfo.draggingLocation, from: nil)
+        guard let ip = collection.indexPathForItem(at: pt),
+            let entry = entry(at: ip),
+            entry.isDirectory,
+            !entry.isRemote,
+            !entry.isArchiveMember,
+            entry.url.isFileURL,
+            !NSWorkspace.shared.isFilePackage(atPath: entry.url.path)
+        else {
+            return nil
+        }
+        let urls = FileDragDrop.fileURLs(from: draggingInfo)
+        if !urls.isEmpty {
+            let isCopy = FileDragDrop.isCopyForced(info: draggingInfo)
+            guard !FileDragDrop.resolveDropOperation(urls: urls, destination: entry.url, forceCopy: isCopy).isEmpty else {
+                return nil
+            }
+            return ip
+        }
+        let promises = FileDragDrop.filePromiseReceivers(from: draggingInfo)
+        return promises.isEmpty ? nil : ip
+    }
+
+    private func handleSpringLoadingEntered(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
+        let target = springLoadingTargetIndexPath(for: draggingInfo)
+        let options = springLoadingState.enter(target: target)
+        refreshDropHighlights()
+        return options
+    }
+
+    private func handleSpringLoadingUpdated(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
+        let target = springLoadingTargetIndexPath(for: draggingInfo)
+        let (options, targetChanged) = springLoadingState.update(target: target)
+        if targetChanged {
+            draggingInfo.resetSpringLoading()
+            refreshDropHighlights()
+        }
+        return options
+    }
+
+    private func handleSpringLoadingHighlightChanged(_ draggingInfo: NSDraggingInfo) {
+        if springLoadingState.updateHighlight(draggingInfo.springLoadingHighlight) {
+            refreshDropHighlights()
+        }
+    }
+
+    private func handleSpringLoadingActivated(_ activated: Bool, draggingInfo: NSDraggingInfo) {
+        let target = springLoadingState.activate(activated)
+        refreshDropHighlights()
+        if let ip = target, let entry = entry(at: ip) {
+            onOpen?(entry)
+        }
+    }
+
+    private func handleSpringLoadingExited(_ draggingInfo: NSDraggingInfo) {
+        springLoadingState.exit()
+        refreshDropHighlights()
+    }
 }
 
-private final class FileIconCollectionView: NSCollectionView {
+private final class FileIconCollectionView: NSCollectionView, NSSpringLoadingDestination {
     var onDoubleClickItem: ((IndexPath) -> Void)?
     var onKeyAction: ((NSEvent) -> Bool)?
     var onFocused: (() -> Void)?
@@ -818,6 +854,31 @@ private final class FileIconCollectionView: NSCollectionView {
     var onDropEnded: (() -> Void)?
     var onEmptyDropValidate: ((NSDraggingInfo) -> NSDragOperation)?
     var onEmptyDropPerform: ((NSDraggingInfo) -> Bool)?
+    var onSpringLoadingEntered: ((NSDraggingInfo) -> NSSpringLoadingOptions)?
+    var onSpringLoadingUpdated: ((NSDraggingInfo) -> NSSpringLoadingOptions)?
+    var onSpringLoadingHighlightChanged: ((NSDraggingInfo) -> Void)?
+    var onSpringLoadingActivated: ((Bool, NSDraggingInfo) -> Void)?
+    var onSpringLoadingExited: ((NSDraggingInfo) -> Void)?
+
+    func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
+        onSpringLoadingEntered?(draggingInfo) ?? []
+    }
+
+    func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
+        onSpringLoadingUpdated?(draggingInfo) ?? []
+    }
+
+    func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
+        onSpringLoadingHighlightChanged?(draggingInfo)
+    }
+
+    func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
+        onSpringLoadingActivated?(activated, draggingInfo)
+    }
+
+    func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
+        onSpringLoadingExited?(draggingInfo)
+    }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         if numberOfSections == 0 {
@@ -909,6 +970,7 @@ public final class FileIconGridItem: NSCollectionViewItem {
     private var iconHeightConstraint: NSLayoutConstraint?
     private var currentEntryID: String = ""
     private var isDropHighlighted = false
+    private var springLoadingHighlight: NSSpringLoadingHighlight = .none
 
     public override var isSelected: Bool {
         didSet {
@@ -1052,7 +1114,11 @@ public final class FileIconGridItem: NSCollectionViewItem {
 
     private func applySelectionAppearance() {
         let theme = AppState.shared.resolvedTheme
-        if isDropHighlighted {
+        if springLoadingHighlight == .emphasized {
+            cardView.backgroundColor = theme.accent.withAlphaComponent(0.26)
+            cardView.borderWidth = 2.0
+            cardView.borderColor = theme.accent
+        } else if isDropHighlighted || springLoadingHighlight != .none {
             cardView.backgroundColor = theme.accent.withAlphaComponent(0.14)
             cardView.borderWidth = 1.5
             cardView.borderColor = theme.accent
@@ -1072,8 +1138,14 @@ public final class FileIconGridItem: NSCollectionViewItem {
         }
     }
 
-    public func setDropTarget(_ highlighted: Bool, selected: Bool, entry: FileEntry) {
+    public func setDropTarget(
+        _ highlighted: Bool,
+        selected: Bool,
+        entry: FileEntry,
+        springLoadingHighlight: NSSpringLoadingHighlight = .none
+    ) {
         isDropHighlighted = highlighted
+        self.springLoadingHighlight = springLoadingHighlight
         if isSelected != selected {
             isSelected = selected
         } else {

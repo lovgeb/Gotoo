@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GotooAI
 import Testing
 @testable import GotooCore
 
@@ -1051,6 +1052,7 @@ private final class InstrumentedSyncEndpoint: SyncEndpoint, @unchecked Sendable 
     let maxConcurrentOperations: Int
     private let perRPCSleepNanoseconds: UInt64
     private let ignoreDirectoryCache: Bool
+    private let listSnapshotsError: (any Error)?
     private let onWriteCompleted: (@Sendable (Int) -> Void)?
 
     private let lock = NSLock()
@@ -1068,6 +1070,7 @@ private final class InstrumentedSyncEndpoint: SyncEndpoint, @unchecked Sendable 
         maxConcurrentOperations: Int = 4,
         perRPCSleepNanoseconds: UInt64 = 0,
         ignoreDirectoryCache: Bool = false,
+        listSnapshotsError: (any Error)? = nil,
         initialFiles: [String: (Data, Date, String?)] = [:],
         onWriteCompleted: (@Sendable (Int) -> Void)? = nil
     ) {
@@ -1077,6 +1080,7 @@ private final class InstrumentedSyncEndpoint: SyncEndpoint, @unchecked Sendable 
         self.maxConcurrentOperations = maxConcurrentOperations
         self.perRPCSleepNanoseconds = perRPCSleepNanoseconds
         self.ignoreDirectoryCache = ignoreDirectoryCache
+        self.listSnapshotsError = listSnapshotsError
         self.files = initialFiles
         self.onWriteCompleted = onWriteCompleted
     }
@@ -1099,6 +1103,9 @@ private final class InstrumentedSyncEndpoint: SyncEndpoint, @unchecked Sendable 
             throw FileOpError(message: "同步已取消")
         }
         lock.withLock { _listSnapshotsCallCount += 1 }
+        if let listSnapshotsError {
+            throw listSnapshotsError
+        }
         if perRPCSleepNanoseconds > 0 {
             try await Task.sleep(nanoseconds: perRPCSleepNanoseconds)
         }
@@ -1325,5 +1332,344 @@ extension RemoteRecoveryAndSyncTests {
         let afterFallback = store.allFiles()
         #expect(afterFallback.count == 2)
         #expect(afterFallback.filter { $0.name == "notes.txt" }.map(\.id) == ["orig-notes-id"])
+    }
+
+    // MARK: - 13. Fail-Fast Remote Sync Listing, Local Rollback & Journaling
+
+    @Test("FolderSyncService.execute fails fast on snapshot listing errors and skips listing when no active items exist")
+    func folderSyncFailsFastOnSnapshotListingErrorAndSkipsEmptyActiveItems() async throws {
+        let now = Date()
+        let left = InstrumentedSyncEndpoint(
+            name: "LeftCloud",
+            path: "cloud://left",
+            requiresSnapshotForReadOrDelete: true,
+            listSnapshotsError: FileOpError(message: "HTTP 503 服务不可用")
+        )
+        let right = InstrumentedSyncEndpoint(
+            name: "WorkDrive",
+            path: "cloud://right",
+            requiresSnapshotForReadOrDelete: true,
+            listSnapshotsError: FileOpError(message: "OAuth 令牌已过期，请重新认证")
+        )
+
+        // 1. Zero active items: skip listSnapshots on both endpoints
+        let inactiveItems = [
+            FolderSyncItem(
+                id: "ignored.txt",
+                relativePath: "ignored.txt",
+                status: .onlyRight,
+                action: .skip,
+                isIncluded: true,
+                leftSize: nil,
+                rightSize: 10,
+                leftModified: nil,
+                rightModified: now
+            ),
+            FolderSyncItem(
+                id: "unchecked.txt",
+                relativePath: "unchecked.txt",
+                status: .onlyRight,
+                action: .copyToLeft,
+                isIncluded: false,
+                leftSize: nil,
+                rightSize: 10,
+                leftModified: nil,
+                rightModified: now
+            ),
+        ]
+        let emptyResult = await FolderSyncService.execute(items: inactiveItems, left: left, right: right)
+        #expect(emptyResult.succeeded == 0)
+        #expect(emptyResult.failed == 0)
+        #expect(!emptyResult.cancelled)
+        #expect(emptyResult.transactionID == nil)
+        #expect(emptyResult.failedPaths.isEmpty)
+        #expect(left.listSnapshotsCallCount == 0)
+        #expect(right.listSnapshotsCallCount == 0)
+
+        // 2. Right endpoint listing failure aborts before item loop with endpoint name and real error
+        let rightItems = [
+            FolderSyncItem(
+                id: "docs/a.txt",
+                relativePath: "docs/a.txt",
+                status: .onlyRight,
+                action: .copyToLeft,
+                isIncluded: true,
+                leftSize: nil,
+                rightSize: 12,
+                leftModified: nil,
+                rightModified: now
+            ),
+            FolderSyncItem(
+                id: "docs/b.txt",
+                relativePath: "docs/b.txt",
+                status: .onlyRight,
+                action: .trashRight,
+                isIncluded: true,
+                leftSize: nil,
+                rightSize: 8,
+                leftModified: nil,
+                rightModified: now
+            ),
+        ]
+        let rightFailResult = await FolderSyncService.execute(items: rightItems, left: left, right: right)
+        #expect(rightFailResult.succeeded == 0)
+        #expect(rightFailResult.failed == 2)
+        #expect(!rightFailResult.cancelled)
+        #expect(rightFailResult.failedPaths == ["docs/a.txt", "docs/b.txt"])
+        #expect(rightFailResult.transactionID == nil)
+        #expect(rightFailResult.errors.count == 1)
+        #expect(rightFailResult.errors[0].contains("WorkDrive"))
+        #expect(rightFailResult.errors[0].contains("OAuth 令牌已过期"))
+        #expect(!rightFailResult.errors[0].contains("缺少云端文件 ID"))
+        #expect(!rightFailResult.errors[0].contains("缺少远程文件 ID"))
+        #expect(left.writeCallCount == 0)
+
+        // 3. Left endpoint listing failure aborts before item loop
+        let leftItems = [
+            FolderSyncItem(
+                id: "report.pdf",
+                relativePath: "report.pdf",
+                status: .onlyLeft,
+                action: .copyToRight,
+                isIncluded: true,
+                leftSize: 64,
+                rightSize: nil,
+                leftModified: now,
+                rightModified: nil
+            )
+        ]
+        let leftFailResult = await FolderSyncService.execute(items: leftItems, left: left, right: right)
+        #expect(leftFailResult.succeeded == 0)
+        #expect(leftFailResult.failed == 1)
+        #expect(!leftFailResult.cancelled)
+        #expect(leftFailResult.failedPaths == ["report.pdf"])
+        #expect(leftFailResult.errors.count == 1)
+        #expect(leftFailResult.errors[0].contains("LeftCloud"))
+        #expect(leftFailResult.errors[0].contains("HTTP 503 服务不可用"))
+        #expect(right.writeCallCount == 0)
+
+        // 4. Cancellation during listing returns cancelled: true
+        let cancellingRight = InstrumentedSyncEndpoint(
+            name: "CancellingCloud",
+            path: "cloud://cancelling",
+            requiresSnapshotForReadOrDelete: true,
+            listSnapshotsError: CancellationError()
+        )
+        let cancelledResult = await FolderSyncService.execute(
+            items: rightItems,
+            left: left,
+            right: cancellingRight
+        )
+        #expect(cancelledResult.cancelled)
+        #expect(cancelledResult.succeeded == 0)
+        #expect(cancelledResult.failed == 0)
+        #expect(cancelledResult.errors.isEmpty)
+    }
+
+    @Test("LocalSyncEndpoint.writeFromLocalFile cleans up staging file and restores trashed target when trashItem or moveItem fails")
+    func localSyncEndpointWriteRollbackOnTrashOrMoveFailure() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-local-endpoint-rb-\(UUID().uuidString)", isDirectory: true)
+        let targetDir = dir.appendingPathComponent("Target", isDirectory: true)
+        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sourceFile = dir.appendingPathComponent("incoming.txt")
+        let targetFile = targetDir.appendingPathComponent("notes.txt")
+        try Data("new-remote-content".utf8).write(to: sourceFile)
+        try Data("original-local-content".utf8).write(to: targetFile)
+
+        // 1. trashItem throws: staging file is removed and original file remains untouched
+        let failingTrashEndpoint = LocalSyncEndpoint(
+            rootURL: targetDir,
+            fileOps: LocalFileOperations(
+                trashItem: { _ in
+                    throw FileOpError(message: "模拟废纸篓不可用")
+                },
+                moveItem: LocalFileOperations.live.moveItem
+            )
+        )
+        var trashThrew = false
+        do {
+            try await failingTrashEndpoint.writeFromLocalFile(
+                sourceFile,
+                relativePath: "notes.txt",
+                snapshot: nil,
+                isCancelled: { false }
+            )
+        } catch {
+            trashThrew = true
+        }
+        #expect(trashThrew)
+        #expect(FileManager.default.fileExists(atPath: targetFile.path))
+        #expect(try String(contentsOf: targetFile, encoding: .utf8) == "original-local-content")
+        let remainingAfterTrashFailure = try FileManager.default.contentsOfDirectory(atPath: targetDir.path)
+            .filter { $0.hasPrefix(".gotoo-sync-stage-") }
+        #expect(remainingAfterTrashFailure.isEmpty)
+
+        // 2. moveItem throws after real trashItem: staging file is removed and original file is restored from Trash
+        let failingMoveEndpoint = LocalSyncEndpoint(
+            rootURL: targetDir,
+            fileOps: LocalFileOperations(
+                trashItem: LocalFileOperations.live.trashItem,
+                moveItem: { _, _ in
+                    throw FileOpError(message: "模拟最终原子移动失败")
+                }
+            )
+        )
+        var moveThrew = false
+        do {
+            try await failingMoveEndpoint.writeFromLocalFile(
+                sourceFile,
+                relativePath: "notes.txt",
+                snapshot: nil,
+                isCancelled: { false }
+            )
+        } catch {
+            moveThrew = true
+        }
+        #expect(moveThrew)
+        #expect(FileManager.default.fileExists(atPath: targetFile.path))
+        #expect(try String(contentsOf: targetFile, encoding: .utf8) == "original-local-content")
+        let remainingAfterMoveFailure = try FileManager.default.contentsOfDirectory(atPath: targetDir.path)
+            .filter { $0.hasPrefix(".gotoo-sync-stage-") }
+        #expect(remainingAfterMoveFailure.isEmpty)
+    }
+
+    @Test("Remote sync records local overwrites and deletions in TransactionJournal and restores them on rollback")
+    func remoteSyncRecordsLocalMutationsInTransactionJournalAndRollsBack() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-remote-sync-journal-\(UUID().uuidString)", isDirectory: true)
+        let localDir = dir.appendingPathComponent("Local", isDirectory: true)
+        try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let overwriteURL = localDir.appendingPathComponent("overwrite.txt")
+        let deleteURL = localDir.appendingPathComponent("delete-me.txt")
+        let freshURL = localDir.appendingPathComponent("fresh.txt")
+        try Data("local-v1".utf8).write(to: overwriteURL)
+        try Data("local-extra".utf8).write(to: deleteURL)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: -3600)],
+            ofItemAtPath: overwriteURL.path
+        )
+
+        let now = Date()
+        let local = LocalSyncEndpoint(rootURL: localDir)
+        let remote = InMemorySyncEndpoint(
+            name: "RemoteWebDAV",
+            path: "webdav://remote",
+            initialFiles: [
+                "overwrite.txt": (Data("remote-v2".utf8), now),
+                "fresh.txt": (Data("remote-fresh".utf8), now),
+            ]
+        )
+
+        let items = try await FolderSyncService.scan(
+            left: local,
+            right: remote,
+            options: FolderSyncOptions(mode: .updateLeft, deleteExtraneous: true)
+        )
+        #expect(items.count == 3)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("remote_sync_journal.sqlite"))
+        let journal = TransactionJournal(database: db)
+        let result = await FolderSyncService.execute(
+            items: items,
+            left: local,
+            right: remote,
+            journal: journal
+        )
+
+        #expect(result.succeeded == 3)
+        #expect(result.failed == 0)
+        #expect(!result.cancelled)
+        let txID = try #require(result.transactionID)
+
+        #expect(try String(contentsOf: overwriteURL, encoding: .utf8) == "remote-v2")
+        #expect(try String(contentsOf: freshURL, encoding: .utf8) == "remote-fresh")
+        #expect(!FileManager.default.fileExists(atPath: deleteURL.path))
+
+        let transactions = try journal.listTransactions(limit: 10)
+        let recordedTx = try #require(transactions.first { $0.id == txID })
+        #expect(recordedTx.origin == "folder_sync")
+
+        let ops = try journal.loadOperations(for: txID)
+        #expect(ops.count == 2)
+        #expect(ops.allSatisfy { $0.kind == .moveToTrash })
+        let expectedOverwritePath = overwriteURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let expectedDeletePath = deleteURL.resolvingSymlinksInPath().standardizedFileURL.path
+        #expect(ops.contains { $0.srcPath == expectedOverwritePath && $0.prevMetadataJSON == "replaced_by_overwrite" })
+        #expect(ops.contains { $0.srcPath == expectedDeletePath && $0.prevMetadataJSON == nil })
+
+        switch journal.rollback(transactionID: txID) {
+        case .success:
+            break
+        case .failure(let err):
+            Issue.record("Remote sync journal rollback failed: \(err.message)")
+        }
+
+        #expect(try String(contentsOf: overwriteURL, encoding: .utf8) == "local-v1")
+        #expect(try String(contentsOf: deleteURL, encoding: .utf8) == "local-extra")
+    }
+
+    @MainActor
+    @Test("FolderSyncWindowController expands error drawer and populates retry items on listing failure")
+    func folderSyncWindowExpandsErrorDrawerAndPopulatesRetryItemsOnListingFailure() throws {
+        let leftDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-sync-listfail-l-\(UUID().uuidString)", isDirectory: true)
+        let rightDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-sync-listfail-r-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: leftDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rightDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: leftDir)
+            try? FileManager.default.removeItem(at: rightDir)
+        }
+
+        let ctrl = FolderSyncWindowController(leftURL: leftDir, rightURL: rightDir)
+        _ = ctrl.window
+        #expect(!ctrl.isErrorDrawerExpanded)
+
+        let now = Date()
+        let executedItems = [
+            FolderSyncItem(
+                id: "docs/a.txt",
+                relativePath: "docs/a.txt",
+                status: .onlyRight,
+                action: .copyToLeft,
+                isIncluded: true,
+                leftSize: nil,
+                rightSize: 12,
+                leftModified: nil,
+                rightModified: now
+            ),
+            FolderSyncItem(
+                id: "docs/b.txt",
+                relativePath: "docs/b.txt",
+                status: .onlyRight,
+                action: .trashRight,
+                isIncluded: true,
+                leftSize: nil,
+                rightSize: 8,
+                leftModified: nil,
+                rightModified: now
+            ),
+        ]
+        let listingFailureResult = FolderSyncExecutionResult(
+            succeeded: 0,
+            failed: 2,
+            cancelled: false,
+            errors: ["WorkDrive: OAuth 令牌已过期，请重新认证"],
+            transactionID: nil,
+            failedPaths: ["docs/a.txt", "docs/b.txt"]
+        )
+
+        ctrl.applyExecutionResultForTesting(listingFailureResult, executedItems: executedItems)
+
+        #expect(ctrl.isErrorDrawerExpanded)
+        #expect(ctrl.lastExecutionErrors == ["WorkDrive: OAuth 令牌已过期，请重新认证"])
+        #expect(ctrl.retryFailedItemPathsForTesting == ["docs/a.txt", "docs/b.txt"])
+        #expect(ctrl.lastExecutionSummaryText.contains("失败 2"))
     }
 }

@@ -767,7 +767,7 @@ test("Document-bound mode behavioral flow: draft protection, dirtyBuffersByPath,
         el.value = el.value.slice(0, s) + r + el.value.slice(e);
       },
       replaceChildren: (frag) => {
-        el.children = frag.children || [];
+        el.children = frag ? frag.children || [] : [];
       },
       appendChild: (c) => {
         el.children.push(c);
@@ -1040,4 +1040,343 @@ test("Document-bound mode behavioral flow: draft protection, dirtyBuffersByPath,
   // 9. File pill click reveals bound file in Gotoo middle pane
   filePill.click();
   assert.equal(revealCalls.at(-1), "/tmp/ro/只读账单.calc.md");
+
+  // 10. Stale persisted lastSaveDirectory triggering directory_not_authorized prompts chooseFolder and retries
+  elements.get("more-menu").dispatchEvent({
+    type: "click",
+    target: { closest: () => ({ dataset: { action: "clear-all" } }) },
+  });
+  editor.value = "重新授权测试\n100 + 200";
+  editor.dispatchEvent({ type: "input" });
+
+  let chooseFolderCalls = 0;
+  let lastChooseOpts = null;
+  let nextChooseResult = { path: "/tmp/reauthorized", cancelled: false };
+  sandbox.window.gotoo.workspace.chooseFolder = async (opts) => {
+    chooseFolderCalls += 1;
+    lastChooseOpts = opts;
+    return nextChooseResult;
+  };
+  nextSaveError = Object.assign(new Error("directory_not_authorized: 目录未授权"), {
+    code: "directory_not_authorized",
+  });
+  btnSave.click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(chooseFolderCalls, 1, "Should prompt chooseFolder on directory_not_authorized");
+  assert.equal(lastChooseOpts.defaultPath, "/tmp/other");
+  assert.equal(saveCalls.at(-1).directory, "/tmp/reauthorized");
+  assert.equal(storageMap.get("lastSaveDirectory"), "/tmp/reauthorized");
+  assert.equal(dirtyDot.hidden, true);
+  assert.ok(toastMsg.textContent.includes("已保存"));
+
+  // 11. Cancelling chooseFolder on directory_not_authorized does not write silently and offers active-dir fallback
+  elements.get("more-menu").dispatchEvent({
+    type: "click",
+    target: { closest: () => ({ dataset: { action: "clear-all" } }) },
+  });
+  editor.value = "取消授权测试\n50 + 50";
+  editor.dispatchEvent({ type: "input" });
+  const saveCountBeforeCancel = saveCalls.length;
+  nextChooseResult = { path: null, cancelled: true };
+  nextSaveError = new Error("directory_not_authorized: 目录未授权");
+  btnSave.click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(chooseFolderCalls, 2);
+  assert.equal(lastChooseOpts.defaultPath, "/tmp/reauthorized");
+  assert.equal(saveCalls.length, saveCountBeforeCancel + 1, "Cancelled re-auth must not retry saveFile silently");
+  assert.ok(toastMsg.textContent.includes("尚未在本次会话授权"));
+  assert.equal(toastAction.textContent, "改用当前目录");
+
+  // Clicking the fallback action switches to followActiveDirectory and saves to /tmp/work
+  toastAction.click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(saveCalls.at(-1).directory, "/tmp/work");
+  assert.equal(storageMap.get("followActiveDirectory"), "true");
+  assert.equal(dirtyDot.hidden, true);
+});
+
+test("soulver-calculator manifest.json and ui/i18n.js provide complete en and zh-Hans parity", () => {
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(PLUGIN_ROOT, "manifest.json"), "utf8")
+  );
+  assert.equal(manifest.schemaVersion, 1);
+  assert.ok(manifest.localizations && typeof manifest.localizations === "object");
+
+  for (const locale of ["en", "zh-Hans"]) {
+    const loc = manifest.localizations[locale];
+    assert.ok(loc, `manifest.localizations must contain ${locale}`);
+    assert.ok(typeof loc.name === "string" && loc.name.length > 0);
+    assert.ok(typeof loc.description === "string" && loc.description.length > 0);
+    assert.ok(loc.widget && typeof loc.widget.tabTitle === "string" && loc.widget.tabTitle.length > 0);
+    assert.ok(
+      loc.fileAssociations &&
+        typeof loc.fileAssociations[".calc.md"] === "string" &&
+        loc.fileAssociations[".calc.md"].length > 0
+    );
+  }
+  assert.equal(manifest.localizations.en.name, "Soulver Calculator");
+  assert.equal(manifest.localizations["zh-Hans"].name, "灵算计算器");
+
+  const i18n = engine.i18n;
+  assert.ok(i18n.DICTIONARIES.en && i18n.DICTIONARIES["zh-Hans"]);
+  const enKeys = Object.keys(i18n.DICTIONARIES.en).sort();
+  const zhKeys = Object.keys(i18n.DICTIONARIES["zh-Hans"]).sort();
+  assert.deepEqual(enKeys, zhKeys, "en and zh-Hans dictionaries must have identical keys");
+
+  const placeholderRe = /\{([A-Za-z0-9_]+)\}/g;
+  for (const key of enKeys) {
+    const enVal = i18n.DICTIONARIES.en[key];
+    const zhVal = i18n.DICTIONARIES["zh-Hans"][key];
+    assert.ok(typeof enVal === "string" && enVal.length > 0, `Empty en value for ${key}`);
+    assert.ok(typeof zhVal === "string" && zhVal.length > 0, `Empty zh-Hans value for ${key}`);
+    const enPh = [...enVal.matchAll(placeholderRe)].map((m) => m[1]).sort();
+    const zhPh = [...zhVal.matchAll(placeholderRe)].map((m) => m[1]).sort();
+    assert.deepEqual(enPh, zhPh, `Placeholder mismatch for key ${key}`);
+  }
+
+  assert.equal(i18n.normalizeLocale("en-US"), "en");
+  assert.equal(i18n.normalizeLocale("zh-Hans-CN"), "zh-Hans");
+  assert.equal(i18n.normalizeLocale("zh_CN"), "zh-Hans");
+});
+
+test("Engine English localization: CalcError messages, fallback file name, Markdown export & recovery", () => {
+  const fixedDate = new Date(2026, 11, 16, 15, 30, 0);
+
+  const errDoc = evaluateDocument("10 / 0\n(1 + 2\n$5 + 1", { locale: "en" });
+  assert.equal(errDoc.lines[0].error.message, "Cannot divide by 0");
+  assert.equal(errDoc.lines[0].error.shortLabel, "Div by 0");
+  assert.equal(errDoc.lines[1].error.message, "Missing closing parenthesis )");
+  assert.equal(errDoc.lines[1].error.shortLabel, "Missing )");
+  assert.equal(errDoc.lines[2].error.message, "Can only reference lines above the current line ($5)");
+  assert.equal(errDoc.lines[2].error.shortLabel, "Invalid ref");
+
+  assert.equal(
+    suggestFileName("100 + 200\n50 * 3", fixedDate, { locale: "en" }),
+    "Calculation-2026-12-16-1530.calc.md"
+  );
+
+  const mdEn = exportMarkdown("Monthly Budget\n-36.78 Cloud\n100 Bonus", null, {
+    now: fixedDate,
+    locale: "en",
+  });
+  assert.ok(mdEn.startsWith("# Monthly Budget\n\n"));
+  assert.ok(mdEn.includes("> Total: **63.22** (2 items · Average 31.61) · Saved at 2026-12-16 15:30"));
+  assert.ok(mdEn.includes("| Line | Expression & Notes | Result |"));
+  assert.ok(mdEn.includes("| **Total** | **2 valid calculations** | **63.22** |"));
+
+  // Table-only recovery without hidden raw block works for English Markdown tables too
+  const withoutHiddenBlock = mdEn.replace(/\n<!-- gotoo-calculator-raw[\s\S]*?-->\s*/m, "\n");
+  const recovered = extractRawFromMarkdown(withoutHiddenBlock);
+  assert.ok(!recovered.includes("**Total**"));
+  assert.ok(recovered.includes("-36.78 Cloud"));
+  assert.ok(recovered.includes("100 Bonus"));
+  const reEvaluated = evaluateDocument(recovered, { locale: "en" });
+  assert.equal(reEvaluated.summary.totalFormatted, "63.22");
+});
+
+test("App UI locale bridge: English initial boot from window.gotoo.locale and runtime gotoo-locale switching", async () => {
+  const html = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/index.html"), "utf8");
+  const i18nCode = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/i18n.js"), "utf8");
+  const appCode = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/app.js"), "utf8");
+  const idMatches = [...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
+  const elements = new Map();
+  const dataI18nNodes = [];
+
+  function makeEl(id = "", tag = "div") {
+    const classes = new Set();
+    const attrs = new Map();
+    const listeners = new Map();
+    const el = {
+      id,
+      tagName: tag.toUpperCase(),
+      hidden: false,
+      value: "",
+      textContent: "",
+      title: "",
+      clientWidth: 280,
+      clientHeight: 400,
+      offsetHeight: 400,
+      scrollWidth: 40,
+      scrollTop: 0,
+      selectionStart: 0,
+      selectionEnd: 0,
+      children: [],
+      style: {},
+      dataset: {},
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, f) => {
+          if (f === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (f) {
+            classes.add(c);
+          } else {
+            classes.delete(c);
+          }
+        },
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      addEventListener: (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      dispatchEvent: (ev) => {
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+      },
+      focus: () => {},
+      click: () => {
+        for (const fn of listeners.get("click") || []) {
+          fn({ stopPropagation() {}, preventDefault() {}, target: el });
+        }
+      },
+      setSelectionRange: (s, e) => {
+        el.selectionStart = s;
+        el.selectionEnd = e;
+      },
+      setRangeText: (r, s, e) => {
+        el.value = el.value.slice(0, s) + r + el.value.slice(e);
+      },
+      replaceChildren: (frag) => {
+        el.children = frag.children || [];
+      },
+      appendChild: (c) => {
+        el.children.push(c);
+        return c;
+      },
+      getBoundingClientRect: () => ({ height: 26 }),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      contains: () => false,
+      closest: () => null,
+      get firstElementChild() {
+        return el.children[0] || null;
+      },
+    };
+    return el;
+  }
+
+  for (const id of idMatches) {
+    elements.set(id, makeEl(id));
+  }
+  const placeholderEl = elements.get("editor-placeholder");
+  placeholderEl.setAttribute("data-i18n", "editor.placeholder");
+  dataI18nNodes.push(placeholderEl);
+  const saveLabelEl = makeEl("save-label", "span");
+  saveLabelEl.setAttribute("data-i18n", "toolbar.save.label");
+  dataI18nNodes.push(saveLabelEl);
+
+  const windowListeners = new Map();
+  let localeChangeCb = null;
+
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Map,
+    Set,
+    Array,
+    Object,
+    Promise,
+    Error,
+    Event: class {
+      constructor(type) {
+        this.type = type;
+      }
+    },
+    document: {
+      title: "",
+      readyState: "complete",
+      documentElement: { lang: "en", dataset: { gotooLocale: "en" }, style: { setProperty() {} } },
+      visibilityState: "visible",
+      getElementById: (id) => elements.get(id),
+      createDocumentFragment: () => ({
+        children: [],
+        appendChild(c) {
+          this.children.push(c);
+        },
+      }),
+      createElement: (tag) => makeEl("", tag),
+      querySelectorAll: (selector) => {
+        if (selector === "[data-i18n]") return dataI18nNodes;
+        return [];
+      },
+      addEventListener: () => {},
+      execCommand: () => false,
+    },
+    window: null,
+    navigator: { language: "en-US" },
+  };
+
+  sandbox.window = {
+    GotooCalcEngine: engine,
+    innerWidth: 280,
+    requestAnimationFrame: (fn) => {
+      fn();
+      return 1;
+    },
+    addEventListener: (ev, fn) => {
+      if (!windowListeners.has(ev)) windowListeners.set(ev, []);
+      windowListeners.get(ev).push(fn);
+    },
+    dispatchEvent: (ev) => {
+      for (const fn of windowListeners.get(ev.type) || []) fn(ev);
+    },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    gotoo: {
+      locale: "en",
+      i18n: {
+        getLocale: () => sandbox.window.gotoo.locale,
+        onChange: (cb) => {
+          localeChangeCb = cb;
+        },
+      },
+      theme: { getCurrent: async () => ({ isDark: false }), onChange: () => {} },
+      storage: { get: async () => null, set: async () => {} },
+      workspace: {
+        getActiveDirectory: async () => null,
+        onSelectionChange: () => {},
+        onOpenFile: () => {},
+        getOpenedFile: async () => null,
+      },
+      clipboard: { writeText: async () => {} },
+      ui: { showStatus: async () => {} },
+    },
+  };
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(i18nCode, sandbox);
+  sandbox.window.GotooCalcI18n = sandbox.GotooCalcI18n;
+  vm.runInNewContext(appCode, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Initial English render
+  assert.equal(sandbox.document.title, "Soulver Calculator");
+  assert.equal(sandbox.document.documentElement.lang, "en");
+  assert.equal(saveLabelEl.textContent, "Save");
+  assert.equal(elements.get("folder-name").textContent, "Documents");
+  assert.equal(elements.get("total-mode-label").textContent, "Total");
+  assert.ok(placeholderEl.textContent.includes("Enter math or notes"));
+
+  // Runtime locale switch via host bridge callback -> zh-Hans
+  sandbox.window.gotoo.locale = "zh-Hans";
+  assert.ok(typeof localeChangeCb === "function");
+  localeChangeCb("zh-Hans");
+  assert.equal(sandbox.document.title, "灵算计算器");
+  assert.equal(sandbox.document.documentElement.lang, "zh-Hans");
+  assert.equal(saveLabelEl.textContent, "保存");
+  assert.equal(elements.get("folder-name").textContent, "文稿");
+  assert.equal(elements.get("total-mode-label").textContent, "总数");
+
+  // Runtime locale switch via gotoo-locale CustomEvent -> en
+  sandbox.window.gotoo.locale = "en";
+  sandbox.window.dispatchEvent({ type: "gotoo-locale", detail: { locale: "en" } });
+  assert.equal(sandbox.document.title, "Soulver Calculator");
+  assert.equal(sandbox.document.documentElement.lang, "en");
+  assert.equal(saveLabelEl.textContent, "Save");
+  assert.equal(elements.get("total-mode-label").textContent, "Total");
 });

@@ -25,6 +25,10 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
     private let footerDivider = HairlineView(frame: .zero)
     private let compareField = GotooCapsuleTextField(frame: .zero)
     private let matchBadge = GotooStatusBadge(frame: .zero)
+    private let operationBar = ToolOperationBar(frame: .zero)
+    private var hashTask: Task<Void, Never>?
+    private var hashCancelToken: ToolOperationCancelToken?
+    private var hashGeneration: UInt64 = 0
 
     public init(url: URL) {
         self.fileURL = url
@@ -64,6 +68,7 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         let dividerColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         cmpDivider.lineColor = dividerColor
         footerDivider.lineColor = dividerColor
+        operationBar.applyTheme()
         resultCard.needsDisplay = true
         evaluateComparison(announce: false)
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
@@ -159,6 +164,12 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         content.addSubview(footerDivider)
 
+        operationBar.frame = NSRect(x: 16, y: 14, width: W - 236, height: 28)
+        operationBar.onCancel = { [weak self] in
+            self?.cancelHashing()
+        }
+        content.addSubview(operationBar)
+
         let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
         closeBtn.target = self
         closeBtn.action = #selector(closeWin)
@@ -173,17 +184,42 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
     }
 
     public func windowWillClose(_ notification: Notification) {
+        stopActiveHashTask()
         announcementService.cancelPending(for: .fileTools)
     }
 
     public override func cancelOperation(_ sender: Any?) {
+        stopActiveHashTask()
         announcementService.cancelPending(for: .fileTools)
         window?.close()
     }
 
     @objc private func closeWin() {
+        stopActiveHashTask()
         announcementService.cancelPending(for: .fileTools)
         window?.close()
+    }
+
+    private func stopActiveHashTask() {
+        hashCancelToken?.cancel()
+        hashCancelToken = nil
+        hashTask?.cancel()
+        hashTask = nil
+        hashGeneration &+= 1
+        operationBar.stop(hide: true)
+    }
+
+    public func cancelHashing() {
+        guard operationBar.isRunning || hashTask != nil else { return }
+        stopActiveHashTask()
+        statusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+        statusLabel.setAccessibleStatus(
+            "已取消计算",
+            priority: .medium,
+            channel: .fileTools,
+            service: announcementService,
+            element: window
+        )
     }
 
     public func setCompareText(_ text: String) {
@@ -191,18 +227,50 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         evaluateComparison()
     }
 
+    internal var operationBarForTesting: ToolOperationBar { operationBar }
+    internal var hasActiveHashTaskForTesting: Bool { hashTask != nil }
+
     internal func applyHashResultForTesting(_ res: Result<FileHashResult, FileOpError>) {
+        stopActiveHashTask()
         handleHashResult(res)
     }
 
     private func computeAsync() {
+        stopActiveHashTask()
         let url = fileURL
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let res = FileService.computeHashes(for: url)
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.handleHashResult(res)
+        let generation = hashGeneration
+        let token = ToolOperationCancelToken()
+        let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
+        hashCancelToken = token
+        operationBar.startDeterminate(status: "正在计算哈希…", fraction: 0.0)
+
+        hashTask = Task { @MainActor [weak self] in
+            let res = await BlockingIOExecutor.run(qos: .userInitiated) {
+                FileService.computeHashes(
+                    for: url,
+                    isCancelled: token.isCancelledClosure,
+                    onProgress: { bytesRead, totalBytes in
+                        let progressText =
+                            totalBytes > 0
+                            ? "\(FileSizeFormatter.formatCompact(bytesRead)) / \(FileSizeFormatter.formatCompact(totalBytes))"
+                            : FileSizeFormatter.formatCompact(bytesRead)
+                        let snapshot = ToolOperationProgress.determinate(
+                            completed: bytesRead,
+                            total: totalBytes,
+                            message: progressText
+                        )
+                        throttler.emit(snapshot) { progress in
+                            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+                            self.operationBar.update(progress: progress)
+                        }
+                    }
+                )
             }
+            guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+            self.hashTask = nil
+            self.hashCancelToken = nil
+            self.operationBar.stop(hide: true)
+            self.handleHashResult(res)
         }
     }
 
@@ -1376,10 +1444,16 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             panel.canChooseDirectories = false
             panel.showsHiddenFiles = true
             panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")
-            if panel.runModal() == .OK, let url = panel.url {
-                reloadSSHKeys(selecting: url.path)
-            } else {
-                reloadSSHKeys(selecting: selectedSSHKeyPath)
+            let previousPath = selectedSSHKeyPath
+            let hostWindow = window
+            Task { @MainActor [weak self] in
+                let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow)
+                guard let self else { return }
+                if let url {
+                    self.reloadSSHKeys(selecting: url.path)
+                } else {
+                    self.reloadSSHKeys(selecting: self.selectedSSHKeyPath ?? previousPath)
+                }
             }
             return
         }
@@ -1876,5 +1950,281 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
             showValidationError(err.message)
             AppState.shared.setStatus(err.message, severity: .error, announce: false)
         }
+    }
+}
+
+// MARK: - 9. 加密归档密码输入表
+
+@MainActor
+public final class ArchivePasswordPromptSheetController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
+
+    internal static var testPasswordProvider: (@MainActor (_ archiveName: String, _ isRetry: Bool) -> String?)?
+
+    public var announcementService: AccessibilityAnnouncementService = .shared
+    public var onComplete: ((String?) -> Void)?
+
+    private let archiveName: String
+    private let formCard = GotooCardView(frame: .zero)
+    private let titleLabel: NSTextField
+    private let subtitleLabel: NSTextField
+    private let passwordLabel: NSTextField
+    private let passwordField = GotooCapsuleTextField(secure: true, frame: .zero)
+    private let errorLabel: NSTextField
+    private let footerDivider = HairlineView(frame: .zero)
+    private let cancelBtn: GotooPillButton
+    private let confirmBtn: GotooPillButton
+    private var didComplete = false
+
+    public init(archiveName: String, isRetry: Bool = false, errorMessage: String? = nil) {
+        self.archiveName = archiveName
+        let titleText = GotooL10n.text(
+            "archive.password.title",
+            defaultValue: "Enter Archive Password"
+        )
+        let subtitleText = String(
+            format: GotooL10n.text(
+                "archive.password.subtitle",
+                defaultValue: "“%@” is password-protected. The password is kept in memory for this session only."
+            ),
+            archiveName
+        )
+        let labelText = GotooL10n.text("archive.password.label", defaultValue: "Password")
+        self.titleLabel = NSTextField.gotooOpticallyCenteredLabel(
+            titleText,
+            font: DesignTokens.fontSection(13),
+            alignment: .left,
+            lineBreakMode: .byTruncatingTail
+        )
+        self.subtitleLabel = NSTextField(wrappingLabelWithString: subtitleText)
+        self.passwordLabel = NSTextField.gotooOpticallyCenteredLabel(
+            labelText,
+            font: DesignTokens.fontSmall(11.5),
+            alignment: .right
+        )
+        self.errorLabel = NSTextField.gotooOpticallyCenteredLabel(
+            "",
+            font: DesignTokens.fontSmall(11),
+            alignment: .left,
+            lineBreakMode: .byTruncatingTail
+        )
+        self.cancelBtn = GotooPillButton(
+            title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            style: .neutral
+        )
+        self.confirmBtn = GotooPillButton(
+            title: GotooL10n.text("archive.password.unlock", defaultValue: "Unlock"),
+            style: .accent
+        )
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 204),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = titleText
+        win.isReleasedWhenClosed = false
+        super.init(window: win)
+        win.delegate = self
+
+        buildUI()
+        if let errorMessage, !errorMessage.isEmpty {
+            showError(errorMessage, announce: false)
+        } else if isRetry {
+            showError(
+                GotooL10n.text(
+                    "archive.password.retryMessage",
+                    defaultValue: "Incorrect password. Please try again."
+                ),
+                announce: false
+            )
+        }
+        registerForThemeUpdates()
+        applyTheme()
+        rebuildKeyViewLoop()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func preferredInitialFirstResponder() -> NSView? {
+        passwordField.textField
+    }
+
+    public static func presentSheet(
+        in parentWindow: NSWindow?,
+        archiveName: String,
+        isRetry: Bool = false,
+        errorMessage: String? = nil
+    ) async -> String? {
+        if let provider = testPasswordProvider {
+            return provider(archiveName, isRetry)
+        }
+
+        let controller = ArchivePasswordPromptSheetController(
+            archiveName: archiveName,
+            isRetry: isRetry,
+            errorMessage: errorMessage
+        )
+        guard let sheetWindow = controller.window else { return nil }
+
+        return await withCheckedContinuation { continuation in
+            var resumed = false
+            controller.onComplete = { [weak parentWindow, weak sheetWindow] password in
+                guard !resumed else { return }
+                resumed = true
+                if let parentWindow, let sheetWindow, parentWindow.sheets.contains(sheetWindow) {
+                    parentWindow.endSheet(sheetWindow)
+                }
+                sheetWindow?.orderOut(nil)
+                _ = controller
+                continuation.resume(returning: password)
+            }
+
+            if let parentWindow {
+                parentWindow.beginSheet(sheetWindow) { _ in
+                    controller.finish(with: nil)
+                }
+                sheetWindow.makeFirstResponder(controller.preferredInitialFirstResponder())
+            } else {
+                controller.showWindow(nil)
+                sheetWindow.center()
+                sheetWindow.makeKeyAndOrderFront(nil)
+                sheetWindow.makeFirstResponder(controller.preferredInitialFirstResponder())
+            }
+        }
+    }
+
+    private func buildUI() {
+        guard let win = window, let content = win.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        win.appearance = theme.appearance
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = theme.windowBackground
+        content.wantsLayer = true
+        content.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        let w = content.bounds.width
+        let h = content.bounds.height
+
+        formCard.showsShadow = false
+        formCard.frame = NSRect(x: 16, y: 54, width: w - 32, height: h - 70)
+        content.addSubview(formCard)
+
+        titleLabel.frame = NSRect(x: 28, y: h - 46, width: w - 56, height: 18)
+        content.addSubview(titleLabel)
+
+        subtitleLabel.font = DesignTokens.fontSmall(11.5)
+        subtitleLabel.frame = NSRect(x: 28, y: h - 84, width: w - 56, height: 34)
+        content.addSubview(subtitleLabel)
+
+        let labelW = max(64, ceil(passwordLabel.intrinsicContentSize.width) + 4)
+        let fieldX = 28 + labelW + 10
+        let fieldW = max(180, w - fieldX - 28)
+
+        passwordLabel.frame = NSRect(x: 28, y: 86, width: labelW, height: 26)
+        content.addSubview(passwordLabel)
+
+        passwordField.placeholderString = GotooL10n.text(
+            "archive.password.placeholder",
+            defaultValue: "Enter archive password"
+        )
+        passwordField.frame = NSRect(x: fieldX, y: 86, width: fieldW, height: 26)
+        passwordField.onTextChanged = { [weak self] _ in
+            self?.clearError()
+        }
+        passwordField.onSubmit = { [weak self] _ in
+            self?.confirmClicked()
+        }
+        GotooAccessibilityHelpers.associateLabel(passwordLabel, with: passwordField)
+        content.addSubview(passwordField)
+
+        errorLabel.frame = NSRect(x: fieldX, y: 62, width: fieldW, height: 18)
+        errorLabel.isHidden = true
+        content.addSubview(errorLabel)
+
+        footerDivider.frame = NSRect(x: 0, y: 46, width: w, height: 0.5)
+        content.addSubview(footerDivider)
+
+        cancelBtn.target = self
+        cancelBtn.action = #selector(cancelClicked)
+        confirmBtn.target = self
+        confirmBtn.action = #selector(confirmClicked)
+        confirmBtn.keyEquivalent = "\r"
+
+        let okW = max(84, ceil(confirmBtn.intrinsicContentSize.width) + 10)
+        let cancelW = max(76, ceil(cancelBtn.intrinsicContentSize.width) + 10)
+        confirmBtn.frame = NSRect(x: w - okW - 16, y: 10, width: okW, height: 28)
+        cancelBtn.frame = NSRect(x: confirmBtn.frame.minX - cancelW - 8, y: 10, width: cancelW, height: 28)
+        content.addSubview(cancelBtn)
+        content.addSubview(confirmBtn)
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        titleLabel.textColor = theme.inkPrimary
+        subtitleLabel.textColor = theme.inkSecondary
+        passwordLabel.textColor = theme.inkSecondary
+        errorLabel.textColor = theme.danger
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        passwordField.applyTheme()
+        formCard.needsDisplay = true
+        cancelBtn.needsDisplay = true
+        confirmBtn.needsDisplay = true
+    }
+
+    private func showError(_ message: String, announce: Bool) {
+        errorLabel.setAccessibleStatus(
+            message,
+            priority: .high,
+            channel: .fileTools,
+            service: announcementService,
+            element: window,
+            announce: announce
+        )
+        errorLabel.toolTip = message
+        errorLabel.isHidden = false
+    }
+
+    private func clearError() {
+        errorLabel.stringValue = ""
+        errorLabel.toolTip = nil
+        errorLabel.isHidden = true
+    }
+
+    private func finish(with password: String?) {
+        guard !didComplete else { return }
+        didComplete = true
+        passwordField.stringValue = ""
+        announcementService.cancelPending(for: .fileTools)
+        let completion = onComplete
+        onComplete = nil
+        completion?(password)
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        finish(with: nil)
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        finish(with: nil)
+    }
+
+    @objc private func cancelClicked() {
+        finish(with: nil)
+    }
+
+    @objc private func confirmClicked() {
+        let entered = passwordField.stringValue
+        guard !entered.isEmpty else {
+            showError(
+                GotooL10n.text("archive.password.emptyError", defaultValue: "Please enter a password."),
+                announce: true
+            )
+            return
+        }
+        finish(with: entered)
     }
 }

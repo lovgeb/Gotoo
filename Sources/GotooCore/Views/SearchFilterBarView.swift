@@ -39,7 +39,8 @@ public final class SearchFilterBarView: NSView {
     public private(set) var currentScope: SearchScope = .currentFolder
     public private(set) var currentQuery: SearchQuery = SearchQuery(rawQuery: "")
     public private(set) var matchContent: Bool = false
-    public private(set) var isRemotePane: Bool = false
+    public private(set) var searchBackend: PaneSearchBackend = .local
+    public var isRemotePane: Bool { searchBackend == .remote }
     public private(set) var isReadOnlySmartFolder: Bool = false
     public private(set) var typographyTier: TypographyTier = .standard
 
@@ -116,17 +117,18 @@ public final class SearchFilterBarView: NSView {
         queryText: String,
         scope: SearchScope,
         matchContent: Bool,
-        isRemotePane: Bool,
+        searchBackend: PaneSearchBackend,
         isReadOnlySmartFolder: Bool = false
     ) {
-        let remoteChanged = (self.isRemotePane != isRemotePane)
+        let backendChanged = (self.searchBackend != searchBackend)
+        let normalizedScope = searchBackend.normalizedScope(scope)
         self.currentQuery = SearchQuery(rawQuery: queryText)
-        self.currentScope = scope
+        self.currentScope = normalizedScope
         self.matchContent = matchContent
-        self.isRemotePane = isRemotePane
+        self.searchBackend = searchBackend
         self.isReadOnlySmartFolder = isReadOnlySmartFolder
 
-        if remoteChanged {
+        if backendChanged {
             rebuildScopeButtons()
         }
         syncScopeSelection()
@@ -136,6 +138,22 @@ public final class SearchFilterBarView: NSView {
         saveButton.toolTip = isReadOnlySmartFolder ? "复制为可编辑的 Gotoo 智能文件夹" : "保存为智能文件夹"
         saveButton.setAccessibilityLabel(isReadOnlySmartFolder ? "另存为智能文件夹" : "保存为智能文件夹")
         needsLayout = true
+    }
+
+    public func update(
+        queryText: String,
+        scope: SearchScope,
+        matchContent: Bool,
+        isRemotePane: Bool,
+        isReadOnlySmartFolder: Bool = false
+    ) {
+        update(
+            queryText: queryText,
+            scope: scope,
+            matchContent: matchContent,
+            searchBackend: isRemotePane ? .remote : .local,
+            isReadOnlySmartFolder: isReadOnlySmartFolder
+        )
     }
 
     public func applyTheme() {
@@ -172,7 +190,7 @@ public final class SearchFilterBarView: NSView {
             pair.button.frame = NSRect(x: scopeX, y: 0, width: bw, height: trackH)
             scopeX += bw + 1
         }
-        let trackW = max(60, scopeX + 1)
+        let trackW = max(50, scopeX + 1)
         scopeTrack.frame = NSRect(x: padX, y: trackY, width: trackW, height: trackH)
 
         // Right: Save button
@@ -201,13 +219,13 @@ public final class SearchFilterBarView: NSView {
     // MARK: - Scope Controls
 
     private func availableScopes() -> [SearchScope] {
-        if isRemotePane {
-            return [.remote, .currentFolder, .spotlight]
-        }
-        return [.currentFolder, .spotlight, .semantic]
+        searchBackend.availableScopes
     }
 
     private func scopeDisplayTitle(_ scope: SearchScope) -> String {
+        if searchBackend == .cloud {
+            return GotooL10n.text("search.scope.cloud.title", defaultValue: "Cloud")
+        }
         switch scope {
         case .currentFolder: return "当前目录"
         case .spotlight: return "本机"
@@ -227,7 +245,7 @@ public final class SearchFilterBarView: NSView {
             let btn = GotooPillButton(
                 title: scopeDisplayTitle(scope),
                 style: .ghost,
-                tooltip: "搜索范围：\(scopeDisplayTitle(scope))",
+                tooltip: "搜索范围：\(scope.localizedTitle)",
                 isToggleable: true
             )
             btn.font = font
@@ -253,6 +271,7 @@ public final class SearchFilterBarView: NSView {
     }
 
     @objc private func handleScopeButtonClicked(_ sender: GotooPillButton) {
+        guard searchBackend.allowsScopeSelection else { return }
         guard let matched = scopeButtons.first(where: { $0.button === sender }) else { return }
         guard matched.scope != currentScope else { return }
         currentScope = matched.scope
@@ -461,6 +480,9 @@ public final class SearchFilterBarView: NSView {
     internal var chipButtonsForTesting: [SearchFilterChipButton] { chipButtons }
     internal var saveButtonForTesting: GotooPillButton { saveButton }
     internal var addChipButtonForTesting: GotooPillButton { addChipButton }
+    internal var displayedScopesForTesting: [SearchScope] { scopeButtons.map(\.scope) }
+    internal var scopeButtonTitlesForTesting: [String] { scopeButtons.map { $0.button.title } }
+    internal var scopeButtonsForTesting: [GotooPillButton] { scopeButtons.map(\.button) }
 }
 
 /// 单个可移除筛选条件胶囊（遵循光学水平居中规范：`GotooTextMetrics.drawOpticallyCenteredText` + `GotooSymbolMetrics.drawCenteredSymbol`）。

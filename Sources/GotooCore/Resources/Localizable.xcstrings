@@ -34,6 +34,269 @@
         }
       }
     },
+    "archive.browse.status.selectLocalArchive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please select a local archive first (ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ / 7Z / RAR)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先选择本地压缩包（ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ / 7Z / RAR）"
+          }
+        }
+      }
+    },
+    "archive.browse.status.unsupportedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Browsing this archive format is not supported yet; use \"Extract Here\" to unpack"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂不支持浏览该压缩格式，可使用「解压到此处」解包"
+          }
+        }
+      }
+    },
+    "archive.password.emptyError": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please enter a password."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入密码。"
+          }
+        }
+      }
+    },
+    "archive.password.label": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Password"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密码"
+          }
+        }
+      }
+    },
+    "archive.password.placeholder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter archive password"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入归档密码"
+          }
+        }
+      }
+    },
+    "archive.password.retryMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incorrect password. Please try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密码不正确，请重试。"
+          }
+        }
+      }
+    },
+    "archive.password.subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” is password-protected. The password is kept in memory for this session only."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”受密码保护。密码仅保存在当前会话内存中，关闭后自动清除。"
+          }
+        }
+      }
+    },
+    "archive.password.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter Archive Password"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入归档密码"
+          }
+        }
+      }
+    },
+    "archive.password.unlock": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解锁"
+          }
+        }
+      }
+    },
+    "archive.search.fallback.content": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full-text content search is not supported inside archives yet; matched by path and metadata"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档内暂不支持全文内容搜索，已按路径与元数据匹配"
+          }
+        }
+      }
+    },
+    "archive.search.fallback.semantic": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Semantic search is not supported inside archives yet; matched by path and metadata"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档内暂不支持语义搜索，已按路径与元数据匹配"
+          }
+        }
+      }
+    },
+    "archive.search.fallback.semanticAndContent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Semantic and full-text content search are not supported inside archives yet; matched by path and metadata"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档内暂不支持语义与全文内容搜索，已按路径与元数据匹配"
+          }
+        }
+      }
+    },
+    "archive.search.status.failedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive search failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档搜索失败：%@"
+          }
+        }
+      }
+    },
+    "archive.search.status.loadingFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading and searching archive: %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取并搜索压缩包：%@…"
+          }
+        }
+      }
+    },
+    "archive.search.status.resultsFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive search \"%@\" matched %lld items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档搜索「%@」命中 %lld 项"
+          }
+        }
+      }
+    },
+    "archive.search.status.resultsWithNoticeFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive search \"%@\" matched %lld items (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档搜索「%@」命中 %lld 项（%@）"
+          }
+        }
+      }
+    },
     "batchRename.accessibility.dateSource": {
       "extractionState": "manual",
       "localizations": {
@@ -789,6 +1052,70 @@
         }
       }
     },
+    "cloud.action.copyRemoteFile": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy cloud file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制云端文件"
+          }
+        }
+      }
+    },
+    "cloud.action.createTempDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create temporary folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建临时目录"
+          }
+        }
+      }
+    },
+    "cloud.action.readLocalDirFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read local folder %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取本地目录 %@"
+          }
+        }
+      }
+    },
+    "cloud.action.signInPan123": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in to 123Pan"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录 123云盘"
+          }
+        }
+      }
+    },
     "common.cancel": {
       "localizations": {
         "en": {
@@ -817,6 +1144,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "关闭"
+          }
+        }
+      }
+    },
+    "common.discardChanges": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard Changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放弃更改"
           }
         }
       }
@@ -1546,13 +1889,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copy Path (POSIX)"
+            "value": "Copy Full Path"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "复制路径 (POSIX)"
+            "value": "复制完整路径"
           }
         }
       }
@@ -2885,6 +3228,22 @@
         }
       }
     },
+    "diagnostics.action.export": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export diagnostics"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出诊断信息"
+          }
+        }
+      }
+    },
     "diagnostics.alert.exportFailed.title": {
       "localizations": {
         "en": {
@@ -3066,13 +3425,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "macOS privacy protection or folder permissions prevented Gotoo from reading \"%@\". Grant Full Disk Access in System Settings › Privacy & Security and try again."
+            "value": "macOS privacy protection or folder permissions prevented Gotoo from reading \"%@\". Grant Full Disk Access in System Settings › Privacy & Security, then return to Gotoo to refresh automatically."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "macOS 隐私保护或目录权限限制了 Gotoo 读取「%@」。请在“系统设置 › 隐私与安全性”中授予完全磁盘访问权限后重试。"
+            "value": "macOS 隐私保护或目录权限限制了 Gotoo 读取「%@」。请在“系统设置 › 隐私与安全性”中授予完全磁盘访问权限，返回 Gotoo 后将自动刷新。"
           }
         }
       }
@@ -4001,6 +4360,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "移右侧至废纸篓"
+          }
+        }
+      }
+    },
+    "enum.folderSyncDiffStatus.conflict": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conflict"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "冲突"
           }
         }
       }
@@ -5781,6 +6156,774 @@
         }
       }
     },
+    "errorMapper.plugin.checksumMismatch.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin package failed integrity verification"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件包完整性校验未通过"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.checksumMismatch.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The download may be corrupted or modified. Download the plugin again from a trusted source."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件可能已损坏或被篡改，请从可信来源重新下载后再安装。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.installFailed.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not install the plugin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法安装插件"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.installFailed.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check folder permissions, available disk space, and archive integrity, then try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查目标文件夹权限、磁盘剩余空间以及压缩包是否完整后重试。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.invalidID.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin identifier is invalid"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件标识格式无效"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.invalidID.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use a reverse-domain plugin ID such as com.example.plugin and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请使用反向域名格式的插件标识（例如 com.example.plugin）后重试。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.invalidSlot.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin panel or file association settings are invalid"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件面板或文件关联配置无效"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.invalidSlot.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review the plugin's slot and widget configuration in manifest.json."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查 manifest.json 中的槽位与微件入口配置。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.ioError.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read or write plugin files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读写插件文件"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.ioError.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check folder permissions and available disk space, then try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查文件夹读写权限与可用磁盘空间后重试。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.manifestDecodeFailed.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin manifest (manifest.json) is invalid or unreadable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件清单文件（manifest.json）格式无效或无法读取"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.manifestDecodeFailed.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify that manifest.json is valid UTF-8 JSON matching the Gotoo plugin format, or reinstall the plugin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认 manifest.json 为有效的 UTF-8 JSON 且符合 Gotoo 插件规范，或重新下载安装该插件。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.manifestNotFound.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin package is missing manifest.json"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件包缺少清单文件（manifest.json）"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.manifestNotFound.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select a valid Gotoo plugin folder or .zip archive that contains manifest.json at its root."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择根目录包含 manifest.json 的有效 Gotoo 插件文件夹或 .zip 压缩包。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.missingField.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin manifest is missing a required field (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件清单缺少必填字段（%@）"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.missingField.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contact the plugin author or add the required field to manifest.json."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请联系插件作者，或在 manifest.json 中补全该必填字段。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.missingFile.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A file referenced by the plugin is missing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件引用的必要文件缺失"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.missingFile.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-download the complete plugin package and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请重新下载完整的插件包后再试。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.notFound.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The specified plugin could not be found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到指定的插件"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.notFound.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reload the plugin list and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请刷新插件列表后重试。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.securityBlocked.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading was blocked to protect your system. Verify that the plugin comes from a trusted source."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为保护系统安全已拦截加载，请确认该插件来自可信来源。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.symlinkEscape.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin contains an unsafe or broken symbolic link"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件包含越界或损坏的符号链接"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.symlinkEscape.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading was blocked for security. Remove external symbolic links from the plugin folder and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为保护系统安全已拦截加载，请移除插件目录中指向外部的符号链接后重试。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.uninstallNotAllowed.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This plugin cannot be uninstalled here"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此插件无法在此处卸载"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.uninstallNotAllowed.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Built-in plugins cannot be removed; remove local developer plugins from Developer settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内置插件无法卸载；本地开发插件请在开发者设置中移除挂载目录。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.unsafeArchive.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin archive failed security checks"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件压缩包未通过安全检查"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.unsafePath.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin references an unsafe file path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件引用了不安全的文件路径"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.unsupportedFormat.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This plugin package format is not supported"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持此插件包格式"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.unsupportedFormat.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select an unpacked plugin folder, .gotooplugin bundle, or .zip archive."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择未打包的插件文件夹、.gotooplugin 包或 .zip 压缩包。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.unsupportedSchema.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This plugin uses an unsupported manifest version (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此插件使用了不受支持的清单版本（%lld）"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.unsupportedSchema.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Gotoo or install a version of this plugin compatible with schema version 1."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新 Gotoo，或安装兼容版本 1 的插件。"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.fileExists.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A file with the same name already exists"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标位置已存在同名文件"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.fileExists.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a different file name or folder and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更换文件名或保存目录后重试。"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.fileTooLarge.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file content exceeds the 10 MB save limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要保存的文件内容超过 10 MB 上限"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.fileTooLarge.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reduce the document size and try saving again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请精简文稿内容后重新保存。"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.generic.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin action could not be completed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件操作未能完成"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.generic.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please try again, or reload the plugin if the issue persists."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请稍后重试，若问题持续请重新加载该插件。"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.hostUnavailable.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The host window is currently unavailable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前宿主窗口不可用"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.hostUnavailable.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Focus a Gotoo window and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请切换到 Gotoo 窗口后重试。"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.ioError.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read or write plugin data"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读写插件数据"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.overwriteDenied.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saving over this file is not authorized"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前无权直接覆盖保存此文件"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.overwriteDenied.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save as a new file instead, or reopen the file from Gotoo first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请改为另存为新文件，或先从 Gotoo 重新打开该文件后再保存。"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.permissionDenied.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This plugin does not have permission for that action"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该插件没有执行此操作的权限"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.permissionDenied.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review the plugin's declared permissions in manifest.json."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查插件清单（manifest.json）中声明的权限范围。"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.storageLimit.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin local storage has reached its 4 MB limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件本地存储已达到 4 MB 上限"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.storageLimit.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove older saved data in this plugin and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请清理该插件中的历史数据后再试。"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.unsafePath.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The selected location is protected and cannot be modified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选目录受系统保护，无法写入文件"
+          }
+        }
+      }
+    },
+    "errorMapper.pluginBridge.unsafePath.recovery": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a regular user folder such as Documents or Desktop and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择文稿、桌面等常规用户目录后重试。"
+          }
+        }
+      }
+    },
     "fileOp.action.createExtractDir": {
       "localizations": {
         "en": {
@@ -5841,6 +6984,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "上传云端文件"
+          }
+        }
+      }
+    },
+    "fileOp.error.archivePasswordRequired": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” is password-protected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”受密码保护，需要输入密码。"
+          }
+        }
+      }
+    },
+    "fileOp.error.archiveWrongPassword": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incorrect password for “%@”."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”的归档密码不正确。"
+          }
+        }
+      }
+    },
+    "fileOp.error.cancelled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Operation cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作已取消"
           }
         }
       }
@@ -6213,6 +7407,22 @@
         }
       }
     },
+    "fileOp.error.localFileOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Operation is only supported for local files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅支持对本地文件执行此操作"
+          }
+        }
+      }
+    },
     "fileOp.error.mergeIntoSelf": {
       "localizations": {
         "en": {
@@ -6273,6 +7483,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有选择要压缩的条目"
+          }
+        }
+      }
+    },
+    "fileOp.error.partialPermissionsFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated %d items, %d failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新 %d 项权限，%d 项失败：%@"
           }
         }
       }
@@ -6449,6 +7675,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "等待 ZIP 密码提示超时"
+          }
+        }
+      }
+    },
+    "fileOp.recovery.archivePasswordRequired": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the archive password to continue."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入归档密码以继续操作。"
+          }
+        }
+      }
+    },
+    "fileOp.recovery.archiveWrongPassword": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify the password and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认密码后重试。"
           }
         }
       }
@@ -7185,6 +8445,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "双窗格同步选择"
+          }
+        }
+      }
+    },
+    "folderSync.journal.transactionTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Folder Sync: %@ ⇄ %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件夹同步：%@ ⇄ %@"
+          }
+        }
+      }
+    },
+    "list.disclosure.collapse": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "折叠文件夹"
+          }
+        }
+      }
+    },
+    "list.disclosure.expand": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开文件夹"
+          }
+        }
+      }
+    },
+    "list.headerMenu.calculateAllFolderSizes": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calculate All Sizes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计算所有大小"
           }
         }
       }
@@ -9767,130 +11091,1493 @@
         }
       }
     },
-    "onboarding.fullDiskAccess.accessibility.icon": {
+    "plugin.bridge.action.prepareStorageDir": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Full Disk Access"
+            "value": "Prepare plugin storage folder"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "完全磁盘访问权限"
+            "value": "准备插件存储目录"
           }
         }
       }
     },
-    "onboarding.fullDiskAccess.body": {
+    "plugin.bridge.action.readStorage": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "macOS privacy protection prevents unauthorized file managers from reading protected folders such as Desktop, Documents, Downloads, and ~/Library/Mail, so their contents cannot be displayed.\n\nClick the button below to open \"System Settings → Privacy & Security → Full Disk Access\", enable Gotoo, and return to the app to refresh automatically.\n\nTip: After rebuilding the app with a local or ad-hoc signature, macOS may reset the authorization state and require enabling it again."
+            "value": "Read plugin storage"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "macOS 隐私保护会阻止未授权的文件管理器读取桌面、文稿、下载以及 ~/Library/Mail 等受保护目录，导致这些目录无法正常显示内容。\n\n点击下方按钮前往“系统设置 → 隐私与安全性 → 完全磁盘访问权限”，勾选 Gotoo 后返回应用即可自动刷新。\n\n提示：本地或 ad-hoc 签名重新构建应用后，macOS 可能会重置授权状态，届时需重新开启一次。"
+            "value": "读取插件存储"
           }
         }
       }
     },
-    "onboarding.fullDiskAccess.button.later": {
+    "plugin.bridge.action.saveFile": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Set Up Later"
+            "value": "Save file"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "稍后设置"
+            "value": "保存文件"
           }
         }
       }
     },
-    "onboarding.fullDiskAccess.button.openSettings": {
+    "plugin.bridge.action.writeStorage": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open System Settings"
+            "value": "Write plugin storage"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "打开系统设置"
+            "value": "写入插件存储"
           }
         }
       }
     },
-    "onboarding.fullDiskAccess.title": {
+    "plugin.bridge.error.blockedSaveDir": {
+      "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Enable Full Disk Access"
+            "value": "Refused to save file into a system or sensitive directory"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "开启完全磁盘访问权限"
+            "value": "拒绝向系统或敏感目录保存文件"
           }
         }
       }
     },
-    "onboarding.fullDiskAccess.tooltip.later": {
+    "plugin.bridge.error.cannotCanonicalizeDir": {
+      "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Skip onboarding and continue using Gotoo (Esc)"
+            "value": "Unable to canonicalize target save directory"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "跳过引导并继续使用 Gotoo (Esc)"
+            "value": "无法规范化目标保存目录"
           }
         }
       }
     },
-    "onboarding.fullDiskAccess.tooltip.openSettings": {
+    "plugin.bridge.error.cannotOverwriteDir": {
+      "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open macOS Full Disk Access settings"
+            "value": "Cannot overwrite directory with same name: %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "前往 macOS 完全磁盘访问权限设置"
+            "value": "无法覆盖同名目录：%@"
           }
         }
       }
     },
-    "onboarding.fullDiskAccess.windowTitle": {
+    "plugin.bridge.error.clipboardTooLarge": {
+      "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Permission Setup"
+            "value": "Clipboard text exceeds the 2 MB limit"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "权限引导"
+            "value": "剪贴板文本超过 2 MB 上限"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.contentTooLarge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved content exceeds the 10 MB limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存内容超过 10 MB 上限"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.controlChars": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File name contains illegal control characters"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件名包含非法控制字符"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.directoryNotAuthorized": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target save directory is not authorized for this session. Please authorize it by choosing a folder first: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标保存目录未获本次会话授权，请先通过选择文件夹授权：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.disallowedExtension": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saving .%@ files is not allowed (only .md/.txt/.csv/.tsv/.json/.soulver)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不允许保存 .%@ 文件（仅允许 .md/.txt/.csv/.tsv/.json/.soulver）"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.disallowedFolder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System or sensitive directories cannot be selected as a save location"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不允许选择系统或敏感目录作为保存路径"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.emptyFileName": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File name cannot be empty"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件名不能为空"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.emptyPath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "path cannot be empty"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "path 不能为空"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.emptyStatusMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Status bar message cannot be empty"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "状态栏消息不能为空"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.fileConflict": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File was modified externally; save aborted to prevent overwriting: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件已在外部被修改，保存已中止以避免覆盖：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.fileExists": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target file already exists: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标文件已存在：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.fileNameTooLong": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File name is too long (limit: 200 bytes)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件名过长（上限 200 字节）"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.hiddenDotFile": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saving hidden dotfiles is not allowed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "禁止保存隐藏点文件：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.hostUnavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host window is unavailable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "宿主窗口不可用"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.illegalPathChars": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File name contains illegal path characters: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件名包含非法路径字符：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.invalidStorageKeyLength": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid storage key length (must be 1–256 characters)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储键长度无效（需 1-256 字符）"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.missingAnyPermission": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin \"%@\" lacks required permission (requires one of: %@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件「%@」缺少所需权限（需具备其一：%@）"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.missingContent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing content"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少 content"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.missingMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing message"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少 message"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.missingPath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少 path"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.missingPermission": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin \"%@\" does not declare permission: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件「%@」未声明权限：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.missingStemOrExt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File name must include a base name and valid extension"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件名必须包含主名称与有效扩展名"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.missingStorageKey": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing storage key"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少存储键 key"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.missingSuggestedFileName": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing suggestedFileName"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少 suggestedFileName"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.missingText": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing text"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少 text"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.overwriteNotAuthorized": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In-place overwrite is not authorized; only files opened or created in this session can be updated: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未获原地覆写授权，仅允许更新本次打开或创建的文件：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.reminderSensitivePath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reminder reveal path is blocked by privacy rules"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提醒定位路径命中隐私保护规则"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.resolveDataDirFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to resolve plugin data directory"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解析插件数据目录"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.revealSensitivePath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refused to reveal a protected sensitive path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒绝定位受保护的敏感路径"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.revealTargetNotFound": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target file or directory does not exist"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标文件或目录不存在"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.saveDirNotFound": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target save directory does not exist: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标保存目录不存在：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.saveDirNotWritable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target save directory is not writable: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标保存目录不可写：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.storageInvalidJSON": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Storage value must be a valid JSON type"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储值必须为有效 JSON 类型"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.storageLimitExceeded": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin local storage exceeds the 4 MB limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件本地存储已超过 4 MB 上限"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.storagePathEscape": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin storage path is out of bounds"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件存储路径越界"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.storageReadFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to read plugin storage: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取插件存储失败：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.storageUnsupportedJSON": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Storage value contains unsupported JSON types"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储值包含不支持的 JSON 类型"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.storageWriteFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to write plugin storage: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入插件存储失败：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.targetPathBlocked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target file path is out of bounds or blocked by privacy rules"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标文件路径越界或命中隐私保护规则"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.targetReadOnly": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target file is read-only and cannot be saved in place: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标文件为只读，无法原地保存：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.tooManyConflicts": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too many filename conflicts to auto-rename and save"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同名冲突过多，无法自动重命名保存"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.unsupportedConflictPolicy": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported conflictPolicy: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持的 conflictPolicy：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.unsupportedMethod": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported bridge method: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持的桥接方法：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.writeFileFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to write file: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入文件失败：%@"
+          }
+        }
+      }
+    },
+    "plugin.dirtyGuard.defaultDocName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calculation document"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计算文档"
+          }
+        }
+      }
+    },
+    "plugin.dirtyGuard.reload.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The following files have unsaved changes: %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下文件有未保存的修改：%@。"
+          }
+        }
+      }
+    },
+    "plugin.dirtyGuard.reload.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save changes before reloading plugin?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新加载插件前是否保存更改？"
+          }
+        }
+      }
+    },
+    "plugin.dirtyGuard.status.conflict": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save aborted due to an external file conflict. Resolve the conflict in the calculator."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存因外部文件冲突中止，请在计算器中处理冲突"
+          }
+        }
+      }
+    },
+    "plugin.dirtyGuard.status.failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存失败：%@"
+          }
+        }
+      }
+    },
+    "plugin.dirtyGuard.status.timedOut": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin save timed out; reload cancelled to protect unsaved changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件保存响应超时，已取消重载以保护未保存修改"
+          }
+        }
+      }
+    },
+    "plugin.dirtyGuard.sync.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The following files have unsaved changes: %@. Choose whether to save or discard changes before reloading or disabling the plugin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下文件包含未保存的修改：%@。重新加载或停用插件前请选择保存或放弃更改。"
+          }
+        }
+      }
+    },
+    "plugin.dirtyGuard.sync.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save unsaved plugin changes before continuing?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件中有未保存的更改，是否先保存再继续？"
+          }
+        }
+      }
+    },
+    "plugin.manager.action.copyPluginDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy plugin folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制插件目录"
+          }
+        }
+      }
+    },
+    "plugin.manager.action.createPluginDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create plugins folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建插件目录"
+          }
+        }
+      }
+    },
+    "plugin.manager.action.createStagingDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create temporary install folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建临时安装目录"
+          }
+        }
+      }
+    },
+    "plugin.manager.action.extractArchive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extract plugin archive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解压插件归档"
+          }
+        }
+      }
+    },
+    "plugin.manager.action.prepareExtractDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prepare extraction folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "准备解压目录"
+          }
+        }
+      }
+    },
+    "plugin.manager.action.verifyPackage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify plugin package"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校验插件包"
+          }
+        }
+      }
+    },
+    "plugin.manager.error.archiveMissingManifest": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No valid top-level manifest.json found in archive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档内未找到有效的顶层 manifest.json"
+          }
+        }
+      }
+    },
+    "plugin.manager.error.cannotEnumerateDir": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to enumerate plugin directory: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法遍历插件目录：%@"
+          }
+        }
+      }
+    },
+    "plugin.manager.error.cannotUninstallBuiltIn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot uninstall built-in plugin \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法卸载内置插件「%@」"
+          }
+        }
+      }
+    },
+    "plugin.manager.error.cannotUninstallLocalDev": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove mounted local dev plugins in Developer Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地开发插件请在开发者设置中移除挂载目录"
+          }
+        }
+      }
+    },
+    "plugin.manager.error.devDirMissing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local dev plugin directory does not exist: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地开发插件目录不存在：%@"
+          }
+        }
+      }
+    },
+    "plugin.manager.error.localOnly": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only local files or directories are supported"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅支持本地文件或目录"
+          }
+        }
+      }
+    },
+    "plugin.manager.error.sha256ArchivesOnly": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 verification applies only to archive files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 校验仅适用于归档文件"
+          }
+        }
+      }
+    },
+    "plugin.manager.error.sourceNotFound": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source path does not exist: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "源路径不存在：%@"
+          }
+        }
+      }
+    },
+    "plugin.manager.error.supportedFormats": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only plugin directories, .gotooplugin, or .zip archives are supported"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅支持插件目录、.gotooplugin 或 .zip 归档"
+          }
+        }
+      }
+    },
+    "plugin.manager.error.unzipFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "unzip extraction failed (exit code %lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "unzip 解压失败（退出码 %lld）"
+          }
+        }
+      }
+    },
+    "plugin.manager.error.unzipLaunchFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to launch unzip: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法启动 unzip：%@"
+          }
+        }
+      }
+    },
+    "plugin.manifest.action.parseManifest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parse plugin manifest"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解析插件清单"
+          }
+        }
+      }
+    },
+    "plugin.manifest.action.readManifest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read plugin manifest"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取插件清单"
+          }
+        }
+      }
+    },
+    "plugin.permission.aiChat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invoke local AI chat"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调用本地 AI 对话"
+          }
+        }
+      }
+    },
+    "plugin.permission.clipboardWrite": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write to clipboard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入剪贴板"
+          }
+        }
+      }
+    },
+    "plugin.permission.mcpInvoke": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invoke MCP tools"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调用 MCP 工具"
+          }
+        }
+      }
+    },
+    "plugin.permission.networkOutbound": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Access external network"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访问外部网络"
+          }
+        }
+      }
+    },
+    "plugin.permission.remindersSchedule": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send reminder notifications"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送提醒通知"
+          }
+        }
+      }
+    },
+    "plugin.permission.storageLocal": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local persistent storage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地持久化存储"
+          }
+        }
+      }
+    },
+    "plugin.permission.themeRead": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read theme appearance"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取主题外观"
+          }
+        }
+      }
+    },
+    "plugin.permission.uiStatus": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show status bar messages"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示状态栏提示"
+          }
+        }
+      }
+    },
+    "plugin.permission.workspaceChooseFolder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose save folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择保存文件夹"
+          }
+        }
+      }
+    },
+    "plugin.permission.workspaceReadMetadata": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read active directory and selection metadata"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取当前目录与选中元信息"
+          }
+        }
+      }
+    },
+    "plugin.permission.workspaceSaveFile": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save documents to selected folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存文稿到选定目录"
           }
         }
       }
@@ -9908,6 +12595,582 @@
           "stringUnit": {
             "state": "translated",
             "value": "定位"
+          }
+        }
+      }
+    },
+    "plugin.scheme.error.assetTooLarge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin static asset exceeds the 32 MB limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件静态资源超过 32 MB 上限"
+          }
+        }
+      }
+    },
+    "plugin.scheme.error.hostMismatch": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cross-plugin resource access denied (expected %@, got %@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨插件资源访问被拒绝（期望 %@，实际 %@）"
+          }
+        }
+      }
+    },
+    "plugin.scheme.error.invalidScheme": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disallowed plugin URL scheme: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不允许的插件协议：%@"
+          }
+        }
+      }
+    },
+    "plugin.scheme.error.ioError": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to read plugin resource: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取插件资源失败：%@"
+          }
+        }
+      }
+    },
+    "plugin.scheme.error.missingRequestURL": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing plugin request URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少插件请求 URL"
+          }
+        }
+      }
+    },
+    "plugin.scheme.error.resourceNotFound": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin resource not found: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到插件资源：%@"
+          }
+        }
+      }
+    },
+    "plugin.scheme.error.responseBuildFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to construct plugin resource response"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法构造插件资源响应"
+          }
+        }
+      }
+    },
+    "plugin.scheme.error.unsafePath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rejected unsafe plugin resource path: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒绝不安全的插件资源路径：%@"
+          }
+        }
+      }
+    },
+    "plugin.source.builtIn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Built-in"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内置"
+          }
+        }
+      }
+    },
+    "plugin.source.installed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装"
+          }
+        }
+      }
+    },
+    "plugin.source.localDev": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Dev"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地开发"
+          }
+        }
+      }
+    },
+    "plugin.validation.checksumMismatch": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin package SHA-256 verification failed (expected %@, got %@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件包 SHA-256 校验失败（期望 %@，实际 %@）"
+          }
+        }
+      }
+    },
+    "plugin.validation.emptyFileAssociationSuffixes": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "fileAssociations.suffixes cannot be empty"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "fileAssociations.suffixes 不能为空"
+          }
+        }
+      }
+    },
+    "plugin.validation.fileAssociationsRequireRightPanel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugins declaring fileAssociations must include slot.rightPanel.tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "声明 fileAssociations 的插件必须包含 slot.rightPanel.tab"
+          }
+        }
+      }
+    },
+    "plugin.validation.installFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin installation failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件安装失败：%@"
+          }
+        }
+      }
+    },
+    "plugin.validation.invalidFileAssociationSuffix": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid file association suffix: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的文件关联后缀：%@"
+          }
+        }
+      }
+    },
+    "plugin.validation.invalidPluginID": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid plugin ID \"%@\" (must use reverse-DNS format such as com.example.plugin)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的插件 ID「%@」（需符合反向域名格式，如 com.example.plugin）"
+          }
+        }
+      }
+    },
+    "plugin.validation.invalidSlotConfiguration": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid plugin slot configuration: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件槽位配置无效：%@"
+          }
+        }
+      }
+    },
+    "plugin.validation.ioError": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin I/O error: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件读写错误：%@"
+          }
+        }
+      }
+    },
+    "plugin.validation.manifestDecodeFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to parse plugin manifest JSON: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件清单 JSON 解析失败：%@"
+          }
+        }
+      }
+    },
+    "plugin.validation.manifestNotFound": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin manifest.json not found: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到插件清单 manifest.json：%@"
+          }
+        }
+      }
+    },
+    "plugin.validation.manifestTooLarge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "manifest.json exceeds the 1 MB size limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "manifest.json 超过大小上限（1 MB）"
+          }
+        }
+      }
+    },
+    "plugin.validation.missingReferencedFile": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File referenced by plugin manifest does not exist: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件清单引用的文件不存在：%@"
+          }
+        }
+      }
+    },
+    "plugin.validation.missingRequiredField": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin manifest is missing required field: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件清单缺少必填字段：%@"
+          }
+        }
+      }
+    },
+    "plugin.validation.missingWidgetEntry": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugins declaring slot.rightPanel.tab must provide widget.entry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "声明 slot.rightPanel.tab 的插件必须提供 widget.entry"
+          }
+        }
+      }
+    },
+    "plugin.validation.pluginNotFound": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin not found: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到插件：%@"
+          }
+        }
+      }
+    },
+    "plugin.validation.symlinkEscape": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detected out-of-bounds or broken symlink: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到越界或损坏符号链接：%@"
+          }
+        }
+      }
+    },
+    "plugin.validation.uninstallNotAllowed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot uninstall plugin: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法卸载插件：%@"
+          }
+        }
+      }
+    },
+    "plugin.validation.unsafeArchive": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rejected unsafe plugin archive: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒绝不安全的插件归档：%@"
+          }
+        }
+      }
+    },
+    "plugin.validation.unsafeRelativePath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rejected unsafe plugin relative path: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒绝不安全的插件相对路径：%@"
+          }
+        }
+      }
+    },
+    "plugin.validation.unsupportedPackageFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported plugin package format: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持的插件包格式：%@"
+          }
+        }
+      }
+    },
+    "plugin.validation.unsupportedSchemaVersion": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported plugin schemaVersion: %lld (only 1 is supported)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持的插件 schemaVersion：%lld（仅支持 1）"
+          }
+        }
+      }
+    },
+    "plugin.webview.error.notReadyForSave": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin page is not ready yet and cannot be saved"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件页面尚未就绪，无法保存"
+          }
+        }
+      }
+    },
+    "plugin.webview.error.saveIncomplete": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save did not complete"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存未完成"
           }
         }
       }
@@ -10136,6 +13399,23 @@
         }
       }
     },
+    "prefs.ai.cloudPresetSub": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fill standard HTTPS endpoint for OpenAI or OpenRouter"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速填充 OpenAI 或 OpenRouter 的标准 HTTPS 接口地址"
+          }
+        }
+      }
+    },
     "prefs.ai.cloudUrlTitle": {
       "localizations": {
         "en": {
@@ -10164,6 +13444,125 @@
           "stringUnit": {
             "state": "translated",
             "value": "复制连接配置"
+          }
+        }
+      }
+    },
+    "prefs.ai.discoverCloudIdle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Query HTTPS /v1/models with your API key to populate available models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 API Key 查询 HTTPS /v1/models 以填充可用模型列表"
+          }
+        }
+      }
+    },
+    "prefs.ai.discoverCloudTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discover Cloud Models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发现云端模型"
+          }
+        }
+      }
+    },
+    "prefs.ai.discoverLocalIdle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Query /v1/models or Ollama /api/tags to populate the model picker"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查询 /v1/models 或 Ollama /api/tags 以填充模型下拉列表"
+          }
+        }
+      }
+    },
+    "prefs.ai.discoverLocalTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discover Local Models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发现本地模型"
+          }
+        }
+      }
+    },
+    "prefs.ai.discoverModelsBtn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discover Models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发现模型"
+          }
+        }
+      }
+    },
+    "prefs.ai.discoveredModelsCount": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discovered %lld models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已发现 %lld 个模型"
+          }
+        }
+      }
+    },
+    "prefs.ai.discoveringModels": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discovering models…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在发现可用模型…"
           }
         }
       }
@@ -10456,6 +13855,176 @@
         }
       }
     },
+    "prefs.ai.indexedRoots.addBtn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Folder…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加文件夹…"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.countSub": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld folders indexed locally and allowed for MCP file plans (edit .gotooignore per folder to exclude subpaths)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已配置 %lld 个本地索引与 MCP 允许目录（可按目录编辑 .gotooignore 排除子路径）"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.emptyWarning": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No indexed roots configured — MCP file plans will be rejected until at least one folder is added"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未配置索引根目录 — 在添加至少一个文件夹之前，MCP 文件计划将被全部拒绝"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.ignoreOpenFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to create or open .gotooignore: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建或打开 .gotooignore 失败：%@"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.ignoreTooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create or open .gotooignore in this folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此文件夹中创建或打开 .gotooignore"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.removeLastMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing the last indexed root leaves indexedRoots empty, which causes Gotoo MCP to reject all file plan proposals until a folder is added."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除最后一个索引根目录将导致 indexedRoots 为空，Gotoo MCP 将拒绝所有文件计划提案，直到重新添加目录。"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.removeLastTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Last Indexed Root?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除最后一个索引根目录？"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.removeTooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Indexed Root"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除索引根目录"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.resetBtn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset Defaults"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复默认"
+          }
+        }
+      }
+    },
+    "prefs.ai.indexedRoots.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Indexed Roots & MCP Allowed Folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "索引根目录与 MCP 允许范围"
+          }
+        }
+      }
+    },
     "prefs.ai.loadingIndexStats": {
       "localizations": {
         "en": {
@@ -10488,6 +14057,23 @@
         }
       }
     },
+    "prefs.ai.localPresetSub": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fill standard loopback endpoint for Ollama or MLX / LM Studio"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速填充 Ollama 或 MLX / LM Studio 的标准本机回环地址"
+          }
+        }
+      }
+    },
     "prefs.ai.localUrlTitle": {
       "localizations": {
         "en": {
@@ -10500,6 +14086,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地服务地址"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpClientPickerTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target MCP Client"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标 MCP 客户端"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpCopiedForClientStatus": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Copied %@ MCP config JSON to clipboard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 已复制 %@ 的 MCP 配置 JSON 到剪贴板"
           }
         }
       }
@@ -10520,6 +14140,23 @@
         }
       }
     },
+    "prefs.ai.mcpLiveStatusTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP Server Status (--mcp-stdio)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 服务实时状态 (--mcp-stdio)"
+          }
+        }
+      }
+    },
     "prefs.ai.mcpNotice": {
       "localizations": {
         "en": {
@@ -10532,6 +14169,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "外部 AI 助手仅可进行只读搜索并提交变更预览提案，严禁静默删改文件"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpOutsideAppsShortWarning": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⚠ Running outside /Applications/Gotoo.app"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⚠ 未运行于 /Applications/Gotoo.app"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpOutsideAppsWarning": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Outside /Applications/Gotoo.app — move app to /Applications for a stable MCP path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前未运行于 /Applications/Gotoo.app — 建议移至「应用程序」以保持 MCP 路径稳定"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpProbeFailedFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✕ --mcp-stdio probe failed (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✕ --mcp-stdio 探测失败（%@）"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpProbePassedFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ --mcp-stdio ready (%lld tools)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ --mcp-stdio 就绪（%lld 个工具）"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpProbingStatus": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Probing --mcp-stdio handshake…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在探测 --mcp-stdio 握手…"
+          }
+        }
+      }
+    },
+    "prefs.ai.modelPickerTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discovered Model"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已发现模型"
           }
         }
       }
@@ -10808,6 +14547,23 @@
         }
       }
     },
+    "prefs.ai.providerPresetTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Provider Preset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务商预设"
+          }
+        }
+      }
+    },
     "prefs.ai.reindexCurrentBtn": {
       "localizations": {
         "en": {
@@ -10836,6 +14592,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新检测"
+          }
+        }
+      }
+    },
+    "prefs.ai.revealMcpConfigBtn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reveal Config File"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在访达中显示配置文件"
+          }
+        }
+      }
+    },
+    "prefs.ai.testMcpBtn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test MCP"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测试 MCP"
           }
         }
       }
@@ -10980,6 +14770,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "、"
+          }
+        }
+      }
+    },
+    "prefs.common.ok": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "好"
           }
         }
       }
@@ -11309,13 +15116,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Semantic Index & Ghost-Diff Pending Queue"
+            "value": "Semantic Index & Pending Change Proposals"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "语义索引与 Ghost-Diff 待审队列"
+            "value": "语义索引与待审变更队列"
           }
         }
       }
@@ -11325,13 +15132,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Inspect the SQLite index and pending JSON proposals from external agents directly in Finder"
+            "value": "Open the local search index and pending change proposals from external AI tools in Finder"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在访达中直接检查 SQLite 索引库与外部 Agent 投递的待审 JSON"
+            "value": "在访达中查看本地搜索索引与外部 AI 工具提交的待审变更文件"
           }
         }
       }
@@ -11341,13 +15148,29 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gotoo MCP stdio Diagnostic Command"
+            "value": "Local AI Connector Command (MCP)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gotoo MCP stdio 诊断命令"
+            "value": "本地 AI 工具接入命令（MCP）"
+          }
+        }
+      }
+    },
+    "prefs.developer.row.mcpCmdSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy the ready-to-use local command configuration for external AI clients"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一键复制适用于外部 AI 客户端的本地接入命令配置"
           }
         }
       }
@@ -12468,6 +16291,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "窄窗格自动隐藏次要信息列"
+          }
+        }
+      }
+    },
+    "prefs.interface.list.calcFolderSizesSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Asynchronously compute local folder sizes in List view and use them when sorting by size"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在列表视图中后台异步计算本地文件夹大小，并用于按大小排序"
+          }
+        }
+      }
+    },
+    "prefs.interface.list.calcFolderSizesTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calculate All Folder Sizes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计算所有文件夹大小"
           }
         }
       }
@@ -13933,13 +17788,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Enable plugin hot-reload dev mode, unpacked local folder debugging, WebView inspector, and MCP diagnostics"
+            "value": "Enable plugin hot-reload dev mode, unpacked local folder debugging, WebView inspector, data folders, and diagnostics export"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "启用插件热重载开发模式、本地未打包目录调试、WebView 审查器与 MCP 诊断"
+            "value": "启用插件热重载开发模式、本地未打包目录调试、WebView 审查器、数据目录与诊断包导出"
           }
         }
       }
@@ -14157,13 +18012,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Overview of local AI semantic indexing, built-in Tailscale, Gotoo MCP, plugin runtime, and local data diagnostics"
+            "value": "Overview of local AI semantic indexing, built-in Tailscale, Gotoo MCP, and plugin runtime status"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "总览本地 AI 语义索引、内置 Tailscale、Gotoo MCP、插件运行时与本地数据诊断"
+            "value": "总览本地 AI 语义索引、内置 Tailscale、Gotoo MCP 与插件运行时状态"
           }
         }
       }
@@ -14221,13 +18076,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Configure built-in and external terminal behavior, login shell, font size, command completion memory, and history import"
+            "value": "Configure built-in and external terminal behavior, login shell, terminal font and size, command completion memory, and history import"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配置内置与外部终端呈现方式、登录 Shell、字体字号、命令补全记忆与历史导入"
+            "value": "配置内置与外部终端呈现方式、登录 Shell、终端字体与字号、命令补全记忆与历史导入"
           }
         }
       }
@@ -14253,13 +18108,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Customize 5 theme presets, light/dark materials, custom UI and terminal fonts, and file color rules"
+            "value": "Customize 5 theme presets, light/dark materials, custom UI font, and file color rules"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "定制 5 套主题配色预设、明暗材质、界面与终端自定义字体及文件规则着色"
+            "value": "定制 5 套主题配色预设、明暗材质、自定义界面字体及文件规则着色"
           }
         }
       }
@@ -14324,6 +18179,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "新增自动收入监控目录"
+          }
+        }
+      }
+    },
+    "prefs.panel.addIndexedRootTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Folder to Index & Allow for MCP"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择要建立索引并允许 MCP 访问的文件夹"
           }
         }
       }
@@ -14436,6 +18308,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "挂载"
+          }
+        }
+      }
+    },
+    "prefs.plugins.action.install": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install plugin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装插件"
+          }
+        }
+      }
+    },
+    "prefs.plugins.action.uninstall": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstall plugin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卸载插件"
           }
         }
       }
@@ -15069,13 +18973,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Auto prefers built-in tsnet service and falls back to system Tailscale.app when disabled"
+            "value": "Auto prefers the built-in Tailscale networking service and falls back to Tailscale.app when disabled"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "自动模式下优先使用内置 tsnet 服务，未开启时回退至系统 Tailscale.app"
+            "value": "自动模式下优先使用内置远程网络服务，未开启时回退至系统 Tailscale.app"
           }
         }
       }
@@ -15197,13 +19101,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Built-in gotoo-tsnet helper not found; rebuild and bundle the app with the build script"
+            "value": "Built-in remote networking component is unavailable in this build; use Tailscale.app or reinstall the complete app package"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "未检测到内置 gotoo-tsnet 助手文件，请使用构建脚本重新打包应用"
+            "value": "当前版本未包含内置远程网络组件，请使用系统 Tailscale.app 或重新安装完整安装包"
           }
         }
       }
@@ -15997,13 +19901,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "application support,mcp,stdio,data,plugin folder,diagnostics"
+            "value": "application support,mcp,stdio,ghost-diff,pending,data,plugin folder,index,diagnostics"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "application support,mcp,stdio,data,插件目录,插件数据,数据目录,诊断,plugin folder,diagnostics"
+            "value": "application support,mcp,stdio,ghost-diff,pending,data,插件目录,插件数据,数据目录,索引,诊断,plugin folder,diagnostics"
           }
         }
       }
@@ -16013,13 +19917,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open config/plugin/data/index/MCP pending folders in Finder and copy MCP stdio configuration"
+            "value": "Open config, plugins, plugin data, semantic index, and MCP pending folders in Finder"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "一键在访达打开配置/插件/插件数据/索引/MCP 待审目录并复制 MCP stdio 配置"
+            "value": "一键在访达打开配置、插件、插件数据、语义索引与 MCP 待审目录"
           }
         }
       }
@@ -16029,13 +19933,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Config, Plugin Data, Index & MCP Diagnostics"
+            "value": "Config, Plugin Data, Index & MCP Pending Folders"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配置、插件数据、索引与 MCP 诊断"
+            "value": "配置、插件数据、索引与 MCP 待审目录"
           }
         }
       }
@@ -16084,6 +19988,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "开发者模式、WebView 审查器与详细日志"
+          }
+        }
+      }
+    },
+    "prefs.search.developer.diagnosticsExport.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "diagnostics,diagnostic bundle,export,log,logs,bug report,support,诊断,诊断包,导出,日志"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "diagnostics,diagnostic bundle,export,log,logs,bug report,support,诊断,诊断包,导出,日志,故障排查"
+          }
+        }
+      }
+    },
+    "prefs.search.developer.diagnosticsExport.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export app version, macOS environment, recent logs, and redacted settings summary"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出应用版本、macOS 环境、近期日志与已脱敏的配置摘要"
+          }
+        }
+      }
+    },
+    "prefs.search.developer.diagnosticsExport.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System & Log Diagnostic Bundle Export"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统与日志诊断包导出"
           }
         }
       }
@@ -16676,6 +20628,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "全局默认排序、分组与目录独立记忆"
+          }
+        }
+      }
+    },
+    "prefs.search.interface.textScale.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "text scale,font size,zoom,scaling,accessibility,large text,文字缩放,字号,缩放,放大"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "text scale,font size,zoom,scaling,accessibility,large text,文字缩放,字号,缩放,放大,字体大小"
+          }
+        }
+      }
+    },
+    "prefs.search.interface.textScale.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adjust global UI text scale (100%–200%) or reset to default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调整全局界面文字缩放比例（100%–200%）或一键重置为默认大小"
+          }
+        }
+      }
+    },
+    "prefs.search.interface.textScale.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Global Interface Text Scale"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全局界面文字缩放"
           }
         }
       }
@@ -17661,13 +21661,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "server,service,status,hub,diagnostics,plugin status"
+            "value": "server,service,status,hub,plugin status"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "server,service,status,服务,中枢,运行状态,诊断,插件状态,hub,diagnostics,plugin status"
+            "value": "server,service,status,服务,中枢,运行状态,插件状态,hub,plugin status"
           }
         }
       }
@@ -17805,13 +21805,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "terminal,shell,zsh,bash,iterm,ghostty,cursor,blink"
+            "value": "terminal,shell,zsh,bash,iterm,ghostty,cursor,blink,terminal font,monospace,font"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "terminal,shell,zsh,bash,iterm,ghostty,cursor,blink,终端,字号,光标,闪烁"
+            "value": "terminal,shell,zsh,bash,iterm,ghostty,cursor,blink,terminal font,monospace,font,终端,终端字体,等宽,字号,光标,闪烁"
           }
         }
       }
@@ -17837,13 +21837,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Terminal Mode, Shell, Follow Folder, Font Size & Cursor Blink"
+            "value": "Terminal Mode, Shell, Follow Folder, Terminal Font, Size & Cursor Blink"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "终端呈现方式、Shell、跟随目录、字体大小与光标闪烁"
+            "value": "终端呈现方式、Shell、跟随目录、终端字体、字号与光标闪烁"
           }
         }
       }
@@ -17949,13 +21949,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "font,typography,monospace,terminal font"
+            "value": "font,typography,ui font,interface font"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "font,typography,monospace,字体,界面字体,终端字体,等宽,terminal font"
+            "value": "font,typography,字体,界面字体,ui font,interface font"
           }
         }
       }
@@ -17965,13 +21965,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choose any installed system font for the interface or monospace terminal"
+            "value": "Choose any installed system font for the interface"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "自由选择系统已安装字体作为界面字体或等宽终端字体"
+            "value": "自由选择系统已安装字体作为界面字体"
           }
         }
       }
@@ -17981,13 +21981,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Interface & Terminal Font Selection (Live Preview)"
+            "value": "Interface Font Selection (Live Preview)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "界面字体与终端字体选择（含实时预览）"
+            "value": "界面字体选择（含实时预览）"
           }
         }
       }
@@ -18100,6 +22100,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "外部 AI 助手接入"
+          }
+        }
+      }
+    },
+    "prefs.section.ai.indexedRoots": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Indexed Roots & .gotooignore"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "索引根目录与 .gotooignore"
           }
         }
       }
@@ -19000,6 +23017,23 @@
         }
       }
     },
+    "prefs.serviceHub.btn.mcpHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP Help"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 帮助"
+          }
+        }
+      }
+    },
     "prefs.serviceHub.btn.mcpPending": {
       "localizations": {
         "en": {
@@ -19037,13 +23071,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Service Hub · %@\nClick to view AI Index, Tailscale, MCP, plugin runtime, and local data diagnostics"
+            "value": "Service Hub · %@\nClick to view AI Index, Tailscale, MCP, and plugin runtime status"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "服务状态 · %@\n点击查看 AI 索引、Tailscale、MCP、插件运行与本地数据诊断"
+            "value": "服务状态 · %@\n点击查看 AI 索引、Tailscale、MCP 与插件运行状态"
           }
         }
       }
@@ -19080,18 +23114,35 @@
         }
       }
     },
-    "prefs.serviceHub.mcpQueueSubtitle": {
+    "prefs.serviceHub.mcpHelpTitle": {
+      "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Inspect pending Ghost-Diff JSON in Finder · %@ --mcp-stdio"
+            "value": "Gotoo MCP Setup Summary"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在访达中检查 Ghost-Diff 待审 JSON · %@ --mcp-stdio"
+            "value": "Gotoo MCP 接入摘要"
+          }
+        }
+      }
+    },
+    "prefs.serviceHub.mcpQueueSubtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspect pending AI change proposals in Finder or copy the local AI connector configuration"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在访达中查看待确认的 AI 变更提案，或复制本地 AI 接入配置"
           }
         }
       }
@@ -19272,6 +23323,23 @@
         }
       }
     },
+    "prefs.serviceHub.row.diagBundleMcpHelpSub": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export app version, macOS environment, recent logs, redacted config summary, or view MCP setup help"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出应用版本、macOS 环境、近期日志、脱敏配置摘要，或查看 MCP 接入帮助"
+          }
+        }
+      }
+    },
     "prefs.serviceHub.row.diagBundleSub": {
       "localizations": {
         "en": {
@@ -19284,6 +23352,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "导出应用版本、macOS 环境、近期日志、已脱敏的配置摘要与架构规范"
+          }
+        }
+      }
+    },
+    "prefs.serviceHub.row.diagnosticsLink": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Data Folders & Diagnostics"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据目录与诊断工具"
+          }
+        }
+      }
+    },
+    "prefs.serviceHub.row.diagnosticsLinkSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open data directories, inspect MCP pending queue, and export diagnostic bundles in Developer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在开发者页面打开数据目录、查看 MCP 待审队列及导出系统诊断包"
           }
         }
       }
@@ -19428,6 +23528,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "强制替换"
+          }
+        }
+      }
+    },
+    "prefs.shortcuts.presetLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keymap Preset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷键预设"
           }
         }
       }
@@ -20632,6 +24748,102 @@
         }
       }
     },
+    "search.scope.cloud.accessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search scope Cloud"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索范围 云盘"
+          }
+        }
+      }
+    },
+    "search.scope.cloud.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云盘"
+          }
+        }
+      }
+    },
+    "search.scope.cloud.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search current cloud drive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索当前云盘"
+          }
+        }
+      }
+    },
+    "search.scope.remoteDir.accessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search scope Remote Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索范围 远程目录"
+          }
+        }
+      }
+    },
+    "search.scope.remoteDir.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程目录"
+          }
+        }
+      }
+    },
+    "search.scope.remoteDir.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search current remote server folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索远程服务器当前目录"
+          }
+        }
+      }
+    },
     "settings.recovery.alert.messageNoBackup": {
       "localizations": {
         "en": {
@@ -20868,6 +25080,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "关闭终端标签"
+          }
+        }
+      }
+    },
+    "shortcuts.action.closeWindow": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭窗口"
           }
         }
       }
@@ -21220,6 +25448,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "个人主目录"
+          }
+        }
+      }
+    },
+    "shortcuts.action.goToFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go to Folder…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前往文件夹…"
           }
         }
       }
@@ -21608,6 +25852,22 @@
         }
       }
     },
+    "shortcuts.action.rename": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rename"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重命名"
+          }
+        }
+      }
+    },
     "shortcuts.action.reopenClosedTab": {
       "localizations": {
         "en": {
@@ -21620,6 +25880,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新打开关闭的标签页"
+          }
+        }
+      }
+    },
+    "shortcuts.action.resetTextSize": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actual Text Size"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实际文字大小"
           }
         }
       }
@@ -22088,6 +26364,22 @@
         }
       }
     },
+    "shortcuts.action.zoomInText": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Larger Text"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放大文字"
+          }
+        }
+      }
+    },
     "shortcuts.action.zoomOut": {
       "localizations": {
         "en": {
@@ -22100,6 +26392,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "缩小图标"
+          }
+        }
+      }
+    },
+    "shortcuts.action.zoomOutText": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smaller Text"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缩小文字"
           }
         }
       }
@@ -22292,6 +26600,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "视图"
+          }
+        }
+      }
+    },
+    "shortcuts.preset.finderCompatible": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finder Compatible"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finder 兼容"
+          }
+        }
+      }
+    },
+    "shortcuts.preset.gotooDefault": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo Default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 默认"
           }
         }
       }
@@ -22564,150 +26904,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "筛选侧栏"
-          }
-        }
-      }
-    },
-    "sidebar.search.accessibilityLabel": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search Files"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索文件"
-          }
-        }
-      }
-    },
-    "sidebar.search.activeTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Searching: \"%@\" · Click to edit"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索中：「%@」· 点击编辑"
-          }
-        }
-      }
-    },
-    "sidebar.search.clear": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Clear Search"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "清除搜索"
-          }
-        }
-      }
-    },
-    "sidebar.search.clearTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Clear Search (Esc)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "清除搜索 (Esc)"
-          }
-        }
-      }
-    },
-    "sidebar.search.closeTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close Search (Esc)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭搜索 (Esc)"
-          }
-        }
-      }
-    },
-    "sidebar.search.placeholderLong": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search files… (ext: kind: -exclude)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索文件… 支持 ext: kind: -排除"
-          }
-        }
-      }
-    },
-    "sidebar.search.placeholderShort": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search files…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索…"
-          }
-        }
-      }
-    },
-    "sidebar.search.syntaxTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Supports ext: kind: -exclude"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "支持 ext: kind: -排除"
-          }
-        }
-      }
-    },
-    "sidebar.search.tooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search Files"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索文件"
           }
         }
       }
@@ -23368,6 +27564,150 @@
         }
       }
     },
+    "sidebar.search.accessibilityLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索文件"
+          }
+        }
+      }
+    },
+    "sidebar.search.activeTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Searching: \"%@\" · Click to edit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索中：「%@」· 点击编辑"
+          }
+        }
+      }
+    },
+    "sidebar.search.clear": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Search"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除搜索"
+          }
+        }
+      }
+    },
+    "sidebar.search.clearTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Search (Esc)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除搜索 (Esc)"
+          }
+        }
+      }
+    },
+    "sidebar.search.closeTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Search (Esc)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭搜索 (Esc)"
+          }
+        }
+      }
+    },
+    "sidebar.search.placeholderLong": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search files… (ext: kind: -exclude)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索文件… 支持 ext: kind: -排除"
+          }
+        }
+      }
+    },
+    "sidebar.search.placeholderShort": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search files…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索…"
+          }
+        }
+      }
+    },
+    "sidebar.search.syntaxTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supports ext: kind: -exclude"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持 ext: kind: -排除"
+          }
+        }
+      }
+    },
+    "sidebar.search.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索文件"
+          }
+        }
+      }
+    },
     "sidebar.section.collapse": {
       "localizations": {
         "en": {
@@ -23494,6 +27834,89 @@
           "stringUnit": {
             "state": "translated",
             "value": "已显示侧栏「%@」分组"
+          }
+        }
+      }
+    },
+    "toolOperation.cancel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
+    "toolOperation.cancel.accessibilityLabel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel operation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消当前操作"
+          }
+        }
+      }
+    },
+    "toolOperation.progress.accessibilityLabel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Operation progress"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作进度"
+          }
+        }
+      }
+    },
+    "transfer.action.createDownloadDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create download folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建下载目录"
+          }
+        }
+      }
+    },
+    "transfer.action.createLocalDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create local folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建本地目录"
           }
         }
       }

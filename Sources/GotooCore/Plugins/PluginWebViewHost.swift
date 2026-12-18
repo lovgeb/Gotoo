@@ -29,6 +29,30 @@ public struct PluginShortcutPayload: Equatable, Sendable {
     }
 }
 
+/// 宿主请求插件保存脏缓冲的结果。
+public enum PluginDirtySaveResult: Equatable, Sendable {
+    case saved
+    case conflict
+    case failed(String)
+    case timedOut
+}
+
+/// 保证 `CheckedContinuation` 在 `@MainActor` 下至多恢复一次，避免 Swift 6 并发捕获警告。
+@MainActor
+private final class OneShotContinuation<Value: Sendable> {
+    private var continuation: CheckedContinuation<Value, Never>?
+
+    init(_ continuation: CheckedContinuation<Value, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(returning value: Value) {
+        guard let cont = continuation else { return }
+        continuation = nil
+        cont.resume(returning: value)
+    }
+}
+
 /// 弱引用桥接代理，避免 `WKUserContentController` 强持有导致 `PluginWebViewHost` 内存泄漏。
 @MainActor
 private final class WeakScriptMessageHandlerProxy: NSObject, WKScriptMessageHandlerWithReply {
@@ -53,23 +77,27 @@ private final class WeakScriptMessageHandlerProxy: NSObject, WKScriptMessageHand
 }
 
 /// WKWebView 沙盒插件宿主容器：
-/// - 像素级复用 `ShadowCardHostView` + `InnerRimCardView`，与预览检查器/内置终端边框完全对齐；
+/// - 复用 `FramedPanelCardView`，与预览检查器/内置终端边框完全对齐；
 /// - 透明背景 + `.atDocumentStart` 注入 `--gotoo-*` 变量，零白闪融入 5 套主题与明暗外观；
 /// - 拦截插件热键（`⌘S`/`⇧⌘S`/`⌘N`/`⌥⌘C`/`⌘T`/`⌥⌘L`）透传 `gotoo-shortcut`，防止被主菜单截胡，同时保留标准编辑键。
 @MainActor
 public final class PluginWebViewHost: NSView, WKNavigationDelegate {
 
-    public private(set) var plugin: LoadedPlugin
+    public let plugin: LoadedPlugin
     public let webView: WKWebView
     public let bridgeHandler: PluginBridgeHandler
+    public var onDirtyStateChanged: ((PluginDirtyState) -> Void)?
+
+    public var dirtyState: PluginDirtyState { bridgeHandler.dirtyState }
+    public var hasUnsavedBoundFileEdits: Bool { bridgeHandler.dirtyState.isDirty }
 
     private let schemeHandler: PluginSchemeHandler
     private let userContentController: WKUserContentController
-    private let shadowHost = ShadowCardHostView(frame: .zero)
-    private let cardContainer = InnerRimCardView(frame: .zero)
+    private let panelCard = FramedPanelCardView(frame: .zero)
 
     private var currentTheme: ResolvedTheme
     private var currentSettings: UserSettings
+    private var currentLocale: String
     private var isPanelVisible: Bool = true
     private var hasFinishedInitialLoad: Bool = false
     private var pendingOpenedFilePayload: [String: Any]?
@@ -77,6 +105,9 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
 
     internal var onDispatchedShortcutForTesting: ((PluginShortcutPayload) -> Void)?
     internal var hasPendingOpenedFileForTesting: Bool { pendingOpenedFilePayload != nil }
+    internal var flushDirtyOverrideForTesting: (() async -> Void)?
+    internal var saveDirtyOverrideForTesting: (() async -> PluginDirtySaveResult)?
+    internal var discardDirtyOverrideForTesting: (() async -> Void)?
 
     public init(
         plugin: LoadedPlugin,
@@ -84,10 +115,12 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         pluginDataDirectory: URL? = nil,
         theme: ResolvedTheme? = nil,
         settings: UserSettings? = nil,
+        locale: String? = nil,
         frame: NSRect = .zero
     ) {
         let resolvedTheme = theme ?? AppState.shared.resolvedTheme
         let resolvedSettings = settings ?? AppState.shared.settings
+        let resolvedLocale = GotooL10n.normalizeLocaleIdentifier(locale ?? GotooL10n.currentLocaleIdentifier)
         let resolvedDataDir =
             pluginDataDirectory
             ?? (try? PluginManager.shared.pluginDataDirectory(for: plugin.id))
@@ -96,13 +129,15 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         self.plugin = plugin
         self.currentTheme = resolvedTheme
         self.currentSettings = resolvedSettings
+        self.currentLocale = resolvedLocale
         self.schemeHandler = PluginSchemeHandler(plugin: plugin)
         self.bridgeHandler = PluginBridgeHandler(
             plugin: plugin,
             hostContext: hostContext,
             pluginDataDirectory: resolvedDataDir,
             theme: resolvedTheme,
-            settings: resolvedSettings
+            settings: resolvedSettings,
+            locale: resolvedLocale
         )
 
         let contentController = WKUserContentController()
@@ -128,6 +163,10 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         self.webView = WKWebView(frame: .zero, configuration: config)
         super.init(frame: frame)
 
+        bridgeHandler.onDirtyStateChanged = { [weak self] nextState in
+            self?.onDirtyStateChanged?(nextState)
+        }
+
         setupLayoutAndWebView()
         applyTheme(resolvedTheme, settings: resolvedSettings)
         applyPluginSystemSettings(resolvedSettings.pluginSystem)
@@ -140,34 +179,25 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         wantsLayer = true
         clipsToBounds = false
 
-        shadowHost.cornerRadius = DesignTokens.paneCornerRadius
-        shadowHost.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(shadowHost)
-
-        cardContainer.cornerRadius = DesignTokens.paneCornerRadius
-        cardContainer.translatesAutoresizingMaskIntoConstraints = false
-        shadowHost.addSubview(cardContainer)
+        panelCard.cornerRadius = DesignTokens.paneCornerRadius
+        panelCard.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(panelCard)
 
         webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
         webView.translatesAutoresizingMaskIntoConstraints = false
-        cardContainer.addSubview(webView)
+        panelCard.contentContainer.addSubview(webView)
 
         NSLayoutConstraint.activate([
-            shadowHost.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            shadowHost.leadingAnchor.constraint(equalTo: leadingAnchor),
-            shadowHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
-            shadowHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            panelCard.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            panelCard.leadingAnchor.constraint(equalTo: leadingAnchor),
+            panelCard.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
+            panelCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
 
-            cardContainer.topAnchor.constraint(equalTo: shadowHost.topAnchor),
-            cardContainer.leadingAnchor.constraint(equalTo: shadowHost.leadingAnchor),
-            cardContainer.trailingAnchor.constraint(equalTo: shadowHost.trailingAnchor),
-            cardContainer.bottomAnchor.constraint(equalTo: shadowHost.bottomAnchor),
-
-            webView.topAnchor.constraint(equalTo: cardContainer.topAnchor),
-            webView.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
-            webView.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor),
+            webView.topAnchor.constraint(equalTo: panelCard.contentContainer.topAnchor),
+            webView.leadingAnchor.constraint(equalTo: panelCard.contentContainer.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: panelCard.contentContainer.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: panelCard.contentContainer.bottomAnchor),
         ])
     }
 
@@ -194,21 +224,135 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         loadPluginEntry()
     }
 
-    public func updatePlugin(_ updatedPlugin: LoadedPlugin) {
-        let shouldReload =
-            updatedPlugin.revision != plugin.revision
-            || updatedPlugin.rootURL != plugin.rootURL
-            || updatedPlugin.manifest != plugin.manifest
-        plugin = updatedPlugin
-        schemeHandler.updatePlugin(updatedPlugin)
-        bridgeHandler.updatePlugin(updatedPlugin)
-        if shouldReload {
-            reload()
+    /// 请求插件在有界超时内将未保存草稿立即刷盘到 `bridge.storage`，避免无响应 WebContent 阻塞关闭/退出。
+    public func flushDirtyDrafts(timeoutSeconds: TimeInterval = 1.5) async {
+        if let override = flushDirtyOverrideForTesting {
+            await override()
+            return
+        }
+        guard hasFinishedInitialLoad else { return }
+        let script = """
+            if (window.__gotooHostDispatch && typeof window.__gotooHostDispatch.flushDirty === "function") {
+              return await window.__gotooHostDispatch.flushDirty();
+            }
+            return { ok: true };
+            """
+        _ = await evaluateAsyncJSWithTimeout(script, timeoutSeconds: timeoutSeconds)
+    }
+
+    /// 请求插件在有界超时内保存当前所有脏绑定文件，返回保存结果供宿主决定是否继续关闭或重载。
+    public func saveDirtyBoundFiles(timeoutSeconds: TimeInterval = 3.0) async -> PluginDirtySaveResult {
+        if let override = saveDirtyOverrideForTesting {
+            return await override()
+        }
+        guard hasUnsavedBoundFileEdits else { return .saved }
+        guard hasFinishedInitialLoad else {
+            return .failed(
+                GotooL10n.text(
+                    "plugin.webview.error.notReadyForSave",
+                    defaultValue: "Plugin page is not ready yet and cannot be saved"
+                )
+            )
+        }
+        let script = """
+            if (window.__gotooHostDispatch && typeof window.__gotooHostDispatch.saveDirty === "function") {
+              return await window.__gotooHostDispatch.saveDirty();
+            }
+            return { saved: true, conflict: false };
+            """
+        switch await evaluateAsyncJSWithTimeout(script, timeoutSeconds: timeoutSeconds) {
+        case .dictionary(let dict):
+            if dict["conflict"] == "true" {
+                return .conflict
+            }
+            if dict["saved"] == "true" {
+                return .saved
+            }
+            return .failed(dict["error"] ?? GotooL10n.text("plugin.webview.error.saveIncomplete", defaultValue: "Save did not complete"))
+        case .completed:
+            return hasUnsavedBoundFileEdits
+                ? .failed(GotooL10n.text("plugin.webview.error.saveIncomplete", defaultValue: "Save did not complete"))
+                : .saved
+        case .timedOut:
+            return .timedOut
+        case .failed(let message):
+            return .failed(message)
         }
     }
 
-    public func applyTheme() {
-        applyTheme(AppState.shared.resolvedTheme, settings: AppState.shared.settings)
+    /// 请求插件在有界超时内放弃当前所有脏绑定文件并清理本地影子草稿。
+    public func discardDirtyBoundFiles(timeoutSeconds: TimeInterval = 1.5) async {
+        if let override = discardDirtyOverrideForTesting {
+            await override()
+            bridgeHandler.updateDirtyState(PluginDirtyState())
+            return
+        }
+        if hasFinishedInitialLoad {
+            let script = """
+                if (window.__gotooHostDispatch && typeof window.__gotooHostDispatch.discardDirty === "function") {
+                  return await window.__gotooHostDispatch.discardDirty();
+                }
+                return { ok: true };
+                """
+            _ = await evaluateAsyncJSWithTimeout(script, timeoutSeconds: timeoutSeconds)
+        }
+        bridgeHandler.updateDirtyState(PluginDirtyState())
+    }
+
+    private enum BoundedJSResult: Sendable {
+        case dictionary([String: String])
+        case completed
+        case timedOut
+        case failed(String)
+    }
+
+    private func evaluateAsyncJSWithTimeout(
+        _ script: String,
+        timeoutSeconds: TimeInterval
+    ) async -> BoundedJSResult {
+        await withCheckedContinuation { continuation in
+            let oneShot = OneShotContinuation(continuation)
+            let timeoutTask = Task { @MainActor in
+                let clampedSeconds = max(0.05, timeoutSeconds)
+                try? await Task.sleep(nanoseconds: UInt64(clampedSeconds * 1_000_000_000))
+                oneShot.resume(returning: .timedOut)
+            }
+
+            Task { @MainActor [weak self] in
+                guard let self else {
+                    timeoutTask.cancel()
+                    oneShot.resume(returning: .failed("WebView host released"))
+                    return
+                }
+                do {
+                    let raw = try await self.webView.callAsyncJavaScript(
+                        script,
+                        arguments: [:],
+                        in: nil,
+                        contentWorld: .page
+                    )
+                    timeoutTask.cancel()
+                    if let dict = raw as? [String: Any] {
+                        var stringified: [String: String] = [:]
+                        for (key, value) in dict {
+                            if let str = value as? String {
+                                stringified[key] = str
+                            } else if let bool = value as? Bool {
+                                stringified[key] = bool ? "true" : "false"
+                            } else if let num = value as? NSNumber {
+                                stringified[key] = num.stringValue
+                            }
+                        }
+                        oneShot.resume(returning: .dictionary(stringified))
+                    } else {
+                        oneShot.resume(returning: .completed)
+                    }
+                } catch {
+                    timeoutTask.cancel()
+                    oneShot.resume(returning: .failed(error.localizedDescription))
+                }
+            }
+        }
     }
 
     public func applyTheme(_ theme: ResolvedTheme, settings: UserSettings) {
@@ -217,20 +361,21 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         bridgeHandler.updateTheme(theme, settings: settings)
 
         layer?.backgroundColor = NSColor.clear.cgColor
-        shadowHost.layer?.shadowColor = theme.shadowColor.cgColor
-        shadowHost.layer?.shadowOpacity = theme.isDark ? 0.16 : 0.035
-        shadowHost.layer?.shadowRadius = 2.5
-        shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -1)
-
-        cardContainer.layer?.backgroundColor = theme.surfaceBackground.cgColor
-        cardContainer.layer?.borderWidth = DesignTokens.strokeHairline
-        cardContainer.layer?.borderColor = (theme.isDark ? theme.paneBorderOuter : theme.hairline).cgColor
-        cardContainer.innerRimLayer.isHidden = !theme.isDark
-        cardContainer.innerRimLayer.borderColor = theme.paneInnerRim.cgColor
+        panelCard.applyTheme(theme, style: .dockedHairline, surfaceColor: theme.surfaceBackground)
 
         refreshBootstrapUserScript()
         if hasFinishedInitialLoad, plugin.manifest.hasPermission(.themeRead) {
             pushThemeToWebView()
+        }
+    }
+
+    public func applyLocale(_ locale: String) {
+        let normalized = GotooL10n.normalizeLocaleIdentifier(locale)
+        currentLocale = normalized
+        bridgeHandler.updateLocale(normalized)
+        refreshBootstrapUserScript()
+        if hasFinishedInitialLoad {
+            pushLocaleToWebView()
         }
     }
 
@@ -257,13 +402,6 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         guard let json = PluginBridgeHandler.jsonObjectLiteral(payload) else { return }
         let js = "window.__gotooHostDispatch && window.__gotooHostDispatch.selection(\(json));"
         webView.evaluateJavaScript(js, completionHandler: nil)
-    }
-
-    public func notifyWorkspaceSelectionChanged() {
-        notifyWorkspaceSelectionChanged(
-            activeDirectory: bridgeHandler.hostContext?.activeLocalDirectory(),
-            selectedEntries: bridgeHandler.hostContext?.activeSelectedEntries() ?? []
-        )
     }
 
     /// 受控推送单个关联文件到插件页面；若页面尚未完成首次加载则缓存并在 `didFinish` 时零竞态补发。
@@ -304,6 +442,12 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     private func pushThemeToWebView() {
         guard let json = PluginBridgeHandler.jsonObjectLiteral(bridgeHandler.currentThemePayload()) else { return }
         let js = "window.__gotooHostDispatch && window.__gotooHostDispatch.theme(\(json));"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    private func pushLocaleToWebView() {
+        let literal = PluginBridgeHandler.jsonLiteral(currentLocale)
+        let js = "window.__gotooHostDispatch && window.__gotooHostDispatch.locale(\(literal));"
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
@@ -415,6 +559,7 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         hasFinishedInitialLoad = true
+        pushLocaleToWebView()
         if plugin.manifest.hasPermission(.themeRead) {
             pushThemeToWebView()
         }
@@ -446,6 +591,10 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
             "WebContent process terminated for plugin \(plugin.id); reloading.",
             settings: currentSettings.pluginSystem
         )
+        hasFinishedInitialLoad = false
+        if let refreshedPayload = bridgeHandler.refreshOpenedFilePayloadFromDisk() {
+            pendingOpenedFilePayload = refreshedPayload
+        }
         loadPluginEntry()
     }
 }

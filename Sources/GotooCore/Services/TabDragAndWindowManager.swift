@@ -592,6 +592,11 @@ public final class GotooWindowManager {
         entries[id] = WeakEntry(id: id, controller: controller, order: nextRegistrationOrder)
     }
 
+    public func registerRetained(_ controller: MainWindowController) {
+        register(controller)
+        managedControllers[ObjectIdentifier(controller)] = controller
+    }
+
     public func unregister(_ controller: MainWindowController) {
         let id = ObjectIdentifier(controller)
         entries.removeValue(forKey: id)

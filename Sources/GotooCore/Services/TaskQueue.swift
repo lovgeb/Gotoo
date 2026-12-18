@@ -725,6 +725,7 @@ public final class TaskQueue {
                     let res = FileService.extract(
                         first,
                         to: targetDir,
+                        password: password,
                         processHandler: { proc in
                             taskItem.activeProcess = proc
                             if taskItem.isCancelled {

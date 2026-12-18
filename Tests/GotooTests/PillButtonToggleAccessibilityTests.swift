@@ -166,7 +166,7 @@ struct PillButtonToggleAccessibilityTests {
         let toggleableDedupePills = dedupePills.filter(\.isToggleable)
         let momentaryDedupePills = dedupePills.filter { !$0.isToggleable }
         #expect(toggleableDedupePills.count == 1)
-        #expect(momentaryDedupePills.count == 2)
+        #expect(momentaryDedupePills.count == 3)
         #expect(toggleableDedupePills[0].accessibilitySubrole() == .toggle)
         #expect((toggleableDedupePills[0].accessibilityValue() as? Int) == 0)
         for pill in momentaryDedupePills {

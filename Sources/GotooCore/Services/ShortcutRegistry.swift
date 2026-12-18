@@ -8,6 +8,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case newTab
     case reopenClosedTab
     case closeTab
+    case closeWindow
     case nextTab
     case previousTab
     case newFolder
@@ -25,6 +26,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case paste
     case moveHere
     case duplicate
+    case rename
     case batchRename
     case putBack
     case moveToTrash
@@ -71,9 +73,13 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case goComputer
     case refresh
     case focusPath
+    case goToFolder
     case zoomIn
     case zoomOut
     case zoomReset
+    case zoomInText
+    case zoomOutText
+    case resetTextSize
     case connectServer
     case connectCloudDrive
     case commandPalette
@@ -89,6 +95,36 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case aiDedupe
     case aiAutoInbox
     case aiTimeline
+}
+
+/// 快捷键预设方案（Gotoo 默认 vs Finder 兼容）。
+public enum ShortcutPreset: String, CaseIterable, Codable, Sendable {
+    case gotooDefault
+    case finderCompatible
+
+    public var localizedTitle: String {
+        switch self {
+        case .gotooDefault:
+            return GotooL10n.text("shortcuts.preset.gotooDefault", defaultValue: "Gotoo Default")
+        case .finderCompatible:
+            return GotooL10n.text("shortcuts.preset.finderCompatible", defaultValue: "Finder Compatible")
+        }
+    }
+
+    public var overrides: [ShortcutActionID: KeyBinding] {
+        switch self {
+        case .gotooDefault:
+            return [:]
+        case .finderCompatible:
+            return [
+                .duplicate: KeyBinding(key: "d", modifiers: [.command]),
+                .goDesktop: KeyBinding(key: "d", modifiers: [.command, .shift]),
+                .connectServer: KeyBinding(key: "k", modifiers: [.command, .shift]),
+                .cycleLayout: KeyBinding(key: "b", modifiers: [.command, .option]),
+                .toggleDarkMode: KeyBinding(key: "d", modifiers: [.command, .option, .shift]),
+            ]
+        }
+    }
 }
 
 /// 持久化按键组合，支持编解码与实时菜单同步。
@@ -251,6 +287,12 @@ public enum ShortcutRegistry {
             defaultBinding: KeyBinding(key: "w", modifiers: [.command])
         ),
         ShortcutDescriptor(
+            action: .closeWindow,
+            title: GotooL10n.text("shortcuts.action.closeWindow", defaultValue: "Close Window"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "w", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
             action: .nextTab,
             title: GotooL10n.text("shortcuts.action.nextTab", defaultValue: "Next Tab"),
             category: catFile,
@@ -361,6 +403,12 @@ public enum ShortcutRegistry {
             defaultBinding: KeyBinding(key: "b", modifiers: [.command, .option])
         ),
         ShortcutDescriptor(
+            action: .rename,
+            title: GotooL10n.text("shortcuts.action.rename", defaultValue: "Rename"),
+            category: catEdit,
+            defaultBinding: KeyBinding(key: "\u{F705}", modifiers: [])
+        ),
+        ShortcutDescriptor(
             action: .batchRename,
             title: GotooL10n.text("shortcuts.action.batchRename", defaultValue: "Batch Rename"),
             category: catEdit,
@@ -469,6 +517,24 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.zoomReset", defaultValue: "Reset Icon Size"),
             category: catView,
             defaultBinding: KeyBinding(key: "0", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .zoomInText,
+            title: GotooL10n.text("shortcuts.action.zoomInText", defaultValue: "Larger Text"),
+            category: catView,
+            defaultBinding: KeyBinding(key: "=", modifiers: [.control, .command])
+        ),
+        ShortcutDescriptor(
+            action: .zoomOutText,
+            title: GotooL10n.text("shortcuts.action.zoomOutText", defaultValue: "Smaller Text"),
+            category: catView,
+            defaultBinding: KeyBinding(key: "-", modifiers: [.control, .command])
+        ),
+        ShortcutDescriptor(
+            action: .resetTextSize,
+            title: GotooL10n.text("shortcuts.action.resetTextSize", defaultValue: "Actual Text Size"),
+            category: catView,
+            defaultBinding: KeyBinding(key: "0", modifiers: [.control, .command])
         ),
         ShortcutDescriptor(
             action: .sortByName,
@@ -614,7 +680,7 @@ public enum ShortcutRegistry {
             action: .goDesktop,
             title: GotooL10n.text("shortcuts.action.goDesktop", defaultValue: "Desktop"),
             category: catNavigation,
-            defaultBinding: KeyBinding(key: "d", modifiers: [.control, .command])
+            defaultBinding: KeyBinding(key: "d", modifiers: [.command, .option, .shift])
         ),
         ShortcutDescriptor(
             action: .goDocuments,
@@ -657,6 +723,12 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.focusPath", defaultValue: "Edit Path"),
             category: catNavigation,
             defaultBinding: KeyBinding(key: "l", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .goToFolder,
+            title: GotooL10n.text("shortcuts.action.goToFolder", defaultValue: "Go to Folder…"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "g", modifiers: [.command, .shift])
         ),
         ShortcutDescriptor(
             action: .connectServer,
@@ -710,7 +782,7 @@ public enum ShortcutRegistry {
             action: .calcHash,
             title: GotooL10n.text("shortcuts.action.calcHash", defaultValue: "Calculate File Hash"),
             category: catTools,
-            defaultBinding: KeyBinding(key: "h", modifiers: [.command, .option])
+            defaultBinding: KeyBinding(key: "h", modifiers: [.command, .option, .shift])
         ),
         ShortcutDescriptor(
             action: .folderSync,
@@ -767,27 +839,36 @@ public enum ShortcutRegistry {
             )
     }
 
-    public static func defaultBinding(for action: ShortcutActionID) -> KeyBinding {
-        descriptor(for: action).defaultBinding
+    public static func defaultBinding(for action: ShortcutActionID, preset: ShortcutPreset = .gotooDefault) -> KeyBinding {
+        preset.overrides[action] ?? descriptor(for: action).defaultBinding
     }
 
-    public static func effectiveBinding(for action: ShortcutActionID, custom: [String: KeyBinding]) -> KeyBinding {
-        custom[action.rawValue] ?? defaultBinding(for: action)
+    public static func effectiveBinding(
+        for action: ShortcutActionID,
+        preset: ShortcutPreset = .gotooDefault,
+        custom: [String: KeyBinding]
+    ) -> KeyBinding {
+        custom[action.rawValue] ?? defaultBinding(for: action, preset: preset)
     }
 
-    public static func isCustomized(_ action: ShortcutActionID, custom: [String: KeyBinding]) -> Bool {
+    public static func isCustomized(
+        _ action: ShortcutActionID,
+        preset: ShortcutPreset = .gotooDefault,
+        custom: [String: KeyBinding]
+    ) -> Bool {
         guard let bound = custom[action.rawValue] else { return false }
-        return bound != defaultBinding(for: action)
+        return bound != defaultBinding(for: action, preset: preset)
     }
 
     public static func findConflict(
         for candidate: KeyBinding,
         excluding action: ShortcutActionID,
+        preset: ShortcutPreset = .gotooDefault,
         custom: [String: KeyBinding]
     ) -> ShortcutActionID? {
         guard !candidate.keyEquivalent.isEmpty else { return nil }
         for desc in allDescriptors where desc.action != action {
-            if effectiveBinding(for: desc.action, custom: custom) == candidate {
+            if effectiveBinding(for: desc.action, preset: preset, custom: custom) == candidate {
                 return desc.action
             }
         }

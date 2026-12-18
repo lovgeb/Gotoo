@@ -1184,7 +1184,6 @@ struct KeyboardFocusAndKeyViewLoopTests {
 
         let controllers: [(name: String, controller: GotooAccessibleWindowController)] = [
             ("TextPromptSheetController", TextPromptSheetController(title: "重命名", message: "输入名称", initialValue: "demo")),
-            ("PermissionOnboardingSheetController", PermissionOnboardingSheetController()),
             ("AIExecutionErrorSheetController", AIExecutionErrorSheetController(report: report, originalPlan: plan)),
             ("FileHashWindowController", FileHashWindowController(url: fileA)),
             ("MatchSelectWindowController", MatchSelectWindowController()),

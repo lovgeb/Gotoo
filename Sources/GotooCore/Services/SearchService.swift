@@ -234,9 +234,13 @@ public struct SearchQuery: Sendable {
     }
 
     public func matches(_ entry: FileEntry, now: Date = Date()) -> Bool {
+        matches(entry, supplementaryText: nil, now: now)
+    }
+
+    public func matches(_ entry: FileEntry, supplementaryText: String?, now: Date = Date()) -> Bool {
         guard !isEmpty else { return true }
         return evaluationGroups.contains { andTerms in
-            !andTerms.isEmpty && andTerms.allSatisfy { matchesTerm($0, entry: entry, now: now) }
+            !andTerms.isEmpty && andTerms.allSatisfy { matchesTerm($0, entry: entry, supplementaryText: supplementaryText, now: now) }
         }
     }
 
@@ -247,12 +251,13 @@ public struct SearchQuery: Sendable {
         }
     }
 
-    private func matchesTerm(_ term: Term, entry: FileEntry, now: Date) -> Bool {
+    private func matchesTerm(_ term: Term, entry: FileEntry, supplementaryText: String?, now: Date) -> Bool {
         switch term {
         case .text(let needle, let neg):
             let hit =
                 entry.name.localizedCaseInsensitiveContains(needle)
                 || entry.localizedKind.localizedCaseInsensitiveContains(needle)
+                || (supplementaryText?.localizedCaseInsensitiveContains(needle) ?? false)
             return neg ? !hit : hit
 
         case .regex(let pattern, let neg):
@@ -591,6 +596,39 @@ public struct SearchQuery: Sendable {
         return groupStrings.joined(separator: " OR ")
     }
 
+    /// Extracts the plain query string to send to cloud drive search APIs (Google Drive / 123Pan).
+    /// Prefers positive plain-text terms; falls back to the first positive extension filter (e.g. `.pdf`)
+    /// when no positive text terms are present, or returns an empty string if only non-text predicates exist.
+    public var cloudSearchQuery: String {
+        var positiveTexts: [String] = []
+        var positiveExtensions: [String] = []
+        for group in orGroups {
+            for term in group {
+                switch term {
+                case .text(let value, negated: false):
+                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty && !positiveTexts.contains(trimmed) {
+                        positiveTexts.append(trimmed)
+                    }
+                case .ext(let ext, negated: false):
+                    let normalized = ext.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if !normalized.isEmpty && !positiveExtensions.contains(normalized) {
+                        positiveExtensions.append(normalized)
+                    }
+                default:
+                    break
+                }
+            }
+        }
+        if !positiveTexts.isEmpty {
+            return positiveTexts.joined(separator: " ")
+        }
+        if let firstExt = positiveExtensions.first {
+            return ".\(firstExt)"
+        }
+        return ""
+    }
+
     public func addingTerm(_ term: Term) -> SearchQuery {
         var groups = orGroups
         if groups.isEmpty {
@@ -682,7 +720,7 @@ public struct SearchQuery: Sendable {
 
         case .tag(let tag, let neg):
             negated = neg
-            base = NSPredicate(format: "kMDItemUserTags ==[cd] %@", tag)
+            base = SpotlightSearchSession.tagSearchPredicate(for: tag)
         }
 
         return negated ? NSCompoundPredicate(notPredicateWithSubpredicate: base) : base
@@ -733,6 +771,28 @@ public final class CancellationToken: @unchecked Sendable {
     }
 }
 
+public struct SearchResultPage: Sendable {
+    public let entries: [FileEntry]
+    public let isTruncated: Bool
+    public let totalAvailableCount: Int?
+    public let reachedLimit: Bool
+    public let reachedDepthLimit: Bool
+
+    public init(
+        entries: [FileEntry],
+        isTruncated: Bool = false,
+        totalAvailableCount: Int? = nil,
+        reachedLimit: Bool = false,
+        reachedDepthLimit: Bool = false
+    ) {
+        self.entries = entries
+        self.isTruncated = isTruncated || reachedLimit || reachedDepthLimit
+        self.totalAvailableCount = totalAvailableCount
+        self.reachedLimit = reachedLimit
+        self.reachedDepthLimit = reachedDepthLimit
+    }
+}
+
 // MARK: - 异步目录搜索 & Spotlight (NSMetadataQuery)
 
 public enum SearchService {
@@ -747,6 +807,61 @@ public enum SearchService {
         }
     }
 
+    /// Pure, read-only in-memory search over archive entries supporting full SearchQuery syntax and path matching.
+    public static func searchArchiveEntries(
+        _ entries: [ArchiveEntry],
+        in archiveURL: URL,
+        internalPath: String = "",
+        query: SearchQuery,
+        showHidden: Bool,
+        limit: Int = 400,
+        now: Date = Date(),
+        isCancelled: @Sendable () -> Bool = { false }
+    ) -> [FileEntry] {
+        guard !entries.isEmpty, limit > 0, !isCancelled() else { return [] }
+        let trimmedPrefix = internalPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let normalizedPrefix: String
+        if trimmedPrefix.isEmpty {
+            normalizedPrefix = ""
+        } else if let sanitized = ArchiveBrowseService.sanitizeRelativePath(trimmedPrefix) {
+            normalizedPrefix = sanitized
+        } else {
+            return []
+        }
+        let subdirPrefix = normalizedPrefix.isEmpty ? "" : "\(normalizedPrefix)/"
+        let stdArchive = archiveURL.standardizedFileURL
+        var results: [FileEntry] = []
+        results.reserveCapacity(min(entries.count, limit))
+
+        for entry in entries {
+            if isCancelled() { return [] }
+            guard !entry.path.isEmpty else { continue }
+
+            let relativePath: String
+            if subdirPrefix.isEmpty {
+                relativePath = entry.path
+            } else {
+                guard entry.path.hasPrefix(subdirPrefix) else { continue }
+                relativePath = String(entry.path.dropFirst(subdirPrefix.count))
+                guard !relativePath.isEmpty else { continue }
+            }
+
+            if !showHidden {
+                let isHiddenInSubtree = relativePath.split(separator: "/").contains { $0.hasPrefix(".") }
+                if isHiddenInSubtree { continue }
+            }
+
+            let fileEntry = FileEntry.fromArchiveEntry(entry, in: stdArchive)
+            if query.matches(fileEntry, supplementaryText: entry.path, now: now) {
+                results.append(fileEntry)
+                if results.count >= limit {
+                    break
+                }
+            }
+        }
+        return results
+    }
+
     /// Cancellable recursive folder search supporting full SearchQuery syntax.
     public static func searchDirectory(
         at root: URL,
@@ -756,7 +871,7 @@ public enum SearchService {
         limit: Int = 400,
         isCancelled: @Sendable @escaping () -> Bool
     ) -> [FileEntry] {
-        searchDirectoryInternal(
+        searchDirectoryPage(
             at: root,
             query: query,
             showHidden: showHidden,
@@ -764,6 +879,25 @@ public enum SearchService {
             limit: limit,
             isCancelled: isCancelled
         ).entries
+    }
+
+    /// Cancellable recursive folder search returning a `SearchResultPage` with truncation metadata.
+    public static func searchDirectoryPage(
+        at root: URL,
+        query: SearchQuery,
+        showHidden: Bool,
+        maxDepth: Int = 5,
+        limit: Int = 400,
+        isCancelled: @Sendable @escaping () -> Bool
+    ) -> SearchResultPage {
+        searchDirectoryInternalWithPage(
+            at: root,
+            query: query,
+            showHidden: showHidden,
+            maxDepth: maxDepth,
+            limit: limit,
+            isCancelled: isCancelled
+        ).page
     }
 
     internal static func searchDirectoryInternal(
@@ -774,6 +908,25 @@ public enum SearchService {
         limit: Int = 400,
         isCancelled: @Sendable @escaping () -> Bool
     ) -> (entries: [FileEntry], diagnostics: SearchDiagnostics) {
+        let res = searchDirectoryInternalWithPage(
+            at: root,
+            query: query,
+            showHidden: showHidden,
+            maxDepth: maxDepth,
+            limit: limit,
+            isCancelled: isCancelled
+        )
+        return (res.page.entries, res.diagnostics)
+    }
+
+    private static func searchDirectoryInternalWithPage(
+        at root: URL,
+        query: SearchQuery,
+        showHidden: Bool,
+        maxDepth: Int = 5,
+        limit: Int = 400,
+        isCancelled: @Sendable @escaping () -> Bool
+    ) -> (page: SearchResultPage, diagnostics: SearchDiagnostics) {
         struct DirIdentity: Hashable {
             let dev: dev_t
             let ino: ino_t
@@ -801,13 +954,15 @@ public enum SearchService {
         let searchNow = Date()
         var visitedItemCount = 0
         var hydratedEntryCount = 0
+        var reachedLimit = false
+        var reachedDepthLimit = false
         var visitedDirs = Set<DirIdentity>()
         if let rootID = rootDirIdentity(for: root) {
             visitedDirs.insert(rootID)
         }
 
         func walk(_ dir: URL, depth: Int) {
-            if isCancelled() || results.count >= limit { return }
+            if isCancelled() { return }
             let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
             guard
                 let children = try? fm.contentsOfDirectory(
@@ -819,7 +974,11 @@ public enum SearchService {
 
             var subdirs: [URL] = []
             for item in children {
-                if isCancelled() || results.count >= limit { return }
+                if isCancelled() { return }
+                if results.count >= limit {
+                    reachedLimit = true
+                    return
+                }
                 visitedItemCount += 1
 
                 let isDirectory: Bool
@@ -845,29 +1004,50 @@ public enum SearchService {
                     isKnownSymlink = false
                 }
 
-                if isDirectory && !isPackage && !isKnownSymlink && depth < maxDepth {
-                    if let info = childDirInfo(for: item) {
-                        if !info.isSymlink && visitedDirs.insert(info.identity).inserted {
+                if isDirectory && !isPackage && !isKnownSymlink {
+                    if depth < maxDepth {
+                        if let info = childDirInfo(for: item) {
+                            if !info.isSymlink && visitedDirs.insert(info.identity).inserted {
+                                subdirs.append(item)
+                            }
+                        } else {
                             subdirs.append(item)
                         }
                     } else {
-                        subdirs.append(item)
+                        if let info = childDirInfo(for: item) {
+                            if !info.isSymlink && !visitedDirs.contains(info.identity) {
+                                reachedDepthLimit = true
+                            }
+                        } else {
+                            reachedDepthLimit = true
+                        }
                     }
                 }
             }
             for sub in subdirs {
-                if isCancelled() || results.count >= limit { return }
+                if isCancelled() { return }
+                if results.count >= limit {
+                    reachedLimit = true
+                    return
+                }
                 walk(sub, depth: depth + 1)
             }
         }
 
         walk(root, depth: 0)
+        let page = SearchResultPage(
+            entries: results,
+            isTruncated: reachedLimit || reachedDepthLimit,
+            totalAvailableCount: nil,
+            reachedLimit: reachedLimit,
+            reachedDepthLimit: reachedDepthLimit
+        )
         let diagnostics = SearchDiagnostics(
             prefetchedKeys: prefetchKeys,
             visitedItemCount: visitedItemCount,
             hydratedEntryCount: hydratedEntryCount
         )
-        return (results, diagnostics)
+        return (page, diagnostics)
     }
 
     public typealias RemoteDirectoryLister =
@@ -930,6 +1110,32 @@ public enum SearchService {
         isCancelled: @Sendable @escaping () -> Bool,
         listDirectory: RemoteDirectoryLister = defaultRemoteDirectoryLister
     ) async -> Result<[FileEntry], FileOpError> {
+        let res = await searchRemoteDirectoryPage(
+            config: config,
+            rootPath: rootPath,
+            query: query,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            maxDepth: maxDepth,
+            limit: limit,
+            isCancelled: isCancelled,
+            listDirectory: listDirectory
+        )
+        return res.map(\.entries)
+    }
+
+    /// 可取消的远程 SFTP / WebDAV 递归目录搜索，返回包含截断元数据的 `SearchResultPage`。
+    public static func searchRemoteDirectoryPage(
+        config: ServerConnectionConfig,
+        rootPath: String,
+        query: SearchQuery,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxDepth: Int = 4,
+        limit: Int = 300,
+        isCancelled: @Sendable @escaping () -> Bool,
+        listDirectory: RemoteDirectoryLister = defaultRemoteDirectoryLister
+    ) async -> Result<SearchResultPage, FileOpError> {
         let normalizedRoot = normalizeRemotePath(rootPath)
         var results: [FileEntry] = []
         var visitedPaths = Set<String>([normalizedRoot])
@@ -937,9 +1143,15 @@ public enum SearchService {
         let searchNow = Date()
         var firstError: FileOpError?
         var succeededAtLeastOnce = false
+        var reachedLimit = false
+        var reachedDepthLimit = false
 
         while !queue.isEmpty {
-            if isCancelled() || Task.isCancelled || results.count >= limit {
+            if isCancelled() || Task.isCancelled {
+                break
+            }
+            if results.count >= limit {
+                reachedLimit = true
                 break
             }
             let (dirPath, depth) = queue.removeFirst()
@@ -959,16 +1171,24 @@ public enum SearchService {
             case .success(let entries):
                 succeededAtLeastOnce = true
                 for entry in entries {
-                    if isCancelled() || Task.isCancelled || results.count >= limit {
+                    if isCancelled() || Task.isCancelled {
+                        break
+                    }
+                    if results.count >= limit {
+                        reachedLimit = true
                         break
                     }
                     if query.matches(entry, now: searchNow) {
                         results.append(entry)
                     }
-                    if entry.isDirectory && !entry.isPackage && depth < maxDepth {
+                    if entry.isDirectory && !entry.isPackage {
                         let childPath = remotePathForEntry(entry, parentPath: dirPath)
-                        if visitedPaths.insert(childPath).inserted {
-                            queue.append((childPath, depth + 1))
+                        if depth < maxDepth {
+                            if visitedPaths.insert(childPath).inserted {
+                                queue.append((childPath, depth + 1))
+                            }
+                        } else if !visitedPaths.contains(childPath) {
+                            reachedDepthLimit = true
                         }
                     }
                 }
@@ -978,7 +1198,14 @@ public enum SearchService {
         if !succeededAtLeastOnce, let firstError {
             return .failure(firstError)
         }
-        return .success(results)
+        let page = SearchResultPage(
+            entries: results,
+            isTruncated: reachedLimit || reachedDepthLimit,
+            totalAvailableCount: nil,
+            reachedLimit: reachedLimit,
+            reachedDepthLimit: reachedDepthLimit
+        )
+        return .success(page)
     }
 
     private static func normalizeRemotePath(_ raw: String) -> String {
@@ -1034,13 +1261,37 @@ public final class SpotlightSearchSession {
         metadataQuery = nil
     }
 
-    public static func tagSearchPredicate(for tagFilter: String) -> NSPredicate {
+    public nonisolated static func tagSearchPredicate(for tagFilter: String) -> NSPredicate {
         let trimmed = tagFilter.trimmingCharacters(in: .whitespacesAndNewlines)
         if let aliases = FileService.standardTagAliases(for: trimmed), aliases.count > 1 {
             let subpredicates = aliases.map { NSPredicate(format: "kMDItemUserTags ==[cd] %@", $0) }
             return NSCompoundPredicate(orPredicateWithSubpredicates: subpredicates)
         }
         return NSPredicate(format: "kMDItemUserTags ==[cd] %@", trimmed)
+    }
+
+    public nonisolated static func composePredicate(
+        rawPredicate: NSPredicate?,
+        tagFilter: String?,
+        queryText: String,
+        searchQuery: SearchQuery?,
+        matchContent: Bool,
+        now: Date = Date()
+    ) -> NSPredicate? {
+        if let rawPredicate {
+            let effectiveQuery = searchQuery ?? SearchQuery(rawQuery: queryText)
+            if !effectiveQuery.isEmpty,
+                let refinementPredicate = effectiveQuery.spotlightPredicate(matchContent: matchContent, now: now)
+            {
+                return NSCompoundPredicate(andPredicateWithSubpredicates: [rawPredicate, refinementPredicate])
+            }
+            return rawPredicate
+        }
+        if let tagFilter, !tagFilter.isEmpty {
+            return Self.tagSearchPredicate(for: tagFilter)
+        }
+        let effectiveQuery = searchQuery ?? SearchQuery(rawQuery: queryText)
+        return effectiveQuery.spotlightPredicate(matchContent: matchContent, now: now)
     }
 
     public func search(
@@ -1054,22 +1305,46 @@ public final class SpotlightSearchSession {
         limit: Int = 300,
         onComplete: @escaping @MainActor ([FileEntry]) -> Void
     ) {
+        searchPage(
+            queryText: queryText,
+            scopeURL: scopeURL,
+            tagFilter: tagFilter,
+            searchQuery: searchQuery,
+            matchContent: matchContent,
+            rawPredicate: rawPredicate,
+            scopeURLs: scopeURLs,
+            limit: limit
+        ) { page in
+            onComplete(page.entries)
+        }
+    }
+
+    public func searchPage(
+        queryText: String,
+        scopeURL: URL?,
+        tagFilter: String? = nil,
+        searchQuery: SearchQuery? = nil,
+        matchContent: Bool = false,
+        rawPredicate: NSPredicate? = nil,
+        scopeURLs: [URL]? = nil,
+        limit: Int = 300,
+        onComplete: @escaping @MainActor (SearchResultPage) -> Void
+    ) {
         stop()
         let token = UUID()
         activeToken = token
 
-        let resolvedPredicate: NSPredicate
-        if let rawPredicate {
-            resolvedPredicate = rawPredicate
-        } else if let tagFilter, !tagFilter.isEmpty {
-            resolvedPredicate = Self.tagSearchPredicate(for: tagFilter)
-        } else {
-            let effectiveQuery = searchQuery ?? SearchQuery(rawQuery: queryText)
-            guard let compiled = effectiveQuery.spotlightPredicate(matchContent: matchContent) else {
-                onComplete([])
-                return
-            }
-            resolvedPredicate = compiled
+        guard
+            let resolvedPredicate = Self.composePredicate(
+                rawPredicate: rawPredicate,
+                tagFilter: tagFilter,
+                queryText: queryText,
+                searchQuery: searchQuery,
+                matchContent: matchContent
+            )
+        else {
+            onComplete(SearchResultPage(entries: []))
+            return
         }
 
         let mq = NSMetadataQuery()
@@ -1092,7 +1367,9 @@ public final class SpotlightSearchSession {
             Task { @MainActor [weak self] in
                 guard let self, self.activeToken == token, let active = self.metadataQuery else { return }
                 active.disableUpdates()
-                let count = min(limit, active.resultCount)
+                let totalCount = active.resultCount
+                let count = min(limit, totalCount)
+                let reachedLimit = totalCount > limit
                 var paths: [String] = []
                 paths.reserveCapacity(count)
                 for idx in 0..<count {
@@ -1107,8 +1384,15 @@ public final class SpotlightSearchSession {
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                     let keys = Set(FileService.standardResourceKeys)
                     let entries = capturedPaths.map { FileService.makeEntry(for: URL(fileURLWithPath: $0), keys: keys) }
+                    let page = SearchResultPage(
+                        entries: entries,
+                        isTruncated: reachedLimit,
+                        totalAvailableCount: totalCount,
+                        reachedLimit: reachedLimit,
+                        reachedDepthLimit: false
+                    )
                     DispatchQueue.main.async {
-                        onComplete(entries)
+                        onComplete(page)
                         _ = self
                     }
                 }

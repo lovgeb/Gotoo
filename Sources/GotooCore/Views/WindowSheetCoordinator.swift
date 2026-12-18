@@ -1,6 +1,13 @@
 import AppKit
 
-/// 统一窗口级 Sheet 协调器：以非阻塞 `NSAlert.beginSheetModal(for:)` 与 `NSWindow.beginSheet(_:)` 替代阻塞主事件循环的 `runModal()`。
+/// 脏文档关闭/退出/重载时的原生三选一结果。
+public enum SaveDiscardCancelChoice: Equatable, Sendable {
+    case save
+    case discard
+    case cancel
+}
+
+/// 统一窗口级 Sheet 协调器：以非阻塞 `NSAlert.beginSheetModal(for:)`、`NSWindow.beginSheet(_:)` 与文件面板 Sheet 替代阻塞主事件循环的 `runModal()`。
 @MainActor
 public final class WindowSheetCoordinator {
 
@@ -12,17 +19,58 @@ public final class WindowSheetCoordinator {
     public static var confirmHandlerForTesting:
         ((_ title: String, _ message: String, _ confirmTitle: String, _ cancelTitle: String, _ style: NSAlert.Style, _ isDestructive: Bool) -> Bool)?
 
+    /// 供单元测试注入的保存/放弃/取消三选一钩子（为 `nil` 时走真实窗口 Sheet）。
+    public static var saveDiscardCancelHandlerForTesting:
+        ((_ title: String, _ message: String, _ saveTitle: String, _ discardTitle: String, _ cancelTitle: String) -> SaveDiscardCancelChoice)?
+
     /// 供单元测试注入的文本输入回调钩子（为 `nil` 时走真实窗口 Sheet）。
     public static var promptTextHandlerForTesting:
         ((_ title: String, _ message: String, _ initialValue: String, _ placeholder: String?, _ confirmTitle: String, _ cancelTitle: String) -> String?)?
+
+    /// 供单元测试注入的信息提示回调钩子（为 `nil` 时走真实窗口 Sheet）。
+    public static var informHandlerForTesting: ((_ title: String, _ message: String, _ okTitle: String) -> Void)?
+
+    /// 以窗口级信息 Sheet 展示帮助或诊断摘要，不阻塞其他 Gotoo 窗口。
+    public static func inform(
+        in window: NSWindow?,
+        title: String,
+        message: String,
+        okTitle: String = "OK",
+        style: NSAlert.Style = .informational
+    ) {
+        if let hook = informHandlerForTesting {
+            hook(title, message, okTitle)
+            return
+        }
+        guard let hostWindow = resolveHostWindow(preferred: window) else {
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = style
+        alert.messageText = title
+        alert.informativeText = message
+        let okButton = alert.addButton(withTitle: okTitle)
+        okButton.keyEquivalent = "\r"
+        alert.window.appearance = AppState.shared.resolvedTheme.appearance
+        alert.beginSheetModal(for: hostWindow) { _ in }
+    }
+
+    /// 供单元测试注入的打开面板回调钩子（为 `nil` 时走真实窗口 Sheet 或无窗非阻塞面板）。
+    public static var openPanelHandlerForTesting: ((_ panel: NSOpenPanel, _ hostWindow: NSWindow?) -> [URL]?)?
+
+    /// 供单元测试注入的保存面板回调钩子（为 `nil` 时走真实窗口 Sheet 或无窗非阻塞面板）。
+    public static var savePanelHandlerForTesting: ((_ panel: NSSavePanel, _ hostWindow: NSWindow?) -> URL?)?
+
+    private static var activeSheetWindows: Set<ObjectIdentifier> = []
+    private static var pendingSheetWaiters: [ObjectIdentifier: [CheckedContinuation<Void, Never>]] = [:]
 
     /// 以窗口级确认 Sheet 请求用户确认，不阻塞其他 Gotoo 窗口。
     public static func confirm(
         in window: NSWindow?,
         title: String,
         message: String,
-        confirmTitle: String = "确定",
-        cancelTitle: String = "取消",
+        confirmTitle: String = GotooL10n.text("common.ok", defaultValue: "OK"),
+        cancelTitle: String = GotooL10n.text("common.cancel", defaultValue: "Cancel"),
         style: NSAlert.Style = .warning,
         isDestructive: Bool = false
     ) async -> Bool {
@@ -32,22 +80,71 @@ public final class WindowSheetCoordinator {
         guard let hostWindow = resolveHostWindow(preferred: window) else {
             return false
         }
+        return await withSerializedSheetPresentation(for: hostWindow) {
+            let alert = NSAlert()
+            alert.alertStyle = style
+            alert.messageText = title
+            alert.informativeText = message
+            let confirmButton = alert.addButton(withTitle: confirmTitle)
+            confirmButton.keyEquivalent = "\r"
+            if isDestructive {
+                confirmButton.hasDestructiveAction = true
+            }
+            let cancelButton = alert.addButton(withTitle: cancelTitle)
+            cancelButton.keyEquivalent = "\u{1b}"
+            alert.window.appearance = AppState.shared.resolvedTheme.appearance
+
+            return await withCheckedContinuation { continuation in
+                alert.beginSheetModal(for: hostWindow) { response in
+                    alert.window.orderOut(nil)
+                    continuation.resume(returning: response == .alertFirstButtonReturn)
+                }
+            }
+        }
+    }
+
+    /// 以窗口级三选一 Sheet 请求用户选择保存、放弃更改或取消。
+    public static func chooseSaveDiscardCancel(
+        in window: NSWindow?,
+        title: String,
+        message: String,
+        saveTitle: String = GotooL10n.text("common.save", defaultValue: "Save"),
+        discardTitle: String = GotooL10n.text("common.discardChanges", defaultValue: "Discard Changes"),
+        cancelTitle: String = GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+        style: NSAlert.Style = .warning
+    ) async -> SaveDiscardCancelChoice {
+        if let hook = saveDiscardCancelHandlerForTesting {
+            return hook(title, message, saveTitle, discardTitle, cancelTitle)
+        }
+        guard let hostWindow = resolveHostWindow(preferred: window) else {
+            return .cancel
+        }
         let alert = NSAlert()
         alert.alertStyle = style
         alert.messageText = title
         alert.informativeText = message
-        let confirmButton = alert.addButton(withTitle: confirmTitle)
-        confirmButton.keyEquivalent = "\r"
-        if isDestructive {
-            confirmButton.hasDestructiveAction = true
-        }
+
+        let saveButton = alert.addButton(withTitle: saveTitle)
+        saveButton.keyEquivalent = "\r"
+
         let cancelButton = alert.addButton(withTitle: cancelTitle)
         cancelButton.keyEquivalent = "\u{1b}"
+
+        let discardButton = alert.addButton(withTitle: discardTitle)
+        discardButton.hasDestructiveAction = true
+
         alert.window.appearance = AppState.shared.resolvedTheme.appearance
 
         return await withCheckedContinuation { continuation in
             alert.beginSheetModal(for: hostWindow) { response in
-                continuation.resume(returning: response == .alertFirstButtonReturn)
+                switch response {
+                case .alertFirstButtonReturn:
+                    continuation.resume(returning: .save)
+                case .alertThirdButtonReturn:
+                    continuation.resume(returning: .discard)
+                default:
+                    continuation.resume(returning: .cancel)
+                }
             }
         }
     }
@@ -59,8 +156,8 @@ public final class WindowSheetCoordinator {
         message: String,
         initialValue: String = "",
         placeholder: String? = nil,
-        confirmTitle: String = "确定",
-        cancelTitle: String = "取消",
+        confirmTitle: String = GotooL10n.text("common.ok", defaultValue: "OK"),
+        cancelTitle: String = GotooL10n.text("common.cancel", defaultValue: "Cancel"),
         allowEmpty: Bool = false
     ) async -> String? {
         if let hook = promptTextHandlerForTesting {
@@ -90,6 +187,74 @@ public final class WindowSheetCoordinator {
         return trimmed
     }
 
+    /// 以窗口级非阻塞 Sheet（无可见窗口时回退为非阻塞 `begin(completionHandler:)`）呈现 `NSOpenPanel`。
+    public static func presentOpenPanel(
+        _ panel: NSOpenPanel,
+        in window: NSWindow?
+    ) async -> [URL]? {
+        panel.appearance = AppState.shared.resolvedTheme.appearance
+        let hostWindow = resolveHostWindow(preferred: window)
+        if let hook = openPanelHandlerForTesting {
+            guard let urls = hook(panel, hostWindow), !urls.isEmpty else { return nil }
+            return urls
+        }
+        guard let hostWindow else {
+            return await withCheckedContinuation { continuation in
+                panel.begin { response in
+                    panel.orderOut(nil)
+                    let selected = response == .OK && !panel.urls.isEmpty ? panel.urls : nil
+                    continuation.resume(returning: selected)
+                }
+            }
+        }
+        return await withSerializedSheetPresentation(for: hostWindow) {
+            await withCheckedContinuation { continuation in
+                panel.beginSheetModal(for: hostWindow) { response in
+                    panel.orderOut(nil)
+                    let selected = response == .OK && !panel.urls.isEmpty ? panel.urls : nil
+                    continuation.resume(returning: selected)
+                }
+            }
+        }
+    }
+
+    /// 便捷方法：呈现单选 `NSOpenPanel`，确认时返回首个选中 URL，取消时返回 `nil`。
+    public static func presentSingleOpenPanel(
+        _ panel: NSOpenPanel,
+        in window: NSWindow?
+    ) async -> URL? {
+        guard let urls = await presentOpenPanel(panel, in: window) else { return nil }
+        return urls.first
+    }
+
+    /// 以窗口级非阻塞 Sheet（无可见窗口时回退为非阻塞 `begin(completionHandler:)`）呈现 `NSSavePanel`。
+    public static func presentSavePanel(
+        _ panel: NSSavePanel,
+        in window: NSWindow?
+    ) async -> URL? {
+        panel.appearance = AppState.shared.resolvedTheme.appearance
+        let hostWindow = resolveHostWindow(preferred: window)
+        if let hook = savePanelHandlerForTesting {
+            return hook(panel, hostWindow)
+        }
+        guard let hostWindow else {
+            return await withCheckedContinuation { continuation in
+                panel.begin { response in
+                    panel.orderOut(nil)
+                    continuation.resume(returning: response == .OK ? panel.url : nil)
+                }
+            }
+        }
+        return await withSerializedSheetPresentation(for: hostWindow) {
+            await withCheckedContinuation { continuation in
+                panel.beginSheetModal(for: hostWindow) { response in
+                    panel.orderOut(nil)
+                    continuation.resume(returning: response == .OK ? panel.url : nil)
+                }
+            }
+        }
+    }
+
     /// 以窗口级自定义 Sheet 呈现任意 `NSWindow`（自动同步主题外观），不阻塞其他窗口。
     public static func presentCustomSheet(
         _ sheetWindow: NSWindow,
@@ -98,14 +263,16 @@ public final class WindowSheetCoordinator {
         guard let target = resolveHostWindow(preferred: hostWindow) else {
             return .cancel
         }
-        sheetWindow.appearance = AppState.shared.resolvedTheme.appearance
-        if let accessible = sheetWindow.windowController as? GotooAccessibleWindowController {
-            accessible.rebuildKeyViewLoop()
-        }
-        return await withCheckedContinuation { continuation in
-            target.beginSheet(sheetWindow) { response in
-                sheetWindow.orderOut(nil)
-                continuation.resume(returning: response)
+        return await withSerializedSheetPresentation(for: target) {
+            sheetWindow.appearance = AppState.shared.resolvedTheme.appearance
+            if let accessible = sheetWindow.windowController as? GotooAccessibleWindowController {
+                accessible.rebuildKeyViewLoop()
+            }
+            return await withCheckedContinuation { continuation in
+                target.beginSheet(sheetWindow) { response in
+                    sheetWindow.orderOut(nil)
+                    continuation.resume(returning: response)
+                }
             }
         }
     }
@@ -119,8 +286,35 @@ public final class WindowSheetCoordinator {
         }
     }
 
+    internal static func withSerializedSheetPresentation<T>(
+        for hostWindow: NSWindow,
+        operation: () async -> T
+    ) async -> T {
+        let key = ObjectIdentifier(hostWindow)
+        if activeSheetWindows.contains(key) {
+            await withCheckedContinuation { continuation in
+                pendingSheetWaiters[key, default: []].append(continuation)
+            }
+        }
+        activeSheetWindows.insert(key)
+        defer {
+            if var waiters = pendingSheetWaiters[key], !waiters.isEmpty {
+                let next = waiters.removeFirst()
+                if waiters.isEmpty {
+                    pendingSheetWaiters.removeValue(forKey: key)
+                } else {
+                    pendingSheetWaiters[key] = waiters
+                }
+                next.resume()
+            } else {
+                activeSheetWindows.remove(key)
+            }
+        }
+        return await operation()
+    }
+
     private static func resolveHostWindow(preferred: NSWindow?) -> NSWindow? {
-        if let preferred { return preferred }
+        if let preferred, preferred.isVisible { return preferred }
         if let key = NSApp?.keyWindow, key.isVisible { return key }
         if let main = NSApp?.mainWindow, main.isVisible { return main }
         return NSApp?.windows.first(where: { $0.isVisible && $0.canBecomeMain })
@@ -146,8 +340,8 @@ public final class TextPromptSheetController: GotooAccessibleWindowController {
         message: String,
         initialValue: String = "",
         placeholder: String? = nil,
-        confirmTitle: String = "确定",
-        cancelTitle: String = "取消",
+        confirmTitle: String = GotooL10n.text("common.ok", defaultValue: "OK"),
+        cancelTitle: String = GotooL10n.text("common.cancel", defaultValue: "Cancel"),
         allowEmpty: Bool = false
     ) {
         self.allowEmpty = allowEmpty

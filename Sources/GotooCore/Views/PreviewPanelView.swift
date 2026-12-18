@@ -30,9 +30,10 @@ public final class PreviewPanelView: NSView {
     private var pendingForce: Bool = false
     private var sizeToken = UUID()
     nonisolated(unsafe) private var sizeCancellationToken: CancellationToken?
+    nonisolated(unsafe) private var sizeTask: Task<Void, Never>?
 
-    private let shadowHost = ShadowCardHostView(frame: .zero)
-    private let cardContainer = InnerRimCardView(frame: .zero)
+    private let panelCard = FramedPanelCardView(frame: .zero)
+    private var cardContainer: NSView { panelCard.contentContainer }
     private let headerIcon = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "检查器")
     private let subtitleLabel = NSTextField(labelWithString: "未选择项目")
@@ -178,9 +179,9 @@ public final class PreviewPanelView: NSView {
     internal var titleTextForTesting: String { titleLabel.stringValue }
     internal var sizeTextForTesting: String { sizeRow.valueText }
     internal var tagsTextForTesting: String { tagsRow.valueText }
-    public var cardContainerWidth: CGFloat { cardContainer.bounds.width }
-    public var innerRimFrame: NSRect { cardContainer.innerRimLayer.frame }
-    public var cardContainerBounds: NSRect { cardContainer.bounds }
+    public var cardContainerWidth: CGFloat { panelCard.cardContainerBounds.width }
+    public var innerRimFrame: NSRect { panelCard.innerRimFrame }
+    public var cardContainerBounds: NSRect { panelCard.cardContainerBounds }
 
     internal func resetPerformanceCountersForTesting() {
         backgroundTaskSpawnCountForTesting = 0
@@ -206,19 +207,16 @@ public final class PreviewPanelView: NSView {
     deinit {
         NotificationCenter.default.removeObserver(self)
         sizeCancellationToken?.cancel()
+        sizeTask?.cancel()
     }
 
     private func setup() {
         wantsLayer = true
         clipsToBounds = false
 
-        shadowHost.cornerRadius = DesignTokens.paneCornerRadius
-        shadowHost.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(shadowHost)
-
-        cardContainer.cornerRadius = DesignTokens.paneCornerRadius
-        cardContainer.translatesAutoresizingMaskIntoConstraints = false
-        shadowHost.addSubview(cardContainer)
+        panelCard.cornerRadius = DesignTokens.paneCornerRadius
+        panelCard.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(panelCard)
 
         headerIcon.imageScaling = .scaleProportionallyUpOrDown
         titleLabel.font = DesignTokens.fontTitle(14)
@@ -487,15 +485,10 @@ public final class PreviewPanelView: NSView {
         subtitleTopConstraint = subtitleTop
 
         NSLayoutConstraint.activate([
-            shadowHost.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            shadowHost.leadingAnchor.constraint(equalTo: leadingAnchor),
-            shadowHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
-            shadowHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-
-            cardContainer.topAnchor.constraint(equalTo: shadowHost.topAnchor),
-            cardContainer.leadingAnchor.constraint(equalTo: shadowHost.leadingAnchor),
-            cardContainer.trailingAnchor.constraint(equalTo: shadowHost.trailingAnchor),
-            cardContainer.bottomAnchor.constraint(equalTo: shadowHost.bottomAnchor),
+            panelCard.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            panelCard.leadingAnchor.constraint(equalTo: leadingAnchor),
+            panelCard.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
+            panelCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
 
             headerIconTop,
             headerIcon.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
@@ -1075,16 +1068,7 @@ public final class PreviewPanelView: NSView {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
-        shadowHost.layer?.shadowColor = theme.shadowColor.cgColor
-        shadowHost.layer?.shadowOpacity = theme.isDark ? 0.16 : 0.035
-        shadowHost.layer?.shadowRadius = 2.5
-        shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -1)
-
-        cardContainer.layer?.backgroundColor = theme.canvasBackground.cgColor
-        cardContainer.layer?.borderWidth = DesignTokens.strokeHairline
-        cardContainer.layer?.borderColor = (theme.isDark ? theme.paneBorderOuter : theme.hairline).cgColor
-        cardContainer.innerRimLayer.isHidden = !theme.isDark
-        cardContainer.innerRimLayer.borderColor = theme.paneInnerRim.cgColor
+        panelCard.applyTheme(theme, style: .dockedHairline, surfaceColor: theme.canvasBackground)
 
         titleLabel.textColor = theme.inkPrimary
         subtitleLabel.textColor = theme.inkSecondary
@@ -1127,6 +1111,8 @@ public final class PreviewPanelView: NSView {
                 backgroundTaskCancelCountForTesting += 1
                 sizeCancellationToken = nil
             }
+            sizeTask?.cancel()
+            sizeTask = nil
             sizeToken = UUID()
             if hadInFlightBackgroundWork {
                 lastLoadedState = nil
@@ -1164,6 +1150,8 @@ public final class PreviewPanelView: NSView {
             backgroundTaskCancelCountForTesting += 1
             sizeCancellationToken = nil
         }
+        sizeTask?.cancel()
+        sizeTask = nil
         let token = UUID()
         sizeToken = token
         currentEntries = entries
@@ -1350,59 +1338,72 @@ public final class PreviewPanelView: NSView {
         if isDirectory && !isRemote {
             directoryScanCountForTesting += 1
         }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let posix = !isRemote ? FileService.readPOSIXPermissions(for: previewURL) : nil
-            let imgMeta = isImage ? ImageToolsService.metadata(for: previewURL) : nil
-            let dirStats =
+        sizeTask = Task { @MainActor [weak self] in
+            async let metaTask: (posix: Int?, imgMeta: ImageMetadata?, snippet: (text: String, lineCount: Int, truncated: Bool)?) =
+                Task.detached(priority: .userInitiated) {
+                    if cancelToken.isCancelled || Task.isCancelled {
+                        return (nil, nil, nil)
+                    }
+                    let posix = !isRemote ? FileService.readPOSIXPermissions(for: previewURL) : nil
+                    let imgMeta = isImage ? ImageToolsService.metadata(for: previewURL) : nil
+                    let snippet = !isDirectory ? FileService.readTextSnippet(for: previewURL) : nil
+                    return (posix, imgMeta, snippet)
+                }.value
+
+            let dirStats: DirectorySizeResult? =
                 (isDirectory && !isRemote)
-                ? FileService.calculateDirectorySize(at: previewURL, isCancelled: { cancelToken.isCancelled })
+                ? await DirectorySizeCache.shared.size(for: previewURL)
                 : nil
-            let snippet = !isDirectory ? FileService.readTextSnippet(for: previewURL) : nil
-            DispatchQueue.main.async { [weak self] in
-                guard let self, !cancelToken.isCancelled, self.sizeToken == token, self.currentEntries.first?.id == entryID else { return }
-                if self.sizeCancellationToken === cancelToken {
-                    self.sizeCancellationToken = nil
-                }
-                if let posix {
-                    self.permRow.setValue(FileService.formatPOSIXPermissions(posix))
-                    self.setMetaRow(self.permRow, dataVisible: true)
-                }
-                if let imgMeta {
-                    self.dimsRow.setValue(imgMeta.formattedSummary)
-                    self.setMetaRow(self.dimsRow, dataVisible: true)
-                }
-                if posix != nil || imgMeta != nil {
-                    self.refreshAdaptiveVerticalLayout()
-                }
-                if let dirStats {
-                    let sizeTxt = FileSizeFormatter.formatSystem(dirStats.bytes)
-                    self.sizeRow.setValue("\(sizeTxt) (\(dirStats.itemCount) 项)")
-                }
-                if let snippet {
-                    self.codeCard.isHidden = false
-                    self.fallbackImageView.isHidden = true
-                    self.quickLook?.isHidden = true
-                    self.quickLook?.previewItem = nil
-                    self.codeHeaderLabel.stringValue =
-                        snippet.truncated
-                        ? "UTF-8 · 前 \(snippet.lineCount) 行（已截断）"
-                        : "UTF-8 · \(snippet.lineCount) 行"
-                    self.codeLabel.stringValue = snippet.text
-                    self.codeLabel.textColor = AppState.shared.resolvedTheme.inkPrimary
-                    self.syncCodeDocumentSize()
-                } else if likelyText && !isDirectory {
-                    if !self.disableLiveQuickLookView {
-                        self.ensureQuickLookView()
-                        if let ql = self.quickLook {
-                            ql.isHidden = false
-                            self.fallbackImageView.isHidden = true
-                            ql.previewItem = previewURL as NSURL
-                        } else {
-                            self.fallbackImageView.isHidden = false
-                        }
+            let meta = await metaTask
+
+            guard let self, !cancelToken.isCancelled, !Task.isCancelled, self.sizeToken == token, self.currentEntries.first?.id == entryID else {
+                return
+            }
+            if self.sizeCancellationToken === cancelToken {
+                self.sizeCancellationToken = nil
+            }
+            self.sizeTask = nil
+            if let posix = meta.posix {
+                self.permRow.setValue(FileService.formatPOSIXPermissions(posix))
+                self.setMetaRow(self.permRow, dataVisible: true)
+            }
+            if let imgMeta = meta.imgMeta {
+                self.dimsRow.setValue(imgMeta.formattedSummary)
+                self.setMetaRow(self.dimsRow, dataVisible: true)
+            }
+            if meta.posix != nil || meta.imgMeta != nil {
+                self.refreshAdaptiveVerticalLayout()
+            }
+            if let dirStats {
+                let sizeTxt = FileSizeFormatter.formatSystem(dirStats.bytes)
+                self.sizeRow.setValue("\(sizeTxt) (\(dirStats.itemCount) 项)")
+            } else if isDirectory && !isRemote {
+                self.sizeRow.setValue("—")
+            }
+            if let snippet = meta.snippet {
+                self.codeCard.isHidden = false
+                self.fallbackImageView.isHidden = true
+                self.quickLook?.isHidden = true
+                self.quickLook?.previewItem = nil
+                self.codeHeaderLabel.stringValue =
+                    snippet.truncated
+                    ? "UTF-8 · 前 \(snippet.lineCount) 行（已截断）"
+                    : "UTF-8 · \(snippet.lineCount) 行"
+                self.codeLabel.stringValue = snippet.text
+                self.codeLabel.textColor = AppState.shared.resolvedTheme.inkPrimary
+                self.syncCodeDocumentSize()
+            } else if likelyText && !isDirectory {
+                if !self.disableLiveQuickLookView {
+                    self.ensureQuickLookView()
+                    if let ql = self.quickLook {
+                        ql.isHidden = false
+                        self.fallbackImageView.isHidden = true
+                        ql.previewItem = previewURL as NSURL
                     } else {
                         self.fallbackImageView.isHidden = false
                     }
+                } else {
+                    self.fallbackImageView.isHidden = false
                 }
             }
         }

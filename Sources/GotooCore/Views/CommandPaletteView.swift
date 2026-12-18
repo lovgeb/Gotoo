@@ -138,7 +138,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         table.selectionHighlightStyle = .none
         table.allowsEmptySelection = false
         table.allowsMultipleSelection = false
-        table.rowHeight = DesignTokens.scaledRowHeight(36)
+        DesignTokens.configureScaledRowHeight(36, for: table)
         table.intercellSpacing = NSSize(width: 0, height: 2)
         table.dataSource = self
         table.delegate = self
@@ -393,7 +393,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("双窗格同步浏览", "联动两侧窗格同步切换子目录", "arrow.left.arrow.right", sc(.toggleSyncBrowsing), "toggleSync"),
             ("同步选择对比…", "对比左右窗格差异并选中", "square.split.2x1", "", "syncSelect"),
             ("文件夹同步工作室（单向/双向）…", "镜像更新或双向合并左右两个文件夹", "arrow.triangle.2.circlepath", sc(.folderSync), "folderSync"),
-            ("浏览选中压缩包内容…", "免解压预览归档目录、文本图片并按需提取", "archivebox", "", "browseArchive"),
+            ("浏览选中压缩包内容…", "在当前窗格内联只读浏览归档目录，支持搜索、快速查看与按需提取", "archivebox", "", "browseArchive"),
             ("按条件选择…", "按名称/正则/扩展名/大小批量选中", "checklist", sc(.matchSelect), "matchSelect"),
             ("反向选择", "反转当前目录已选项目", "checkmark.circle.badge.xmark", sc(.invertSelection), "invertSelection"),
             ("选中同类文件", "按当前所选扩展名或文件夹批量选中", "doc.on.doc", sc(.selectSameType), "selectSameType"),
@@ -449,11 +449,11 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         let enabledRightPlugins = PluginManager.shared.enabledRightPanelPlugins
         let primaryPluginID = state.settings.pluginSystem.activeRightPanelPluginID ?? enabledRightPlugins.first?.id
         for plugin in enabledRightPlugins {
-            let trimmedDesc = plugin.manifest.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let trimmedDesc = plugin.localizedDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let subtitle = trimmedDesc.isEmpty ? "在右侧栏打开「\(plugin.tabTitle)」插件" : trimmedDesc
             list.append(
                 Command(
-                    title: "打开插件：\(plugin.manifest.name)",
+                    title: "打开插件：\(plugin.localizedName)",
                     subtitle: subtitle,
                     icon: plugin.resolvedSymbolName,
                     shortcut: plugin.id == primaryPluginID ? sc(.toggleRightPlugin) : "",
@@ -1309,12 +1309,19 @@ private final class PaletteCellView: NSTableCellView {
         let badgeH: CGFloat = badge.isHidden ? 0 : badgeSize.height
         badge.frame = NSRect(x: bounds.width - badgeW - 16, y: (h - badgeH) / 2, width: badgeW, height: badgeH)
         let maxTextW = max(80, bounds.width - 44 - badgeW - 24)
-        let titleH = DesignTokens.scaledDimension(16)
-        let subH = DesignTokens.scaledDimension(13)
-        let subY: CGFloat = 3
-        let titleY: CGFloat = DesignTokens.activeTextScale <= 1.0 ? 17 : subY + subH + 2
-        titleLabel.frame = NSRect(x: 40, y: titleY, width: maxTextW, height: titleH)
-        subLabel.frame = NSRect(x: 40, y: subY, width: maxTextW, height: subH)
+        let titleH = max(16, ceil(titleLabel.intrinsicContentSize.height))
+        let subH = max(13, ceil(subLabel.intrinsicContentSize.height))
+        if DesignTokens.activeTextScale <= 1.0 {
+            let subY: CGFloat = 3
+            titleLabel.frame = NSRect(x: 40, y: max(17, subY + subH + 1), width: maxTextW, height: titleH)
+            subLabel.frame = NSRect(x: 40, y: subY, width: maxTextW, height: subH)
+        } else {
+            let gap: CGFloat = 2
+            let totalH = titleH + gap + subH
+            let subY = max(2, floor((h - totalH) / 2))
+            subLabel.frame = NSRect(x: 40, y: subY, width: maxTextW, height: subH)
+            titleLabel.frame = NSRect(x: 40, y: subY + subH + gap, width: maxTextW, height: titleH)
+        }
     }
 
     func configure(command: CommandPaletteView.Command, isSelected: Bool) {
