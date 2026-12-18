@@ -1039,16 +1039,27 @@ public enum NetworkService {
         case .failure(let err): return .failure(err)
         }
 
-        var staleRetryRemaining = true
+        let staleRetryGate = LockedOneShotFlag()
+        let runnerConfig = ResumablePTYTransferRunner.Configuration(
+            localDownloadURL: isUpload ? nil : localURL,
+            inactivityTimeout: inactivityTimeout,
+            touchWatchdogOnNonProgressChunk: true,
+            launchErrorAction: "执行 SFTP 传输",
+            timeoutMessage: "SFTP 传输无响应超时（长时间无数据传输）",
+            cancelledMessage: "任务已取消"
+        )
 
-        while true {
-            if isCancelled() {
-                return .failure(FileOpError(message: "任务已取消"))
-            }
-            if !waitIfPaused() || isCancelled() {
-                return .failure(FileOpError(message: "任务已取消"))
-            }
-
+        return ResumablePTYTransferRunner.run(
+            configuration: runnerConfig,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            waitIfPaused: waitIfPaused,
+            parseProgress: { text in
+                SFTPProgressParser.parseLatestSample(from: text, knownTotalBytes: knownTotalBytes)
+            },
+            onProgress: onProgress,
+            onProcessCreated: onProcessCreated
+        ) {
             let controlSocketPath = SSHControlMasterPool.shared.controlSocketPath(
                 for: config,
                 targetSpec: targetSpec,
@@ -1067,163 +1078,35 @@ public enum NetworkService {
             }
 
             let (env, askpassDir) = makeAskpassEnvironment(password: password)
-            defer {
-                if let askpassDir {
-                    try? FileManager.default.removeItem(at: askpassDir)
-                }
-            }
-
-            var masterFD: Int32 = -1
-            var slaveFD: Int32 = -1
-            var ws = winsize(ws_row: 24, ws_col: 120, ws_xpixel: 0, ws_ypixel: 0)
-            let usePTY = (openpty(&masterFD, &slaveFD, nil, nil, &ws) == 0)
-            let fallbackOutPipe = usePTY ? nil : Pipe()
-
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
-            process.arguments = args
-            process.environment = env
-
-            let inPipe = Pipe()
-            let errPipe = Pipe()
-            process.standardInput = inPipe
-            process.standardError = errPipe
-
-            let outReadHandle: FileHandle
-            let slaveHandle: FileHandle?
-            if usePTY {
-                outReadHandle = FileHandle(fileDescriptor: masterFD, closeOnDealloc: true)
-                slaveHandle = FileHandle(fileDescriptor: slaveFD, closeOnDealloc: true)
-                process.standardOutput = slaveHandle
-            } else {
-                let pipe = fallbackOutPipe ?? Pipe()
-                outReadHandle = pipe.fileHandleForReading
-                slaveHandle = nil
-                process.standardOutput = pipe
-            }
-
-            let watchdog = TransferInactivityWatchdog(inactivityTimeout: inactivityTimeout)
-            let errBox = LockedDataBuffer()
-            errPipe.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                if chunk.isEmpty { handle.readabilityHandler = nil } else { errBox.append(chunk) }
-            }
-
-            let readFD = outReadHandle.fileDescriptor
-            let readDoneSem = DispatchSemaphore(value: 0)
-            DispatchQueue.global(qos: .utility).async {
-                var buffer = [UInt8](repeating: 0, count: 4096)
-                while true {
-                    let n = Darwin.read(readFD, &buffer, buffer.count)
-                    if n <= 0 {
-                        if n < 0 && errno == EINTR { continue }
-                        break
-                    }
-                    let chunk = Data(bytes: buffer, count: n)
-                    if let text = String(data: chunk, encoding: .utf8),
-                        let sample = SFTPProgressParser.parseLatestSample(from: text, knownTotalBytes: knownTotalBytes)
-                    {
-                        watchdog.recordBytes(sample.transferredBytes)
-                        onProgress?(sample.fraction, sample.transferredBytes, sample.estimatedTotalBytes)
-                    } else {
-                        watchdog.touch()
-                    }
-                }
-                readDoneSem.signal()
-            }
-
-            let finishSem = DispatchSemaphore(value: 0)
-            process.terminationHandler = { _ in finishSem.signal() }
-
-            do {
-                onProcessCreated?(process)
-                try process.run()
-                if let slaveHandle {
-                    try? slaveHandle.close()
-                }
-                let script = "\(command)\nbye\n"
-                try? inPipe.fileHandleForWriting.write(contentsOf: Data(script.utf8))
-                try? inPipe.fileHandleForWriting.close()
-            } catch {
-                errPipe.fileHandleForReading.readabilityHandler = nil
-                try? errPipe.fileHandleForReading.close()
-                try? inPipe.fileHandleForWriting.close()
-                try? outReadHandle.close()
-                if let slaveHandle {
-                    try? slaveHandle.close()
-                }
-                return .failure(FileOpError.from(error, action: "执行 SFTP 传输"))
-            }
-
-            var timedOut = false
-            var wasPaused = false
-            while finishSem.wait(timeout: .now() + 0.5) == .timedOut {
-                if isCancelled() {
-                    process.terminate()
-                    _ = finishSem.wait(timeout: .now() + 1.0)
-                    break
-                }
-                let pausedNow = isPaused()
-                if pausedNow && !wasPaused {
-                    wasPaused = true
-                    watchdog.pause()
-                    process.terminate()
-                    _ = finishSem.wait(timeout: .now() + 1.0)
-                    break
-                } else if !pausedNow && wasPaused {
-                    wasPaused = false
-                    watchdog.resume()
-                }
-                if !isUpload,
-                    let localSize = try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64,
-                    localSize > 0
-                {
-                    watchdog.recordBytes(localSize)
-                }
-                if watchdog.hasTimedOut() {
-                    timedOut = true
-                    process.terminate()
-                    if finishSem.wait(timeout: .now() + 0.8) == .timedOut {
-                        let pid = process.processIdentifier
-                        if pid > 0 {
-                            _ = kill(pid, SIGKILL)
-                            _ = finishSem.wait(timeout: .now() + 0.5)
+            let script = "\(command)\nbye\n"
+            return .success(
+                ResumablePTYTransferRunner.Attempt(
+                    executableURL: URL(fileURLWithPath: "/usr/bin/sftp"),
+                    arguments: args,
+                    environment: env,
+                    streamConfiguration: .standardOutputPTY(stdinScript: Data(script.utf8)),
+                    cleanup: {
+                        if let askpassDir {
+                            try? FileManager.default.removeItem(at: askpassDir)
                         }
+                    },
+                    evaluateFailure: { _, errOut in
+                        if let controlSocketPath,
+                            SSHControlMasterPool.isStaleControlSocketError(errOut),
+                            staleRetryGate.consumeIfAvailable()
+                        {
+                            SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
+                            return .retry
+                        }
+                        return .fail(
+                            FileOpError(
+                                message: friendlySSHErrorMessage(
+                                    from: errOut,
+                                    fallback: "SFTP 传输失败（请确认密码、SSH 私钥或网络连接）"
+                                )
+                            )
+                        )
                     }
-                    break
-                }
-            }
-
-            _ = readDoneSem.wait(timeout: .now() + 1.0)
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
-            try? errPipe.fileHandleForReading.close()
-            try? outReadHandle.close()
-
-            if isCancelled() {
-                return .failure(FileOpError(message: "任务已取消"))
-            }
-            if isPaused() {
-                continue
-            }
-            if timedOut {
-                return .failure(FileOpError(message: "SFTP 传输无响应超时（长时间无数据传输）"))
-            }
-            if process.terminationStatus == 0 {
-                return .success(())
-            }
-            let errOut = String(data: errBox.snapshot(), encoding: .utf8) ?? ""
-            if let controlSocketPath, staleRetryRemaining && SSHControlMasterPool.isStaleControlSocketError(errOut) {
-                staleRetryRemaining = false
-                SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
-                continue
-            }
-            return .failure(
-                FileOpError(
-                    message: friendlySSHErrorMessage(
-                        from: errOut,
-                        fallback: "SFTP 传输失败（请确认密码、SSH 私钥或网络连接）"
-                    )
                 )
             )
         }
@@ -2828,6 +2711,19 @@ internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDele
             }
             onProgress?(1.0, task.countOfBytesSent, max(task.countOfBytesSent, task.countOfBytesExpectedToSend))
             finish(.success(()))
+        }
+    }
+}
+
+private final class LockedOneShotFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var available = true
+
+    func consumeIfAvailable() -> Bool {
+        lock.withLock {
+            guard available else { return false }
+            available = false
+            return true
         }
     }
 }

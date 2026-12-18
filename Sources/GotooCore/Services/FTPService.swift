@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 /// 基于 macOS 系统 `/usr/bin/curl` 的应用内 FTP / FTPS 客户端服务（零第三方依赖），
@@ -629,48 +628,26 @@ public enum FTPService {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: curlExecutablePath)
         process.arguments = args
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-
-        let outBox = LockedDataBuffer()
-        let errBox = LockedDataBuffer()
-        outPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty { handle.readabilityHandler = nil } else { outBox.append(chunk) }
-        }
-        errPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty { handle.readabilityHandler = nil } else { errBox.append(chunk) }
-        }
-
-        let sem = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in sem.signal() }
-
-        defer {
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            try? outPipe.fileHandleForReading.close()
-            try? errPipe.fileHandleForReading.close()
-        }
 
         do {
-            try process.run()
-            if sem.wait(timeout: .now() + max(5.0, timeoutSeconds)) == .timedOut {
-                process.terminate()
-                _ = sem.wait(timeout: .now() + 1.0)
+            let result = try SubprocessRunner.run(
+                process,
+                options: SubprocessRunner.Options(
+                    standardInput: .nullDevice,
+                    timeout: SubprocessRunner.Timeout(
+                        duration: max(5.0, timeoutSeconds),
+                        terminateGracePeriod: 0.8,
+                        killGracePeriod: 0.5
+                    )
+                )
+            )
+            if result.timedOut {
                 return .failure(FileOpError(message: "FTP 操作超时，请检查网络连接或服务器响应"))
             }
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            outBox.append((try? outPipe.fileHandleForReading.readToEnd()) ?? Data())
-            errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
 
-            let output = String(data: outBox.snapshot(), encoding: .utf8) ?? ""
-            let errText = String(data: errBox.snapshot(), encoding: .utf8) ?? ""
-            if process.terminationStatus != 0 {
+            let output = String(data: result.stdout, encoding: .utf8) ?? ""
+            let errText = String(data: result.stderr, encoding: .utf8) ?? ""
+            if result.terminationStatus != 0 {
                 return .failure(FileOpError(message: friendlyFTPErrorMessage(from: errText, fallback: "FTP 操作失败")))
             }
             return .success(output)
@@ -699,20 +676,33 @@ public enum FTPService {
                 try? FileManager.default.removeItem(at: dir)
             }
         }
+        let authConfigPath = authFile?.configPath
 
         let knownTotalBytes: Int64 =
             isUpload
             ? ((try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0)
             : 0
 
-        while true {
-            if isCancelled() {
-                return .failure(FileOpError(message: "任务已取消"))
-            }
-            if !waitIfPaused() || isCancelled() {
-                return .failure(FileOpError(message: "任务已取消"))
-            }
+        let runnerConfig = ResumablePTYTransferRunner.Configuration(
+            localDownloadURL: isUpload ? nil : localURL,
+            inactivityTimeout: inactivityTimeout,
+            touchWatchdogOnNonProgressChunk: false,
+            launchErrorAction: "启动 FTP 传输",
+            timeoutMessage: "FTP 传输无响应超时（长时间无数据传输）",
+            cancelledMessage: "任务已取消"
+        )
 
+        return ResumablePTYTransferRunner.run(
+            configuration: runnerConfig,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            waitIfPaused: waitIfPaused,
+            parseProgress: { text in
+                parseCurlProgress(from: text, isUpload: isUpload, knownTotalBytes: knownTotalBytes)
+            },
+            onProgress: onProgress,
+            onProcessCreated: onProcessCreated
+        ) {
             let operation: CurlOperation =
                 isUpload
                 ? .upload(localPath: localURL.path, resume: true)
@@ -722,129 +712,23 @@ public enum FTPService {
                 config: config,
                 remotePath: remotePath,
                 operation: operation,
-                authConfigPath: authFile?.configPath,
+                authConfigPath: authConfigPath,
                 tailscaleRoute: tailscaleRoute
             ) {
             case .success(let built): args = built
             case .failure(let err): return .failure(err)
             }
 
-            var masterFD: Int32 = -1
-            var slaveFD: Int32 = -1
-            var ws = winsize(ws_row: 24, ws_col: 120, ws_xpixel: 0, ws_ypixel: 0)
-            let usePTY = (openpty(&masterFD, &slaveFD, nil, nil, &ws) == 0)
-            let fallbackErrPipe = usePTY ? nil : Pipe()
-
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: curlExecutablePath)
-            process.arguments = args
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = FileHandle.nullDevice
-
-            let masterHandle: FileHandle
-            let slaveHandle: FileHandle?
-            if usePTY {
-                masterHandle = FileHandle(fileDescriptor: masterFD, closeOnDealloc: true)
-                slaveHandle = FileHandle(fileDescriptor: slaveFD, closeOnDealloc: true)
-                process.standardError = slaveHandle
-            } else {
-                let pipe = fallbackErrPipe ?? Pipe()
-                masterHandle = pipe.fileHandleForReading
-                slaveHandle = nil
-                process.standardError = pipe
-            }
-
-            let watchdog = TransferInactivityWatchdog(inactivityTimeout: inactivityTimeout)
-            let errBox = LockedDataBuffer()
-            let readFD = masterHandle.fileDescriptor
-            let readDoneSem = DispatchSemaphore(value: 0)
-            DispatchQueue.global(qos: .utility).async {
-                var buffer = [UInt8](repeating: 0, count: 4096)
-                while true {
-                    let n = Darwin.read(readFD, &buffer, buffer.count)
-                    if n <= 0 {
-                        if n < 0 && errno == EINTR { continue }
-                        break
+            return .success(
+                ResumablePTYTransferRunner.Attempt(
+                    executableURL: URL(fileURLWithPath: curlExecutablePath),
+                    arguments: args,
+                    streamConfiguration: .standardErrorPTY,
+                    evaluateFailure: { _, errText in
+                        .fail(FileOpError(message: friendlyFTPErrorMessage(from: errText, fallback: "FTP 传输失败")))
                     }
-                    let chunk = Data(bytes: buffer, count: n)
-                    errBox.append(chunk)
-                    if let text = String(data: chunk, encoding: .utf8),
-                        let sample = parseCurlProgress(from: text, isUpload: isUpload, knownTotalBytes: knownTotalBytes)
-                    {
-                        watchdog.recordBytes(sample.transferredBytes)
-                        onProgress?(sample.fraction, sample.transferredBytes, sample.estimatedTotalBytes)
-                    }
-                }
-                readDoneSem.signal()
-            }
-
-            let finishSem = DispatchSemaphore(value: 0)
-            process.terminationHandler = { _ in finishSem.signal() }
-
-            do {
-                onProcessCreated?(process)
-                try process.run()
-                if let slaveHandle {
-                    try? slaveHandle.close()
-                }
-            } catch {
-                try? masterHandle.close()
-                if let slaveHandle {
-                    try? slaveHandle.close()
-                }
-                return .failure(FileOpError.from(error, action: "启动 FTP 传输"))
-            }
-
-            var timedOut = false
-            var wasPaused = false
-            while finishSem.wait(timeout: .now() + 0.5) == .timedOut {
-                if isCancelled() {
-                    process.terminate()
-                    _ = finishSem.wait(timeout: .now() + 1.0)
-                    break
-                }
-                let pausedNow = isPaused()
-                if pausedNow && !wasPaused {
-                    wasPaused = true
-                    watchdog.pause()
-                    process.terminate()
-                    _ = finishSem.wait(timeout: .now() + 1.0)
-                    break
-                } else if !pausedNow && wasPaused {
-                    wasPaused = false
-                    watchdog.resume()
-                }
-                if !isUpload,
-                    let localSize = try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64,
-                    localSize > 0
-                {
-                    watchdog.recordBytes(localSize)
-                }
-                if watchdog.hasTimedOut() {
-                    timedOut = true
-                    process.terminate()
-                    _ = finishSem.wait(timeout: .now() + 1.0)
-                    break
-                }
-            }
-
-            _ = readDoneSem.wait(timeout: .now() + 1.0)
-            try? masterHandle.close()
-
-            if isCancelled() {
-                return .failure(FileOpError(message: "任务已取消"))
-            }
-            if isPaused() {
-                continue
-            }
-            if timedOut {
-                return .failure(FileOpError(message: "FTP 传输无响应超时（长时间无数据传输）"))
-            }
-            if process.terminationStatus == 0 {
-                return .success(())
-            }
-            let errText = String(data: errBox.snapshot(), encoding: .utf8) ?? ""
-            return .failure(FileOpError(message: friendlyFTPErrorMessage(from: errText, fallback: "FTP 传输失败")))
+                )
+            )
         }
     }
 
