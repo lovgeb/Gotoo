@@ -12607,15 +12607,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 for dir in plan.directories where seenDirectories.insert(dir).inserted {
                                     directoriesToCreate.append(dir)
                                 }
-                                for file in plan.files {
-                                    uploadItems.append(
+                                uploadItems.append(
+                                    contentsOf: plan.files.map {
                                         NetworkService.WebDAVUploadItem(
-                                            localURL: file.localURL,
-                                            remotePath: file.remotePath,
-                                            byteSize: file.size
+                                            localURL: $0.localURL,
+                                            remotePath: $0.remotePath,
+                                            byteSize: $0.size
                                         )
-                                    )
-                                }
+                                    }
+                                )
                             } else {
                                 uploadItems.append(
                                     NetworkService.WebDAVUploadItem(localURL: localURL, remotePath: remoteTarget)
@@ -12800,60 +12800,52 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             taskItem.stagedErrorEntries = ftpErrors
                             return .failure(FileOpError(message: failureMessages.joined(separator: "\n")))
                         }
-                        onProgress(1.0, effectiveTotalBytes, effectiveTotalBytes)
-                        await MainActor.run {
-                            if !taskItem.isCancelled {
-                                self?.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
-                                self?.reloadPane(pid)
+                    } else {
+                        for (localURL, remoteTarget, _) in uploadPlans {
+                            if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                                return .failure(FileOpError(message: "任务已取消"))
                             }
-                        }
-                        return .success(())
-                    }
 
-                    for (localURL, remoteTarget, _) in uploadPlans {
-                        if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
-                            return .failure(FileOpError(message: "任务已取消"))
-                        }
-
-                        let itemSize = max(0, FileService.totalByteSize(of: [localURL]))
-                        let baseBytes = completedBefore
-                        let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
-                            let overallDone = baseBytes + min(itemSize, itemDone)
-                            let ratio = min(0.99, Double(overallDone) / Double(effectiveTotalBytes))
-                            onProgress(ratio, overallDone, effectiveTotalBytes)
-                        }
-                        let res = await Task.detached(priority: .userInitiated) {
-                            NetworkService.uploadSFTP(
-                                localURL: localURL,
-                                config: cfg,
-                                remotePath: remoteTarget,
-                                password: pwd,
-                                tailscaleRoute: tailscaleRoute,
-                                isCancelled: { taskItem.isCancelled },
-                                isPaused: { taskItem.isPaused },
-                                waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                                onProgress: itemProgress,
-                                onProcessCreated: { proc in
-                                    taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                                }
-                            )
-                        }.value
-                        if case .failure(let err) = res {
-                            failures.append("\(localURL.lastPathComponent)：\(err.message)")
-                            errorEntries.append(
-                                TaskQueue.TaskErrorEntry(
-                                    itemName: localURL.lastPathComponent,
-                                    sourcePath: localURL.path,
-                                    message: err.message
+                            let itemSize = max(0, FileService.totalByteSize(of: [localURL]))
+                            let baseBytes = completedBefore
+                            let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
+                                let overallDone = baseBytes + min(itemSize, itemDone)
+                                let ratio = min(0.99, Double(overallDone) / Double(effectiveTotalBytes))
+                                onProgress(ratio, overallDone, effectiveTotalBytes)
+                            }
+                            let res = await Task.detached(priority: .userInitiated) {
+                                NetworkService.uploadSFTP(
+                                    localURL: localURL,
+                                    config: cfg,
+                                    remotePath: remoteTarget,
+                                    password: pwd,
+                                    tailscaleRoute: tailscaleRoute,
+                                    isCancelled: { taskItem.isCancelled },
+                                    isPaused: { taskItem.isPaused },
+                                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                                    onProgress: itemProgress,
+                                    onProcessCreated: { proc in
+                                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                                    }
                                 )
-                            )
-                            continue
+                            }.value
+                            if case .failure(let err) = res {
+                                failures.append("\(localURL.lastPathComponent)：\(err.message)")
+                                errorEntries.append(
+                                    TaskQueue.TaskErrorEntry(
+                                        itemName: localURL.lastPathComponent,
+                                        sourcePath: localURL.path,
+                                        message: err.message
+                                    )
+                                )
+                                continue
+                            }
+                            completedBefore += itemSize
                         }
-                        completedBefore += itemSize
-                    }
-                    if !failures.isEmpty {
-                        taskItem.stagedErrorEntries = errorEntries
-                        return .failure(FileOpError(message: failures.joined(separator: "\n")))
+                        if !failures.isEmpty {
+                            taskItem.stagedErrorEntries = errorEntries
+                            return .failure(FileOpError(message: failures.joined(separator: "\n")))
+                        }
                     }
                     if deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
                         for (localURL, _) in targets {

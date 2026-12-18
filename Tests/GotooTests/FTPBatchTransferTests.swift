@@ -243,12 +243,19 @@ struct FTPBatchTransferTests {
 
     @Test("FTPBatchProgressAggregator emits monotonic byte progress across concurrent workers")
     func batchProgressAggregatorMonotonicity() {
-        let lock = NSLock()
-        var samples: [(ratio: Double, done: Int64, total: Int64)] = []
-        let aggregator = FTPBatchProgressAggregator(itemSizes: [100, 200, 300]) { ratio, done, total in
-            lock.withLock {
-                samples.append((ratio, done, total))
+        final class SamplesBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [(ratio: Double, done: Int64, total: Int64)] = []
+            func append(_ item: (ratio: Double, done: Int64, total: Int64)) {
+                lock.withLock { items.append(item) }
             }
+            func snapshot() -> [(ratio: Double, done: Int64, total: Int64)] {
+                lock.withLock { items }
+            }
+        }
+        let samplesBox = SamplesBox()
+        let aggregator = FTPBatchProgressAggregator(itemSizes: [100, 200, 300]) { ratio, done, total in
+            samplesBox.append((ratio, done, total))
         }
 
         aggregator.update(index: 1, bytesSent: 50, expectedBytes: 200)
@@ -260,7 +267,7 @@ struct FTPBatchTransferTests {
         aggregator.markCompleted(index: 2)
         aggregator.finishAll()
 
-        let snapshot = lock.withLock { samples }
+        let snapshot = samplesBox.snapshot()
         #expect(!snapshot.isEmpty)
         for i in 1..<snapshot.count {
             #expect(snapshot[i].done >= snapshot[i - 1].done)
