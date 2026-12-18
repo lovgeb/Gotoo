@@ -41,7 +41,6 @@ public final class FileContextMenu: NSObject {
         case mergeFolders
         case flattenFolders
         case invertSelection
-        case selectSameType
         case imageTransform(ImageTransform)
         case convertImages
         case setTag(String?)
@@ -100,8 +99,6 @@ public final class FileContextMenu: NSObject {
         case cloudTrash
         case cloudDelete
     }
-
-    public typealias FileContextAction = ContextAction
 
     public var onAction: ((ContextAction) -> Void)?
 
@@ -1384,7 +1381,6 @@ public final class FileContextMenu: NSObject {
     @objc private func actArchiveExtractToFolder() { onAction?(.archiveExtractToFolder) }
     @objc private func actArchiveCopyInternalPath() { onAction?(.archiveCopyInternalPath) }
     @objc private func actInvertSelection() { onAction?(.invertSelection) }
-    @objc private func actSelectSameType() { onAction?(.selectSameType) }
     @objc private func actConvertImages() { onAction?(.convertImages) }
     @objc private func actImageTransform(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let tr = ImageTransform(rawValue: raw) {

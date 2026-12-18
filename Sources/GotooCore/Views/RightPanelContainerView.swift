@@ -413,8 +413,6 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
         }
     }
 
-    public func refreshShortcutTooltips() {}
-
     public func applyTheme() {
         layer?.backgroundColor = NSColor.clear.cgColor
         previewPanel.applyTheme()

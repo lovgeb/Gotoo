@@ -21,7 +21,6 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
     public var onBeginTabDrag: ((WindowTab, Int, String, String, NSRect, NSPoint, NSPoint) -> Void)?
     public var onUpdateTabDrag: ((NSPoint) -> Void)?
     public var onEndTabDrag: ((NSPoint) -> Void)?
-    public var onCancelTabDrag: (() -> Void)?
     public var onDropURLsToTab: ((UUID, [URL], Bool) -> Void)?
 
     public enum KeyboardFocusTarget: Equatable, Sendable {
@@ -377,15 +376,6 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
             needsDisplay = true
         }
         GotooTooltipController.shared.scheduleHoverHide(for: self)
-    }
-
-    private var keyboardFocusTargets: [KeyboardFocusTarget] {
-        var targets: [KeyboardFocusTarget] = []
-        for (idx, tab) in tabs.enumerated() where !tab.isPinned && tabs.count > 1 {
-            targets.append(.closeTab(idx))
-        }
-        targets.append(.newTab)
-        return targets
     }
 
     private func showTooltipForFocusedAction() {
