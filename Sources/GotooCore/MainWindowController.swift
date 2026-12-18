@@ -37,6 +37,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private let spotlightSession = SpotlightSearchSession()
     private var directorySearchToken = UUID()
     private var directorySearchCancellation: CancellationToken?
+    private var pendingCompositeSearchFocusCheck = false
     private var remoteLoadTokenByPane: [UUID: UUID] = [:]
     private var directoryLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
     private var syncBrowseTaskByPane: [UUID: Task<Void, Never>] = [:]
@@ -266,6 +267,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         window.onInterceptKeyDown = { [weak self] event in
             self?.handleWindowKeyDownIntercept(event) ?? false
+        }
+        window.onDidChangeFirstResponder = { [weak self] responder in
+            self?.handleWindowFirstResponderChanged(responder)
         }
 
         sidebarVisible = state.settings.showSidebar
@@ -523,25 +527,46 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.layoutSubtreeIfNeeded()
     }
 
-    /// 按确定性逻辑阅读顺序重建主窗口键视图循环（侧栏开关 → 工作区切换 → 侧栏 → 工具栏 → 标签栏 → 工作区窗格 → 右侧栏 → 暂存架 → 底部 AI 面板 → 状态栏）。
+    /// 按确定性逻辑阅读顺序重建主窗口键视图循环（侧栏开关 → 工作区切换 → 侧栏[+ 活跃筛选栏] → 工具栏 → 标签栏 → 工作区窗格 → 右侧栏 → 暂存架 → 底部 AI 面板 → 状态栏）。
     public func rebuildKeyViewLoop() {
         guard let window else { return }
+        var orderedRoots: [NSView] = [
+            sidebarZoomButton,
+            workspaceSwitcher,
+            sidebarView,
+        ]
+        if let stitchedFilterBar = stitchedActiveSearchFilterBarForKeyViewLoop() {
+            orderedRoots.append(stitchedFilterBar)
+        }
+        orderedRoots.append(contentsOf: [
+            toolbarView,
+            tabBarView,
+            workspaceGrid,
+            rightPanelContainer,
+            stashShelf,
+            bottomAIPanel,
+            statusBar,
+        ])
         GotooKeyViewLoop.rebuild(
             in: window,
-            orderedRoots: [
-                sidebarZoomButton,
-                workspaceSwitcher,
-                sidebarView,
-                toolbarView,
-                tabBarView,
-                workspaceGrid,
-                rightPanelContainer,
-                stashShelf,
-                bottomAIPanel,
-                statusBar,
-            ],
+            orderedRoots: orderedRoots,
             preferredInitialFirstResponder: preferredInitialFirstResponderView()
         )
+    }
+
+    private func stitchedActiveSearchFilterBarForKeyViewLoop() -> SearchFilterBarView? {
+        guard sidebarVisible,
+            !sidebarView.isHidden,
+            !mainSplitView.isSubviewCollapsed(sidebarView),
+            sidebarView.isInlineSearchExpanded,
+            let activeID = state.activePane?.id,
+            let filterBar = workspaceGrid.paneView(for: activeID)?.browserView.searchFilterBar,
+            !filterBar.isHidden,
+            !filterBar.isHiddenOrHasHiddenAncestor
+        else {
+            return nil
+        }
+        return filterBar
     }
 
     private func preferredInitialFirstResponderView() -> NSView? {
@@ -1977,6 +2002,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.onSearchMatchContentChanged = { [weak self] matchContent in
             self?.handleSearchMatchContentChangedFromBar(matchContent)
         }
+        sidebarView.onKeyViewLoopNeedsRebuild = { [weak self] in
+            self?.rebuildKeyViewLoop()
+        }
+        sidebarView.isResponderInCompositeSearchRegion = { [weak self] responder in
+            self?.isResponderInCompositeSearchRegion(responder) ?? false
+        }
 
         paneProxy.onActivated = { [weak self] pid in
             self?.state.setActivePane(id: pid)
@@ -2132,7 +2163,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             } else {
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
-                if !self.isSearchInputFocused {
+                if !self.isSearchInputFocused && !self.isResponderInCompositeSearchRegion(self.window?.firstResponder) {
                     self.focusSearchField()
                 }
             }
@@ -2144,7 +2175,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let currentQuery = pane?.searchQuery ?? ""
             let scope = pane?.searchScope ?? .currentFolder
             let hasQuery = !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let keepVisible = matchContent || hasQuery || (pane?.activeSmartFolderID != nil) || self.isSearchInputFocused
+            let keepVisible =
+                matchContent
+                || hasQuery
+                || (pane?.activeSmartFolderID != nil)
+                || self.isSearchInputFocused
+                || self.isResponderInCompositeSearchRegion(self.window?.firstResponder)
             self.state.updatePane(id: pid) { p in
                 p.searchMatchContent = matchContent
                 p.isSearchFilterBarVisible = keepVisible
@@ -2154,6 +2190,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             } else {
                 self.syncWorkspace()
             }
+        }
+        paneProxy.onSearchFilterMenuDidClose = { [weak self] _ in
+            self?.scheduleCompositeSearchFocusCheck()
         }
         paneProxy.onSaveSmartFolderRequested = { [weak self] pid in
             self?.promptSaveSmartFolder(paneID: pid)
@@ -5068,6 +5107,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return true
         }
 
+        if mods.isEmpty && event.keyCode == 53 && !event.isARepeat
+            && isResponderInCompositeSearchRegion(window?.firstResponder)
+        {
+            if sidebarView.hasActiveSearchMarkedText {
+                return false
+            }
+            exitSearch()
+            return true
+        }
+
         let isNonCommandShortcut = !mods.contains(.command)
         let isNonASCIIGraveKey = (event.keyCode == 50 && chars != "`" && chars != "~")
         guard isNonCommandShortcut || isNonASCIIGraveKey else { return false }
@@ -5212,14 +5261,61 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func handleSearchFocusChanged(_ focused: Bool) {
         if focused {
+            pendingCompositeSearchFocusCheck = false
             guard let pid = state.activePane?.id else { return }
             state.updatePane(id: pid) { p in
                 p.isSearchFilterBarVisible = true
             }
             syncWorkspace()
+            rebuildKeyViewLoop()
         } else {
-            dismissInactiveSearchFilterBarsIfNeeded()
+            scheduleCompositeSearchFocusCheck()
         }
+    }
+
+    private func handleWindowFirstResponderChanged(_ responder: NSResponder?) {
+        if isResponderInCompositeSearchRegion(responder) {
+            pendingCompositeSearchFocusCheck = false
+            return
+        }
+        evaluateCompositeSearchFocusRegion()
+    }
+
+    private func scheduleCompositeSearchFocusCheck() {
+        pendingCompositeSearchFocusCheck = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pendingCompositeSearchFocusCheck else { return }
+            self.evaluateCompositeSearchFocusRegion()
+        }
+    }
+
+    internal func evaluateCompositeSearchFocusRegion() {
+        pendingCompositeSearchFocusCheck = false
+        if isResponderInCompositeSearchRegion(window?.firstResponder) {
+            return
+        }
+        sidebarView.collapseEmptyInlineSearchIfNeeded()
+        dismissInactiveSearchFilterBarsIfNeeded()
+    }
+
+    internal func isResponderInCompositeSearchRegion(_ responder: NSResponder?) -> Bool {
+        if sidebarView.isResponderInsideSearchContainer(responder) {
+            return true
+        }
+        if let activeID = state.activePane?.id,
+            let filterBar = workspaceGrid.paneView(for: activeID)?.browserView.searchFilterBar,
+            !filterBar.isHidden
+        {
+            if filterBar.isAddFilterMenuOpen {
+                return true
+            }
+            if let view = responder as? NSView,
+                view === filterBar || view.isDescendant(of: filterBar)
+            {
+                return true
+            }
+        }
+        return false
     }
 
     private func handleSearchScopeChangedFromBar(_ scope: SearchScope) {
@@ -5246,7 +5342,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let currentQuery = pane.searchQuery
         let scope = pane.searchScope
         let hasQuery = !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let keepVisible = matchContent || hasQuery || (pane.activeSmartFolderID != nil) || isSearchInputFocused
+        let keepVisible =
+            matchContent
+            || hasQuery
+            || (pane.activeSmartFolderID != nil)
+            || isSearchInputFocused
+            || isResponderInCompositeSearchRegion(window?.firstResponder)
         state.updatePane(id: pid) { p in
             p.searchMatchContent = matchContent
             p.isSearchFilterBarVisible = keepVisible
@@ -5272,7 +5373,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public override func cancelOperation(_ sender: Any?) {
         if let pane = state.activePane,
-            pane.isSearching || pane.isSearchFilterBarVisible || pane.activeSmartFolderID != nil
+            pane.isSearching || pane.isSearchFilterBarVisible || pane.activeSmartFolderID != nil || sidebarView.isInlineSearchExpanded
         {
             exitSearch(paneID: pane.id)
             return
@@ -5299,20 +5400,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let filterBar = workspaceGrid.paneView(for: paneID)?.browserView.searchFilterBar,
             !filterBar.isHidden
         else { return false }
+        if filterBar.isAddFilterMenuOpen {
+            return true
+        }
         if let responder = window.firstResponder as? NSView,
             responder === filterBar || responder.isDescendant(of: filterBar)
         {
             return true
-        }
-        if let event = NSApp?.currentEvent,
-            event.window === window,
-            event.type == .leftMouseDown || event.type == .leftMouseUp
-                || event.type == .rightMouseDown || event.type == .rightMouseUp
-        {
-            let pt = filterBar.convert(event.locationInWindow, from: nil)
-            if filterBar.bounds.contains(pt) {
-                return true
-            }
         }
         return false
     }
@@ -5328,7 +5422,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 {
                     continue
                 }
-                if (pane.id == state.activePane?.id && isSearchInputFocused)
+                if (pane.id == state.activePane?.id && (isSearchInputFocused || isResponderInCompositeSearchRegion(window?.firstResponder)))
                     || isInteractingWithSearchFilterBar(paneID: pane.id)
                 {
                     continue
@@ -5339,12 +5433,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         if changed {
             syncWorkspace()
+            rebuildKeyViewLoop()
         }
     }
 
     public func exitSearch(paneID: UUID? = nil) {
         let targetID = paneID ?? state.activePane?.id
         guard let pid = targetID else { return }
+        let wasInCompositeSearch = isResponderInCompositeSearchRegion(window?.firstResponder)
+        pendingCompositeSearchFocusCheck = false
         spotlightSession.stop()
         directorySearchCancellation?.cancel()
         directorySearchToken = UUID()
@@ -5361,7 +5458,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncWorkspace()
         syncToolbarAndStatus()
         reloadPane(pid, selecting: nil, forceReloadArchive: false, preserveSearchUIState: true)
-        if window?.firstResponder == nil || window?.firstResponder === window {
+        rebuildKeyViewLoop()
+        if wasInCompositeSearch
+            || window?.firstResponder == nil
+            || window?.firstResponder === window
+            || (window?.firstResponder as? NSView)?.isHiddenOrHasHiddenAncestor == true
+        {
             restoreActivePaneFirstResponder()
         }
     }
@@ -15557,6 +15659,18 @@ private final class GotooMainWindow: NSWindow {
     var onMouseButtonNavigation: ((Int) -> Bool)?
     var onSwipeNavigation: ((CGFloat) -> Bool)?
     var onInterceptKeyDown: ((NSEvent) -> Bool)?
+    var onDidChangeFirstResponder: ((NSResponder?) -> Void)?
+    private var firstResponderTransitionDepth = 0
+
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        firstResponderTransitionDepth += 1
+        let accepted = super.makeFirstResponder(responder)
+        firstResponderTransitionDepth -= 1
+        if accepted && firstResponderTransitionDepth == 0 {
+            onDidChangeFirstResponder?(firstResponder)
+        }
+        return accepted
+    }
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, onInterceptKeyDown?(event) == true {

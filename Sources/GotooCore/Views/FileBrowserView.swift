@@ -31,6 +31,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onSearchFilterQueryChanged: ((String) -> Void)?
     public var onSearchFilterScopeChanged: ((SearchScope) -> Void)?
     public var onSearchFilterMatchContentChanged: ((Bool) -> Void)?
+    public var onSearchFilterMenuDidClose: (() -> Void)?
     public var onSaveSmartFolderRequested: (() -> Void)?
     public var onRetryRemoteLoad: (() -> Void)?
     public var onReconnectRemote: (() -> Void)?
@@ -175,6 +176,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         searchFilterBar.onSaveSmartFolder = { [weak self] in
             self?.onSaveSmartFolderRequested?()
+        }
+        searchFilterBar.onKeyViewLoopNeedsRebuild = { [weak self] in
+            self?.notifyKeyViewLoopNeedsRebuild()
+        }
+        searchFilterBar.onAddFilterMenuDidClose = { [weak self] in
+            self?.onSearchFilterMenuDidClose?()
         }
         addSubview(searchFilterBar)
 
@@ -326,7 +333,11 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             || (lastPane?.activeSmartFolderID != nil)
         let searchBarH: CGFloat = showSearchBar ? SearchFilterBarView.barHeight : 0
 
+        let wasSearchBarHidden = searchFilterBar.isHidden
         searchFilterBar.isHidden = !showSearchBar
+        if wasSearchBarHidden != searchFilterBar.isHidden {
+            notifyKeyViewLoopNeedsRebuild()
+        }
         if showSearchBar {
             searchFilterBar.frame = NSRect(x: 0, y: max(barH, bounds.height - searchBarH), width: bounds.width, height: searchBarH)
         } else {
@@ -425,6 +436,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         listView.setSearchResultsMode(isSearchOrSmart)
         let isReadOnlySF = pane.activeRawSpotlightPredicate != nil
         let searchBackend = pane.searchBackend
+        let wasSearchBarHidden = searchFilterBar.isHidden
+        let showSearchBar = pane.isSearchFilterBarVisible || pane.isSearching || (pane.activeSmartFolderID != nil)
+        searchFilterBar.isHidden = !showSearchBar
+        if wasSearchBarHidden != searchFilterBar.isHidden {
+            notifyKeyViewLoopNeedsRebuild()
+        }
         searchFilterBar.update(
             queryText: pane.searchQuery,
             scope: searchBackend.normalizedScope(pane.searchScope),

@@ -1301,4 +1301,245 @@ struct KeyboardFocusAndKeyViewLoopTests {
         #expect(panLoop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
         #expect(Set(googleLoop.visited.map(ObjectIdentifier.init)) != Set(panLoop.visited.map(ObjectIdentifier.init)))
     }
+
+    @MainActor
+    @Test("Sidebar inline search stitches into active SearchFilterBarView as a composite focus group")
+    func sidebarSearchAndFilterBarCompositeFocusGroupLoop() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-search-focus-group-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: dir.appendingPathComponent("report.pdf"))
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        state.updateSettings {
+            $0.showSidebar = true
+            $0.sidebarCompactRail = false
+            $0.sidebarWidth = Double(DesignTokens.sidebarDefaultWidth)
+        }
+
+        let controller = MainWindowController()
+        controller.screenVisibleWidthOverrideForTesting = 1728
+        controller.previewPanel.disableLiveQuickLookView = true
+        let win = try #require(controller.window)
+        defer {
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        controller.bootstrap()
+        let tab = state.addTab(url: dir, layout: .single, activate: true)
+        let paneID = try #require(tab.panes.first?.id)
+        controller.navigatePane(paneID, to: dir, recordHistory: false)
+        win.contentView?.layoutSubtreeIfNeeded()
+
+        let paneView = try #require(controller.workspaceGrid.paneView(for: paneID))
+        let filterBar = paneView.browserView.searchFilterBar
+        let searchField = controller.sidebarView.searchFieldForTesting
+        let clearBtn = controller.sidebarView.searchClearButtonForTesting
+
+        // 1. Opening inline search in expanded sidebar mode stitches searchField -> searchClearBtn -> filterBar -> toolbarView
+        controller.focusSearchField()
+        win.contentView?.layoutSubtreeIfNeeded()
+
+        #expect(!controller.sidebarView.searchContainerForTesting.isHidden)
+        #expect(!filterBar.isHidden)
+        #expect(state.activePane?.isSearchFilterBarVisible == true)
+
+        let stitchedLoop = walkKeyViewLoop(in: win)
+        #expect(stitchedLoop.closed)
+        let uniqueIDs = Set(stitchedLoop.visited.map(ObjectIdentifier.init))
+        #expect(uniqueIDs.count == stitchedLoop.visited.count)
+
+        let scopeButtons = filterBar.scopeButtonsForTesting
+        let firstScope = try #require(scopeButtons.first)
+        let addBtn = filterBar.addChipButtonForTesting
+        let saveBtn = filterBar.saveButtonForTesting
+
+        #expect(searchField.nextKeyView === clearBtn)
+        #expect(clearBtn.nextKeyView === firstScope)
+        #expect(firstScope.previousKeyView === clearBtn)
+        #expect(clearBtn.previousKeyView === searchField)
+
+        let toolbarFirst = try #require(saveBtn.nextKeyView)
+        #expect(toolbarFirst === controller.toolbarView || toolbarFirst.isDescendant(of: controller.toolbarView))
+        #expect(toolbarFirst.previousKeyView === saveBtn)
+
+        // 2. Tabbing across empty searchField -> searchClearBtn -> scopeButtons -> addChipButton -> saveButton keeps both bars open
+        let compositeControls: [NSView] = [clearBtn] + scopeButtons + [addBtn, saveBtn]
+        for control in compositeControls {
+            #expect(win.makeFirstResponder(control))
+            win.contentView?.layoutSubtreeIfNeeded()
+            #expect(!controller.sidebarView.searchContainerForTesting.isHidden)
+            #expect(!filterBar.isHidden)
+            #expect(state.activePane?.isSearchFilterBarVisible == true)
+        }
+
+        // 3. Shift-Tab order from first scope button returns to searchClearBtn and then searchField
+        #expect(win.makeFirstResponder(firstScope))
+        #expect(firstScope.previousKeyView === clearBtn)
+        #expect(win.makeFirstResponder(clearBtn))
+        #expect(clearBtn.previousKeyView === searchField)
+        #expect(win.makeFirstResponder(searchField))
+        #expect(!controller.sidebarView.searchContainerForTesting.isHidden)
+        #expect(!filterBar.isHidden)
+
+        // 4. Activating addChipButton via Space preserves the search session on cancel and rebuilds key-view loop on chip add
+        #expect(win.makeFirstResponder(addBtn))
+        var sawOpenMenuDuringCancel = false
+        filterBar.presentAddFilterMenuOverrideForTesting = { _ in
+            sawOpenMenuDuringCancel = filterBar.isAddFilterMenuOpen
+            controller.evaluateCompositeSearchFocusRegion()
+        }
+        addBtn.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        #expect(sawOpenMenuDuringCancel)
+        #expect(!filterBar.isAddFilterMenuOpen)
+        #expect(!controller.sidebarView.searchContainerForTesting.isHidden)
+        #expect(!filterBar.isHidden)
+
+        filterBar.presentAddFilterMenuOverrideForTesting = { menu in
+            if let contentItem = menu.items.last, let action = contentItem.action {
+                _ = contentItem.target?.perform(action, with: contentItem)
+            }
+        }
+        addBtn.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        filterBar.presentAddFilterMenuOverrideForTesting = nil
+        win.contentView?.layoutSubtreeIfNeeded()
+
+        let addedChip = try #require(filterBar.chipButtonsForTesting.first)
+        #expect(scopeButtons.last?.nextKeyView === addedChip)
+        #expect(addedChip.nextKeyView === addBtn)
+        #expect(addBtn.previousKeyView === addedChip)
+
+        // Remove chip so search is empty again while focus stays inside SearchFilterBarView
+        #expect(win.makeFirstResponder(addedChip))
+        addedChip.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        win.contentView?.layoutSubtreeIfNeeded()
+        #expect(filterBar.chipButtonsForTesting.isEmpty)
+        #expect(!filterBar.isHidden)
+
+        // 5. Switching search backend rebuilds scope buttons and updates the stitched loop
+        filterBar.update(queryText: "", scope: .remote, matchContent: false, searchBackend: .remote)
+        let remoteScopeBtn = try #require(filterBar.scopeButtonsForTesting.first)
+        #expect(clearBtn.nextKeyView === remoteScopeBtn)
+        filterBar.update(queryText: "", scope: .currentFolder, matchContent: false, searchBackend: .local)
+        let restoredFirstScope = try #require(filterBar.scopeButtonsForTesting.first)
+        #expect(clearBtn.nextKeyView === restoredFirstScope)
+
+        // 6. Tabbing past saveButton into toolbarView with empty query & no filters collapses both bars and rebuilds loop
+        #expect(win.makeFirstResponder(saveBtn))
+        let nextToolbarView = try #require(saveBtn.nextKeyView)
+        #expect(win.makeFirstResponder(nextToolbarView))
+        win.contentView?.layoutSubtreeIfNeeded()
+
+        #expect(controller.sidebarView.searchContainerForTesting.isHidden)
+        #expect(filterBar.isHidden)
+        #expect(state.activePane?.isSearchFilterBarVisible == false)
+        let collapsedLoop = walkKeyViewLoop(in: win)
+        #expect(collapsedLoop.closed)
+        #expect(!collapsedLoop.visited.contains(where: { $0 === searchField || $0 === clearBtn || $0 === saveBtn }))
+    }
+
+    @MainActor
+    @Test("Escape and clear button exit composite search and compact or hidden sidebar popovers remain intact")
+    func sidebarSearchCompositeFocusEscapeClearAndCompactPopovers() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-search-escape-compact-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        state.updateSettings {
+            $0.showSidebar = true
+            $0.sidebarCompactRail = false
+            $0.sidebarWidth = Double(DesignTokens.sidebarDefaultWidth)
+        }
+
+        let controller = MainWindowController()
+        controller.screenVisibleWidthOverrideForTesting = 1728
+        controller.previewPanel.disableLiveQuickLookView = true
+        let win = try #require(controller.window)
+        defer {
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        controller.bootstrap()
+        let tab = state.addTab(url: dir, layout: .single, activate: true)
+        let paneID = try #require(tab.panes.first?.id)
+        controller.navigatePane(paneID, to: dir, recordHistory: false)
+        win.contentView?.layoutSubtreeIfNeeded()
+
+        let paneView = try #require(controller.workspaceGrid.paneView(for: paneID))
+        let filterBar = paneView.browserView.searchFilterBar
+        let clearBtn = controller.sidebarView.searchClearButtonForTesting
+
+        // 1. Activating searchClearBtn via Space closes both bars and restores focus to a valid control
+        controller.focusSearchField()
+        win.contentView?.layoutSubtreeIfNeeded()
+        #expect(win.makeFirstResponder(clearBtn))
+        clearBtn.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        win.contentView?.layoutSubtreeIfNeeded()
+        #expect(controller.sidebarView.searchContainerForTesting.isHidden)
+        #expect(filterBar.isHidden)
+        #expect(win.firstResponder !== clearBtn)
+        #expect((win.firstResponder as? NSView)?.isHiddenOrHasHiddenAncestor != true)
+
+        // 2. Pressing Escape from searchClearBtn closes both bars
+        controller.focusSearchField()
+        win.contentView?.layoutSubtreeIfNeeded()
+        #expect(win.makeFirstResponder(clearBtn))
+        clearBtn.keyDown(with: try makeKeyEvent(keyCode: 53))
+        win.contentView?.layoutSubtreeIfNeeded()
+        #expect(controller.sidebarView.searchContainerForTesting.isHidden)
+        #expect(filterBar.isHidden)
+
+        // 3. Pressing Escape from a control inside SearchFilterBarView closes both bars and restores focus
+        controller.focusSearchField()
+        win.contentView?.layoutSubtreeIfNeeded()
+        let firstScope = try #require(filterBar.scopeButtonsForTesting.first)
+        #expect(win.makeFirstResponder(firstScope))
+        let escEvent = try makeKeyEvent(keyCode: 53)
+        #expect(controller.handleWindowKeyDownIntercept(escEvent))
+        win.contentView?.layoutSubtreeIfNeeded()
+        #expect(controller.sidebarView.searchContainerForTesting.isHidden)
+        #expect(filterBar.isHidden)
+        #expect(win.firstResponder !== firstScope)
+        #expect((win.firstResponder as? NSView)?.isHiddenOrHasHiddenAncestor != true)
+
+        // 4. Compact sidebar mode opens CompactSearchPopoverController without regression
+        controller.sidebarView.setCompactRail(true)
+        win.contentView?.layoutSubtreeIfNeeded()
+        controller.focusSearchField()
+        #expect(controller.sidebarView.isCompactSearchPopoverShownForTesting)
+        controller.sidebarView.dismissCompactSearchPopoverIfNeeded()
+        controller.sidebarView.setCompactRail(false)
+
+        // 5. Hidden sidebar mode opens StatusBarView CompactSearchPopoverController without regression
+        controller.toggleSidebar()
+        win.contentView?.layoutSubtreeIfNeeded()
+        controller.focusSearchField()
+        #expect(controller.statusBar.isCompactSearchPopoverShownForTesting)
+        controller.statusBar.resignSearchFocusIfNeeded()
+    }
 }

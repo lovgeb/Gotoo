@@ -376,6 +376,7 @@ public final class PaneView: GotooFocusableView {
     public var onSearchFilterQueryChanged: ((UUID, String) -> Void)?
     public var onSearchFilterScopeChanged: ((UUID, SearchScope) -> Void)?
     public var onSearchFilterMatchContentChanged: ((UUID, Bool) -> Void)?
+    public var onSearchFilterMenuDidClose: ((UUID) -> Void)?
     public var onSaveSmartFolderRequested: ((UUID) -> Void)?
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
@@ -606,6 +607,10 @@ public final class PaneView: GotooFocusableView {
         browserView.onSearchFilterMatchContentChanged = { [weak self] matchContent in
             guard let self else { return }
             self.onSearchFilterMatchContentChanged?(self.paneID, matchContent)
+        }
+        browserView.onSearchFilterMenuDidClose = { [weak self] in
+            guard let self else { return }
+            self.onSearchFilterMenuDidClose?(self.paneID)
         }
         browserView.onSaveSmartFolderRequested = { [weak self] in
             guard let self else { return }
@@ -2246,6 +2251,9 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
                 self?.onLayoutTreeDidRebuild?()
             }
         }
+        pv.onSearchFilterMenuDidClose = { [weak self] pid in
+            self?.paneActionProxy?.onSearchFilterMenuDidClose?(pid)
+        }
         pv.onNewPaneTab = { [weak self] pid in self?.paneActionProxy?.onNewPaneTab?(pid) }
         pv.onSelectPaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onSelectPaneTab?(pid, tid) }
         pv.onClosePaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onClosePaneTab?(pid, tid) }
@@ -2301,6 +2309,7 @@ public final class PaneViewActionProxy {
     public var onSearchFilterQueryChanged: ((UUID, String) -> Void)?
     public var onSearchFilterScopeChanged: ((UUID, SearchScope) -> Void)?
     public var onSearchFilterMatchContentChanged: ((UUID, Bool) -> Void)?
+    public var onSearchFilterMenuDidClose: ((UUID) -> Void)?
     public var onSaveSmartFolderRequested: ((UUID) -> Void)?
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?

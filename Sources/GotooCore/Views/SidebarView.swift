@@ -52,6 +52,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public var onSearchFocusChanged: ((Bool) -> Void)?
     public var onSearchScopeChanged: ((SearchScope) -> Void)?
     public var onSearchMatchContentChanged: ((Bool) -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
+    public var isResponderInCompositeSearchRegion: ((NSResponder?) -> Bool)?
 
     public var outlineView: NSOutlineView { outline }
     public private(set) var isOutlineFocused: Bool = false
@@ -143,6 +145,13 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private var hasTemporaryFocusSelection = false
     private var isSearchExpanded = false
     public private(set) var isSearchFocused = false
+    private var pendingSearchCollapseCheck = false
+    public var isInlineSearchExpanded: Bool {
+        !usesCompactSearchChrome && !searchContainer.isHidden
+    }
+    public var hasActiveSearchMarkedText: Bool {
+        (searchField.currentEditor() as? NSTextView)?.hasMarkedText() == true
+    }
     private var isUpdatingSearchFieldProgrammatically = false
     private var lastPlaceholderText: String?
     private var lastPlaceholderFont: NSFont?
@@ -562,11 +571,12 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if !usesCompactSearchChrome {
             if hasActiveSearch {
                 isSearchExpanded = true
-            } else if !isSearchFocused {
+            } else if !isSearchFocused && !isWithinCompositeSearchRegion(window?.firstResponder) {
                 isSearchExpanded = false
             }
         }
 
+        syncSearchContainerVisibility()
         refreshSearchUIState()
         needsLayout = true
     }
@@ -603,6 +613,55 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if !usesCompactSearchChrome && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             isSearchExpanded = true
         }
+        syncSearchContainerVisibility()
+        refreshSearchUIState()
+        needsLayout = true
+    }
+
+    public func isResponderInsideSearchContainer(_ responder: NSResponder?) -> Bool {
+        guard !usesCompactSearchChrome, !searchContainer.isHidden else { return false }
+        if responder === searchField || responder === searchField.currentEditor() {
+            return true
+        }
+        guard let view = responder as? NSView else { return false }
+        return view === searchContainer || view.isDescendant(of: searchContainer)
+    }
+
+    private func isWithinCompositeSearchRegion(_ responder: NSResponder?) -> Bool {
+        if isResponderInsideSearchContainer(responder) {
+            return true
+        }
+        return isResponderInCompositeSearchRegion?(responder) ?? false
+    }
+
+    private func syncSearchContainerVisibility(notifyIfChanged: Bool = true) {
+        let wasContainerHidden = searchContainer.isHidden
+        let wasTriggerHidden = searchTriggerBtn.isHidden
+        if usesCompactSearchChrome {
+            searchContainer.isHidden = true
+            searchIcon.isHidden = true
+            searchTriggerBtn.isHidden = false
+        } else {
+            let showSearch = isSearchExpanded || isSearchFocused || hasActiveSearch
+            searchTriggerBtn.isHidden = showSearch
+            addIntegrationBtn.isHidden = showSearch
+            searchContainer.isHidden = !showSearch
+            searchIcon.isHidden = !showSearch
+        }
+        if notifyIfChanged && (wasContainerHidden != searchContainer.isHidden || wasTriggerHidden != searchTriggerBtn.isHidden) {
+            onKeyViewLoopNeedsRebuild?()
+        }
+    }
+
+    public func collapseEmptyInlineSearchIfNeeded() {
+        pendingSearchCollapseCheck = false
+        guard !usesCompactSearchChrome else { return }
+        guard isSearchExpanded, !hasActiveSearch else { return }
+        if isSearchFocused || isWithinCompositeSearchRegion(window?.firstResponder) {
+            return
+        }
+        isSearchExpanded = false
+        syncSearchContainerVisibility()
         refreshSearchUIState()
         needsLayout = true
     }
@@ -612,10 +671,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             compactSearchHost.present(from: searchTriggerBtn)
             return
         }
+        pendingSearchCollapseCheck = false
         isSearchExpanded = true
-        searchTriggerBtn.isHidden = true
-        addIntegrationBtn.isHidden = true
-        searchContainer.isHidden = false
+        syncSearchContainerVisibility()
         refreshSearchUIState()
         needsLayout = true
         layoutSubtreeIfNeeded()
@@ -637,25 +695,20 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     public func resignSearchFocusIfNeeded() {
         compactSearchHost.dismissIfShown(reason: .hostWindowEvent)
-        let fieldFocused =
-            isSearchFocused
-            || window?.firstResponder === searchField
-            || window?.firstResponder === searchField.currentEditor()
-        guard fieldFocused else { return }
+        let responderInSearchContainer = isResponderInsideSearchContainer(window?.firstResponder)
+        let shouldCollapseEmpty = !usesCompactSearchChrome && isSearchExpanded && !hasActiveSearch
+        guard isSearchFocused || responderInSearchContainer || shouldCollapseEmpty else { return }
         searchDebouncer.cancel()
+        pendingSearchCollapseCheck = false
         isSearchFocused = false
         if !hasActiveSearch {
             isSearchExpanded = false
-            searchContainer.isHidden = true
-            searchTriggerBtn.isHidden = false
-            addIntegrationBtn.isHidden = false
         }
-        refreshSearchUIState()
-        if let win = window,
-            win.firstResponder === searchField || win.firstResponder === searchField.currentEditor()
-        {
+        if let win = window, responderInSearchContainer {
             win.makeFirstResponder(nil)
         }
+        syncSearchContainerVisibility()
+        refreshSearchUIState()
         needsLayout = true
     }
 
@@ -670,17 +723,14 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         searchField.stringValue = ""
         searchField.isSuppressingResignFocus = false
         isUpdatingSearchFieldProgrammatically = false
+        pendingSearchCollapseCheck = false
         isSearchExpanded = false
         isSearchFocused = false
-        searchContainer.isHidden = true
-        searchTriggerBtn.isHidden = false
-        addIntegrationBtn.isHidden = false
         compactSearchHost.clearForExit()
-        if let win = window,
-            win.firstResponder === searchField || win.firstResponder === searchField.currentEditor()
-        {
+        if let win = window, isResponderInsideSearchContainer(win.firstResponder) {
             win.makeFirstResponder(nil)
         }
+        syncSearchContainerVisibility()
         refreshSearchUIState()
         needsLayout = true
         if let onExitSearch {
@@ -693,14 +743,16 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private func handleSearchFieldFocusChanged(_ focused: Bool) {
         if !focused {
             searchDebouncer.flush()
+        } else {
+            pendingSearchCollapseCheck = false
         }
         let didChange = (isSearchFocused != focused)
         isSearchFocused = focused
         if !focused && !usesCompactSearchChrome && isSearchExpanded && !hasActiveSearch {
-            isSearchExpanded = false
-            searchContainer.isHidden = true
-            searchTriggerBtn.isHidden = false
-            addIntegrationBtn.isHidden = false
+            pendingSearchCollapseCheck = true
+            DispatchQueue.main.async { [weak self] in
+                self?.collapseEmptyInlineSearchIfNeeded()
+            }
         }
         refreshSearchUIState()
         needsLayout = true
@@ -945,7 +997,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public func setCompactRail(_ compact: Bool) {
         guard isCompactRail != compact else { return }
         let wasPopoverOpen = compactSearchHost.isShown
-        let wasInlineFocused = searchField.currentEditor() != nil
+        let wasInlineFocused = isResponderInsideSearchContainer(window?.firstResponder)
 
         isCompactRail = compact
         outline.isCompactRail = compact
@@ -958,9 +1010,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             if wasInlineFocused {
                 window?.makeFirstResponder(outline)
             }
+            pendingSearchCollapseCheck = false
             isSearchExpanded = false
             isSearchFocused = false
-            searchContainer.isHidden = true
         } else {
             hideCompactRailFocusTooltip()
             if wasPopoverOpen {
@@ -986,6 +1038,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if let selectedPath {
             highlightMatching(path: selectedPath)
         }
+        syncSearchContainerVisibility()
         refreshSearchUIState()
         needsLayout = true
         layoutSubtreeIfNeeded()
@@ -1024,6 +1077,10 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         let footerH = DesignTokens.scaledStatusBarHeight + 2
         let target = max(DesignTokens.minPointerTarget, min(footerH - 4, ceil(DesignTokens.minPointerTarget * DesignTokens.activeTextScale)))
         let btnY = floor((footerH - target) / 2)
+
+        if pendingSearchCollapseCheck && isResponderInCompositeSearchRegion == nil {
+            collapseEmptyInlineSearchIfNeeded()
+        }
 
         if usesCompactSearchChrome {
             searchContainer.isHidden = true
@@ -1065,10 +1122,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             compactSearchClearBtn.frame = .zero
 
             let showSearch = isSearchExpanded || isSearchFocused || hasActiveSearch
-            searchTriggerBtn.isHidden = showSearch
-            addIntegrationBtn.isHidden = showSearch
-            searchContainer.isHidden = !showSearch
-            searchIcon.isHidden = !showSearch
+            syncSearchContainerVisibility()
 
             if showSearch {
                 addIntegrationBtn.frame = .zero
