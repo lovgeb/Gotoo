@@ -24,6 +24,7 @@ jobs:
   hygiene-and-shell:
     name: Hygiene & ShellCheck
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -70,6 +71,7 @@ jobs:
   go-lint:
     name: Go Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -104,7 +106,8 @@ jobs:
 
   swift-lint:
     name: Swift Lint & Format
-    runs-on: macos-15
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       SWIFTLINT_VERSION: "0.65.1"
     steps:
@@ -113,28 +116,27 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - name: Cache SwiftLint
-        id: swiftlint-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.local/swiftlint
-          key: ${{ runner.os }}-${{ runner.arch }}-swiftlint-${{ env.SWIFTLINT_VERSION }}
-
-      - name: Install SwiftLint
-        if: steps.swiftlint-cache.outputs.cache-hit != 'true'
+      - name: Verify preinstalled Swift toolchain
+        shell: bash
         run: |
-          mkdir -p "$HOME/.local/swiftlint"
-          tmp_zip="$(mktemp)"
-          trap 'rm -f "$tmp_zip"' EXIT
-          curl -fsSL "https://github.com/realm/SwiftLint/releases/download/${SWIFTLINT_VERSION}/portable_swiftlint.zip" -o "$tmp_zip"
-          unzip -qo "$tmp_zip" -d "$HOME/.local/swiftlint"
-          chmod +x "$HOME/.local/swiftlint/swiftlint"
-
-      - name: Add SwiftLint to PATH
-        run: echo "$HOME/.local/swiftlint" >> "$GITHUB_PATH"
+          set -euo pipefail
+          SWIFT_BIN_DIR="${SWIFT_PATH:-/usr/share/swift/usr/bin}"
+          if [ -d "${SWIFT_BIN_DIR}" ]; then
+            echo "${SWIFT_BIN_DIR}" >> "${GITHUB_PATH}"
+            export PATH="${SWIFT_BIN_DIR}:${PATH}"
+          fi
+          swift --version
+          swift format --version
 
       - name: Run SwiftLint (strict)
-        run: swiftlint lint --strict --config .swiftlint.yml Package.swift Sources Tests scripts/generate-icon.swift
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            -w /work \
+            "ghcr.io/realm/swiftlint:${SWIFTLINT_VERSION}" \
+            lint --strict --config .swiftlint.yml Package.swift Sources Tests scripts/generate-icon.swift
 
       - name: Run swift format lint (strict)
         run: swift format lint --strict --configuration .swift-format --recursive Package.swift Sources Tests scripts/generate-icon.swift

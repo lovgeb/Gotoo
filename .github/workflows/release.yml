@@ -22,6 +22,7 @@ jobs:
   validate:
     name: Validate Release Tag
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       tag: ${{ steps.validate.outputs.tag }}
       version: ${{ steps.validate.outputs.version }}
@@ -80,15 +81,14 @@ jobs:
     name: Build & Package (${{ matrix.arch }})
     needs: [validate, ci, lint]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: arm64
-            runner: macos-15
-          # Optional Intel macOS expansion (uncomment to build and publish x86_64):
-          # - arch: x86_64
-          #   runner: macos-15-intel
+            runner: xcode-27
+          # Note: xcode-27 runners are Apple Silicon (arm64) only.
     outputs:
       signing_mode: ${{ steps.signing_config.outputs.signing_mode }}
       notarized: ${{ steps.signing_config.outputs.notarized }}
@@ -299,6 +299,7 @@ jobs:
     name: Attest & Publish GitHub Release
     needs: [validate, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       id-token: write
