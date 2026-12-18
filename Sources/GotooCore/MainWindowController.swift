@@ -57,6 +57,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var rightPanelAutoOpenedFromFileSelection = false
     private var rightPanelModeBeforeFileAutoOpen: RightPanelMode = .preview
     private var suppressFileAutoOpenForRevealCanonicalPath: String?
+    private var fileAssociationLoadToken: UInt64 = 0
+    private var fileAssociationLoadTask: Task<Void, Never>?
+    internal var fileAssociationLoaderForTesting: (@Sendable (URL) async -> PluginBridgeHandler.OpenedFileEntry?)?
     private var stashVisible: Bool = false
     public private(set) var bottomAIPanelVisible: Bool = false
     private var liveBottomAIPanelHeight: CGFloat?
@@ -4763,10 +4766,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 notifyOnFallback: false
             )
         }
-        guard rightPanelContainer.openFileInPlugin(at: fileURL, pluginID: matchedPlugin.id) else {
+        guard rightPanelContainer.pluginTabs.contains(where: { $0.id == matchedPlugin.id }) else {
             return false
         }
+        cancelPendingFileAssociationLoad()
+        let token = fileAssociationLoadToken
         openRightPanelPlugin(id: matchedPlugin.id)
+        let pluginID = matchedPlugin.id
+        let customLoader = fileAssociationLoaderForTesting
+        fileAssociationLoadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.rightPanelContainer.openFileInPluginAsync(
+                at: fileURL,
+                pluginID: pluginID,
+                loader: customLoader
+            )
+            if self.fileAssociationLoadToken == token {
+                self.fileAssociationLoadTask = nil
+            }
+        }
         return true
     }
 
@@ -6294,9 +6312,37 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         handleSelectionChanged(paneID: paneID, entries: entries)
     }
 
+    internal func waitForPendingFileAssociationLoadForTesting() async {
+        await fileAssociationLoadTask?.value
+    }
+
+    private func cancelPendingFileAssociationLoad() {
+        fileAssociationLoadToken &+= 1
+        fileAssociationLoadTask?.cancel()
+        fileAssociationLoadTask = nil
+    }
+
+    private func restoreRightPanelAfterFileAssociationIfNeeded(entries: [FileEntry]) {
+        if rightPanelAutoOpenedFromFileSelection && !rightPanelContainer.hasDirtyPluginHosts {
+            let restoreMode = rightPanelModeBeforeFileAutoOpen
+            rightPanelAutoOpenedFromFileSelection = false
+            rightPanelMode = restoreMode
+            rightPanelContainer.setMode(restoreMode, notify: false)
+            syncPreviewPanel(entries: entries)
+            restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
+            syncToolbarAndStatus()
+        }
+    }
+
     private func handleFileAssociationRouting(for entries: [FileEntry]) {
-        guard previewVisible, !rightPanelContainer.isHidden else { return }
-        guard rightPanelMode == .preview || rightPanelMode == .plugin else { return }
+        guard previewVisible, !rightPanelContainer.isHidden else {
+            cancelPendingFileAssociationLoad()
+            return
+        }
+        guard rightPanelMode == .preview || rightPanelMode == .plugin else {
+            cancelPendingFileAssociationLoad()
+            return
+        }
 
         if PluginManager.shared.reloadGeneration == 0 {
             PluginManager.shared.reloadAll()
@@ -6315,6 +6361,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     rightPanelMode == .plugin,
                     rightPanelContainer.activePluginID == matchedPlugin.id
                 {
+                    cancelPendingFileAssociationLoad()
                     return
                 }
             }
@@ -6328,31 +6375,54 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
             }
 
-            if rightPanelContainer.openFileInPlugin(at: entry.url, pluginID: matchedPlugin.id) {
-                let modeBefore = rightPanelContainer.mode
-                if modeBefore != .plugin {
-                    rightPanelModeBeforeFileAutoOpen = modeBefore
-                    rightPanelAutoOpenedFromFileSelection = true
-                }
-                rightPanelMode = .plugin
-                _ = rightPanelContainer.showPlugin(id: matchedPlugin.id, notify: false)
-                syncPreviewPanel(entries: entries)
-                syncToolbarAndStatus()
+            guard rightPanelContainer.pluginTabs.contains(where: { $0.id == matchedPlugin.id }) else {
+                cancelPendingFileAssociationLoad()
+                restoreRightPanelAfterFileAssociationIfNeeded(entries: entries)
                 return
             }
+
+            cancelPendingFileAssociationLoad()
+            let token = fileAssociationLoadToken
+
+            let modeBefore = rightPanelContainer.mode
+            let didAutoOpenForThisLoad: Bool
+            if modeBefore != .plugin {
+                rightPanelModeBeforeFileAutoOpen = modeBefore
+                rightPanelAutoOpenedFromFileSelection = true
+                didAutoOpenForThisLoad = true
+            } else {
+                didAutoOpenForThisLoad = false
+            }
+            rightPanelMode = .plugin
+            _ = rightPanelContainer.showPlugin(id: matchedPlugin.id, notify: false)
+            syncPreviewPanel(entries: entries)
+            syncToolbarAndStatus()
+
+            let fileURL = entry.url
+            let pluginID = matchedPlugin.id
+            let customLoader = fileAssociationLoaderForTesting
+            fileAssociationLoadTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let loaded = await self.rightPanelContainer.openFileInPluginAsync(
+                    at: fileURL,
+                    pluginID: pluginID,
+                    loader: customLoader
+                )
+                guard !Task.isCancelled, self.fileAssociationLoadToken == token else {
+                    return
+                }
+                self.fileAssociationLoadTask = nil
+                if !loaded && (didAutoOpenForThisLoad || self.rightPanelAutoOpenedFromFileSelection) {
+                    self.restoreRightPanelAfterFileAssociationIfNeeded(entries: entries)
+                }
+            }
+            return
         } else {
             suppressFileAutoOpenForRevealCanonicalPath = nil
+            cancelPendingFileAssociationLoad()
         }
 
-        if rightPanelAutoOpenedFromFileSelection && !rightPanelContainer.hasDirtyPluginHosts {
-            let restoreMode = rightPanelModeBeforeFileAutoOpen
-            rightPanelAutoOpenedFromFileSelection = false
-            rightPanelMode = restoreMode
-            rightPanelContainer.setMode(restoreMode, notify: false)
-            syncPreviewPanel(entries: entries)
-            restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
-            syncToolbarAndStatus()
-        }
+        restoreRightPanelAfterFileAssociationIfNeeded(entries: entries)
     }
 
     public func selectAllEntries() {

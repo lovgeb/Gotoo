@@ -11722,6 +11722,7 @@ struct GotooTests {
         #expect(controller.rightPanelContainer.mode == .plugin)
         #expect(controller.rightPanelContainer.activePluginID == "com.gotoo.test.calcassoc")
         #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == true)
+        await controller.waitForPendingFileAssociationLoadForTesting()
         let activeHost = try #require(controller.rightPanelContainer.activePluginWebViewHost)
         #expect((activeHost.bridgeHandler.currentOpenedFilePayload()?["fileName"] as? String) == "伯虎十二月.calc.md")
         #expect((activeHost.bridgeHandler.currentOpenedFilePayload()?["content"] as? String)?.contains("477.5 * 2") == true)

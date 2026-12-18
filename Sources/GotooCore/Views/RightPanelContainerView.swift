@@ -292,13 +292,39 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
         syncPluginHostVisibility()
     }
 
-    /// 确保懒创建目标插件宿主并受控推送单个关联文件内容。
+    /// 确保懒创建目标插件宿主并受控推送单个关联文件内容（保留供单元测试直接调用）。
     @discardableResult
     public func openFileInPlugin(at fileURL: URL, pluginID: String) -> Bool {
         guard let plugin = pluginTabs.first(where: { $0.id == pluginID }) else {
             return false
         }
         guard let entry = PluginBridgeHandler.makeOpenedFileEntry(for: fileURL) else {
+            return false
+        }
+        let host = ensureHost(for: plugin)
+        return host.deliverOpenedFileEntry(entry)
+    }
+
+    /// 异步在后台线程读取受控关联文件内容并推送至目标插件宿主，避免阻塞主线程。
+    @discardableResult
+    internal func openFileInPluginAsync(
+        at fileURL: URL,
+        pluginID: String,
+        loader: (@Sendable (URL) async -> PluginBridgeHandler.OpenedFileEntry?)? = nil
+    ) async -> Bool {
+        guard pluginTabs.contains(where: { $0.id == pluginID }) else {
+            return false
+        }
+        let entry: PluginBridgeHandler.OpenedFileEntry?
+        if let loader {
+            entry = await loader(fileURL)
+        } else {
+            entry = await PluginBridgeHandler.makeOpenedFileEntryAsync(for: fileURL)
+        }
+        guard !Task.isCancelled, let entry else {
+            return false
+        }
+        guard let plugin = pluginTabs.first(where: { $0.id == pluginID }) else {
             return false
         }
         let host = ensureHost(for: plugin)
