@@ -11046,11 +11046,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let pane = tab?.panes.first(where: { $0.id == paneID })
         let hasOther = tab?.isMultiPane == true
         let targetDir = pane.map { activeTargetDirectory(for: $0) }
+        let canCompareOtherPane =
+            entries.count == 1
+            && entries.first.flatMap { resolveOtherPaneCompareTarget(for: $0, fromPaneID: paneID) } != nil
         return contextMenuHelper.buildMenu(
             for: entries,
             directory: targetDir,
             hasClipboard: state.clipboardService.hasItems,
             hasOtherPane: hasOther,
+            canCompareWithOtherPane: canCompareOtherPane,
             isRemoteDirectory: pane?.activeServerID != nil,
             isCloudDirectory: pane?.activeCloudAccountID != nil,
             isArchiveDirectory: pane?.isBrowsingArchive == true,
@@ -11109,6 +11113,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         case .openInEditor:
             openActiveOrSelectionInEditor()
+        case .compareSelectedFiles:
+            compareSelectedFiles(sel)
+        case .compareWithOtherPane:
+            compareWithOtherPane(from: pid, selection: sel)
         case .runQuickLaunch(let id):
             runQuickLaunch(id: id)
         case .quickLook: toggleQuickLookPanel()
@@ -11649,6 +11657,97 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setStatus("已在编辑器中打开 \(targets.count) 项", severity: .success)
     }
 
+    internal func resolveOtherPaneCompareTarget(for entry: FileEntry, fromPaneID paneID: UUID) -> URL? {
+        guard !entry.isRemote, !entry.isArchiveMember, !entry.isEffectiveFolder, entry.url.isFileURL else {
+            return nil
+        }
+        guard let tab = state.activeTab, tab.isMultiPane else { return nil }
+        let panes = tab.visiblePanes
+        guard panes.count >= 2, let srcIdx = panes.firstIndex(where: { $0.id == paneID }) else { return nil }
+        let other = panes[(srcIdx + 1) % panes.count]
+        guard other.activeServerID == nil,
+            other.activeCloudAccountID == nil,
+            !other.isBrowsingArchive,
+            other.currentURL.isFileURL
+        else {
+            return nil
+        }
+
+        let sourceStd = entry.url.standardizedFileURL
+        if let sameName = other.entries.first(where: {
+            $0.name == entry.name && !$0.isRemote && !$0.isArchiveMember && !$0.isEffectiveFolder && $0.url.isFileURL
+        }), sameName.url.standardizedFileURL != sourceStd {
+            return sameName.url
+        }
+
+        let otherSel = other.selectedEntries
+        if otherSel.count == 1,
+            let candidate = otherSel.first,
+            !candidate.isRemote,
+            !candidate.isArchiveMember,
+            !candidate.isEffectiveFolder,
+            candidate.url.isFileURL,
+            candidate.url.standardizedFileURL != sourceStd
+        {
+            return candidate.url
+        }
+
+        return nil
+    }
+
+    private func compareSelectedFiles(_ selection: [FileEntry]) {
+        let localFiles = selection.filter {
+            !$0.isRemote && !$0.isArchiveMember && !$0.isEffectiveFolder && $0.url.isFileURL
+        }
+        guard localFiles.count == 2 else {
+            state.setStatus(
+                GotooL10n.text("diffTool.status.selectTwoFiles", defaultValue: "Select two local files to compare"),
+                severity: .info
+            )
+            return
+        }
+        launchExternalDiff(left: localFiles[0].url, right: localFiles[1].url)
+    }
+
+    private func compareWithOtherPane(from paneID: UUID, selection: [FileEntry]) {
+        guard selection.count == 1,
+            let source = selection.first,
+            let targetURL = resolveOtherPaneCompareTarget(for: source, fromPaneID: paneID)
+        else {
+            state.setStatus(
+                GotooL10n.text("diffTool.status.noOtherPaneMatch", defaultValue: "No matching or selected local file found in the other pane"),
+                severity: .info
+            )
+            return
+        }
+        launchExternalDiff(left: source.url, right: targetURL)
+    }
+
+    private func launchExternalDiff(left: URL, right: URL) {
+        let settings = state.settings
+        switch DiffToolService.launch(
+            left: left,
+            right: right,
+            configuredTool: settings.diffToolPreset,
+            customCommand: settings.customDiffToolCommand
+        ) {
+        case .success(let toolName):
+            state.setStatus(
+                String(
+                    format: GotooL10n.text("diffTool.status.launched", defaultValue: "Opened comparison in %@"),
+                    toolName
+                ),
+                severity: .success
+            )
+        case .failure(.notConfiguredOrInstalled):
+            DiffToolService.presentMissingToolAlert(window: window) { [weak self] in
+                self?.showPreferences(page: .general)
+            }
+        case .failure(let error):
+            state.setStatus(error.localizedDescription, severity: .error)
+        }
+    }
+
     public func newFileFromTemplate(id: UUID) {
         guard let pane = state.activePane,
             pane.activeCloudAccountID == nil,
@@ -12153,12 +12252,42 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard visible.count >= 2 else { return }
             let left = visible[0]
             let right = visible[1]
-            let res = SyncCompareService.compare(left: left.entries, right: right.entries, criterion: crit)
-            self.state.updatePane(id: left.id) { $0.selection = res.leftSelection }
-            self.state.updatePane(id: right.id) { $0.selection = res.rightSelection }
-            self.workspaceGrid.paneViews[left.id]?.browserView.selectURLs(res.leftSelection)
-            self.workspaceGrid.paneViews[right.id]?.browserView.selectURLs(res.rightSelection)
-            self.state.setStatus("同步选择完成：左 \(res.leftSelection.count) 项 / 右 \(res.rightSelection.count) 项", severity: .success)
+            let leftEntries = left.entries
+            let rightEntries = right.entries
+            let leftID = left.id
+            let rightID = right.id
+            if crit == .differentContent {
+                self.state.setStatus(
+                    GotooL10n.text("fileTools.syncSelect.comparingContent", defaultValue: "Comparing file contents (SHA-256)…"),
+                    severity: .info
+                )
+                Task { @MainActor [weak self] in
+                    let res = await SyncCompareService.compareAsync(left: leftEntries, right: rightEntries, criterion: crit)
+                    guard let self else { return }
+                    self.state.updatePane(id: leftID) { $0.selection = res.leftSelection }
+                    self.state.updatePane(id: rightID) { $0.selection = res.rightSelection }
+                    self.workspaceGrid.paneViews[leftID]?.browserView.selectURLs(res.leftSelection)
+                    self.workspaceGrid.paneViews[rightID]?.browserView.selectURLs(res.rightSelection)
+                    self.state.setStatus(
+                        String(
+                            format: GotooL10n.text(
+                                "fileTools.syncSelect.completed",
+                                defaultValue: "Sync select complete: Left %lld / Right %lld"
+                            ),
+                            Int64(res.leftSelection.count),
+                            Int64(res.rightSelection.count)
+                        ),
+                        severity: .success
+                    )
+                }
+            } else {
+                let res = SyncCompareService.compare(left: leftEntries, right: rightEntries, criterion: crit)
+                self.state.updatePane(id: leftID) { $0.selection = res.leftSelection }
+                self.state.updatePane(id: rightID) { $0.selection = res.rightSelection }
+                self.workspaceGrid.paneViews[leftID]?.browserView.selectURLs(res.leftSelection)
+                self.workspaceGrid.paneViews[rightID]?.browserView.selectURLs(res.rightSelection)
+                self.state.setStatus("同步选择完成：左 \(res.leftSelection.count) 项 / 右 \(res.rightSelection.count) 项", severity: .success)
+            }
         }
         syncSelectWindow = ctrl
         ctrl.showWindow(nil)
@@ -12218,6 +12347,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ctrl.appState = state
         ctrl.transientServerResolver = { [weak self] id in
             self?.resolveServerConfig(id: id)
+        }
+        ctrl.onOpenDiffToolSettings = { [weak self] in
+            self?.showPreferences(page: .general)
         }
         ctrl.onSyncCompleted = { [weak self] result in
             guard let self else { return }

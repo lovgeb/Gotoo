@@ -30,6 +30,7 @@ public enum FolderSyncDiffStatus: String, CaseIterable, LegacyRawValueDecodable 
     case leftNewer
     case rightNewer
     case sizeDiff
+    case contentDiff
     case conflict
 
     public static let legacyRawValues: [String: Self] = [
@@ -48,6 +49,7 @@ public enum FolderSyncDiffStatus: String, CaseIterable, LegacyRawValueDecodable 
         case .leftNewer: return GotooL10n.text("enum.folderSyncDiffStatus.leftNewer", defaultValue: "Left Newer")
         case .rightNewer: return GotooL10n.text("enum.folderSyncDiffStatus.rightNewer", defaultValue: "Right Newer")
         case .sizeDiff: return GotooL10n.text("enum.folderSyncDiffStatus.sizeDiff", defaultValue: "Size Differs")
+        case .contentDiff: return GotooL10n.text("enum.folderSyncDiffStatus.contentDiff", defaultValue: "Content Differs")
         case .conflict: return GotooL10n.text("enum.folderSyncDiffStatus.conflict", defaultValue: "Conflict")
         }
     }
@@ -84,17 +86,20 @@ public struct FolderSyncOptions: Sendable {
     public var includeHidden: Bool
     public var deleteExtraneous: Bool
     public var excludePatterns: [String]
+    public var compareContentByHash: Bool
 
     public init(
         mode: FolderSyncMode = .updateRight,
         includeHidden: Bool = false,
         deleteExtraneous: Bool = false,
-        excludePatterns: [String] = [".DS_Store", "*.tmp"]
+        excludePatterns: [String] = [".DS_Store", "*.tmp"],
+        compareContentByHash: Bool = false
     ) {
         self.mode = mode
         self.includeHidden = includeHidden
         self.deleteExtraneous = deleteExtraneous
         self.excludePatterns = excludePatterns
+        self.compareContentByHash = compareContentByHash
     }
 }
 
@@ -1126,8 +1131,109 @@ public enum FolderSyncService {
         if isCancelled() || Task.isCancelled {
             return FolderSyncPlan(items: [], leftSnapshots: [:], rightSnapshots: [:])
         }
-        let items = buildDiffItems(leftFiles: leftFiles, rightFiles: rightFiles, options: options, isCancelled: isCancelled)
+        var items = buildDiffItems(leftFiles: leftFiles, rightFiles: rightFiles, options: options, isCancelled: isCancelled)
+        if options.compareContentByHash {
+            let existingPaths = Set(items.map(\.relativePath))
+            let candidatePaths = Set(leftFiles.keys).intersection(rightFiles.keys).subtracting(existingPaths).sorted {
+                $0.localizedStandardCompare($1) == .orderedAscending
+            }
+            for rel in candidatePaths {
+                if isCancelled() || Task.isCancelled {
+                    return FolderSyncPlan(items: [], leftSnapshots: [:], rightSnapshots: [:])
+                }
+                guard let l = leftFiles[rel], let r = rightFiles[rel], l.size == r.size else { continue }
+                let timeDiff = l.modified.timeIntervalSince(r.modified)
+                guard abs(timeDiff) <= 1.0 else { continue }
+                let differs = await endpointsHaveDifferentContent(
+                    relativePath: rel,
+                    left: left,
+                    leftSnapshot: l,
+                    right: right,
+                    rightSnapshot: r,
+                    isCancelled: isCancelled
+                )
+                if differs {
+                    let action: FolderSyncAction
+                    switch options.mode {
+                    case .updateRight:
+                        action = .copyToRight
+                    case .updateLeft:
+                        action = .copyToLeft
+                    case .twoWay:
+                        action = .skip
+                    }
+                    items.append(
+                        FolderSyncItem(
+                            id: rel,
+                            relativePath: rel,
+                            status: .contentDiff,
+                            action: action,
+                            isIncluded: action != .skip,
+                            leftSize: l.size,
+                            rightSize: r.size,
+                            leftModified: l.modified,
+                            rightModified: r.modified,
+                            leftSnapshot: l,
+                            rightSnapshot: r
+                        )
+                    )
+                }
+            }
+            items.sort { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+        }
         return FolderSyncPlan(items: items, leftSnapshots: leftFiles, rightSnapshots: rightFiles)
+    }
+
+    private static func computeDigestForEndpoint(
+        endpoint: any SyncEndpoint,
+        relativePath: String,
+        snapshot: SyncFileSnapshot,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> String? {
+        if let localRoot = endpoint.localRootURL {
+            guard case .success(let segments) = validatedRelativeSegments(for: relativePath) else { return nil }
+            let resolvedRoot = localRoot.resolvingSymlinksInPath().standardizedFileURL
+            guard case .success(let fileURL) = validateContainedPath(segments: segments, under: resolvedRoot, relativePath: relativePath) else {
+                return nil
+            }
+            return try? SyncCompareService.computeSHA256(for: fileURL, isCancelled: isCancelled)
+        }
+        guard let tempFile = try? await endpoint.readToLocalTempFile(relativePath: relativePath, snapshot: snapshot, isCancelled: isCancelled) else {
+            return nil
+        }
+        defer {
+            let parentDir = tempFile.deletingLastPathComponent()
+            if parentDir.lastPathComponent.hasPrefix("gotoo-") {
+                try? FileManager.default.removeItem(at: parentDir)
+            } else {
+                try? FileManager.default.removeItem(at: tempFile)
+            }
+        }
+        return try? SyncCompareService.computeSHA256(for: tempFile, isCancelled: isCancelled)
+    }
+
+    private static func endpointsHaveDifferentContent(
+        relativePath: String,
+        left: any SyncEndpoint,
+        leftSnapshot: SyncFileSnapshot,
+        right: any SyncEndpoint,
+        rightSnapshot: SyncFileSnapshot,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> Bool {
+        async let leftHash = computeDigestForEndpoint(
+            endpoint: left,
+            relativePath: relativePath,
+            snapshot: leftSnapshot,
+            isCancelled: isCancelled
+        )
+        async let rightHash = computeDigestForEndpoint(
+            endpoint: right,
+            relativePath: relativePath,
+            snapshot: rightSnapshot,
+            isCancelled: isCancelled
+        )
+        guard let lDigest = await leftHash, let rDigest = await rightHash else { return false }
+        return lDigest != rDigest
     }
 
     public static func scan(
@@ -1729,7 +1835,8 @@ public enum FolderSyncService {
         leftFiles: [String: SyncFileSnapshot],
         rightFiles: [String: SyncFileSnapshot],
         options: FolderSyncOptions,
-        isCancelled: @Sendable () -> Bool
+        isCancelled: @Sendable () -> Bool,
+        contentDiffers: ((_ relativePath: String, _ left: SyncFileSnapshot, _ right: SyncFileSnapshot) -> Bool)? = nil
     ) -> [FolderSyncItem] {
         let allPaths = Set(leftFiles.keys).union(rightFiles.keys).sorted {
             $0.localizedStandardCompare($1) == .orderedAscending
@@ -1800,6 +1907,8 @@ public enum FolderSyncService {
                     status = .rightNewer
                 } else if l.size != r.size {
                     status = (options.mode == .twoWay) ? .conflict : .sizeDiff
+                } else if options.compareContentByHash, contentDiffers?(rel, l, r) == true {
+                    status = .contentDiff
                 } else {
                     status = nil
                 }
@@ -1815,7 +1924,7 @@ public enum FolderSyncService {
                     action = .copyToRight
                 case (.twoWay, .rightNewer):
                     action = .copyToLeft
-                case (.twoWay, .conflict), (.twoWay, .sizeDiff):
+                case (.twoWay, .conflict), (.twoWay, .sizeDiff), (.twoWay, .contentDiff):
                     action = .skip
                 default:
                     action = .skip
@@ -1854,7 +1963,27 @@ public enum FolderSyncService {
         if isCancelled() { return [] }
         let rightFiles = collectLocalSnapshots(under: rightRoot, options: options, isCancelled: isCancelled)
         if isCancelled() { return [] }
-        return buildDiffItems(leftFiles: leftFiles, rightFiles: rightFiles, options: options, isCancelled: isCancelled)
+        let resolvedLeftRoot = leftRoot.resolvingSymlinksInPath().standardizedFileURL
+        let resolvedRightRoot = rightRoot.resolvingSymlinksInPath().standardizedFileURL
+        let hashCompare: ((_ relativePath: String, _ left: SyncFileSnapshot, _ right: SyncFileSnapshot) -> Bool)? =
+            options.compareContentByHash
+            ? { rel, _, _ in
+                guard case .success(let segments) = validatedRelativeSegments(for: rel),
+                    case .success(let lURL) = validateContainedPath(segments: segments, under: resolvedLeftRoot, relativePath: rel),
+                    case .success(let rURL) = validateContainedPath(segments: segments, under: resolvedRightRoot, relativePath: rel)
+                else {
+                    return false
+                }
+                return SyncCompareService.filesHaveDifferentContent(leftURL: lURL, rightURL: rURL, isCancelled: isCancelled) == true
+            }
+            : nil
+        return buildDiffItems(
+            leftFiles: leftFiles,
+            rightFiles: rightFiles,
+            options: options,
+            isCancelled: isCancelled,
+            contentDiffers: hashCompare
+        )
     }
 
     public static func execute(

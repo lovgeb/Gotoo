@@ -16,6 +16,8 @@ public final class FileContextMenu: NSObject {
         case openInEmbeddedTerminal
         case openInExternalTerminal
         case openInEditor
+        case compareSelectedFiles
+        case compareWithOtherPane
         case runQuickLaunch(UUID)
         case quickLook
         case rename
@@ -110,6 +112,7 @@ public final class FileContextMenu: NSObject {
         directory: URL?,
         hasClipboard: Bool,
         hasOtherPane: Bool,
+        canCompareWithOtherPane: Bool = false,
         isRemoteDirectory: Bool = false,
         isCloudDirectory: Bool = false,
         isArchiveDirectory: Bool = false,
@@ -435,6 +438,25 @@ public final class FileContextMenu: NSObject {
                 add(sub, GotooL10n.text("contextMenu.otherAppEllipsis", defaultValue: "Other…"), #selector(actOpenWithOther), enabled: true)
                 openWithItem.submenu = sub
                 menu.addItem(openWithItem)
+            }
+
+            let allLocalRegularFiles = entries.allSatisfy {
+                !$0.isRemote && !$0.isArchiveMember && !$0.isEffectiveFolder && $0.url.isFileURL
+            }
+            if entries.count == 2 && allLocalRegularFiles {
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.compare", defaultValue: "Compare"),
+                    #selector(actCompareSelectedFiles),
+                    enabled: true
+                )
+            } else if single && allLocalRegularFiles && hasOtherPane && canCompareWithOtherPane {
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.compareWithOtherPane", defaultValue: "Compare with Other Pane"),
+                    #selector(actCompareWithOtherPane),
+                    enabled: true
+                )
             }
 
             menu.addItem(.separator())
@@ -1405,6 +1427,8 @@ public final class FileContextMenu: NSObject {
     @objc private func actCloudTrash() { onAction?(.cloudTrash) }
     @objc private func actCloudDelete() { onAction?(.cloudDelete) }
     @objc private func actCalcHash() { onAction?(.calculateHash) }
+    @objc private func actCompareSelectedFiles() { onAction?(.compareSelectedFiles) }
+    @objc private func actCompareWithOtherPane() { onAction?(.compareWithOtherPane) }
     @objc private func actCopyPosix() { onAction?(.copyPath(.posix)) }
     @objc private func actCopyShell() { onAction?(.copyPath(.shellEscaped)) }
     @objc private func actCopyFilename() { onAction?(.copyPath(.filename)) }

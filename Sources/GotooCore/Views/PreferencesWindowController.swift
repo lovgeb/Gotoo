@@ -166,8 +166,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var terminalChoices: [(name: String, path: String)] = []
     private var shellChoices: [(name: String, path: String)] = []
     private var editorChoices: [(name: String, path: String)] = []
+    private var diffToolChoices: [DetectedDiffTool] = []
     private var customTerminalCommandField: GotooCapsuleTextField?
     private var customTerminalCommandDebounce: DispatchWorkItem?
+    private var customDiffCommandField: GotooCapsuleTextField?
+    private var customDiffCommandDebounce: DispatchWorkItem?
     private var sshDefaultUsernameField: GotooCapsuleTextField?
     private var sshDefaultUsernameDebounce: DispatchWorkItem?
     private var newColorRuleExtField: GotooCapsuleTextField?
@@ -849,12 +852,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         hiddenPatternsDebounce = nil
         customTerminalCommandDebounce?.cancel()
         customTerminalCommandDebounce = nil
+        customDiffCommandDebounce?.cancel()
+        customDiffCommandDebounce = nil
         sshDefaultUsernameDebounce?.cancel()
         sshDefaultUsernameDebounce = nil
         aiIgnoreDebounce?.cancel()
         aiIgnoreDebounce = nil
         hiddenPatternsField = nil
         customTerminalCommandField = nil
+        customDiffCommandField = nil
         sshDefaultUsernameField = nil
         ollamaURLField = nil
         ollamaModelField = nil
@@ -1764,6 +1770,66 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 URL(fileURLWithPath: $0.path).standardizedFileURL.path == stdResolvedEditorPath
             }) ?? 0
 
+        diffToolChoices = DiffToolService.detectInstalledTools()
+        let autoDiffLabel: String = {
+            if let detectedDefault = diffToolChoices.first {
+                return String(
+                    format: GotooL10n.text("prefs.general.diffTool.autoDetected", defaultValue: "Auto-Detect (%@)"),
+                    detectedDefault.displayName
+                )
+            }
+            return GotooL10n.text("prefs.general.diffTool.autoNone", defaultValue: "Auto-Detect (None Found)")
+        }()
+        let customDiffLabel = GotooL10n.text("prefs.general.diffTool.customOption", defaultValue: "Custom Command")
+        let diffPopupItems = [autoDiffLabel] + diffToolChoices.map(\.displayName) + [customDiffLabel]
+        let trimmedDiffPreset = settings.diffToolPreset.trimmingCharacters(in: .whitespacesAndNewlines)
+        let selectedDiffIdx: Int = {
+            if trimmedDiffPreset == DiffToolPreset.custom.rawValue {
+                return diffPopupItems.count - 1
+            }
+            if let preset = DiffToolPreset(rawValue: trimmedDiffPreset),
+                let matchIdx = diffToolChoices.firstIndex(where: { $0.preset == preset })
+            {
+                return matchIdx + 1
+            }
+            return 0
+        }()
+        let diffToolSubtitle: String = {
+            if trimmedDiffPreset == DiffToolPreset.custom.rawValue {
+                return settings.customDiffToolCommand.isEmpty
+                    ? GotooL10n.text("prefs.general.diffTool.customEmptySub", defaultValue: "Enter a custom CLI command with $left and $right below")
+                    : settings.customDiffToolCommand
+            }
+            if let preset = DiffToolPreset(rawValue: trimmedDiffPreset),
+                let matched = diffToolChoices.first(where: { $0.preset == preset })
+            {
+                return (matched.executablePath as NSString).abbreviatingWithTildeInPath
+            }
+            if let detectedDefault = diffToolChoices.first {
+                return (detectedDefault.executablePath as NSString).abbreviatingWithTildeInPath
+            }
+            return GotooL10n.text(
+                "prefs.general.diffTool.noneSub",
+                defaultValue: "No supported diff tool detected (Kaleidoscope, Beyond Compare, FileMerge, Araxis Merge, VS Code, Cursor)"
+            )
+        }()
+
+        let diffCmdField = GotooCapsuleTextField()
+        diffCmdField.font = DesignTokens.fontMonoDigits(11.5)
+        diffCmdField.placeholderString = GotooL10n.text(
+            "prefs.general.diffTool.customCmdPlaceholder",
+            defaultValue: "e.g. /usr/local/bin/ksdiff $left $right"
+        )
+        diffCmdField.stringValue = settings.customDiffToolCommand
+        diffCmdField.onTextChanged = { [weak self] _ in
+            self?.scheduleCommitCustomDiffCommand()
+        }
+        diffCmdField.onEndEditing = { [weak self] _ in
+            self?.customDiffCommandDebounce?.cancel()
+            self?.commitCustomDiffCommand()
+        }
+        self.customDiffCommandField = diffCmdField
+
         y = addSettingGroup(
             [
                 .segmented(
@@ -1792,6 +1858,30 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.customEditorApp = choice.path }
                     self.showPage(.general, preserveScroll: true)
                 },
+                .popup(
+                    title: GotooL10n.text("prefs.general.diffTool.title", defaultValue: "External Diff Tool"),
+                    subtitle: diffToolSubtitle,
+                    items: diffPopupItems,
+                    selectedIndex: selectedDiffIdx
+                ) { [weak self] idx, _ in
+                    guard let self else { return }
+                    if idx == 0 {
+                        AppState.shared.updateSettings { $0.diffToolPreset = "" }
+                    } else if idx == self.diffToolChoices.count + 1 {
+                        AppState.shared.updateSettings { $0.diffToolPreset = DiffToolPreset.custom.rawValue }
+                    } else if let choice = self.diffToolChoices[safe: idx - 1] {
+                        AppState.shared.updateSettings { $0.diffToolPreset = choice.preset.rawValue }
+                    }
+                    self.showPage(.general, preserveScroll: true)
+                },
+                .textField(
+                    title: GotooL10n.text("prefs.general.diffTool.customCmdTitle", defaultValue: "Custom Diff Command"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.diffTool.customCmdSub",
+                        defaultValue: "Supports $left and $right placeholders; executed directly without shell interpolation"
+                    ),
+                    field: diffCmdField
+                ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading(
@@ -5474,6 +5564,26 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cmd = customTerminalCommandField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         AppState.shared.updateSettings { $0.customTerminalCommand = cmd }
         AppState.shared.notifyTerminalSettingsChanged()
+    }
+
+    private func scheduleCommitCustomDiffCommand() {
+        customDiffCommandDebounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.commitCustomDiffCommand()
+        }
+        customDiffCommandDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: item)
+    }
+
+    private func commitCustomDiffCommand() {
+        guard let customDiffCommandField else { return }
+        let cmd = customDiffCommandField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        AppState.shared.updateSettings {
+            $0.customDiffToolCommand = cmd
+            if !cmd.isEmpty && $0.diffToolPreset.isEmpty {
+                $0.diffToolPreset = DiffToolPreset.custom.rawValue
+            }
+        }
     }
 
     @objc private func setAsDefaultFileManagerClicked() {
