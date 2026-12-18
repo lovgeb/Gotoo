@@ -56,8 +56,10 @@
 - **右侧栏硬性最小宽度与窄宽纯图标适配**：
   - 右侧栏受硬性最小宽度保护（常规窗口 `DesignTokens.previewMinWidth = 220pt`，紧凑窗口 `DesignTokens.previewCompactMinWidth = 208pt`），窗口缩放与拖拽分栏条时均不得压缩至阈值以下。
   - 在窄宽态（`< 246pt`）下，检查器（`PreviewPanelView` 操作栏及 `clearTagBtn` / `downloadPreviewBtn`）、内置计算器插件（`soulver-calculator` 通过 `.app-shell.tier-icon-only`）及未来所有右侧栏插件控件**必须仅显示图标、隐藏文字标签**并保留完整 Tooltip 提示，禁止文字截断或溢出重叠。
-- **半屏及更窄窗口自动紧凑左侧栏**：
-  - 当窗口内容宽度 `<= max(756, ceil(screenVisibleWidth * 0.5))`（含多显示器切换或分辨率变更）时，`SidebarView` 自动以 `62pt` 紧凑图标栏（`isCompactRail`）显示，同时保留桌面宽度记忆与 `sidebarCompactRail` 偏好不被覆盖；窗口恢复大于半屏时自动还原。
+- **默认三栏展开与双侧栏三态自适应（硬约束）**：
+  - 默认启动及新装配置下，左中右三栏默认全部展开（`showSidebar = true`、`showPreview = true`、桌面态默认最佳宽度）。
+  - 左右双栏统一支持三态（`ColumnDisplayState`：`hidden` / `compactMin` / `optimal`），中栏自适应填充剩余可用宽度。
+  - 当窗口内容宽度 `<= min(1040, max(756, ceil(screenVisibleWidth * 0.5)))`（覆盖 MacBook 1/2 左右分屏、1/4 角落分屏以及大屏窄分屏，不含上下半屏与 27"+ 外接屏 `1240pt` 默认启动）时，已展开的左侧栏自动切至 `62pt` 紧凑图标栏（`.compactMin`）、已展开的右侧栏自动切至最小宽（`.compactMin`：`208pt`/`220pt`），隐藏栏保持隐藏，同时保留桌面宽度记忆与偏好不被覆盖；窗口恢复宽于阈值时自动还原。
 
 ---
 

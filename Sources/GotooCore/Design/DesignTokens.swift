@@ -445,9 +445,13 @@ public enum DesignTokens {
     public static let previewDefaultWidth: CGFloat = 280
     public static let previewMinWidth: CGFloat = 220
     public static let previewCompactMinWidth: CGFloat = 208
+    public static let previewCompactIconOnlyThreshold: CGFloat = 246
+    public static let previewOptimalMinWidth: CGFloat = 246
     public static let previewMaxWidth: CGFloat = 460
     public static let centerMinWidth: CGFloat = 420
     public static let centerCompactMinWidth: CGFloat = 288
+    public static let splitScreenAutoCompactMinWidth: CGFloat = 756
+    public static let splitScreenAutoCompactMaxWidth: CGFloat = 1040
 
     // MARK: - 无障碍非色彩视觉提示令牌（WCAG 2.2 SC 1.4.1）
 

@@ -1515,6 +1515,7 @@ public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
     public var sidebarCompactRail: Bool
     public var showPreview: Bool
     public var previewWidth: Double
+    public var previewCompactWidth: Bool
     public var rightPanelMode: RightPanelMode
     public var showStash: Bool
     public var activeTabIndex: Int
@@ -1526,6 +1527,7 @@ public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
         sidebarCompactRail: Bool = false,
         showPreview: Bool = true,
         previewWidth: Double = Double(DesignTokens.previewDefaultWidth),
+        previewCompactWidth: Bool = false,
         rightPanelMode: RightPanelMode = .preview,
         showStash: Bool = false,
         activeTabIndex: Int = 0
@@ -1536,13 +1538,15 @@ public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
         self.sidebarCompactRail = sidebarCompactRail
         self.showPreview = showPreview
         self.previewWidth = previewWidth
+        self.previewCompactWidth = previewCompactWidth
         self.rightPanelMode = rightPanelMode
         self.showStash = showStash
         self.activeTabIndex = activeTabIndex
     }
 
     private enum CodingKeys: String, CodingKey {
-        case windowFrame, showSidebar, sidebarWidth, sidebarCompactRail, showPreview, previewWidth, rightPanelMode, showStash, activeTabIndex
+        case windowFrame, showSidebar, sidebarWidth, sidebarCompactRail, showPreview, previewWidth, previewCompactWidth, rightPanelMode, showStash,
+            activeTabIndex
     }
 
     public init(from decoder: Decoder) throws {
@@ -1553,6 +1557,7 @@ public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
         sidebarCompactRail = try c.decodeIfPresent(Bool.self, forKey: .sidebarCompactRail) ?? false
         showPreview = try c.decodeIfPresent(Bool.self, forKey: .showPreview) ?? true
         previewWidth = try c.decodeIfPresent(Double.self, forKey: .previewWidth) ?? Double(DesignTokens.previewDefaultWidth)
+        previewCompactWidth = try c.decodeIfPresent(Bool.self, forKey: .previewCompactWidth) ?? false
         rightPanelMode = try c.decodeIfPresent(RightPanelMode.self, forKey: .rightPanelMode) ?? .preview
         showStash = try c.decodeIfPresent(Bool.self, forKey: .showStash) ?? false
         activeTabIndex = try c.decodeIfPresent(Int.self, forKey: .activeTabIndex) ?? 0

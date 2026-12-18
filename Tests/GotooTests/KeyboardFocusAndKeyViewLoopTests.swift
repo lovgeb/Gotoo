@@ -629,10 +629,18 @@ struct KeyboardFocusAndKeyViewLoopTests {
     @Test("MainWindowController maintains a closed deterministic key-view loop across toggles")
     func mainWindowKeyViewLoop() throws {
         GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
-        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+        let origSettings = AppState.shared.settings
+        defer {
+            GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil
+            AppState.shared.updateSettings { $0 = origSettings }
+        }
 
         let controller = MainWindowController()
         let win = try #require(controller.window)
+        defer {
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+        }
 
         let initial = walkKeyViewLoop(in: win)
         #expect(initial.closed)

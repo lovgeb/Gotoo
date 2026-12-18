@@ -10292,6 +10292,40 @@
         }
       }
     },
+    "menu.view.inspectorCompactMin": {
+      "comment": "Set right inspector to minimum width menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minimum Width"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最小宽"
+          }
+        }
+      }
+    },
+    "menu.view.inspectorOptimalWidth": {
+      "comment": "Set right inspector to optimal width menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optimal Width"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认最佳宽"
+          }
+        }
+      }
+    },
     "menu.view.inspectorRatioFormat": {
       "comment": "Right inspector ratio menu item format",
       "localizations": {
@@ -10543,6 +10577,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "显示隐藏项 (%d)"
+          }
+        }
+      }
+    },
+    "menu.view.sidebarCompactMin": {
+      "comment": "Set sidebar to compact minimum rail width menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minimum Width (Compact Rail)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最小宽（紧凑图标栏）"
+          }
+        }
+      }
+    },
+    "menu.view.sidebarOptimalWidth": {
+      "comment": "Set sidebar to optimal width menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optimal Width"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认最佳宽"
           }
         }
       }

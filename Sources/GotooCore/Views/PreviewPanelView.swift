@@ -588,7 +588,7 @@ public final class PreviewPanelView: NSView {
             return .tight
         }
         if windowTypographyTier != .standard
-            || (cardWidth > 20 && cardWidth < 246)
+            || (cardWidth > 20 && cardWidth < DesignTokens.previewCompactIconOnlyThreshold)
             || (cardHeight > 20 && cardHeight < 380)
             || (isBottomPanelVisible && (cardHeight <= 20 || cardHeight < 500))
         {
@@ -1003,7 +1003,7 @@ public final class PreviewPanelView: NSView {
     public override func layout() {
         let cardW = bounds.width > 20 ? max(0, bounds.width - DesignTokens.windowEdgeMargin) : cardContainer.bounds.width
         if cardW > 20 {
-            let compact = cardW < 246
+            let compact = cardW < DesignTokens.previewCompactIconOnlyThreshold
             if compact != isCompactInspector {
                 isCompactInspector = compact
                 applyCompactInspectorMode(compact)

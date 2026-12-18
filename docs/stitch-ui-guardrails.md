@@ -54,15 +54,23 @@
 
 ---
 
-## 4. Half-Screen Auto-Compact Left Sidebar
+## 4. Default Three-Column Expansion & Smart Split-Screen Auto-Compact Side Columns
 
 **中文规范**
-- 当窗口宽度满足 `windowWidth <= max(756, ceil(screenVisibleWidth * 0.5))`（含窗口移动至其他显示器或屏幕参数变化）时，左侧边栏（`SidebarView`）自动切换为 `62pt` 紧凑图标栏模式（`isCompactRail`），保证中心浏览区与右侧栏可用空间。
-- 自动紧凑模式**不得覆盖**用户持久化的桌面展开宽度 `sidebarWidth` 或 `sidebarCompactRail` 设置；当窗口重新大于半屏阈值时，自动还原到桌面侧栏状态。
+- 默认启动及新装配置下，左、中、右三栏默认全部展开（`showSidebar = true`、`showPreview = true`），左右两栏均支持统一三态（`ColumnDisplayState`：隐藏 `hidden` / 最小宽 `compactMin` / 默认最佳宽 `optimal`），中栏根据左右两栏宽度自适应调整。
+- 当窗口内容宽度满足 `windowWidth <= min(1040, max(756, ceil(screenVisibleWidth * 0.5)))`（覆盖 MacBook 1/2 左右分屏与 1/4 角落分屏，含窗口移动至其他显示器或屏幕参数变化；不误伤上下半屏或 2560pt/3440pt 大屏默认 `1240pt` 启动）时：
+  - 已展开的左侧栏（`SidebarView`）自动切换为 `62pt` 紧凑图标栏（`.compactMin`）；
+  - 已展开的右侧栏（`RightPanelContainerView`）自动切换为最小宽（`.compactMin`：紧凑窗口 `208pt`、常规窗口 `220pt`），所有右栏视图切换纯图标紧凑态；
+  - 处于隐藏态的栏保持隐藏不强行弹出；在分屏态下新打开右栏面板亦默认以 `.compactMin` 展开以保障中栏空间。
+- 自动分屏紧凑模式**不得覆盖**用户持久化的桌面宽度与模式偏好（`sidebarWidth`、`sidebarCompactRail`、`previewWidth`、`previewCompactWidth`）；当窗口重新大于分屏阈值时，左右两栏自动还原至桌面态。
 
 **English Specification**
-- When `windowWidth <= max(756, ceil(screenVisibleWidth * 0.5))` (checked on resize, screen move, and screen parameter changes), `SidebarView` automatically collapses into `62pt` compact icon-rail mode (`isCompactRail`).
-- Auto-compact state must NOT overwrite persisted desktop `sidebarWidth` or `sidebarCompactRail` settings, and restores automatically once the window expands past the half-screen threshold.
+- Fresh installs and default launches expand all three columns (left sidebar, center workspace, right panel) at optimal widths (`showSidebar = true`, `showPreview = true`). Both side columns share a unified three-state model (`ColumnDisplayState`: `hidden`, `compactMin`, `optimal`) while the center column adapts dynamically.
+- When `windowWidth <= min(1040, max(756, ceil(screenVisibleWidth * 0.5)))` (covering MacBook 1/2 left/right split and 1/4 corner split across resize, screen move, and screen profile changes, without false-triggering on top/bottom half splits or default `1240pt` launches on large 2560pt/3440pt monitors):
+  - An expanded left sidebar collapses into `62pt` compact icon-rail mode (`.compactMin`);
+  - An expanded right panel switches to `.compactMin` (`208pt` / `220pt`) with icon-only header/action chrome;
+  - Hidden side columns stay hidden, and newly opened right-panel modes during split-screen open at `.compactMin`.
+- Auto-compact state must NOT overwrite persisted desktop `sidebarWidth`, `sidebarCompactRail`, `previewWidth`, or `previewCompactWidth` settings, and restores automatically once the window expands past the threshold.
 
 ---
 

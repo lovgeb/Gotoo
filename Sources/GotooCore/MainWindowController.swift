@@ -52,7 +52,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var contextMenuTarget: (paneID: UUID, entries: [FileEntry])?
 
     private var sidebarVisible: Bool = true
-    private var previewVisible: Bool = false
+    private var previewVisible: Bool = true
     private var rightPanelMode: RightPanelMode = .preview
     private var rightPanelAutoOpenedFromFileSelection = false
     private var rightPanelModeBeforeFileAutoOpen: RightPanelMode = .preview
@@ -67,7 +67,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         (startDate: Date, duration: TimeInterval, startH: CGFloat, targetH: CGFloat, startAlpha: CGFloat, targetAlpha: CGFloat, hidingOnComplete: Bool)?
     nonisolated(unsafe) private var bottomAIAnimTimer: DispatchSourceTimer?
     private var isCompactWindowMode: Bool = false
-    public private(set) var isAutoCompactSidebarMode: Bool = false
+    public private(set) var isAutoCompactColumnsMode: Bool = false
+    public var isAutoCompactSidebarMode: Bool { isAutoCompactColumnsMode }
+    public var isAutoCompactRightPanelMode: Bool { isAutoCompactColumnsMode }
+    public private(set) var currentWindowSplitClassification: WindowSplitClassification = .standard
     public private(set) var currentTypographyTier: TypographyTier = .standard
     private var workspacePopover: WorkspacePopoverController?
     private var stashSmartClassifyRequestGeneration: Int = 0
@@ -81,6 +84,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public private(set) var hasBootstrapped = false
     private var isDraggingSidebarDivider = false
     private var sidebarDividerMovedDuringDrag = false
+    private var isDraggingRightDivider = false
+    private var rightDividerMovedDuringDrag = false
     private var isSnappingSidebarWidth = false
     private var sidebarSnapState: (startDate: Date, duration: TimeInterval, startW: CGFloat, targetW: CGFloat)?
     nonisolated(unsafe) private var sidebarSnapTimer: DispatchSourceTimer?
@@ -167,6 +172,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var lastFolderBriefKeyByPane: [UUID: PaneAIRequestKey] = [:]
     private var cachedFolderBriefByPane: [UUID: FolderBrief] = [:]
     internal var screenVisibleWidthOverrideForTesting: CGFloat?
+    internal var screenVisibleSizeOverrideForTesting: NSSize?
+
+    public var currentSidebarColumnState: ColumnDisplayState {
+        guard sidebarVisible, !sidebarView.isHidden else { return .hidden }
+        return sidebarView.isCompactRail ? .compactMin : .optimal
+    }
+
+    public var isRightPanelCompactMin: Bool {
+        previewVisible
+            && !rightPanelContainer.isHidden
+            && rightPanelContainer.bounds.width > 0
+            && rightPanelContainer.bounds.width < DesignTokens.previewCompactIconOnlyThreshold
+    }
+
+    public var currentRightPanelColumnState: ColumnDisplayState {
+        guard previewVisible, !rightPanelContainer.isHidden else { return .hidden }
+        return isRightPanelCompactMin ? .compactMin : .optimal
+    }
     nonisolated(unsafe) private var windowCloseObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var appDidBecomeActiveObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var filePromiseObserver: (any NSObjectProtocol)?
@@ -302,6 +325,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func buildWindowHierarchy() {
         guard let window, let root = window.contentView else { return }
         root.wantsLayer = true
+        isApplyingResponsiveLayout = true
+        isApplyingRightPanelLayout = true
 
         mainSplitView.isVertical = true
         mainSplitView.dividerStyle = .thin
@@ -338,6 +363,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         contentSplitView.isVertical = true
         contentSplitView.dividerStyle = .thin
         contentSplitView.delegate = self
+        contentSplitView.onInteractiveDragDidBegin = { [weak self] dividerIndex in
+            guard let self, dividerIndex == 0 else { return }
+            self.isDraggingRightDivider = true
+            self.rightDividerMovedDuringDrag = false
+        }
+        contentSplitView.onInteractiveDragDidEnd = { [weak self] dividerIndex in
+            guard let self, dividerIndex == 0 else { return }
+            self.handleRightPanelInteractiveDragDidEnd()
+        }
+        contentSplitView.onDividerDoubleClick = { [weak self] dividerIndex in
+            guard let self, dividerIndex == 0 else { return }
+            self.toggleRightPanelOptimalWidth()
+        }
         contentSplitView.onProgrammaticDividerDidChange = { [weak self] _ in
             guard let self else { return }
             self.handleProgrammaticSplitResize(self.contentSplitView)
@@ -362,6 +400,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             rightColumnView.addSubview(v)
         }
 
+        mainSplitView.frame = root.bounds
         mainSplitView.addArrangedSubview(sidebarView)
         mainSplitView.addArrangedSubview(rightColumnView)
         mainSplitView.setHoldingPriority(.defaultLow + 10, forSubviewAt: 0)
@@ -398,6 +437,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             window.center()
         }
         window.layoutIfNeeded()
+        isApplyingResponsiveLayout = false
+        isApplyingRightPanelLayout = false
         applyWindowTypographyTier(currentTypographyTier)
         applyInitialSplitPositions()
         syncWorkspaceSwitcher()
@@ -409,7 +450,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         updateResponsiveLayoutMode(windowSize: root.bounds.size)
         sidebarView.headerHeight = effectiveToolbarHeight
 
-        let wantCompact = state.settings.sidebarCompactRail || isAutoCompactSidebarMode
+        let wantCompact = state.settings.sidebarCompactRail || isAutoCompactColumnsMode
         isApplyingResponsiveLayout = true
         mainSplitView.frame = root.bounds
         let sw =
@@ -442,15 +483,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         layoutRightColumn()
         isApplyingRightPanelLayout = true
         if previewVisible {
+            rightPanelContainer.isHidden = false
+            rightPanelContainer.setContainerVisible(true)
             let divT = contentSplitView.dividerThickness
-            let maxAllowed = max(effectivePreviewMinWidth, contentSplitView.bounds.width - effectiveCenterMinWidth - divT)
-            let pw = min(maxAllowed, CGFloat(max(Double(DesignTokens.previewMinWidth), state.settings.previewWidth)))
+            let pw = resolvedTargetRightPanelWidth()
             let centerW = max(effectiveCenterMinWidth, contentSplitView.bounds.width - divT - pw)
             workspaceContainer.frame = NSRect(x: 0, y: 0, width: centerW, height: contentSplitView.bounds.height)
             rightPanelContainer.frame = NSRect(x: centerW + divT, y: 0, width: pw, height: contentSplitView.bounds.height)
             contentSplitView.adjustSubviews()
             contentSplitView.setPosition(centerW, ofDividerAt: 0)
         } else {
+            rightPanelContainer.isHidden = true
+            rightPanelContainer.setContainerVisible(false)
             workspaceContainer.frame = contentSplitView.bounds
             contentSplitView.adjustSubviews()
         }
@@ -626,6 +670,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.detachFromSharedParent()
         }
         workspaceGrid.stopAllWatchers()
+        splitSaveDebounceWork?.cancel()
+        splitSaveDebounceWork = nil
         workspaceSwitcherSyncDebounceWork?.cancel()
         workspaceSwitcherSyncDebounceWork = nil
         cancelSidebarSnapAnimation()
@@ -802,18 +848,74 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         bottomAIPanel.setTypographyTier(tier)
     }
 
-    private func currentScreenVisibleWidth() -> CGFloat {
-        if let override = screenVisibleWidthOverrideForTesting, override > 0 {
+    private func currentScreenVisibleSize() -> NSSize {
+        if let override = screenVisibleSizeOverrideForTesting, override.width > 0, override.height > 0 {
             return override
         }
-        if let screen = window?.screen ?? NSScreen.main ?? NSScreen.screens.first {
-            return screen.visibleFrame.width
-        }
-        return 1512
+        let screenVisible = (window?.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+        let width = (screenVisibleWidthOverrideForTesting.flatMap { $0 > 0 ? $0 : nil }) ?? screenVisible?.width ?? 1512
+        let height = screenVisible?.height ?? 982
+        return NSSize(width: width, height: height)
     }
 
     internal func autoCompactSidebarWidthThreshold() -> CGFloat {
-        max(756, ceil(currentScreenVisibleWidth() * 0.5))
+        ThreeColumnLayoutPolicy.autoCompactWidthThreshold(forScreenVisibleWidth: currentScreenVisibleSize().width)
+    }
+
+    internal func autoCompactColumnsWidthThreshold() -> CGFloat {
+        autoCompactSidebarWidthThreshold()
+    }
+
+    private func preferredOptimalRightPanelWidth() -> CGFloat {
+        let saved = CGFloat(state.settings.previewWidth)
+        let baseline = saved >= DesignTokens.previewOptimalMinWidth ? saved : DesignTokens.previewDefaultWidth
+        return min(DesignTokens.previewMaxWidth, max(DesignTokens.previewOptimalMinWidth, baseline))
+    }
+
+    private func resolvedTargetRightPanelWidth(preferredMinWidth: CGFloat? = nil, forceCompact: Bool? = nil) -> CGFloat {
+        let wantCompact = forceCompact ?? (isAutoCompactColumnsMode || state.settings.previewCompactWidth)
+        let divT = contentSplitView.dividerThickness
+        let availableW = contentSplitView.bounds.width
+        let minW = effectivePreviewMinWidth
+        let maxAllowed =
+            availableW > 0
+            ? max(minW, min(DesignTokens.previewMaxWidth, availableW - effectiveCenterMinWidth - divT))
+            : DesignTokens.previewMaxWidth
+        if wantCompact {
+            return min(maxAllowed, minW)
+        }
+        let base = preferredOptimalRightPanelWidth()
+        let desired = preferredMinWidth.map { max(base, $0) } ?? base
+        return min(maxAllowed, max(minW, desired))
+    }
+
+    private func applyRightPanelWidth(_ targetW: CGFloat) {
+        guard previewVisible, !rightPanelContainer.isHidden else { return }
+        if rightColumnView.bounds.width > 0,
+            abs(contentSplitView.frame.width - rightColumnView.bounds.width) > 0.5
+        {
+            contentSplitView.frame.size.width = rightColumnView.bounds.width
+        }
+        let divT = contentSplitView.dividerThickness
+        let totalW = contentSplitView.bounds.width
+        guard totalW > divT else { return }
+        let maxAllowed = max(effectivePreviewMinWidth, totalW - effectiveCenterMinWidth - divT)
+        let clampedW = min(maxAllowed, max(effectivePreviewMinWidth, targetW))
+        let centerW = max(effectiveCenterMinWidth, totalW - divT - clampedW)
+        isApplyingRightPanelLayout = true
+        defer { isApplyingRightPanelLayout = false }
+        if contentSplitView.isSubviewCollapsed(rightPanelContainer) || rightPanelContainer.frame.width <= 0 {
+            workspaceContainer.frame = NSRect(x: 0, y: 0, width: centerW, height: contentSplitView.bounds.height)
+            rightPanelContainer.frame = NSRect(
+                x: centerW + divT,
+                y: 0,
+                width: max(0, totalW - divT - centerW),
+                height: contentSplitView.bounds.height
+            )
+            contentSplitView.adjustSubviews()
+        }
+        contentSplitView.setPosition(centerW, ofDividerAt: 0)
+        contentSplitView.layoutSubtreeIfNeeded()
     }
 
     private func updateResponsiveLayoutMode(windowSize: NSSize) {
@@ -827,22 +929,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             applyWindowTypographyTier(desiredTypographyTier)
         }
 
-        let shouldBeCompact = windowWidth > 0 && windowWidth < DesignTokens.compactWindowWidthThreshold
-        let shouldAutoCompactSidebar = windowWidth > 0 && windowWidth <= autoCompactSidebarWidthThreshold()
-        let compactWindowChanged = shouldBeCompact != isCompactWindowMode
-        let autoCompactSidebarChanged = shouldAutoCompactSidebar != isAutoCompactSidebarMode
-        guard compactWindowChanged || autoCompactSidebarChanged else { return }
+        let decision = ThreeColumnLayoutPolicy.evaluate(
+            windowSize: windowSize,
+            screenVisibleSize: currentScreenVisibleSize(),
+            sidebarVisible: sidebarVisible,
+            desktopSidebarCompactRail: state.settings.sidebarCompactRail,
+            rightPanelVisible: previewVisible,
+            desktopRightCompactMin: state.settings.previewCompactWidth
+        )
+        currentWindowSplitClassification = decision.classification
+        let compactWindowChanged = decision.isCompactWindow != isCompactWindowMode
+        let autoCompactColumnsChanged = decision.autoCompactSideColumns != isAutoCompactColumnsMode
+        guard compactWindowChanged || autoCompactColumnsChanged else { return }
 
         cancelSidebarSnapAnimation()
         isApplyingResponsiveLayout = true
         defer { isApplyingResponsiveLayout = false }
-        isCompactWindowMode = shouldBeCompact
-        isAutoCompactSidebarMode = shouldAutoCompactSidebar
+        isCompactWindowMode = decision.isCompactWindow
+        isAutoCompactColumnsMode = decision.autoCompactSideColumns
         if windowSize.width > 0, windowSize.height > 0, mainSplitView.frame.size != windowSize {
             mainSplitView.frame = NSRect(origin: .zero, size: windowSize)
         }
-        if autoCompactSidebarChanged {
-            let wantCompactRail = shouldAutoCompactSidebar || state.settings.sidebarCompactRail
+        if autoCompactColumnsChanged {
+            let wantCompactRail = (decision.leftState == .compactMin)
             if sidebarVisible {
                 let targetSidebarW =
                     wantCompactRail
@@ -853,17 +962,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             sidebarView.setCompactRail(wantCompactRail)
             sidebarView.layoutSubtreeIfNeeded()
+        } else {
+            mainSplitView.layoutSubtreeIfNeeded()
         }
-        if compactWindowChanged && !shouldBeCompact && previewVisible {
-            if rightColumnView.bounds.width > 0,
-                abs(contentSplitView.frame.width - rightColumnView.bounds.width) > 0.5
-            {
-                contentSplitView.frame.size.width = rightColumnView.bounds.width
-            }
-            let pw = CGFloat(max(Double(DesignTokens.previewMinWidth), state.settings.previewWidth))
-            let divT = contentSplitView.dividerThickness
-            contentSplitView.setPosition(max(DesignTokens.centerMinWidth, contentSplitView.bounds.width - divT - pw), ofDividerAt: 0)
-            contentSplitView.layoutSubtreeIfNeeded()
+
+        if previewVisible, !rightPanelContainer.isHidden,
+            autoCompactColumnsChanged || (compactWindowChanged && (decision.rightState == .compactMin || !decision.isCompactWindow))
+        {
+            let targetRightW = resolvedTargetRightPanelWidth(forceCompact: decision.rightState == .compactMin)
+            applyRightPanelWidth(targetRightW)
         }
         syncBarColumnSplitMetrics()
     }
@@ -941,7 +1048,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if previewVisible,
             !rightPanelContainer.isHidden,
             !contentSplitView.isSubviewCollapsed(rightPanelContainer),
-            !isApplyingRightPanelLayout
+            !isApplyingRightPanelLayout,
+            !isDraggingRightDivider
         {
             let divT = contentSplitView.dividerThickness
             let usableW = max(0, contentSplitView.bounds.width - divT)
@@ -1031,7 +1139,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let divT = splitView.dividerThickness
         let mins = minWidthsForSplitConstraint()
         if splitView === mainSplitView {
-            if !sidebarVisible || sidebarView.isHidden || splitView.isSubviewCollapsed(sidebarView) {
+            if !sidebarVisible || sidebarView.isHidden || (!isApplyingResponsiveLayout && splitView.isSubviewCollapsed(sidebarView)) {
                 sidebarView.frame = NSRect(x: 0, y: 0, width: 0, height: bounds.height)
                 rightColumnView.frame = bounds
                 return
@@ -1053,7 +1161,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         if splitView === contentSplitView {
-            if !previewVisible || rightPanelContainer.isHidden || splitView.isSubviewCollapsed(rightPanelContainer) {
+            if !previewVisible || rightPanelContainer.isHidden
+                || (!isApplyingRightPanelLayout && !isApplyingResponsiveLayout && splitView.isSubviewCollapsed(rightPanelContainer))
+            {
                 workspaceContainer.frame = bounds
                 rightPanelContainer.frame = NSRect(x: bounds.width, y: 0, width: 0, height: bounds.height)
                 return
@@ -1102,17 +1212,40 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if isDraggingSidebarDivider {
                 sidebarDividerMovedDuringDrag = true
             }
-            let isCollapsed = mainSplitView.isSubviewCollapsed(sidebarView) || sidebarView.isHidden
-            let effectiveVisible = !isCollapsed
-            if effectiveVisible != sidebarVisible {
-                sidebarVisible = effectiveVisible
-                toolbarView.setSidebarVisible(sidebarVisible)
-                statusBar.setSidebarVisible(sidebarVisible)
-                if !sidebarVisible {
-                    sidebarView.dismissCompactSearchPopoverIfNeeded()
+            if !isApplyingResponsiveLayout && !isApplyingWorkspaceLayout {
+                let isCollapsed = mainSplitView.isSubviewCollapsed(sidebarView) || sidebarView.isHidden
+                let effectiveVisible = !isCollapsed
+                if effectiveVisible != sidebarVisible {
+                    sidebarVisible = effectiveVisible
+                    toolbarView.setSidebarVisible(sidebarVisible)
+                    statusBar.setSidebarVisible(sidebarVisible)
+                    if !sidebarVisible {
+                        sidebarView.dismissCompactSearchPopoverIfNeeded()
+                    }
+                    syncWorkspace()
+                    window?.invalidateCursorRects(for: mainSplitView)
                 }
-                syncWorkspace()
-                window?.invalidateCursorRects(for: mainSplitView)
+            }
+        }
+        if resizedSplit === contentSplitView {
+            if isDraggingRightDivider {
+                rightDividerMovedDuringDrag = true
+            }
+            if !isApplyingRightPanelLayout && !isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && !isDraggingRightDivider {
+                let isRightCollapsed = contentSplitView.isSubviewCollapsed(rightPanelContainer) || rightPanelContainer.isHidden
+                let effectiveRightVisible = !isRightCollapsed
+                if effectiveRightVisible != previewVisible {
+                    previewVisible = effectiveRightVisible
+                    rightPanelContainer.isHidden = !previewVisible
+                    rightPanelContainer.setContainerVisible(previewVisible)
+                    if !previewVisible {
+                        rightPanelAutoOpenedFromFileSelection = false
+                        previewPanel.setPanelActive(false)
+                    }
+                    syncWorkspace()
+                    syncToolbarAndStatus()
+                    rebuildKeyViewLoop()
+                }
             }
         }
         if sidebarVisible && !sidebarView.isHidden && sidebarView.bounds.width > 0 {
@@ -1127,7 +1260,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             syncBarColumnSplitMetrics()
         }
 
-        if isDraggingSidebarDivider || isSnappingSidebarWidth {
+        if isDraggingSidebarDivider || isSnappingSidebarWidth || isDraggingRightDivider {
             return
         }
 
@@ -1201,21 +1334,34 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && resizedSplit === mainSplitView && sidebarVisible != state.settings.showSidebar)
             ? sidebarVisible : nil
         let newSidebarW: Double? =
-            (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && sidebarVisible && !isCompactWindowMode && !isAutoCompactSidebarMode
+            (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && sidebarVisible && !isCompactWindowMode && !isAutoCompactColumnsMode
                 && !sidebarView.isCompactRail
                 && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
             ? Double(sidebarView.bounds.width) : nil
         let newCompactRail: Bool? =
-            (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && !isAutoCompactSidebarMode && !isCompactWindowMode && sidebarVisible
+            (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && !isAutoCompactColumnsMode && !isCompactWindowMode && sidebarVisible
                 && !sidebarView.isHidden && sidebarView.bounds.width > 0
                 && sidebarView.isCompactRail != state.settings.sidebarCompactRail)
             ? sidebarView.isCompactRail : nil
+        let newShowPreview: Bool? =
+            (!isApplyingRightPanelLayout && !isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && resizedSplit === contentSplitView
+                && previewVisible != state.settings.showPreview)
+            ? previewVisible : nil
+        let canPersistRightWidth =
+            !isApplyingRightPanelLayout && !isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && !isAutoCompactColumnsMode
+            && !isCompactWindowMode && resizedSplit === contentSplitView && previewVisible && !rightPanelContainer.isHidden
+            && !contentSplitView.isSubviewCollapsed(rightPanelContainer) && rightPanelContainer.bounds.width > 0
+        let rightW = rightPanelContainer.bounds.width
         let newPreviewW: Double? =
-            (!isApplyingRightPanelLayout && !isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && resizedSplit === contentSplitView && previewVisible
-                && !rightPanelContainer.isHidden && !contentSplitView.isSubviewCollapsed(rightPanelContainer) && !isCompactWindowMode
-                && rightPanelContainer.bounds.width >= DesignTokens.previewMinWidth)
-            ? Double(rightPanelContainer.bounds.width) : nil
-        guard newShowSidebar != nil || newSidebarW != nil || newCompactRail != nil || newPreviewW != nil else { return }
+            (canPersistRightWidth && rightW >= DesignTokens.previewCompactIconOnlyThreshold)
+            ? Double(rightW) : nil
+        let newPreviewCompact: Bool? =
+            (canPersistRightWidth && (rightW < DesignTokens.previewCompactIconOnlyThreshold) != state.settings.previewCompactWidth)
+            ? (rightW < DesignTokens.previewCompactIconOnlyThreshold) : nil
+        guard
+            newShowSidebar != nil || newSidebarW != nil || newCompactRail != nil || newShowPreview != nil || newPreviewW != nil
+                || newPreviewCompact != nil
+        else { return }
 
         splitSaveDebounceWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -1224,7 +1370,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if let ss = newShowSidebar { s.showSidebar = ss }
                 if let sw = newSidebarW { s.sidebarWidth = sw }
                 if let cr = newCompactRail { s.sidebarCompactRail = cr }
+                if let sp = newShowPreview { s.showPreview = sp }
                 if let pw = newPreviewW { s.previewWidth = pw }
+                if let pc = newPreviewCompact { s.previewCompactWidth = pc }
             }
             if !self.isApplyingWorkspaceLayout {
                 self.syncWorkspaceSwitcher()
@@ -1295,6 +1443,91 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         snapSidebar(to: targetW, animated: true)
     }
 
+    private func handleRightPanelInteractiveDragDidEnd() {
+        let didMove = rightDividerMovedDuringDrag
+        isDraggingRightDivider = false
+        rightDividerMovedDuringDrag = false
+
+        let isCollapsed = contentSplitView.isSubviewCollapsed(rightPanelContainer) || rightPanelContainer.isHidden
+        if isCollapsed {
+            setRightPanelVisible(false)
+            if !isApplyingWorkspaceLayout {
+                syncWorkspaceSwitcher()
+            }
+            return
+        }
+
+        guard didMove else { return }
+
+        let currentW = rightPanelContainer.bounds.width
+        if currentW < DesignTokens.previewCompactIconOnlyThreshold {
+            applyRightPanelWidth(effectivePreviewMinWidth)
+            if !isAutoCompactColumnsMode {
+                state.updateSettings { $0.previewCompactWidth = true }
+            }
+        } else if !isAutoCompactColumnsMode && !isCompactWindowMode {
+            state.updateSettings { s in
+                s.previewCompactWidth = false
+                s.previewWidth = Double(currentW)
+            }
+        }
+        syncBarColumnSplitMetrics()
+        if !isApplyingWorkspaceLayout {
+            syncWorkspaceSwitcher()
+        }
+        syncToolbarAndStatus()
+    }
+
+    public func setSidebarColumnState(_ target: ColumnDisplayState) {
+        switch target {
+        case .hidden:
+            if sidebarVisible {
+                toggleSidebar()
+            }
+        case .compactMin:
+            setSidebarExpanded(false)
+        case .optimal:
+            setSidebarExpanded(true)
+        }
+    }
+
+    public func setRightPanelColumnState(_ target: ColumnDisplayState) {
+        switch target {
+        case .hidden:
+            setRightPanelVisible(false)
+        case .compactMin:
+            if !isAutoCompactColumnsMode {
+                state.updateSettings { $0.previewCompactWidth = true }
+            }
+            if !previewVisible {
+                setRightPanelVisible(true, forceCompactMin: true)
+            } else {
+                applyRightPanelWidth(effectivePreviewMinWidth)
+                syncBarColumnSplitMetrics()
+                syncToolbarAndStatus()
+            }
+        case .optimal:
+            if !isAutoCompactColumnsMode {
+                state.updateSettings { $0.previewCompactWidth = false }
+            }
+            if !previewVisible {
+                setRightPanelVisible(true, forceCompactMin: false)
+            } else {
+                applyRightPanelWidth(preferredOptimalRightPanelWidth())
+                syncBarColumnSplitMetrics()
+                syncToolbarAndStatus()
+            }
+        }
+    }
+
+    public func toggleRightPanelOptimalWidth() {
+        if !previewVisible || isRightPanelCompactMin {
+            setRightPanelColumnState(.optimal)
+        } else {
+            setRightPanelColumnState(.compactMin)
+        }
+    }
+
     public func setSidebarExpanded(_ expanded: Bool) {
         hasCustomSidebarWidthOverride = false
         if expanded {
@@ -1328,8 +1561,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func commitSidebarSnap(targetW: CGFloat) {
         cancelSidebarSnapAnimation()
         hasCustomSidebarWidthOverride = false
+        let wasVisible = sidebarVisible && !sidebarView.isHidden
         let targetCompact = targetW < DesignTokens.sidebarCompactRailSwitchThreshold
         isApplyingResponsiveLayout = true
+        sidebarView.isHidden = false
         mainSplitView.setPosition(targetW, ofDividerAt: 0)
         mainSplitView.layoutSubtreeIfNeeded()
         sidebarView.setCompactRail(targetCompact)
@@ -1341,10 +1576,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         state.updateSettings { s in
             s.showSidebar = true
-            if !isAutoCompactSidebarMode {
+            if !isAutoCompactColumnsMode {
                 s.sidebarCompactRail = targetCompact
             }
-            if !isCompactWindowMode && !isAutoCompactSidebarMode && !targetCompact && targetW >= DesignTokens.sidebarMinWidth {
+            if !isCompactWindowMode && !isAutoCompactColumnsMode && !targetCompact && targetW >= DesignTokens.sidebarMinWidth {
                 s.sidebarWidth = Double(targetW)
             }
         }
@@ -1359,6 +1594,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         syncToolbarAndStatus()
         window?.invalidateCursorRects(for: mainSplitView)
+        if !wasVisible {
+            rebuildKeyViewLoop()
+        }
     }
 
     private func stepSidebarSnapAnimation() {
@@ -1437,9 +1675,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.onStepSidebarWidth = { [weak self] delta in self?.stepSidebarSplit(delta: delta) }
         toolbarView.onSetSidebarRatio = { [weak self] ratio in self?.setSidebarSplitRatio(ratio) }
         toolbarView.onEqualizeMainSplit = { [weak self] in self?.equalizeMainSplit() }
+        toolbarView.onSetSidebarColumnState = { [weak self] state in self?.setSidebarColumnState(state) }
         toolbarView.onStepInspectorWidth = { [weak self] delta in self?.stepInspectorSplit(delta: delta) }
         toolbarView.onSetInspectorRatio = { [weak self] ratio in self?.setInspectorSplitRatio(ratio) }
         toolbarView.onEqualizeContentSplit = { [weak self] in self?.equalizeContentSplit() }
+        toolbarView.onSetRightPanelColumnState = { [weak self] state in self?.setRightPanelColumnState(state) }
         toolbarView.onToggleSyncBrowsing = { [weak self] in self?.state.toggleSyncBrowsing() }
         toolbarView.onToggleStash = { [weak self] in self?.toggleStashShelf() }
         toolbarView.onTogglePreview = { [weak self] in self?.togglePreview() }
@@ -4296,8 +4536,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             sidebarView.isHidden = !sidebarVisible
         }
         if sidebarVisible {
+            let wantCompact = state.settings.sidebarCompactRail || isAutoCompactColumnsMode
+            sidebarView.setCompactRail(wantCompact)
             let targetW =
-                sidebarView.isCompactRail
+                wantCompact
                 ? DesignTokens.sidebarCompactRailWidth
                 : preferredExpandedSidebarWidth()
             mainSplitView.setPosition(targetW, ofDividerAt: 0)
@@ -4323,7 +4565,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             !mainSplitView.isSubviewCollapsed(sidebarView),
             !sidebarView.isCompactRail,
             !isCompactWindowMode,
-            !isAutoCompactSidebarMode,
+            !isAutoCompactColumnsMode,
             !isDraggingSidebarDivider,
             !isSnappingSidebarWidth,
             !isApplyingResponsiveLayout,
@@ -4389,10 +4631,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         isApplyingResponsiveLayout = false
 
         state.updateSettings { s in
-            if !isAutoCompactSidebarMode {
+            if !isAutoCompactColumnsMode {
                 s.sidebarCompactRail = targetCompact
             }
-            if !isCompactWindowMode && !isAutoCompactSidebarMode && !targetCompact && targetW >= DesignTokens.sidebarMinWidth {
+            if !isCompactWindowMode && !isAutoCompactColumnsMode && !targetCompact && targetW >= DesignTokens.sidebarMinWidth {
                 s.sidebarWidth = Double(targetW)
             }
         }
@@ -4664,7 +4906,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         NotificationService.shared.pluginReminderPolicy()
     }
 
-    internal func setRightPanelVisible(_ visible: Bool, preferredMinWidth: CGFloat? = nil) {
+    internal func setRightPanelVisible(_ visible: Bool, preferredMinWidth: CGFloat? = nil, forceCompactMin: Bool? = nil) {
         previewVisible = visible
         if !visible {
             rightPanelAutoOpenedFromFileSelection = false
@@ -4678,11 +4920,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             rightPanelContainer.isHidden = false
             rightPanelContainer.setContainerVisible(true)
             let divT = contentSplitView.dividerThickness
-            let baseW = CGFloat(state.settings.previewWidth)
-            let desiredW = preferredMinWidth.map { max(baseW, $0) } ?? baseW
-            let maxAllowed = max(effectivePreviewMinWidth, contentSplitView.bounds.width - effectiveCenterMinWidth - divT)
-            let clampedW = min(maxAllowed, desiredW)
-            contentSplitView.setPosition(max(effectiveCenterMinWidth, contentSplitView.bounds.width - divT - clampedW), ofDividerAt: 0)
+            let totalW = contentSplitView.bounds.width
+            let clampedW = resolvedTargetRightPanelWidth(preferredMinWidth: preferredMinWidth, forceCompact: forceCompactMin)
+            let centerW = max(effectiveCenterMinWidth, totalW - divT - clampedW)
+            if totalW > divT, contentSplitView.isSubviewCollapsed(rightPanelContainer) || rightPanelContainer.frame.width <= 0 {
+                workspaceContainer.frame = NSRect(x: 0, y: 0, width: max(0, centerW), height: contentSplitView.bounds.height)
+                rightPanelContainer.frame = NSRect(
+                    x: max(0, centerW) + divT,
+                    y: 0,
+                    width: max(0, totalW - divT - max(0, centerW)),
+                    height: contentSplitView.bounds.height
+                )
+                contentSplitView.adjustSubviews()
+            }
+            contentSplitView.setPosition(centerW, ofDividerAt: 0)
         } else {
             rightPanelContainer.isHidden = true
             rightPanelContainer.setContainerVisible(false)
@@ -12820,10 +13071,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             : state.settings.sidebarWidth
         let savedSidebarW = max(Double(DesignTokens.sidebarMinWidth), min(Double(DesignTokens.sidebarMaxWidth), rawSidebarW))
         let rawPreviewW: Double =
-            (previewVisible && !isCompactWindowMode && rightPanelContainer.bounds.width >= DesignTokens.previewMinWidth)
+            (previewVisible && !isCompactWindowMode && !isAutoCompactColumnsMode
+                && rightPanelContainer.bounds.width >= DesignTokens.previewCompactIconOnlyThreshold)
             ? Double(rightPanelContainer.bounds.width)
             : state.settings.previewWidth
-        let savedPreviewW = max(Double(DesignTokens.previewMinWidth), min(Double(DesignTokens.previewMaxWidth), rawPreviewW))
+        let savedPreviewW = max(Double(DesignTokens.previewOptimalMinWidth), min(Double(DesignTokens.previewMaxWidth), rawPreviewW))
+        let savedCompactRail = isAutoCompactColumnsMode ? state.settings.sidebarCompactRail : sidebarView.isCompactRail
+        let savedPreviewCompact = isAutoCompactColumnsMode ? state.settings.previewCompactWidth : isRightPanelCompactMin
         let activeTabIdx = state.activeTabIndex ?? 0
         let frame =
             (window != nil && !(window!.styleMask.contains(.fullScreen)))
@@ -12833,9 +13087,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             windowFrame: frame,
             showSidebar: sidebarVisible,
             sidebarWidth: savedSidebarW,
-            sidebarCompactRail: sidebarView.isCompactRail,
+            sidebarCompactRail: savedCompactRail,
             showPreview: previewVisible,
             previewWidth: savedPreviewW,
+            previewCompactWidth: savedPreviewCompact,
             rightPanelMode: rightPanelMode,
             showStash: stashVisible,
             activeTabIndex: activeTabIdx
@@ -12860,7 +13115,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         let targetSidebarW = max(Double(DesignTokens.sidebarMinWidth), min(Double(DesignTokens.sidebarMaxWidth), layout.sidebarWidth))
-        let targetPreviewW = max(Double(DesignTokens.previewMinWidth), min(Double(DesignTokens.previewMaxWidth), layout.previewWidth))
+        let targetPreviewW = max(Double(DesignTokens.previewOptimalMinWidth), min(Double(DesignTokens.previewMaxWidth), layout.previewWidth))
 
         sidebarVisible = layout.showSidebar
         previewVisible = layout.showPreview
@@ -12890,6 +13145,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             s.sidebarCompactRail = layout.sidebarCompactRail
             s.showPreview = layout.showPreview
             s.previewWidth = targetPreviewW
+            s.previewCompactWidth = layout.previewCompactWidth
         }
 
         sidebarView.isHidden = !sidebarVisible
@@ -12906,7 +13162,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         layoutWindowSubtree()
 
-        let finalCompact = layout.sidebarCompactRail || isAutoCompactSidebarMode
+        let finalCompact = layout.sidebarCompactRail || isAutoCompactColumnsMode
         isApplyingResponsiveLayout = true
         if sidebarVisible {
             let appliedW =
@@ -12924,8 +13180,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         isApplyingRightPanelLayout = true
         if previewVisible {
             let divT = contentSplitView.dividerThickness
+            let finalCompactRight = layout.previewCompactWidth || isAutoCompactColumnsMode
             let maxAllowed = max(effectivePreviewMinWidth, contentSplitView.bounds.width - effectiveCenterMinWidth - divT)
-            let clampedW = min(maxAllowed, CGFloat(targetPreviewW))
+            let clampedW =
+                finalCompactRight
+                ? min(maxAllowed, effectivePreviewMinWidth)
+                : min(maxAllowed, CGFloat(targetPreviewW))
             contentSplitView.setPosition(max(effectiveCenterMinWidth, contentSplitView.bounds.width - divT - clampedW), ofDividerAt: 0)
             contentSplitView.layoutSubtreeIfNeeded()
         } else {

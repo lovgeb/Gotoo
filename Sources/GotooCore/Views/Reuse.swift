@@ -3594,6 +3594,8 @@ public final class GotooCanvasSplitView: NSSplitView {
     public var onInteractiveDragDidEnd: ((Int) -> Void)?
     /// 在折叠状态下的左边缘热区双击时的回调。
     public var onCollapsedLeadingEdgeDoubleClick: (() -> Void)?
+    /// 双击分栏分隔线时的回调（参数为 dividerIndex）。
+    public var onDividerDoubleClick: ((Int) -> Void)?
     /// 通过单点控制方法（步进、预设比例、均分）调整分栏位置后的回调。
     public var onProgrammaticDividerDidChange: ((Int) -> Void)?
     /// 单步调节的增量（默认 40pt）。
@@ -3917,6 +3919,17 @@ public final class GotooCanvasSplitView: NSSplitView {
             }
             window.invalidateCursorRects(for: self)
             return
+        }
+
+        if isVertical,
+            arrangedSubviews.count >= 2,
+            event.clickCount == 2,
+            let onDividerDoubleClick
+        {
+            for idx in 0..<(arrangedSubviews.count - 1) where dividerHitBandRect(at: idx).contains(localDown) {
+                onDividerDoubleClick(idx)
+                return
+            }
         }
 
         if isVertical,

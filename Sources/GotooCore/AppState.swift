@@ -93,20 +93,7 @@ public struct StashItem: Identifiable, Equatable, Sendable {
 @MainActor
 public final class AppState {
 
-    internal static let isRunningUnitTests: Bool = {
-        let env = ProcessInfo.processInfo.environment
-        if env["XCTestConfigurationFilePath"] != nil
-            || env["XCTestBundlePath"] != nil
-            || env["XCTestSessionIdentifier"] != nil
-        {
-            return true
-        }
-        let procName = ProcessInfo.processInfo.processName.lowercased()
-        if procName == "xctest" || procName.contains("testing-helper") {
-            return true
-        }
-        return NSClassFromString("XCTestCase") != nil
-    }()
+    internal static let isRunningUnitTests: Bool = SettingsStore.isRunningUnitTests
 
     public static let shared: AppState = {
         if isRunningUnitTests {
@@ -3048,6 +3035,7 @@ public final class AppState {
             if savedLayout.showSidebar != currentLayout.showSidebar
                 || (savedLayout.showSidebar && savedLayout.sidebarCompactRail != currentLayout.sidebarCompactRail)
                 || savedLayout.showPreview != currentLayout.showPreview
+                || (savedLayout.showPreview && savedLayout.previewCompactWidth != currentLayout.previewCompactWidth)
                 || savedLayout.rightPanelMode != currentLayout.rightPanelMode
                 || savedLayout.showStash != currentLayout.showStash
                 || (savedLayout.showSidebar && abs(savedLayout.sidebarWidth - currentLayout.sidebarWidth) > 6.0)

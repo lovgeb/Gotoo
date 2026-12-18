@@ -350,8 +350,9 @@ public struct UserSettings: Codable, Sendable {
     public var sidebarWidth: Double = Double(DesignTokens.sidebarDefaultWidth)
     public var sidebarCompactRail: Bool = false
     public var previewWidth: Double = Double(DesignTokens.previewDefaultWidth)
+    public var previewCompactWidth: Bool = false
     public var showSidebar: Bool = true
-    public var showPreview: Bool = false
+    public var showPreview: Bool = true
     public var alwaysShowPaneHeaders: Bool = false
     public var bottomAIPanelHeight: Double = 236
     public var bottomAIPanelMode: BottomAIPanelMode = .inbox
@@ -412,7 +413,8 @@ public struct UserSettings: Codable, Sendable {
         case showTailscaleInSidebar, showSSHConfigHosts, sshDefaultUsername, sshPreferredUsernames, customTailscaleCLIPath
         case tailscaleConnectionMode, tailscaleEmbeddedEnabled, tailscaleEmbeddedHostname, tailscaleEmbeddedControlURL, tailscaleEmbeddedTags,
             tailscaleEmbeddedOutbound
-        case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, showSidebar, showPreview, alwaysShowPaneHeaders, bottomAIPanelHeight,
+        case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, previewCompactWidth, showSidebar, showPreview, alwaysShowPaneHeaders,
+            bottomAIPanelHeight,
             bottomAIPanelMode
         case bookmarks, smartFolders, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths, savedServers, shortcutPreset,
             customShortcuts, ai
@@ -533,6 +535,7 @@ public struct UserSettings: Codable, Sendable {
         sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? Double(DesignTokens.sidebarDefaultWidth)
         sidebarCompactRail = try c.decodeIfPresent(Bool.self, forKey: .sidebarCompactRail) ?? false
         previewWidth = try c.decodeIfPresent(Double.self, forKey: .previewWidth) ?? Double(DesignTokens.previewDefaultWidth)
+        previewCompactWidth = try c.decodeIfPresent(Bool.self, forKey: .previewCompactWidth) ?? false
         showSidebar = try c.decodeIfPresent(Bool.self, forKey: .showSidebar) ?? true
         showPreview = try c.decodeIfPresent(Bool.self, forKey: .showPreview) ?? true
         alwaysShowPaneHeaders = try c.decodeIfPresent(Bool.self, forKey: .alwaysShowPaneHeaders) ?? false
@@ -751,7 +754,26 @@ public struct SettingsImportReport: Sendable {
 }
 
 public enum SettingsStore {
+    internal static let isRunningUnitTests: Bool = {
+        let env = ProcessInfo.processInfo.environment
+        if env["XCTestConfigurationFilePath"] != nil
+            || env["XCTestBundlePath"] != nil
+            || env["XCTestSessionIdentifier"] != nil
+        {
+            return true
+        }
+        let procName = ProcessInfo.processInfo.processName.lowercased()
+        if procName == "xctest" || procName.contains("testing-helper") {
+            return true
+        }
+        return NSClassFromString("XCTestCase") != nil
+    }()
+
     public static var defaultDirectory: URL {
+        if isRunningUnitTests {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("gotoo-xctest-support-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        }
         let base =
             FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)

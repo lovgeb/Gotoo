@@ -44,9 +44,11 @@ public final class ToolbarView: NSView {
     public var onStepSidebarWidth: ((CGFloat) -> Void)?
     public var onSetSidebarRatio: ((CGFloat) -> Void)?
     public var onEqualizeMainSplit: (() -> Void)?
+    public var onSetSidebarColumnState: ((ColumnDisplayState) -> Void)?
     public var onStepInspectorWidth: ((CGFloat) -> Void)?
     public var onSetInspectorRatio: ((CGFloat) -> Void)?
     public var onEqualizeContentSplit: (() -> Void)?
+    public var onSetRightPanelColumnState: ((ColumnDisplayState) -> Void)?
     public var onToggleSyncBrowsing: (() -> Void)?
     public var onToggleStash: (() -> Void)?
     public var onTogglePreview: (() -> Void)?
@@ -1071,6 +1073,28 @@ public final class ToolbarView: NSView {
                 self?.onEqualizeMainSplit?()
             }
         )
+        sidebarWidthItems.append(
+            HoverMenuActionItem(
+                id: "sidebar-state-min",
+                title: GotooL10n.text(
+                    "menu.view.sidebarCompactMin", defaultValue: "Minimum Width (Compact Rail)",
+                    comment: "Set sidebar to compact minimum rail width menu item"),
+                symbol: "sidebar.left"
+            ) { [weak self] in
+                self?.onSetSidebarColumnState?(.compactMin)
+            }
+        )
+        sidebarWidthItems.append(
+            HoverMenuActionItem(
+                id: "sidebar-state-optimal",
+                title: GotooL10n.text(
+                    "menu.view.sidebarOptimalWidth", defaultValue: "Optimal Width",
+                    comment: "Set sidebar to optimal width menu item"),
+                symbol: "sidebar.left"
+            ) { [weak self] in
+                self?.onSetSidebarColumnState?(.optimal)
+            }
+        )
 
         var inspectorWidthItems: [HoverMenuActionItem] = [
             HoverMenuActionItem(
@@ -1110,6 +1134,28 @@ public final class ToolbarView: NSView {
                 isEnabled: currentPreviewVisible
             ) { [weak self] in
                 self?.onEqualizeContentSplit?()
+            }
+        )
+        inspectorWidthItems.append(
+            HoverMenuActionItem(
+                id: "inspector-state-min",
+                title: GotooL10n.text(
+                    "menu.view.inspectorCompactMin", defaultValue: "Minimum Width",
+                    comment: "Set right inspector to minimum width menu item"),
+                symbol: "sidebar.right"
+            ) { [weak self] in
+                self?.onSetRightPanelColumnState?(.compactMin)
+            }
+        )
+        inspectorWidthItems.append(
+            HoverMenuActionItem(
+                id: "inspector-state-optimal",
+                title: GotooL10n.text(
+                    "menu.view.inspectorOptimalWidth", defaultValue: "Optimal Width",
+                    comment: "Set right inspector to optimal width menu item"),
+                symbol: "sidebar.right"
+            ) { [weak self] in
+                self?.onSetRightPanelColumnState?(.optimal)
             }
         )
 

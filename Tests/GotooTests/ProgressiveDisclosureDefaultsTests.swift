@@ -26,7 +26,7 @@ struct ProgressiveDisclosureDefaultsTests {
         return dir
     }
 
-    @Test("Fresh install UserSettings defaults disable DevOps probes, preview inspector, auto-stash, and hover menus")
+    @Test("Fresh install UserSettings defaults expand all three columns and disable DevOps probes, auto-stash, and hover menus")
     func freshInstallDefaultsAndRoundTrip() throws {
         let dir = try makeTempDir("gotoo-fresh-defaults")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -35,16 +35,22 @@ struct ProgressiveDisclosureDefaultsTests {
         let fresh = SettingsStore.load(from: missingSettingsURL)
         #expect(fresh.showTailscaleInSidebar == false)
         #expect(fresh.showSSHConfigHosts == false)
-        #expect(fresh.showPreview == false)
+        #expect(fresh.showSidebar == true)
+        #expect(fresh.sidebarCompactRail == false)
+        #expect(fresh.showPreview == true)
+        #expect(fresh.previewCompactWidth == false)
         #expect(fresh.autoStashNewItems == false)
         #expect(fresh.hoverBarMenusEnabled == false)
 
-        // Persisting a fresh install and reloading retains all false values
+        // Persisting a fresh install and reloading retains all defaults
         #expect(SettingsStore.save(fresh, to: missingSettingsURL) == true)
         let reloaded = SettingsStore.load(from: missingSettingsURL)
         #expect(reloaded.showTailscaleInSidebar == false)
         #expect(reloaded.showSSHConfigHosts == false)
-        #expect(reloaded.showPreview == false)
+        #expect(reloaded.showSidebar == true)
+        #expect(reloaded.sidebarCompactRail == false)
+        #expect(reloaded.showPreview == true)
+        #expect(reloaded.previewCompactWidth == false)
         #expect(reloaded.autoStashNewItems == false)
         #expect(reloaded.hoverBarMenusEnabled == false)
     }
@@ -221,7 +227,7 @@ struct ProgressiveDisclosureDefaultsTests {
     }
 
     @MainActor
-    @Test("MainWindowController keeps preview collapsed, hover menus click-only, and auto-stash inactive on fresh launch")
+    @Test("MainWindowController expands three columns while keeping hover menus click-only and auto-stash inactive on fresh launch")
     func mainWindowFreshLaunchRespectsProgressiveDefaults() {
         let state = AppState.shared
         let origSettings = state.settings
@@ -252,7 +258,10 @@ struct ProgressiveDisclosureDefaultsTests {
             controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: win))
         }
 
-        #expect(controller.rightPanelContainer.isHidden == true)
+        #expect(controller.sidebarView.isHidden == false)
+        #expect(controller.rightPanelContainer.isHidden == false)
+        #expect(controller.currentSidebarColumnState == .optimal)
+        #expect(controller.currentRightPanelColumnState == .optimal)
         #expect(controller.toolbarView.hoverMenusEnabled == false)
         #expect(controller.statusBar.hoverMenusEnabled == false)
         #expect(isolatedAutoStash.isEnabled == false)

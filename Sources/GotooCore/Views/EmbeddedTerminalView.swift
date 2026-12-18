@@ -1891,7 +1891,19 @@ public final class EmbeddedTerminalPanelView: NSView {
     private var historyLimitToScope: Bool = true
     private var menuActionTargets: [MenuActionTrampoline] = []
 
+    private var folderLabelMinWidthConstraint: NSLayoutConstraint?
+    private var shellBadgeNormalLeadingConstraint: NSLayoutConstraint?
+    private var shellBadgeCompactLeadingConstraint: NSLayoutConstraint?
+    private var isCompactHeaderMode: Bool = false
+
     public private(set) var typographyTier: TypographyTier = .standard
+
+    public var isCompactHeaderModeForTesting: Bool { isCompactHeaderMode }
+    internal var headerInteractiveFramesForTesting: [NSRect] {
+        [shellBadge, historyBtn, syncDirBtn, sftpJumpBtn, clearBtn, restartBtn, externalBtn]
+            .filter { !$0.isHidden }
+            .map(\.frame)
+    }
 
     private var activeSession: TerminalTabSession? {
         guard let activeSessionID else { return sessions.first }
@@ -2165,9 +2177,7 @@ public final class EmbeddedTerminalPanelView: NSView {
             folderLabel.leadingAnchor.constraint(equalTo: statusIndicatorStack.trailingAnchor, constant: 6),
             folderLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             folderLabel.heightAnchor.constraint(equalToConstant: 22),
-            folderLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
 
-            shellBadge.leadingAnchor.constraint(equalTo: folderLabel.trailingAnchor, constant: 6),
             shellBadge.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             shellBadge.trailingAnchor.constraint(lessThanOrEqualTo: historyBtn.leadingAnchor, constant: -6),
 
@@ -2247,6 +2257,16 @@ public final class EmbeddedTerminalPanelView: NSView {
 
         folderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         shellBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let minFolderW = folderLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 32)
+        let normalBadgeLead = shellBadge.leadingAnchor.constraint(equalTo: folderLabel.trailingAnchor, constant: 6)
+        let compactBadgeLead = shellBadge.leadingAnchor.constraint(equalTo: statusIndicatorStack.trailingAnchor, constant: 4)
+        folderLabelMinWidthConstraint = minFolderW
+        shellBadgeNormalLeadingConstraint = normalBadgeLead
+        shellBadgeCompactLeadingConstraint = compactBadgeLead
+        minFolderW.isActive = true
+        normalBadgeLead.isActive = true
+        compactBadgeLead.isActive = false
 
         TerminalCommandMemoryStore.shared.loadAsync(importShellHistory: AppState.shared.settings.embeddedTerminalImportShellHistory)
         applyTheme()
@@ -2378,8 +2398,35 @@ public final class EmbeddedTerminalPanelView: NSView {
     }
 
     public override func layout() {
+        let cardW = bounds.width > 20 ? max(0, bounds.width - DesignTokens.windowEdgeMargin) : cardContainer.bounds.width
+        if cardW > 20 {
+            let compact = cardW < DesignTokens.previewCompactIconOnlyThreshold
+            if compact != isCompactHeaderMode {
+                applyCompactHeaderMode(compact)
+            }
+        }
         super.layout()
         positionCompletionPopup()
+    }
+
+    private func applyCompactHeaderMode(_ compact: Bool) {
+        isCompactHeaderMode = compact
+        folderLabel.isHidden = compact
+        folderLabelMinWidthConstraint?.isActive = !compact
+        if compact {
+            shellBadgeNormalLeadingConstraint?.isActive = false
+            shellBadgeCompactLeadingConstraint?.isActive = true
+        } else {
+            shellBadgeCompactLeadingConstraint?.isActive = false
+            shellBadgeNormalLeadingConstraint?.isActive = true
+        }
+        shellBadge.compactIconOnly = compact
+        shellBadge.symbolName = compact ? "terminal" : "chevron.down"
+        shellBadge.symbolPointSize = compact ? 10.5 : 8.5
+        shellBadge.horizontalPadding = compact ? 5 : 7
+        statusStateLabel.isHidden = compact || !AppState.shared.resolvedTheme.differentiateWithoutColor
+        shellBadge.invalidateIntrinsicContentSize()
+        headerBar.needsLayout = true
     }
 
     // MARK: - 公共会话调度 API
@@ -2997,7 +3044,8 @@ public final class EmbeddedTerminalPanelView: NSView {
         statusStateLabel.stringValue = cue.shortLabel
         statusStateLabel.textColor = running ? statusTint : theme.inkSecondary
         statusStateLabel.toolTip = cue.tooltip
-        statusStateLabel.isHidden = !theme.differentiateWithoutColor
+        statusStateLabel.isHidden = isCompactHeaderMode || !theme.differentiateWithoutColor
+        folderLabel.isHidden = isCompactHeaderMode
 
         if let active {
             switch active.kind {

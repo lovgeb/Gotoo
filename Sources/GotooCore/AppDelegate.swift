@@ -706,6 +706,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.view.equalizeMainSplit", defaultValue: "Equalize Main Split", comment: "Equalize main split menu item"),
                 #selector(equalizeMainSplitMenuItem)))
+        resizeSidebarMenu.addItem(.separator())
+        resizeSidebarMenu.addItem(
+            makeItem(
+                GotooL10n.text(
+                    "menu.view.sidebarCompactMin", defaultValue: "Minimum Width (Compact Rail)",
+                    comment: "Set sidebar to compact minimum rail width menu item"),
+                #selector(setSidebarCompactMinMenuItem)))
+        resizeSidebarMenu.addItem(
+            makeItem(
+                GotooL10n.text(
+                    "menu.view.sidebarOptimalWidth", defaultValue: "Optimal Width",
+                    comment: "Set sidebar to optimal width menu item"),
+                #selector(setSidebarOptimalWidthMenuItem)))
         let resizeSidebarMenuItem = NSMenuItem(title: resizeSidebarTitle, action: nil, keyEquivalent: "")
         resizeSidebarMenuItem.submenu = resizeSidebarMenu
         viewMenu.addItem(resizeSidebarMenuItem)
@@ -765,6 +778,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.view.equalizeContentSplit", defaultValue: "Equalize Right Split", comment: "Equalize right split menu item"),
                 #selector(equalizeContentSplitMenuItem)))
+        resizeInspectorMenu.addItem(.separator())
+        resizeInspectorMenu.addItem(
+            makeItem(
+                GotooL10n.text(
+                    "menu.view.inspectorCompactMin", defaultValue: "Minimum Width",
+                    comment: "Set right inspector to minimum width menu item"),
+                #selector(setInspectorCompactMinMenuItem)))
+        resizeInspectorMenu.addItem(
+            makeItem(
+                GotooL10n.text(
+                    "menu.view.inspectorOptimalWidth", defaultValue: "Optimal Width",
+                    comment: "Set right inspector to optimal width menu item"),
+                #selector(setInspectorOptimalWidthMenuItem)))
         let resizeInspectorMenuItem = NSMenuItem(title: resizeInspectorTitle, action: nil, keyEquivalent: "")
         resizeInspectorMenuItem.submenu = resizeInspectorMenu
         viewMenu.addItem(resizeInspectorMenuItem)
@@ -1633,6 +1659,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func equalizeMainSplitMenuItem() {
         activeController?.equalizeMainSplit()
     }
+    @objc private func setSidebarCompactMinMenuItem() {
+        activeController?.setSidebarColumnState(.compactMin)
+    }
+    @objc private func setSidebarOptimalWidthMenuItem() {
+        activeController?.setSidebarColumnState(.optimal)
+    }
     @objc private func stepInspectorWidthMenuItem(_ sender: NSMenuItem) {
         guard let num = sender.representedObject as? NSNumber else { return }
         activeController?.stepInspectorSplit(delta: CGFloat(num.doubleValue))
@@ -1643,6 +1675,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
     @objc private func equalizeContentSplitMenuItem() {
         activeController?.equalizeContentSplit()
+    }
+    @objc private func setInspectorCompactMinMenuItem() {
+        activeController?.setRightPanelColumnState(.compactMin)
+    }
+    @objc private func setInspectorOptimalWidthMenuItem() {
+        activeController?.setRightPanelColumnState(.optimal)
     }
     @objc private func toggleSidebarSectionMenuItem(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
