@@ -14423,6 +14423,22 @@
         }
       }
     },
+    "prefs.ai.pathPerm.removeBtnA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Path AI Permission Rule for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除路径 %@ 的 AI 权限规则"
+          }
+        }
+      }
+    },
     "prefs.ai.pathPerm.removeBtnTooltip": {
       "localizations": {
         "en": {

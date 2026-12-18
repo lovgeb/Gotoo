@@ -2372,6 +2372,14 @@ open class GotooFocusableView: NSView {
 @MainActor
 public enum GotooKeyViewLoop {
 
+    /// 返回指定子树中按视觉顺序收集的全部可聚焦控件（不修改窗口焦点或键视图循环）。
+    public static func focusableViews(in root: NSView) -> [NSView] {
+        var collected: [NSView] = []
+        var seen = Set<ObjectIdentifier>()
+        collectFocusableViews(in: root, into: &collected, seen: &seen)
+        return collected
+    }
+
     @discardableResult
     public static func rebuild(
         in window: NSWindow?,

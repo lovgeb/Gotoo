@@ -146,12 +146,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var sectionYOffsets: [String: CGFloat] = [:]
     private var sectionGroupBoxes: [String: FlippedSettingsGroupBoxView] = [:]
     private var currentBuildingSectionTitle: String?
+    private var controlIdentifierCounts: [String: Int] = [:]
     private var highlightClearWorkItem: DispatchWorkItem?
     private var bodyDocContentHeight: CGFloat = 0
+
+    private struct DetailFocusSnapshot {
+        let controlIdentifier: NSUserInterfaceItemIdentifier?
+        let detailLoopIndex: Int?
+    }
 
     public var settingsSearchFieldForTesting: GotooCapsuleSearchField { settingsSearchField }
     public var serviceStatusCardForTesting: PrefsServiceStatusCard { serviceStatusCard }
     public var sidebarTableForTesting: NSTableView { sidebarTable }
+    public var detailContainerForTesting: NSView { detailContainer }
+    public var bodyDocForTesting: NSView { bodyDoc }
+    public var headerTitleLabelForTesting: NSTextField { headerTitleLabel }
+    public var headerSubtitleLabelForTesting: NSTextField { headerSubtitleLabel }
+    public var headerHairlineForTesting: NSView { headerHairline }
     public var searchResultPageIDsForTesting: [PreferencesPageID] {
         sidebarRows.compactMap {
             if case .searchHit(let entry) = $0 { return entry.pageID }
@@ -480,6 +491,95 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         )
     }
 
+    private func assignDeterministicIdentifier(to view: NSView, kind: String, key: String) {
+        if let existing = view.identifier, !existing.rawValue.isEmpty {
+            return
+        }
+        let section = currentBuildingSectionTitle ?? "page"
+        let base = "prefs.\(selectedPage.rawValue).\(section).\(kind).\(key)"
+        let count = controlIdentifierCounts[base, default: 0]
+        controlIdentifierCounts[base] = count + 1
+        let raw = count == 0 ? base : "\(base)#\(count)"
+        view.identifier = NSUserInterfaceItemIdentifier(raw)
+    }
+
+    private func activeFocusableViewInDetailContainer() -> NSView? {
+        guard let responder = window?.firstResponder else { return nil }
+        let candidate: NSView?
+        if let textView = responder as? NSTextView,
+            let owningTextField = textView.delegate as? NSTextField
+        {
+            candidate = owningTextField
+        } else if let view = responder as? NSView {
+            candidate = view
+        } else {
+            candidate = nil
+        }
+        guard let resolved = candidate, resolved.isDescendant(of: detailContainer) else {
+            return nil
+        }
+        return resolved
+    }
+
+    private func captureDetailFocusSnapshot() -> DetailFocusSnapshot? {
+        guard let activeView = activeFocusableViewInDetailContainer() else { return nil }
+        let detailLoop = GotooKeyViewLoop.focusableViews(in: detailContainer)
+        let index = detailLoop.firstIndex(where: { $0 === activeView })
+        return DetailFocusSnapshot(
+            controlIdentifier: activeView.identifier,
+            detailLoopIndex: index
+        )
+    }
+
+    private func canReceiveRestoredFocus(_ view: NSView) -> Bool {
+        guard !view.isHiddenOrHasHiddenAncestor, view.alphaValue > 0.01 else { return false }
+        if let seg = view as? GotooSegmentedPill {
+            return seg.isEnabled && seg.segmentCount > 0
+        }
+        if let pop = view as? GotooPopUpButton {
+            return pop.isEnabled && !pop.items.isEmpty
+        }
+        if let picker = view as? GotooFontPickerButton {
+            return picker.isEnabled
+        }
+        if let tf = view as? NSTextField {
+            return tf.isEnabled && tf.isEditable && !tf.refusesFirstResponder
+        }
+        if let control = view as? NSControl {
+            return control.isEnabled && control.acceptsFirstResponder
+        }
+        return view.acceptsFirstResponder
+    }
+
+    private func restoreDetailFocus(from snapshot: DetailFocusSnapshot) {
+        guard let win = window else { return }
+        let detailLoop = GotooKeyViewLoop.focusableViews(in: detailContainer)
+        var target: NSView?
+
+        if let id = snapshot.controlIdentifier, !id.rawValue.isEmpty {
+            target = detailLoop.first(where: { $0.identifier == id && canReceiveRestoredFocus($0) })
+        }
+
+        if target == nil {
+            let eligible = detailLoop.filter { canReceiveRestoredFocus($0) }
+            if !eligible.isEmpty {
+                let idx = snapshot.detailLoopIndex ?? 0
+                let clamped = max(0, min(idx, eligible.count - 1))
+                target = eligible[clamped]
+            }
+        }
+
+        guard let target else { return }
+        _ = win.makeFirstResponder(target)
+        if target.isDescendant(of: bodyDoc) {
+            let rectInDoc = target.convert(target.bounds, to: bodyDoc)
+            let padded = rectInDoc.insetBy(dx: 0, dy: -12)
+            bodyDoc.scrollToVisible(padded)
+            bodyScroll.reflectScrolledClipView(bodyScroll.contentView)
+            bodyBottomFade.refreshVisibility()
+        }
+    }
+
     public func applyTextScale() {
         sidebarTable.rowHeight = DesignTokens.scaledRowHeight(32)
         shortcutsTable.rowHeight = DesignTokens.scaledRowHeight(32)
@@ -684,6 +784,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         highlightClearWorkItem?.cancel()
         highlightClearWorkItem = nil
 
+        let isInPlaceRefresh = (page == selectedPage && scrollToSection == nil && !detailContainer.subviews.isEmpty)
+        let focusSnapshot = isInPlaceRefresh ? captureDetailFocusSnapshot() : nil
         let shouldPreserveScroll = preserveScroll ?? (page == selectedPage && page != .shortcuts && scrollToSection == nil && !bodyDoc.subviews.isEmpty)
         let savedScrollOrigin = shouldPreserveScroll ? bodyScroll.contentView.bounds.origin : .zero
         selectedPage = page
@@ -720,6 +822,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         sectionYOffsets.removeAll()
         sectionGroupBoxes.removeAll()
         currentBuildingSectionTitle = nil
+        controlIdentifierCounts.removeAll()
         detailContainer.subviews.forEach { $0.removeFromSuperview() }
         bodyDoc.subviews.forEach { $0.removeFromSuperview() }
 
@@ -733,23 +836,55 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let W = detailContainer.bounds.width
         let H = detailContainer.bounds.height
 
-        // 固定顶部页头
-        let headerH: CGFloat = 68
+        // 固定顶部页头（按当前全局文本缩放与实测折行高度动态计算）
+        let headerW = max(120, W - 48)
+        let headerTitleFont = DesignTokens.fontTitle(16.5)
+        let headerSubFont = DesignTokens.fontSmall(11.5)
+        let headerTitleMetrics = Self.measuredTextHeight(
+            page.title,
+            font: headerTitleFont,
+            width: headerW,
+            maxLines: 0,
+            baseLineHeight: 22
+        )
+        let headerSubMetrics = Self.measuredTextHeight(
+            page.subtitle,
+            font: headerSubFont,
+            width: headerW,
+            maxLines: 0,
+            baseLineHeight: 16
+        )
+        let headerTopPad: CGFloat = 14
+        let headerGap: CGFloat = 4
+        let headerBottomPad: CGFloat = 12
+        let headerH = headerTopPad + headerTitleMetrics.height + headerGap + headerSubMetrics.height + headerBottomPad
+        let headerTitleY = H - headerTopPad - headerTitleMetrics.height
+        let headerSubY = headerTitleY - headerGap - headerSubMetrics.height
+
         headerTitleLabel.stringValue = page.title
-        headerTitleLabel.font = DesignTokens.fontTitle(16.5)
+        headerTitleLabel.font = headerTitleFont
         headerTitleLabel.textColor = theme.inkPrimary
-        headerTitleLabel.frame = NSRect(x: 24, y: H - 36, width: W - 48, height: 22)
+        headerTitleLabel.usesSingleLineMode = !headerTitleMetrics.wraps
+        headerTitleLabel.cell?.wraps = headerTitleMetrics.wraps
+        headerTitleLabel.lineBreakMode = headerTitleMetrics.wraps ? .byWordWrapping : .byTruncatingTail
+        headerTitleLabel.maximumNumberOfLines = headerTitleMetrics.wraps ? 0 : 1
+        headerTitleLabel.preferredMaxLayoutWidth = headerW
+        headerTitleLabel.frame = NSRect(x: 24, y: headerTitleY, width: headerW, height: headerTitleMetrics.height)
         headerTitleLabel.autoresizingMask = [.width, .minYMargin]
 
         headerSubtitleLabel.stringValue = page.subtitle
-        headerSubtitleLabel.font = DesignTokens.fontSmall(11.5)
+        headerSubtitleLabel.font = headerSubFont
         headerSubtitleLabel.textColor = theme.inkSecondary
-        headerSubtitleLabel.lineBreakMode = .byTruncatingTail
-        headerSubtitleLabel.frame = NSRect(x: 24, y: H - 56, width: W - 48, height: 16)
+        headerSubtitleLabel.usesSingleLineMode = !headerSubMetrics.wraps
+        headerSubtitleLabel.cell?.wraps = headerSubMetrics.wraps
+        headerSubtitleLabel.lineBreakMode = headerSubMetrics.wraps ? .byWordWrapping : .byTruncatingTail
+        headerSubtitleLabel.maximumNumberOfLines = headerSubMetrics.wraps ? 0 : 1
+        headerSubtitleLabel.preferredMaxLayoutWidth = headerW
+        headerSubtitleLabel.frame = NSRect(x: 24, y: headerSubY, width: headerW, height: headerSubMetrics.height)
         headerSubtitleLabel.autoresizingMask = [.width, .minYMargin]
 
         headerHairline.lineColor = theme.hairline.scalingAlpha(by: 0.75)
-        headerHairline.frame = NSRect(x: 24, y: H - headerH, width: W - 48, height: 0.5)
+        headerHairline.frame = NSRect(x: 24, y: H - headerH, width: headerW, height: 0.5)
         headerHairline.autoresizingMask = [.width, .minYMargin]
 
         detailContainer.addSubview(headerTitleLabel)
@@ -759,6 +894,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if page == .shortcuts {
             buildShortcutsPage(in: detailContainer, width: W, topY: H - headerH - 12, theme: theme)
             rebuildKeyViewLoop()
+            if let focusSnapshot {
+                restoreDetailFocus(from: focusSnapshot)
+            }
             return
         }
 
@@ -825,6 +963,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         bodyScroll.reflectScrolledClipView(bodyScroll.contentView)
         bodyBottomFade.refreshVisibility()
         rebuildKeyViewLoop()
+        if let focusSnapshot {
+            restoreDetailFocus(from: focusSnapshot)
+        }
     }
 
     private func highlightSectionGroupBox(titled sectionTitle: String, theme: ResolvedTheme) {
@@ -1114,7 +1255,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     selectedFamily: settings.uiFontFamily,
                     title: GotooL10n.text("prefs.themes.uiFont.title", defaultValue: "Interface Font"),
                     subtitle: uiFontSubtitle,
-                    subtitleHighlightedWarning: uiFontMissing
+                    subtitleHighlightedWarning: uiFontMissing,
+                    width: cardW
                 ) { [weak self] picked in
                     AppState.shared.applyUIFontFamily(picked)
                     self?.applyTheme()
@@ -1166,12 +1308,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ].compactMap { $0 }
             let ruleSub = descParts.isEmpty ? rule.target.localizedTitle : "\(rule.target.localizedTitle) · \(descParts.joined(separator: " · "))"
             let ruleID = rule.id
+            let hasSwatch = (rule.textColorHex != nil || rule.backgroundColorHex != nil)
+            let manageRowH = scaledManageRowHeight(title: rule.name, subtitle: ruleSub, width: cardW, hasSwatch: hasSwatch)
             colorRows.append(
-                .customView(height: 46) { [weak self] rowView, rowW, t in
+                .customView(height: manageRowH) { [weak self] rowView, rowW, t in
                     self?.populateManageRow(
                         in: rowView,
                         width: rowW,
-                        height: 46,
+                        height: manageRowH,
                         title: rule.name,
                         subtitle: ruleSub,
                         swatchHex: rule.textColorHex ?? rule.backgroundColorHex,
@@ -1196,23 +1340,38 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         extAddField.setAccessibilityLabel(
             GotooL10n.text("prefs.accessibility.newColorRuleExt", defaultValue: "New color rule extensions")
         )
+        assignDeterministicIdentifier(to: extAddField.textField, kind: "textField", key: "newColorRuleExt")
         self.newColorRuleExtField = extAddField
 
         let addColorRuleBtn = GotooPillButton(title: GotooL10n.text("prefs.themes.colorRules.addBtn", defaultValue: "Add Rule"), style: .accent)
         addColorRuleBtn.controlSize = .small
         addColorRuleBtn.target = self
         addColorRuleBtn.action = #selector(addColorRuleClicked)
+        assignDeterministicIdentifier(to: addColorRuleBtn, kind: "button", key: "addColorRule")
 
         let resetColorRulesBtn = GotooPillButton(title: GotooL10n.text("prefs.common.resetDefault", defaultValue: "Reset Default"), style: .neutral)
         resetColorRulesBtn.controlSize = .small
         resetColorRulesBtn.target = self
         resetColorRulesBtn.action = #selector(resetColorRulesClicked)
+        assignDeterministicIdentifier(to: resetColorRulesBtn, kind: "button", key: "resetColorRules")
 
+        let colorAddFieldH = max(DesignTokens.scaledDimension(28), ceil(extAddField.intrinsicContentSize.height))
+        let colorAddBtnH = max(DesignTokens.scaledDimension(26), ceil(addColorRuleBtn.intrinsicContentSize.height))
+        let colorAddRowH = max(DesignTokens.scaledDimension(44), max(colorAddFieldH, colorAddBtnH) + 16)
         colorRows.append(
-            .customView(height: 44) { rowView, rowW, _ in
-                resetColorRulesBtn.frame = NSRect(x: rowW - 14 - 72, y: 9, width: 72, height: 26)
-                addColorRuleBtn.frame = NSRect(x: rowW - 14 - 72 - 8 - 72, y: 9, width: 72, height: 26)
-                extAddField.frame = NSRect(x: 14, y: 8, width: max(120, rowW - 14 - 72 - 8 - 72 - 10 - 14), height: 28)
+            .customView(height: colorAddRowH) { rowView, rowW, _ in
+                let resetW = max(72, ceil(resetColorRulesBtn.intrinsicContentSize.width) + 8)
+                let addW = max(72, ceil(addColorRuleBtn.intrinsicContentSize.width) + 8)
+                let btnY = max(4, floor((colorAddRowH - colorAddBtnH) / 2))
+                let fieldY = max(4, floor((colorAddRowH - colorAddFieldH) / 2))
+                resetColorRulesBtn.frame = NSRect(x: rowW - 14 - resetW, y: btnY, width: resetW, height: colorAddBtnH)
+                addColorRuleBtn.frame = NSRect(x: rowW - 14 - resetW - 8 - addW, y: btnY, width: addW, height: colorAddBtnH)
+                extAddField.frame = NSRect(
+                    x: 14,
+                    y: fieldY,
+                    width: max(120, addColorRuleBtn.frame.minX - 10 - 14),
+                    height: colorAddFieldH
+                )
                 rowView.addSubview(extAddField)
                 rowView.addSubview(addColorRuleBtn)
                 rowView.addSubview(resetColorRulesBtn)
@@ -1237,34 +1396,51 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             textScalePresets.enumerated().min(by: {
                 abs($0.element - settings.textScale) < abs($1.element - settings.textScale)
             })?.offset ?? 0
-        let activeScale = DesignTokens.activeTextScale
-        let scaleTitleH = max(17, ceil(17 * activeScale))
-        let scaleSubH = max(15, ceil(15 * activeScale))
-        let scaleCtrlH = max(26, ceil(26 * activeScale))
-        let scaleRowH = 10 + scaleTitleH + 4 + scaleSubH + 8 + scaleCtrlH + 10
+        let scaleTitleText = GotooL10n.text("prefs.interface.textScale.title", defaultValue: "Global Interface Text Scale")
+        let scaleSubText = String(
+            format: GotooL10n.text(
+                "prefs.interface.textScaleSubtitle", defaultValue: "Current: %lld%% · Use ⌘= / ⌘- / ⌘0 in View menu to zoom live (100%%–200%%)"),
+            Int64(currentTextScalePct))
+        let scaleTextW = max(140, cardW - 28)
+        let scaleTitleFont = DesignTokens.fontBody(13)
+        let scaleSubFont = DesignTokens.fontSmall(11)
+        let scaleTitleMeasured = Self.measuredTextHeight(scaleTitleText, font: scaleTitleFont, width: scaleTextW, maxLines: 0, baseLineHeight: 17)
+        let scaleSubMeasured = Self.measuredTextHeight(scaleSubText, font: scaleSubFont, width: scaleTextW, maxLines: 0, baseLineHeight: 15)
+        let scaleCtrlH = DesignTokens.scaledDimension(26)
+        let scaleRowH = 10 + scaleTitleMeasured.height + 4 + scaleSubMeasured.height + 8 + scaleCtrlH + 10
         let textScaleRow: SettingRow = .customView(height: scaleRowH) { [weak self] rowView, rowW, t in
             let padX: CGFloat = 14
             let textW = max(140, rowW - padX * 2)
-            let titleLbl = NSTextField(labelWithString: GotooL10n.text("prefs.interface.textScale.title", defaultValue: "Global Interface Text Scale"))
-            titleLbl.font = DesignTokens.fontBody(13)
+            let titleLbl = scaleTitleMeasured.wraps ? NSTextField(wrappingLabelWithString: scaleTitleText) : NSTextField(labelWithString: scaleTitleText)
+            titleLbl.font = scaleTitleFont
             titleLbl.textColor = t.inkPrimary
-            titleLbl.frame = NSRect(x: padX, y: 10, width: textW, height: scaleTitleH)
+            titleLbl.lineBreakMode = scaleTitleMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+            if scaleTitleMeasured.wraps {
+                titleLbl.maximumNumberOfLines = 0
+                titleLbl.usesSingleLineMode = false
+                titleLbl.cell?.wraps = true
+                titleLbl.preferredMaxLayoutWidth = textW
+            }
+            titleLbl.frame = NSRect(x: padX, y: 10, width: textW, height: scaleTitleMeasured.height)
             rowView.addSubview(titleLbl)
 
-            let subLbl = NSTextField(
-                labelWithString: String(
-                    format: GotooL10n.text(
-                        "prefs.interface.textScaleSubtitle", defaultValue: "Current: %lld%% · Use ⌘= / ⌘- / ⌘0 in View menu to zoom live (100%%–200%%)"),
-                    Int64(currentTextScalePct)))
-            subLbl.font = DesignTokens.fontSmall(11)
+            let subLbl = scaleSubMeasured.wraps ? NSTextField(wrappingLabelWithString: scaleSubText) : NSTextField(labelWithString: scaleSubText)
+            subLbl.font = scaleSubFont
             subLbl.textColor = t.inkTertiary
-            subLbl.lineBreakMode = .byTruncatingTail
-            subLbl.frame = NSRect(x: padX, y: 10 + scaleTitleH + 4, width: textW, height: scaleSubH)
+            subLbl.lineBreakMode = scaleSubMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+            if scaleSubMeasured.wraps {
+                subLbl.maximumNumberOfLines = 0
+                subLbl.usesSingleLineMode = false
+                subLbl.cell?.wraps = true
+                subLbl.preferredMaxLayoutWidth = textW
+            }
+            subLbl.frame = NSRect(x: padX, y: 10 + scaleTitleMeasured.height + 4, width: textW, height: scaleSubMeasured.height)
             rowView.addSubview(subLbl)
 
-            let ctrlY = 10 + scaleTitleH + 4 + scaleSubH + 8
+            let ctrlY = 10 + scaleTitleMeasured.height + 4 + scaleSubMeasured.height + 8
             let resetBtn = GotooPillButton(title: GotooL10n.text("prefs.common.reset", defaultValue: "Reset"), style: .neutral)
             resetBtn.controlSize = .small
+            resetBtn.identifier = NSUserInterfaceItemIdentifier("prefs.interface.textScale.reset")
             resetBtn.setAccessibilityLabel(GotooL10n.text("prefs.interface.textScale.resetA11y", defaultValue: "Reset global interface text scale to 100%"))
             resetBtn.isEnabled = abs(settings.textScale - 1.0) > 0.001
             resetBtn.target = self
@@ -1272,7 +1448,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let resetW = max(60, ceil(resetBtn.intrinsicContentSize.width) + 8)
 
             let seg = GotooSegmentedPill(titles: textScalePresets.map { "\(Int(round($0 * 100)))%" })
-            seg.setAccessibilityLabel(GotooL10n.text("prefs.interface.textScale.title", defaultValue: "Global Interface Text Scale"))
+            seg.identifier = NSUserInterfaceItemIdentifier("prefs.interface.textScale.seg")
+            seg.setAccessibilityLabel(scaleTitleText)
             seg.selectedIndex = nearestScaleIdx
             seg.onSelect = { idx in
                 let preset = textScalePresets[safe: idx] ?? 1.0
@@ -1721,13 +1898,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 let displayTitle =
                     isDefaultDownloads
                     ? String(format: GotooL10n.text("prefs.general.autoStashDefaultFolderFormat", defaultValue: "%@ (Default)"), shortPath) : shortPath
+                let delSize = max(24, DesignTokens.scaledDimension(24))
+                let stashRowMetrics = computeRowLayoutMetrics(
+                    title: displayTitle,
+                    subtitle: nil,
+                    x: 14,
+                    textW: max(100, cardW - 14 - delSize - 24),
+                    baseMinRowH: 36,
+                    minControlH: delSize
+                )
+                let stashRowH = stashRowMetrics.rowHeight
                 autoStashRows.append(
-                    .customView(height: 36) { [weak self] rowView, rowW, t in
+                    .customView(height: stashRowH) { [weak self] rowView, rowW, t in
                         let removeBtn = GotooPillButton(
                             title: "", symbol: "trash", style: .ghost, compactIconOnly: true,
                             tooltip: GotooL10n.text("prefs.general.stash.removeDirTooltip", defaultValue: "Remove watched folder"))
                         removeBtn.controlSize = .small
-                        removeBtn.frame = NSRect(x: rowW - 14 - 24, y: floor((36 - 24) / 2), width: 24, height: 24)
+                        removeBtn.frame = NSRect(
+                            x: rowW - 14 - delSize,
+                            y: stashRowMetrics.centeredY(forControlHeight: delSize),
+                            width: delSize,
+                            height: delSize
+                        )
                         removeBtn.identifier = NSUserInterfaceItemIdentifier("autostash:\(stdPath)")
                         removeBtn.target = self
                         removeBtn.action = #selector(self?.deleteManageItemClicked(_:))
@@ -1739,7 +1931,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                             subtitle: nil,
                             in: rowView,
                             x: 14,
-                            rowH: 36,
+                            rowH: stashRowH,
                             textW: textW,
                             theme: t
                         )
@@ -1881,7 +2073,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     selectedFamily: settings.terminalFontFamily,
                     title: GotooL10n.text("prefs.terminal.fontTitle", defaultValue: "Built-in Terminal Font"),
                     subtitle: GotooL10n.text("prefs.terminal.fontSub", defaultValue: "Choose from installed fonts; monospace fonts are filtered by default"),
-                    subtitleHighlightedWarning: !settings.terminalFontFamily.isEmpty && !SystemFontCatalog.isFamilyInstalled(settings.terminalFontFamily)
+                    subtitleHighlightedWarning: !settings.terminalFontFamily.isEmpty && !SystemFontCatalog.isFamilyInstalled(settings.terminalFontFamily),
+                    width: cardW
                 ) { [weak self] picked in
                     AppState.shared.applyTerminalFontFamily(picked)
                     self?.showPage(.terminal, preserveScroll: true)
@@ -2216,12 +2409,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 tpl.makeExecutable
                 ? String(format: GotooL10n.text("prefs.locations.templateExecutableFormat", defaultValue: "%@ · Auto +x executable"), tpl.fileNamePattern)
                 : tpl.fileNamePattern
+            let tplRowH = scaledManageRowHeight(title: tpl.name, subtitle: sub, width: cardW, hasSwatch: false)
             tplRows.append(
-                .customView(height: 36) { [weak self] rowView, rowW, t in
+                .customView(height: tplRowH) { [weak self] rowView, rowW, t in
                     self?.populateManageRow(
                         in: rowView,
                         width: rowW,
-                        height: 36,
+                        height: tplRowH,
                         title: tpl.name,
                         subtitle: sub,
                         swatchHex: nil,
@@ -2244,20 +2438,30 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         tplField.setAccessibilityLabel(
             GotooL10n.text("prefs.accessibility.newTemplateName", defaultValue: "New file template name")
         )
+        assignDeterministicIdentifier(to: tplField.textField, kind: "textField", key: "newTemplatePattern")
         self.newTemplatePatternField = tplField
         let addTplBtn = GotooPillButton(title: GotooL10n.text("prefs.locations.addTemplateBtn", defaultValue: "Add Template"), style: .accent)
         addTplBtn.controlSize = .small
         addTplBtn.target = self
         addTplBtn.action = #selector(addTemplateClicked)
+        assignDeterministicIdentifier(to: addTplBtn, kind: "button", key: "addTemplate")
         let resetTplBtn = GotooPillButton(title: GotooL10n.text("prefs.common.resetDefault", defaultValue: "Reset Default"), style: .neutral)
         resetTplBtn.controlSize = .small
         resetTplBtn.target = self
         resetTplBtn.action = #selector(resetTemplatesClicked)
+        assignDeterministicIdentifier(to: resetTplBtn, kind: "button", key: "resetTemplates")
+        let tplFieldH = max(DesignTokens.scaledDimension(28), ceil(tplField.intrinsicContentSize.height))
+        let tplBtnH = max(DesignTokens.scaledDimension(26), ceil(addTplBtn.intrinsicContentSize.height))
+        let tplAddRowH = max(DesignTokens.scaledDimension(44), max(tplFieldH, tplBtnH) + 16)
         tplRows.append(
-            .customView(height: 44) { rowView, rowW, _ in
-                resetTplBtn.frame = NSRect(x: rowW - 14 - 72, y: 9, width: 72, height: 26)
-                addTplBtn.frame = NSRect(x: rowW - 14 - 72 - 8 - 72, y: 9, width: 72, height: 26)
-                tplField.frame = NSRect(x: 14, y: 8, width: max(120, rowW - 14 - 72 - 8 - 72 - 10 - 14), height: 28)
+            .customView(height: tplAddRowH) { rowView, rowW, _ in
+                let resetW = max(72, ceil(resetTplBtn.intrinsicContentSize.width) + 8)
+                let addW = max(72, ceil(addTplBtn.intrinsicContentSize.width) + 8)
+                let btnY = max(4, floor((tplAddRowH - tplBtnH) / 2))
+                let fieldY = max(4, floor((tplAddRowH - tplFieldH) / 2))
+                resetTplBtn.frame = NSRect(x: rowW - 14 - resetW, y: btnY, width: resetW, height: tplBtnH)
+                addTplBtn.frame = NSRect(x: rowW - 14 - resetW - 8 - addW, y: btnY, width: addW, height: tplBtnH)
+                tplField.frame = NSRect(x: 14, y: fieldY, width: max(120, addTplBtn.frame.minX - 10 - 14), height: tplFieldH)
                 rowView.addSubview(tplField)
                 rowView.addSubview(addTplBtn)
                 rowView.addSubview(resetTplBtn)
@@ -2270,14 +2474,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         var qlRows: [SettingRow] = []
         for item in settings.quickLaunchItems {
             let itemID = item.id
+            let qlSub = "\(item.kind.localizedTitle) · \(item.target)"
+            let qlRowH = scaledManageRowHeight(title: item.name, subtitle: qlSub, width: cardW, hasSwatch: false)
             qlRows.append(
-                .customView(height: 36) { [weak self] rowView, rowW, t in
+                .customView(height: qlRowH) { [weak self] rowView, rowW, t in
                     self?.populateManageRow(
                         in: rowView,
                         width: rowW,
-                        height: 36,
+                        height: qlRowH,
                         title: item.name,
-                        subtitle: "\(item.kind.localizedTitle) · \(item.target)",
+                        subtitle: qlSub,
                         swatchHex: nil,
                         deleteKey: "ql:\(itemID.uuidString)",
                         isOn: item.isEnabled,
@@ -2298,6 +2504,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         qlNameField.setAccessibilityLabel(
             GotooL10n.text("prefs.accessibility.newQuickLaunchName", defaultValue: "New quick launch item name")
         )
+        assignDeterministicIdentifier(to: qlNameField.textField, kind: "textField", key: "newQuickLaunchName")
         self.newQuickLaunchNameField = qlNameField
         let qlTargetField = GotooCapsuleTextField()
         qlTargetField.font = DesignTokens.fontMonoDigits(11.5)
@@ -2306,11 +2513,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         qlTargetField.setAccessibilityLabel(
             GotooL10n.text("prefs.accessibility.newQuickLaunchTarget", defaultValue: "New quick launch command or path")
         )
+        assignDeterministicIdentifier(to: qlTargetField.textField, kind: "textField", key: "newQuickLaunchTarget")
         self.newQuickLaunchTargetField = qlTargetField
         let qlKindSeg = GotooSegmentedPill(titles: [QuickLaunchKind.shellCommand.localizedTitle, QuickLaunchKind.application.localizedTitle])
         qlKindSeg.setAccessibilityLabel(
             GotooL10n.text("prefs.accessibility.newQuickLaunchKind", defaultValue: "New quick launch item type")
         )
+        assignDeterministicIdentifier(to: qlKindSeg, kind: "segmented", key: "newQuickLaunchKind")
         qlKindSeg.selectedIndex = (newQuickLaunchKind == .application) ? 1 : 0
         qlKindSeg.onSelect = { [weak self] idx in
             self?.newQuickLaunchKind = (idx == 1) ? .application : .shellCommand
@@ -2319,12 +2528,31 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         addQLBtn.controlSize = .small
         addQLBtn.target = self
         addQLBtn.action = #selector(addQuickLaunchClicked)
+        assignDeterministicIdentifier(to: addQLBtn, kind: "button", key: "addQuickLaunch")
+        let qlFieldH = max(DesignTokens.scaledDimension(28), ceil(qlNameField.intrinsicContentSize.height))
+        let qlCtrlH = max(DesignTokens.scaledDimension(26), max(ceil(qlKindSeg.intrinsicContentSize.height), ceil(addQLBtn.intrinsicContentSize.height)))
+        let qlLineH = max(qlFieldH, qlCtrlH)
+        let qlAddRowH = max(DesignTokens.scaledDimension(78), 8 + qlLineH + 6 + qlLineH + 8)
         qlRows.append(
-            .customView(height: 78) { rowView, rowW, _ in
-                qlKindSeg.frame = NSRect(x: rowW - 14 - 116, y: 8, width: 116, height: 26)
-                qlNameField.frame = NSRect(x: 14, y: 7, width: max(120, rowW - 14 - 116 - 10 - 14), height: 28)
-                addQLBtn.frame = NSRect(x: rowW - 14 - 86, y: 42, width: 86, height: 26)
-                qlTargetField.frame = NSRect(x: 14, y: 41, width: max(120, rowW - 14 - 86 - 10 - 14), height: 28)
+            .customView(height: qlAddRowH) { rowView, rowW, _ in
+                let segW = max(116, ceil(qlKindSeg.intrinsicContentSize.width) + 12)
+                let addW = max(86, ceil(addQLBtn.intrinsicContentSize.width) + 8)
+                let row1Y: CGFloat = 8
+                let row2Y = row1Y + qlLineH + 6
+                qlKindSeg.frame = NSRect(x: rowW - 14 - segW, y: row1Y + max(0, floor((qlLineH - qlCtrlH) / 2)), width: segW, height: qlCtrlH)
+                qlNameField.frame = NSRect(
+                    x: 14,
+                    y: row1Y + max(0, floor((qlLineH - qlFieldH) / 2)),
+                    width: max(120, qlKindSeg.frame.minX - 10 - 14),
+                    height: qlFieldH
+                )
+                addQLBtn.frame = NSRect(x: rowW - 14 - addW, y: row2Y + max(0, floor((qlLineH - qlCtrlH) / 2)), width: addW, height: qlCtrlH)
+                qlTargetField.frame = NSRect(
+                    x: 14,
+                    y: row2Y + max(0, floor((qlLineH - qlFieldH) / 2)),
+                    width: max(120, addQLBtn.frame.minX - 10 - 14),
+                    height: qlFieldH
+                )
                 rowView.addSubview(qlNameField)
                 rowView.addSubview(qlKindSeg)
                 rowView.addSubview(qlTargetField)
@@ -2566,6 +2794,40 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 defaultValue: "Built-in remote networking component is unavailable in this build; use Tailscale.app or reinstall the complete app package"
             )
 
+        let hostnameTitle = GotooL10n.text("prefs.remoteHosts.hostnameLabel", defaultValue: "Node Hostname")
+        let hostnameSub = GotooL10n.text("prefs.remoteHosts.hostnameSub", defaultValue: "1–63 ASCII letters, digits, or hyphens; can be renamed while running")
+        let hostnameFieldH = max(DesignTokens.scaledDimension(28), ceil(hostField.intrinsicContentSize.height))
+        let hostnameBtnH = max(DesignTokens.scaledDimension(24), ceil(renameBtn.intrinsicContentSize.height))
+        let hostnameSubMeasured = Self.measuredTextHeight(
+            hostnameSub,
+            font: DesignTokens.fontSmall(11),
+            width: max(140, cardW - 28),
+            maxLines: 0,
+            baseLineHeight: 16
+        )
+        let hostnameTopH = max(hostnameFieldH, hostnameBtnH)
+        let hostnameRowH = max(DesignTokens.scaledDimension(66), 8 + hostnameTopH + 6 + hostnameSubMeasured.height + 10)
+        assignDeterministicIdentifier(to: hostField.textField, kind: "textField", key: "tailscaleHostname")
+        assignDeterministicIdentifier(to: renameBtn, kind: "button", key: "tailscaleRename")
+
+        let authKeyTitle = GotooL10n.text("prefs.remoteHosts.authKeyLabel", defaultValue: "Auth Key Enrollment")
+        let authKeySub = GotooL10n.text(
+            "prefs.remoteHosts.authKeySub",
+            defaultValue: "Submitted once over a protected local socket; never written to config files or CLI arguments")
+        let authKeyFieldH = max(DesignTokens.scaledDimension(28), ceil(authKeyField.intrinsicContentSize.height))
+        let authKeyBtnH = max(DesignTokens.scaledDimension(24), ceil(enrollBtn.intrinsicContentSize.height))
+        let authKeySubMeasured = Self.measuredTextHeight(
+            authKeySub,
+            font: DesignTokens.fontSmall(11),
+            width: max(140, cardW - 28),
+            maxLines: 0,
+            baseLineHeight: 16
+        )
+        let authKeyTopH = max(authKeyFieldH, authKeyBtnH)
+        let authKeyRowH = max(DesignTokens.scaledDimension(66), 8 + authKeyTopH + 6 + authKeySubMeasured.height + 10)
+        assignDeterministicIdentifier(to: authKeyField.textField, kind: "textField", key: "tailscaleAuthKey")
+        assignDeterministicIdentifier(to: enrollBtn, kind: "button", key: "tailscaleEnroll")
+
         y = addSettingGroup(
             [
                 .toggle(
@@ -2596,31 +2858,43 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     }
                     self?.showPage(.remoteHosts, preserveScroll: true)
                 },
-                .customView(height: 66) { rowView, rowW, t in
-                    let lbl = NSTextField.gotooOpticallyCenteredLabel(
-                        GotooL10n.text("prefs.remoteHosts.hostnameLabel", defaultValue: "Node Hostname"), font: DesignTokens.fontBody(12.5), alignment: .left)
+                .customView(height: hostnameRowH) { rowView, rowW, t in
+                    let lbl = NSTextField.gotooOpticallyCenteredLabel(hostnameTitle, font: DesignTokens.fontBody(12.5), alignment: .left)
                     lbl.textColor = t.inkPrimary
-                    lbl.frame = NSRect(x: 14, y: 10, width: 150, height: 22)
+                    let lblW: CGFloat = min(floor(rowW * 0.32), max(150, ceil(lbl.intrinsicContentSize.width) + 6))
+                    lbl.frame = NSRect(x: 14, y: 8, width: lblW, height: hostnameTopH)
                     rowView.addSubview(lbl)
 
                     let btnW: CGFloat = max(74, ceil(renameBtn.intrinsicContentSize.width) + 8)
-                    renameBtn.frame = NSRect(x: rowW - 14 - btnW, y: 9, width: btnW, height: 24)
+                    renameBtn.frame = NSRect(
+                        x: rowW - 14 - btnW,
+                        y: 8 + max(0, floor((hostnameTopH - hostnameBtnH) / 2)),
+                        width: btnW,
+                        height: hostnameBtnH
+                    )
                     rowView.addSubview(renameBtn)
 
-                    hostField.frame = NSRect(x: 172, y: 7, width: max(120, rowW - 172 - 14 - btnW - 8), height: 28)
-                    rowView.addSubview(hostField)
-                    GotooAccessibilityHelpers.associateLabel(
-                        lbl,
-                        with: hostField,
-                        fallbackLabel: GotooL10n.text("prefs.remoteHosts.hostnameLabel", defaultValue: "Node Hostname")
+                    let fieldX = 14 + lblW + 8
+                    hostField.frame = NSRect(
+                        x: fieldX,
+                        y: 8 + max(0, floor((hostnameTopH - hostnameFieldH) / 2)),
+                        width: max(120, renameBtn.frame.minX - fieldX - 8),
+                        height: hostnameFieldH
                     )
+                    rowView.addSubview(hostField)
+                    GotooAccessibilityHelpers.associateLabel(lbl, with: hostField, fallbackLabel: hostnameTitle)
 
-                    let sub = NSTextField.gotooOpticallyCenteredLabel(
-                        GotooL10n.text("prefs.remoteHosts.hostnameSub", defaultValue: "1–63 ASCII letters, digits, or hyphens; can be renamed while running"),
-                        font: DesignTokens.fontSmall(11), alignment: .left)
+                    let sub = hostnameSubMeasured.wraps ? NSTextField(wrappingLabelWithString: hostnameSub) : NSTextField(labelWithString: hostnameSub)
+                    sub.font = DesignTokens.fontSmall(11)
                     sub.textColor = t.inkTertiary
-                    sub.lineBreakMode = .byTruncatingTail
-                    sub.frame = NSRect(x: 14, y: 40, width: rowW - 28, height: 16)
+                    sub.lineBreakMode = hostnameSubMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+                    if hostnameSubMeasured.wraps {
+                        sub.maximumNumberOfLines = 0
+                        sub.usesSingleLineMode = false
+                        sub.cell?.wraps = true
+                        sub.preferredMaxLayoutWidth = rowW - 28
+                    }
+                    sub.frame = NSRect(x: 14, y: 8 + hostnameTopH + 6, width: rowW - 28, height: hostnameSubMeasured.height)
                     rowView.addSubview(sub)
                 },
                 .textField(
@@ -2636,34 +2910,43 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         "prefs.remoteHosts.aclTagsSub", defaultValue: "Declare device tags during initial enrollment; log out first to change tags"),
                     field: tagsField
                 ),
-                .customView(height: 66) { rowView, rowW, t in
-                    let lbl = NSTextField.gotooOpticallyCenteredLabel(
-                        GotooL10n.text("prefs.remoteHosts.authKeyLabel", defaultValue: "Auth Key Enrollment"), font: DesignTokens.fontBody(12.5),
-                        alignment: .left)
+                .customView(height: authKeyRowH) { rowView, rowW, t in
+                    let lbl = NSTextField.gotooOpticallyCenteredLabel(authKeyTitle, font: DesignTokens.fontBody(12.5), alignment: .left)
                     lbl.textColor = t.inkPrimary
-                    lbl.frame = NSRect(x: 14, y: 10, width: 150, height: 22)
+                    let lblW: CGFloat = min(floor(rowW * 0.32), max(150, ceil(lbl.intrinsicContentSize.width) + 6))
+                    lbl.frame = NSRect(x: 14, y: 8, width: lblW, height: authKeyTopH)
                     rowView.addSubview(lbl)
 
                     let btnW: CGFloat = max(104, ceil(enrollBtn.intrinsicContentSize.width) + 8)
-                    enrollBtn.frame = NSRect(x: rowW - 14 - btnW, y: 9, width: btnW, height: 24)
+                    enrollBtn.frame = NSRect(
+                        x: rowW - 14 - btnW,
+                        y: 8 + max(0, floor((authKeyTopH - authKeyBtnH) / 2)),
+                        width: btnW,
+                        height: authKeyBtnH
+                    )
                     rowView.addSubview(enrollBtn)
 
-                    authKeyField.frame = NSRect(x: 172, y: 7, width: max(120, rowW - 172 - 14 - btnW - 8), height: 28)
-                    rowView.addSubview(authKeyField)
-                    GotooAccessibilityHelpers.associateLabel(
-                        lbl,
-                        with: authKeyField,
-                        fallbackLabel: GotooL10n.text("prefs.remoteHosts.authKeyLabel", defaultValue: "Auth Key Enrollment")
+                    let fieldX = 14 + lblW + 8
+                    authKeyField.frame = NSRect(
+                        x: fieldX,
+                        y: 8 + max(0, floor((authKeyTopH - authKeyFieldH) / 2)),
+                        width: max(120, enrollBtn.frame.minX - fieldX - 8),
+                        height: authKeyFieldH
                     )
+                    rowView.addSubview(authKeyField)
+                    GotooAccessibilityHelpers.associateLabel(lbl, with: authKeyField, fallbackLabel: authKeyTitle)
 
-                    let sub = NSTextField.gotooOpticallyCenteredLabel(
-                        GotooL10n.text(
-                            "prefs.remoteHosts.authKeySub",
-                            defaultValue: "Submitted once over a protected local socket; never written to config files or CLI arguments"),
-                        font: DesignTokens.fontSmall(11), alignment: .left)
+                    let sub = authKeySubMeasured.wraps ? NSTextField(wrappingLabelWithString: authKeySub) : NSTextField(labelWithString: authKeySub)
+                    sub.font = DesignTokens.fontSmall(11)
                     sub.textColor = t.inkTertiary
-                    sub.lineBreakMode = .byTruncatingTail
-                    sub.frame = NSRect(x: 14, y: 40, width: rowW - 28, height: 16)
+                    sub.lineBreakMode = authKeySubMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+                    if authKeySubMeasured.wraps {
+                        sub.maximumNumberOfLines = 0
+                        sub.usesSingleLineMode = false
+                        sub.cell?.wraps = true
+                        sub.preferredMaxLayoutWidth = rowW - 28
+                    }
+                    sub.frame = NSRect(x: 14, y: 8 + authKeyTopH + 6, width: rowW - 28, height: authKeySubMeasured.height)
                     rowView.addSubview(sub)
                 },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
@@ -2914,63 +3197,158 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let folderTitle = URL(fileURLWithPath: rulePath).lastPathComponent
             let displayTitle = folderTitle.isEmpty ? shortPath : folderTitle
             let selectedPermIdx = (rule.permission == .allowCloud) ? 1 : 0
-            pathPermRows.append(
-                .customView(height: 46) { [weak self] rowView, rowW, t in
-                    let delBtn = GotooPillButton(
-                        title: "",
-                        symbol: "trash",
-                        style: .ghost,
-                        compactIconOnly: true,
-                        tooltip: GotooL10n.text("prefs.ai.pathPerm.removeBtnTooltip", defaultValue: "Remove Path AI Permission Rule")
-                    )
-                    delBtn.controlSize = .small
-                    delBtn.frame = NSRect(x: rowW - 14 - 24, y: floor((46 - 24) / 2), width: 24, height: 24)
-                    delBtn.identifier = NSUserInterfaceItemIdentifier("aipathrule:\(ruleID.uuidString)")
-                    delBtn.setAccessibilityLabel(
-                        GotooL10n.text("prefs.ai.pathPerm.removeBtnTooltip", defaultValue: "Remove Path AI Permission Rule")
-                    )
-                    delBtn.target = self
-                    delBtn.action = #selector(self?.deleteManageItemClicked(_:))
-                    rowView.addSubview(delBtn)
 
-                    let permPill = GotooSegmentedPill(titles: permTitles)
-                    permPill.selectedIndex = selectedPermIdx
-                    permPill.onSelect = { [weak self] idx in
-                        let newPerm: AIPathPermission = (idx == 1) ? .allowCloud : .localOnly
-                        AppState.shared.updateSettings { s in
-                            s.ai.setPathPermission(newPerm, forPath: rulePath)
-                            s.ai.providerPreference = Self.sanitizedAIProviderPreference(
-                                s.ai.providerPreference,
-                                for: s.ai.privacyMode,
-                                hasCloudPathRules: s.ai.hasAllowCloudPathRules
-                            )
-                        }
-                        self?.showPage(.ai, preserveScroll: true)
-                    }
-                    let pillW = max(148, ceil(permPill.intrinsicContentSize.width) + 12)
-                    let pillH = max(24, ceil(permPill.intrinsicContentSize.height))
-                    permPill.frame = NSRect(x: delBtn.frame.minX - 10 - pillW, y: floor((46 - pillH) / 2), width: pillW, height: pillH)
-                    permPill.setAccessibilityLabel(
-                        String(
-                            format: GotooL10n.text("prefs.ai.pathPerm.rulePickerA11y", defaultValue: "AI Permission for %@"),
-                            displayTitle
-                        )
-                    )
-                    rowView.addSubview(permPill)
-
-                    let textW = max(100, permPill.frame.minX - 14 - 10)
-                    self?.addRowLabelsFlipped(
-                        title: displayTitle,
-                        subtitle: shortPath,
-                        in: rowView,
-                        x: 14,
-                        rowH: 46,
-                        textW: textW,
-                        wrapSubtitle: false,
-                        theme: t
+            let permPill = GotooSegmentedPill(titles: permTitles)
+            permPill.selectedIndex = selectedPermIdx
+            permPill.identifier = NSUserInterfaceItemIdentifier("aipathrule.perm:\(ruleID.uuidString)")
+            permPill.onSelect = { [weak self] idx in
+                let newPerm: AIPathPermission = (idx == 1) ? .allowCloud : .localOnly
+                AppState.shared.updateSettings { s in
+                    s.ai.setPathPermission(newPerm, forPath: rulePath)
+                    s.ai.providerPreference = Self.sanitizedAIProviderPreference(
+                        s.ai.providerPreference,
+                        for: s.ai.privacyMode,
+                        hasCloudPathRules: s.ai.hasAllowCloudPathRules
                     )
                 }
+                self?.showPage(.ai, preserveScroll: true)
+            }
+            permPill.setAccessibilityLabel(
+                String(
+                    format: GotooL10n.text("prefs.ai.pathPerm.rulePickerA11y", defaultValue: "AI Permission for %@"),
+                    displayTitle
+                )
             )
+
+            let delSize = max(24, DesignTokens.scaledDimension(24))
+            let pillW = max(148, ceil(permPill.intrinsicContentSize.width) + 12)
+            let pillH = max(DesignTokens.scaledDimension(26), ceil(permPill.intrinsicContentSize.height))
+            let controlsW = delSize + 10 + pillW
+            let inlineTextW = cardW - 28 - controlsW - 10
+            let removeA11yLabel = String(
+                format: GotooL10n.text("prefs.ai.pathPerm.removeBtnA11y", defaultValue: "Remove Path AI Permission Rule for %@"),
+                displayTitle
+            )
+
+            if inlineTextW < 140 {
+                let fullTextW = max(140, cardW - 28)
+                let titleFont = DesignTokens.fontBody(13)
+                let subFont = DesignTokens.fontSmall(11)
+                let titleMeasured = Self.measuredTextHeight(displayTitle, font: titleFont, width: fullTextW, maxLines: 0, baseLineHeight: 17)
+                let subMeasured = Self.measuredTextHeight(shortPath, font: subFont, width: fullTextW, maxLines: 0, baseLineHeight: 15)
+                let topPad: CGFloat = 10
+                let subY = topPad + titleMeasured.height + 2
+                let ctrlY = subY + subMeasured.height + 8
+                let ctrlH = max(pillH, delSize)
+                let rowH = max(DesignTokens.scaledDimension(46), ctrlY + ctrlH + 10)
+                pathPermRows.append(
+                    .customView(height: rowH) { [weak self] rowView, rowW, t in
+                        let textW = max(140, rowW - 28)
+                        let titleLbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: displayTitle) : NSTextField(labelWithString: displayTitle)
+                        titleLbl.font = titleFont
+                        titleLbl.textColor = t.inkPrimary
+                        titleLbl.lineBreakMode = titleMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+                        if titleMeasured.wraps {
+                            titleLbl.maximumNumberOfLines = 0
+                            titleLbl.usesSingleLineMode = false
+                            titleLbl.cell?.wraps = true
+                            titleLbl.preferredMaxLayoutWidth = textW
+                        }
+                        titleLbl.frame = NSRect(x: 14, y: topPad, width: textW, height: titleMeasured.height)
+                        rowView.addSubview(titleLbl)
+
+                        let subLbl = subMeasured.wraps ? NSTextField(wrappingLabelWithString: shortPath) : NSTextField(labelWithString: shortPath)
+                        subLbl.font = subFont
+                        subLbl.textColor = t.inkTertiary
+                        subLbl.lineBreakMode = subMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+                        if subMeasured.wraps {
+                            subLbl.maximumNumberOfLines = 0
+                            subLbl.usesSingleLineMode = false
+                            subLbl.cell?.wraps = true
+                            subLbl.preferredMaxLayoutWidth = textW
+                        }
+                        subLbl.frame = NSRect(x: 14, y: subY, width: textW, height: subMeasured.height)
+                        rowView.addSubview(subLbl)
+
+                        let delBtn = GotooPillButton(
+                            title: "",
+                            symbol: "trash",
+                            style: .ghost,
+                            compactIconOnly: true,
+                            tooltip: GotooL10n.text("prefs.ai.pathPerm.removeBtnTooltip", defaultValue: "Remove Path AI Permission Rule")
+                        )
+                        delBtn.controlSize = .small
+                        delBtn.frame = NSRect(
+                            x: rowW - 14 - delSize,
+                            y: ctrlY + max(0, floor((ctrlH - delSize) / 2)),
+                            width: delSize,
+                            height: delSize
+                        )
+                        delBtn.identifier = NSUserInterfaceItemIdentifier("aipathrule:\(ruleID.uuidString)")
+                        delBtn.setAccessibilityLabel(removeA11yLabel)
+                        delBtn.target = self
+                        delBtn.action = #selector(self?.deleteManageItemClicked(_:))
+                        rowView.addSubview(delBtn)
+
+                        let actualPillW = min(max(120, delBtn.frame.minX - 10 - 14), pillW)
+                        permPill.frame = NSRect(
+                            x: 14,
+                            y: ctrlY + max(0, floor((ctrlH - pillH) / 2)),
+                            width: actualPillW,
+                            height: pillH
+                        )
+                        rowView.addSubview(permPill)
+                    }
+                )
+            } else {
+                let metrics = computeRowLayoutMetrics(
+                    title: displayTitle,
+                    subtitle: shortPath,
+                    x: 14,
+                    textW: max(100, inlineTextW),
+                    baseMinRowH: 46,
+                    minControlH: max(pillH, delSize)
+                )
+                let rowH = metrics.rowHeight
+                pathPermRows.append(
+                    .customView(height: rowH) { [weak self] rowView, rowW, t in
+                        let delBtn = GotooPillButton(
+                            title: "",
+                            symbol: "trash",
+                            style: .ghost,
+                            compactIconOnly: true,
+                            tooltip: GotooL10n.text("prefs.ai.pathPerm.removeBtnTooltip", defaultValue: "Remove Path AI Permission Rule")
+                        )
+                        delBtn.controlSize = .small
+                        delBtn.frame = NSRect(x: rowW - 14 - delSize, y: metrics.centeredY(forControlHeight: delSize), width: delSize, height: delSize)
+                        delBtn.identifier = NSUserInterfaceItemIdentifier("aipathrule:\(ruleID.uuidString)")
+                        delBtn.setAccessibilityLabel(removeA11yLabel)
+                        delBtn.target = self
+                        delBtn.action = #selector(self?.deleteManageItemClicked(_:))
+                        rowView.addSubview(delBtn)
+
+                        permPill.frame = NSRect(
+                            x: delBtn.frame.minX - 10 - pillW,
+                            y: metrics.centeredY(forControlHeight: pillH),
+                            width: pillW,
+                            height: pillH
+                        )
+                        rowView.addSubview(permPill)
+
+                        let textW = max(100, permPill.frame.minX - 14 - 10)
+                        self?.addRowLabelsFlipped(
+                            title: displayTitle,
+                            subtitle: shortPath,
+                            in: rowView,
+                            x: 14,
+                            rowH: rowH,
+                            textW: textW,
+                            wrapSubtitle: true,
+                            theme: t
+                        )
+                    }
+                )
+            }
         }
         y = addSettingGroup(pathPermRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
@@ -3281,8 +3659,33 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let shortPath = (rootPath as NSString).abbreviatingWithTildeInPath
             let folderName = URL(fileURLWithPath: rootPath).lastPathComponent
             let displayTitle = folderName.isEmpty ? shortPath : folderName
+            let ignoreBtn = GotooPillButton(
+                title: ".gotooignore",
+                symbol: "eye.slash",
+                style: .neutral,
+                tooltip: GotooL10n.text(
+                    "prefs.ai.indexedRoots.ignoreTooltip",
+                    defaultValue: "Create or open .gotooignore in this folder")
+            )
+            ignoreBtn.controlSize = .small
+            ignoreBtn.identifier = NSUserInterfaceItemIdentifier("indexedrootignore:\(rootPath)")
+            ignoreBtn.target = self
+            ignoreBtn.action = #selector(openGotooIgnoreClicked(_:))
+            let delSize = max(24, DesignTokens.scaledDimension(24))
+            let ignoreW = max(104, ceil(ignoreBtn.intrinsicContentSize.width) + 10)
+            let ignoreH = max(DesignTokens.scaledDimension(24), ceil(ignoreBtn.intrinsicContentSize.height))
+            let rootTextW = max(100, cardW - 28 - delSize - 8 - ignoreW - 10)
+            let rootMetrics = computeRowLayoutMetrics(
+                title: displayTitle,
+                subtitle: shortPath,
+                x: 14,
+                textW: rootTextW,
+                baseMinRowH: 46,
+                minControlH: max(ignoreH, delSize)
+            )
+            let rootRowH = rootMetrics.rowHeight
             rootRows.append(
-                .customView(height: 46) { [weak self] rowView, rowW, t in
+                .customView(height: rootRowH) { [weak self] rowView, rowW, t in
                     let delBtn = GotooPillButton(
                         title: "",
                         symbol: "trash",
@@ -3291,7 +3694,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         tooltip: GotooL10n.text("prefs.ai.indexedRoots.removeTooltip", defaultValue: "Remove Indexed Root")
                     )
                     delBtn.controlSize = .small
-                    delBtn.frame = NSRect(x: rowW - 14 - 24, y: floor((46 - 24) / 2), width: 24, height: 24)
+                    delBtn.frame = NSRect(x: rowW - 14 - delSize, y: rootMetrics.centeredY(forControlHeight: delSize), width: delSize, height: delSize)
                     delBtn.identifier = NSUserInterfaceItemIdentifier("indexedrootremove:\(rootPath)")
                     delBtn.setAccessibilityLabel(
                         GotooL10n.text("prefs.ai.indexedRoots.removeTooltip", defaultValue: "Remove Indexed Root")
@@ -3300,23 +3703,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     delBtn.action = #selector(self?.removeIndexedRootClicked(_:))
                     rowView.addSubview(delBtn)
 
-                    let ignoreBtn = GotooPillButton(
-                        title: ".gotooignore",
-                        symbol: "eye.slash",
-                        style: .neutral,
-                        tooltip: GotooL10n.text(
-                            "prefs.ai.indexedRoots.ignoreTooltip",
-                            defaultValue: "Create or open .gotooignore in this folder")
-                    )
-                    ignoreBtn.controlSize = .small
-                    ignoreBtn.identifier = NSUserInterfaceItemIdentifier("indexedrootignore:\(rootPath)")
-                    ignoreBtn.target = self
-                    ignoreBtn.action = #selector(self?.openGotooIgnoreClicked(_:))
-                    let ignoreW = max(104, ceil(ignoreBtn.intrinsicContentSize.width) + 10)
-                    let ignoreH = max(24, ceil(ignoreBtn.intrinsicContentSize.height))
                     ignoreBtn.frame = NSRect(
                         x: delBtn.frame.minX - 8 - ignoreW,
-                        y: floor((46 - ignoreH) / 2),
+                        y: rootMetrics.centeredY(forControlHeight: ignoreH),
                         width: ignoreW,
                         height: ignoreH
                     )
@@ -3328,9 +3717,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         subtitle: shortPath,
                         in: rowView,
                         x: 14,
-                        rowH: 46,
+                        rowH: rootRowH,
                         textW: textW,
-                        wrapSubtitle: false,
+                        wrapSubtitle: true,
                         theme: t
                     )
                 }
@@ -3522,6 +3911,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         self?.showPage(.plugins, preserveScroll: true)
                     }
                     sw.isEnabled = pluginSettings.enabled
+                    sw.identifier = NSUserInterfaceItemIdentifier("plugintoggle:\(plugin.id)")
                     sw.setAccessibilityLabel(
                         String(format: GotooL10n.text("prefs.plugins.enableToggleAccessibility", defaultValue: "Enable plugin: %@"), plugin.localizedName))
                     rightCursor -= 36
@@ -3982,16 +4372,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 statusBadgeText = GotooL10n.text("prefs.developer.badgeNoManifest", defaultValue: "No Manifest")
             }
 
+            let devBtnH = DesignTokens.scaledDimension(24)
+            let devRowH = max(DesignTokens.scaledDimension(38), devBtnH + 14)
             devPluginRows.append(
-                .customView(height: 38) { [weak self] rowView, rowW, t in
+                .customView(height: devRowH) { [weak self] rowView, rowW, t in
                     let padX: CGFloat = 14
+                    let btnY = max(2, floor((devRowH - devBtnH) / 2))
                     let removeBtn = GotooPillButton(title: GotooL10n.text("prefs.common.remove", defaultValue: "Remove"), style: .destructive)
                     removeBtn.controlSize = .small
                     removeBtn.identifier = NSUserInterfaceItemIdentifier("devpluginremove:\(stdPath)")
                     removeBtn.target = self
                     removeBtn.action = #selector(PreferencesWindowController.removeLocalDevPluginDirClicked(_:))
                     let removeW = max(48, ceil(removeBtn.intrinsicContentSize.width) + 2)
-                    removeBtn.frame = NSRect(x: rowW - padX - removeW, y: 7, width: removeW, height: 24)
+                    removeBtn.frame = NSRect(x: rowW - padX - removeW, y: btnY, width: removeW, height: devBtnH)
                     rowView.addSubview(removeBtn)
 
                     let revealBtn = GotooPillButton(title: GotooL10n.text("prefs.common.finder", defaultValue: "Finder"), style: .neutral)
@@ -4000,7 +4393,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     revealBtn.target = self
                     revealBtn.action = #selector(PreferencesWindowController.revealLocalDevPluginDirClicked(_:))
                     let revealW = max(46, ceil(revealBtn.intrinsicContentSize.width) + 2)
-                    revealBtn.frame = NSRect(x: removeBtn.frame.minX - 6 - revealW, y: 7, width: revealW, height: 24)
+                    revealBtn.frame = NSRect(x: removeBtn.frame.minX - 6 - revealW, y: btnY, width: revealW, height: devBtnH)
                     rowView.addSubview(revealBtn)
 
                     var badgeLeft = revealBtn.frame.minX - 8
@@ -4008,7 +4401,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         badgeLeft = revealBtn.frame.minX - 8 - badge.width
                         badge.view.frame = NSRect(
                             x: badgeLeft,
-                            y: floor((38 - badge.view.frame.height) / 2),
+                            y: max(2, floor((devRowH - badge.view.frame.height) / 2)),
                             width: badge.width,
                             height: badge.view.frame.height
                         )
@@ -4019,7 +4412,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     pathLbl.textColor = t.inkPrimary
                     pathLbl.lineBreakMode = .byTruncatingMiddle
                     pathLbl.toolTip = stdPath
-                    pathLbl.frame = NSRect(x: padX, y: 0, width: max(80, badgeLeft - padX - 8), height: 38)
+                    pathLbl.frame = NSRect(x: padX, y: 0, width: max(80, badgeLeft - padX - 8), height: devRowH)
                     rowView.addSubview(pathLbl)
                 }
             )
@@ -4116,7 +4509,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         shortcutPresetLabel.textColor = theme.inkSecondary
         shortcutPresetSeg.configure(titles: ShortcutPreset.allCases.map(\.localizedTitle))
         shortcutPresetSeg.selectedIndex = ShortcutPreset.allCases.firstIndex(of: AppState.shared.settings.shortcutPreset) ?? 0
+        shortcutPresetSeg.identifier = NSUserInterfaceItemIdentifier("prefs.shortcuts.presetSeg")
         shortcutPresetSeg.setAccessibilityLabel(presetLabelText)
+        shortcutSearchField.textField.identifier = NSUserInterfaceItemIdentifier("prefs.shortcuts.searchField")
+        resetShortcutsBtn.identifier = NSUserInterfaceItemIdentifier("prefs.shortcuts.resetAllBtn")
         GotooAccessibilityHelpers.associateLabel(shortcutPresetLabel, with: shortcutPresetSeg, fallbackLabel: presetLabelText)
         shortcutPresetSeg.onSelect = { [weak self] idx in
             guard let preset = ShortcutPreset.allCases[safe: idx] else { return }
@@ -4282,6 +4678,168 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case customView(height: CGFloat, build: (NSView, CGFloat, ResolvedTheme) -> Void)
     }
 
+    private struct RowLayoutMetrics {
+        let rowHeight: CGFloat
+        let titleFrame: NSRect
+        let subtitleFrame: NSRect?
+        let titleWraps: Bool
+        let subtitleWraps: Bool
+        let usesCenteredSingleLineTitle: Bool
+
+        func centeredY(forControlHeight height: CGFloat) -> CGFloat {
+            max(2, floor((rowHeight - height) / 2))
+        }
+    }
+
+    private static func measuredTextHeight(
+        _ text: String,
+        font: NSFont,
+        width: CGFloat,
+        maxLines: Int,
+        baseLineHeight: CGFloat
+    ) -> (height: CGFloat, wraps: Bool) {
+        let singleLineH = max(
+            DesignTokens.scaledDimension(baseLineHeight),
+            ceil((text as NSString).size(withAttributes: [.font: font]).height)
+        )
+        guard !text.isEmpty else { return (0, false) }
+        let effectiveWidth = max(40, width)
+        let singleLineW = ceil((text as NSString).size(withAttributes: [.font: font]).width)
+        let allowsWrap = (maxLines == 0 || maxLines > 1)
+        let wraps = allowsWrap && singleLineW > effectiveWidth - 2
+        guard wraps else {
+            return (singleLineH, false)
+        }
+        let rect = (text as NSString).boundingRect(
+            with: NSSize(width: effectiveWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        var measuredH = max(singleLineH, ceil(rect.height) + 2)
+        if maxLines > 0 {
+            measuredH = min(measuredH, singleLineH * CGFloat(maxLines) + 2)
+        }
+        return (measuredH, true)
+    }
+
+    private func computeRowLayoutMetrics(
+        title: String,
+        subtitle: String?,
+        x: CGFloat,
+        textW: CGFloat,
+        baseMinRowH: CGFloat,
+        minControlH: CGFloat,
+        allowTitleWrap: Bool = true,
+        allowSubtitleWrap: Bool = true,
+        titleFont: NSFont? = nil,
+        subtitleFont: NSFont? = nil
+    ) -> RowLayoutMetrics {
+        let resolvedTitleFont = titleFont ?? DesignTokens.fontBody(13)
+        let resolvedSubFont = subtitleFont ?? DesignTokens.fontSmall(11)
+        let hasSub = (subtitle?.isEmpty == false)
+        let titleMeasured = Self.measuredTextHeight(
+            title,
+            font: resolvedTitleFont,
+            width: textW,
+            maxLines: allowTitleWrap ? 0 : 1,
+            baseLineHeight: 17
+        )
+        let subMeasured: (height: CGFloat, wraps: Bool) =
+            hasSub
+            ? Self.measuredTextHeight(
+                subtitle ?? "",
+                font: resolvedSubFont,
+                width: textW,
+                maxLines: allowSubtitleWrap ? 0 : 1,
+                baseLineHeight: 15
+            )
+            : (0, false)
+        let gap: CGFloat = hasSub ? 2 : 0
+        let blockH = titleMeasured.height + gap + subMeasured.height
+        let verticalPad: CGFloat = (hasSub || titleMeasured.wraps) ? 8 : 6
+        let scaledMinRowH = DesignTokens.scaledDimension(baseMinRowH)
+        let rowH = max(scaledMinRowH, max(blockH + verticalPad * 2, minControlH + 12))
+
+        if !hasSub && !titleMeasured.wraps {
+            return RowLayoutMetrics(
+                rowHeight: rowH,
+                titleFrame: NSRect(x: x, y: 0, width: textW, height: rowH),
+                subtitleFrame: nil,
+                titleWraps: false,
+                subtitleWraps: false,
+                usesCenteredSingleLineTitle: true
+            )
+        }
+
+        let topY = max(verticalPad, floor((rowH - blockH) / 2))
+        let titleFrame = NSRect(x: x, y: topY, width: textW, height: titleMeasured.height)
+        let subtitleFrame: NSRect? =
+            hasSub
+            ? NSRect(x: x, y: topY + titleMeasured.height + gap, width: textW, height: subMeasured.height)
+            : nil
+        return RowLayoutMetrics(
+            rowHeight: rowH,
+            titleFrame: titleFrame,
+            subtitleFrame: subtitleFrame,
+            titleWraps: titleMeasured.wraps,
+            subtitleWraps: subMeasured.wraps,
+            usesCenteredSingleLineTitle: false
+        )
+    }
+
+    private func computeStackedButtonFrames(
+        buttons: [GotooPillButton],
+        minButtonWidth: CGFloat,
+        startX: CGFloat,
+        startY: CGFloat,
+        maxWidth: CGFloat
+    ) -> (frames: [NSRect], totalHeight: CGFloat) {
+        guard !buttons.isEmpty else { return ([], 0) }
+        var frames: [NSRect] = []
+        var curX = startX
+        var curY = startY
+        var lineH: CGFloat = 0
+        let maxRight = startX + maxWidth
+
+        for btn in buttons {
+            let sz = btn.intrinsicContentSize
+            let btnW = min(maxWidth, max(minButtonWidth, ceil(sz.width) + 4))
+            let btnH = max(DesignTokens.scaledDimension(26), ceil(sz.height))
+            if curX > startX && curX + btnW > maxRight {
+                curX = startX
+                curY += lineH + 6
+                lineH = 0
+            }
+            frames.append(NSRect(x: curX, y: curY, width: btnW, height: btnH))
+            curX += btnW + 8
+            lineH = max(lineH, btnH)
+        }
+        return (frames, (curY - startY) + lineH)
+    }
+
+    private func scaledManageRowHeight(
+        title: String,
+        subtitle: String,
+        width: CGFloat,
+        hasSwatch: Bool
+    ) -> CGFloat {
+        let padX: CGFloat = 14
+        let delSize = max(24, DesignTokens.scaledDimension(24))
+        let swW: CGFloat = 36
+        let textX: CGFloat = hasSwatch ? 32 : padX
+        let trailingReserve = delSize + 10 + swW + 10
+        let textW = max(100, width - textX - padX - trailingReserve)
+        return computeRowLayoutMetrics(
+            title: title,
+            subtitle: subtitle,
+            x: textX,
+            textW: textW,
+            baseMinRowH: 46,
+            minControlH: max(20, delSize),
+            allowSubtitleWrap: true
+        ).rowHeight
+    }
+
     private func makePreviewBadge(text: String, theme: ResolvedTheme) -> (view: BackgroundView, width: CGFloat) {
         let lbl = NSTextField.gotooOpticallyCenteredLabel(
             text,
@@ -4290,12 +4848,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         )
         lbl.textColor = theme.inkSecondary
         let badgeW = max(46, ceil(lbl.intrinsicContentSize.width) + 12)
-        let badgeH: CGFloat = 18
+        let badgeH = DesignTokens.scaledDimension(18)
         let pill = BackgroundView(frame: NSRect(x: 0, y: 0, width: badgeW, height: badgeH))
         pill.backgroundColor = theme.controlBg
         pill.borderColor = theme.hairline
         pill.borderWidth = DesignTokens.strokeHairline
-        pill.cornerRadius = 9
+        pill.cornerRadius = badgeH / 2
         lbl.frame = NSRect(x: 0, y: 0, width: badgeW, height: badgeH)
         pill.addSubview(lbl)
         return (pill, badgeW)
@@ -4356,24 +4914,30 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let badge = badgeText.map { makePreviewBadge(text: $0, theme: theme) }
             let badgeReserve: CGFloat = badge.map { $0.width + 8 } ?? 0
             let textW = max(120, width - padX * 2 - 48 - badgeReserve)
-            let subNeedsWrap: Bool = {
-                guard let subtitle, !subtitle.isEmpty else { return false }
-                let w = ceil((subtitle as NSString).size(withAttributes: [.font: DesignTokens.fontSmall(11)]).width)
-                return w > textW - 2
-            }()
             let hasSub = (subtitle?.isEmpty == false)
-            let rowH: CGFloat = subNeedsWrap ? 72 : (hasSub ? 50 : 38)
+            let swH: CGFloat = 20
+            let minCtrlH = max(swH, badge?.view.frame.height ?? 0)
+            let metrics = computeRowLayoutMetrics(
+                title: title,
+                subtitle: subtitle,
+                x: padX,
+                textW: textW,
+                baseMinRowH: hasSub ? 50 : 38,
+                minControlH: minCtrlH
+            )
+            let rowH = metrics.rowHeight
             let sw = GotooToggleSwitch(isOn: isOn, onToggle: onChange)
             sw.isEnabled = isEnabled
             sw.setAccessibilityLabel(title)
+            assignDeterministicIdentifier(to: sw, kind: "toggle", key: title)
             return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
                 let swX = width - padX - 36
-                sw.frame = NSRect(x: swX, y: floor((rowH - 20) / 2), width: 36, height: 20)
+                sw.frame = NSRect(x: swX, y: metrics.centeredY(forControlHeight: swH), width: 36, height: swH)
                 rowView.addSubview(sw)
                 if let badge {
                     badge.view.frame = NSRect(
                         x: swX - 8 - badge.width,
-                        y: floor((rowH - badge.view.frame.height) / 2),
+                        y: metrics.centeredY(forControlHeight: badge.view.frame.height),
                         width: badge.width,
                         height: badge.view.frame.height
                     )
@@ -4382,11 +4946,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 let titleLbl = addRowLabelsFlipped(
                     title: title,
                     subtitle: subtitle,
+                    metrics: metrics,
                     in: rowView,
-                    x: padX,
-                    rowH: rowH,
-                    textW: textW,
-                    wrapSubtitle: subNeedsWrap,
                     theme: theme
                 )
                 GotooAccessibilityHelpers.associateLabel(titleLbl, with: sw, fallbackLabel: title)
@@ -4398,31 +4959,47 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             seg.selectedIndex = max(0, min(max(0, titles.count - 1), selectedIndex))
             seg.isEnabled = isEnabled
             seg.onSelect = onChange
+            assignDeterministicIdentifier(to: seg, kind: "segmented", key: title)
             let badge = badgeText.map { makePreviewBadge(text: $0, theme: theme) }
             let naturalSegW = seg.intrinsicContentSize.width
+            let segH = max(DesignTokens.scaledDimension(26), ceil(seg.intrinsicContentSize.height))
             let hasSub = (subtitle?.isEmpty == false)
 
             // 宽分段（如 5 项视图 / 6 项并发 / 4 项冲突）拆成三层：标题 -> 说明 -> 分段条
             if naturalSegW > width * 0.48 {
                 let textW = max(140, width - padX * 2)
                 let titleW = max(100, textW - (badge.map { $0.width + 8 } ?? 0))
-                let subNeedsWrap: Bool = {
-                    guard let subtitle, !subtitle.isEmpty else { return false }
-                    let w = ceil((subtitle as NSString).size(withAttributes: [.font: DesignTokens.fontSmall(11)]).width)
-                    return w > textW - 2
-                }()
-                let rowH: CGFloat = !hasSub ? 64 : (subNeedsWrap ? 98 : 80)
+                let titleFont = DesignTokens.fontBody(13)
+                let subFont = DesignTokens.fontSmall(11)
+                let titleMeasured = Self.measuredTextHeight(title, font: titleFont, width: titleW, maxLines: 0, baseLineHeight: 17)
+                let subMeasured: (height: CGFloat, wraps: Bool) =
+                    hasSub
+                    ? Self.measuredTextHeight(subtitle ?? "", font: subFont, width: textW, maxLines: 0, baseLineHeight: 15)
+                    : (0, false)
+                let topPad: CGFloat = 10
+                let titleY = topPad
+                let subY = titleY + titleMeasured.height + 2
+                let segY = hasSub ? (subY + subMeasured.height + 8) : (titleY + titleMeasured.height + 6)
+                let rowH = max(DesignTokens.scaledDimension(hasSub ? 80 : 64), segY + segH + 10)
                 return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
-                    let titleLbl = NSTextField(labelWithString: title)
-                    titleLbl.font = DesignTokens.fontBody(13)
+                    let titleLbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: title) : NSTextField(labelWithString: title)
+                    titleLbl.font = titleFont
                     titleLbl.textColor = theme.inkPrimary
-                    titleLbl.frame = NSRect(x: padX, y: 10, width: titleW, height: 17)
+                    titleLbl.lineBreakMode = titleMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+                    if titleMeasured.wraps {
+                        titleLbl.maximumNumberOfLines = 0
+                        titleLbl.usesSingleLineMode = false
+                        titleLbl.cell?.wraps = true
+                        titleLbl.preferredMaxLayoutWidth = titleW
+                    }
+                    titleLbl.frame = NSRect(x: padX, y: titleY, width: titleW, height: titleMeasured.height)
                     rowView.addSubview(titleLbl)
 
                     if let badge {
+                        let badgeY = titleY + max(0, floor((titleMeasured.height - badge.view.frame.height) / 2))
                         badge.view.frame = NSRect(
                             x: width - padX - badge.width,
-                            y: 9,
+                            y: badgeY,
                             width: badge.width,
                             height: badge.view.frame.height
                         )
@@ -4430,163 +5007,298 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     }
 
                     if let subtitle, !subtitle.isEmpty {
-                        let subLbl = subNeedsWrap ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
-                        subLbl.font = DesignTokens.fontSmall(11)
+                        let subLbl = subMeasured.wraps ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
+                        subLbl.font = subFont
                         subLbl.textColor = theme.inkTertiary
-                        subLbl.lineBreakMode = subNeedsWrap ? .byWordWrapping : .byTruncatingTail
-                        if subNeedsWrap {
-                            subLbl.maximumNumberOfLines = 2
+                        subLbl.lineBreakMode = subMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+                        if subMeasured.wraps {
+                            subLbl.maximumNumberOfLines = 0
+                            subLbl.usesSingleLineMode = false
                             subLbl.cell?.wraps = true
                             subLbl.preferredMaxLayoutWidth = textW
                         }
-                        subLbl.frame = NSRect(x: padX, y: 29, width: textW, height: subNeedsWrap ? 34 : 15)
+                        subLbl.frame = NSRect(x: padX, y: subY, width: textW, height: subMeasured.height)
                         rowView.addSubview(subLbl)
                     }
 
-                    let segY: CGFloat = !hasSub ? 31 : (subNeedsWrap ? 66 : 47)
                     let segW = min(width - padX * 2, max(naturalSegW + 18, 280))
-                    seg.frame = NSRect(x: padX, y: segY, width: segW, height: 26)
+                    seg.frame = NSRect(x: padX, y: segY, width: segW, height: segH)
                     rowView.addSubview(seg)
                     GotooAccessibilityHelpers.associateLabel(titleLbl, with: seg, fallbackLabel: title)
                 }
             } else {
-                let rowH: CGFloat = hasSub ? 52 : 40
                 let segW = min(width * 0.52, naturalSegW)
                 let badgeReserve: CGFloat = badge.map { $0.width + 8 } ?? 0
                 let textW = max(100, width - padX * 2 - segW - 14 - badgeReserve)
+                let minCtrlH = max(segH, badge?.view.frame.height ?? 0)
+                let metrics = computeRowLayoutMetrics(
+                    title: title,
+                    subtitle: subtitle,
+                    x: padX,
+                    textW: textW,
+                    baseMinRowH: hasSub ? 52 : 40,
+                    minControlH: minCtrlH
+                )
+                let rowH = metrics.rowHeight
                 return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
                     let segX = width - padX - segW
-                    seg.frame = NSRect(x: segX, y: floor((rowH - 26) / 2), width: segW, height: 26)
+                    seg.frame = NSRect(x: segX, y: metrics.centeredY(forControlHeight: segH), width: segW, height: segH)
                     rowView.addSubview(seg)
                     if let badge {
                         badge.view.frame = NSRect(
                             x: segX - 8 - badge.width,
-                            y: floor((rowH - badge.view.frame.height) / 2),
+                            y: metrics.centeredY(forControlHeight: badge.view.frame.height),
                             width: badge.width,
                             height: badge.view.frame.height
                         )
                         rowView.addSubview(badge.view)
                     }
-                    let titleLbl = addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: padX, rowH: rowH, textW: textW, theme: theme)
+                    let titleLbl = addRowLabelsFlipped(
+                        title: title,
+                        subtitle: subtitle,
+                        metrics: metrics,
+                        in: rowView,
+                        theme: theme
+                    )
                     GotooAccessibilityHelpers.associateLabel(titleLbl, with: seg, fallbackLabel: title)
                 }
             }
 
         case .popup(let title, let subtitle, let items, let selectedIndex, let disabledIndices, let onSelect):
-            let popW: CGFloat = min(268, floor(width * 0.50))
-            let textW = max(100, width - padX * 2 - popW - 14)
-            let subNeedsWrap: Bool = {
-                guard let subtitle, !subtitle.isEmpty else { return false }
-                let w = ceil((subtitle as NSString).size(withAttributes: [.font: DesignTokens.fontSmall(11)]).width)
-                return w > textW - 2
-            }()
-            let hasSub = (subtitle?.isEmpty == false)
-            let rowH: CGFloat = subNeedsWrap ? 68 : (hasSub ? 54 : 42)
-            let pop = GotooPopUpButton(frame: NSRect(x: width - padX - popW, y: floor((rowH - 26) / 2), width: popW, height: 26))
+            let pop = GotooPopUpButton(frame: .zero)
             pop.setItems(items, selectedIndex: selectedIndex, disabledIndices: disabledIndices)
             pop.onSelect = onSelect
+            assignDeterministicIdentifier(to: pop, kind: "popup", key: title)
+            let popH = max(DesignTokens.scaledDimension(26), ceil(pop.intrinsicContentSize.height))
+            let popW: CGFloat = min(268, floor(width * 0.50))
+            let textW = max(100, width - padX * 2 - popW - 14)
+            let hasSub = (subtitle?.isEmpty == false)
+            let metrics = computeRowLayoutMetrics(
+                title: title,
+                subtitle: subtitle,
+                x: padX,
+                textW: textW,
+                baseMinRowH: hasSub ? 54 : 42,
+                minControlH: popH
+            )
+            let rowH = metrics.rowHeight
+            pop.frame = NSRect(x: width - padX - popW, y: metrics.centeredY(forControlHeight: popH), width: popW, height: popH)
             return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
                 rowView.addSubview(pop)
                 let titleLbl = addRowLabelsFlipped(
                     title: title,
                     subtitle: subtitle,
+                    metrics: metrics,
                     in: rowView,
-                    x: padX,
-                    rowH: rowH,
-                    textW: textW,
-                    wrapSubtitle: subNeedsWrap,
                     theme: theme
                 )
                 GotooAccessibilityHelpers.associateLabel(titleLbl, with: pop, fallbackLabel: title)
             }
 
         case .textField(let title, let subtitle, let field, let badgeText):
+            assignDeterministicIdentifier(to: field.textField, kind: "textField", key: title)
             let badge = badgeText.map { makePreviewBadge(text: $0, theme: theme) }
+            let fieldH = max(DesignTokens.scaledDimension(28), ceil(field.intrinsicContentSize.height))
             let hasSub = (subtitle?.isEmpty == false)
             if hasSub {
                 let textW = max(140, width - padX * 2)
                 let titleW = max(100, textW - (badge.map { $0.width + 8 } ?? 0))
-                let subNeedsWrap: Bool = {
-                    guard let subtitle, !subtitle.isEmpty else { return false }
-                    let w = ceil((subtitle as NSString).size(withAttributes: [.font: DesignTokens.fontSmall(11)]).width)
-                    return w > textW - 2
-                }()
-                let rowH: CGFloat = subNeedsWrap ? 104 : 88
+                let titleFont = DesignTokens.fontBody(13)
+                let subFont = DesignTokens.fontSmall(11)
+                let titleMeasured = Self.measuredTextHeight(title, font: titleFont, width: titleW, maxLines: 0, baseLineHeight: 17)
+                let subMeasured = Self.measuredTextHeight(subtitle ?? "", font: subFont, width: textW, maxLines: 0, baseLineHeight: 15)
+                let titleY: CGFloat = 10
+                let fieldY = titleY + titleMeasured.height + 5
+                let subY = fieldY + fieldH + 5
+                let rowH = max(DesignTokens.scaledDimension(88), subY + subMeasured.height + 8)
                 return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
-                    let lbl = NSTextField(labelWithString: title)
-                    lbl.font = DesignTokens.fontBody(13)
+                    let lbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: title) : NSTextField(labelWithString: title)
+                    lbl.font = titleFont
                     lbl.textColor = theme.inkPrimary
-                    lbl.frame = NSRect(x: padX, y: 10, width: titleW, height: 17)
+                    lbl.lineBreakMode = titleMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+                    if titleMeasured.wraps {
+                        lbl.maximumNumberOfLines = 0
+                        lbl.usesSingleLineMode = false
+                        lbl.cell?.wraps = true
+                        lbl.preferredMaxLayoutWidth = titleW
+                    }
+                    lbl.frame = NSRect(x: padX, y: titleY, width: titleW, height: titleMeasured.height)
                     rowView.addSubview(lbl)
 
                     if let badge {
+                        let badgeY = titleY + max(0, floor((titleMeasured.height - badge.view.frame.height) / 2))
                         badge.view.frame = NSRect(
                             x: width - padX - badge.width,
-                            y: 9,
+                            y: badgeY,
                             width: badge.width,
                             height: badge.view.frame.height
                         )
                         rowView.addSubview(badge.view)
                     }
 
-                    field.frame = NSRect(x: padX, y: 32, width: textW, height: 28)
+                    field.frame = NSRect(x: padX, y: fieldY, width: textW, height: fieldH)
                     rowView.addSubview(field)
                     GotooAccessibilityHelpers.associateLabel(lbl, with: field, fallbackLabel: title)
 
                     if let subtitle, !subtitle.isEmpty {
-                        let sub = subNeedsWrap ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
-                        sub.font = DesignTokens.fontSmall(11)
+                        let sub = subMeasured.wraps ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
+                        sub.font = subFont
                         sub.textColor = theme.inkTertiary
-                        sub.lineBreakMode = subNeedsWrap ? .byWordWrapping : .byTruncatingTail
-                        if subNeedsWrap {
-                            sub.maximumNumberOfLines = 2
+                        sub.lineBreakMode = subMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+                        if subMeasured.wraps {
+                            sub.maximumNumberOfLines = 0
+                            sub.usesSingleLineMode = false
                             sub.cell?.wraps = true
                             sub.preferredMaxLayoutWidth = textW
                         }
-                        sub.frame = NSRect(x: padX, y: 65, width: textW, height: subNeedsWrap ? 34 : 15)
+                        sub.frame = NSRect(x: padX, y: subY, width: textW, height: subMeasured.height)
                         rowView.addSubview(sub)
                     }
                 }
             } else {
-                let rowH: CGFloat = 42
+                let labelFont = DesignTokens.fontBody(12.5)
+                let naturalLabelW = ceil((title as NSString).size(withAttributes: [.font: labelFont]).width) + 8
+                let labelW = min(floor(width * 0.42), max(156, naturalLabelW))
+                let fieldX = padX + labelW + 6
+                let titleMeasured = Self.measuredTextHeight(title, font: labelFont, width: labelW, maxLines: 0, baseLineHeight: 17)
+                let rowH = max(DesignTokens.scaledDimension(42), max(fieldH + 14, titleMeasured.height + 12))
                 return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
-                    let lbl = NSTextField.gotooOpticallyCenteredLabel(title, font: DesignTokens.fontBody(12.5))
+                    let lbl: NSTextField
+                    if titleMeasured.wraps {
+                        let wrapping = NSTextField(wrappingLabelWithString: title)
+                        wrapping.font = labelFont
+                        wrapping.lineBreakMode = .byWordWrapping
+                        wrapping.maximumNumberOfLines = 0
+                        wrapping.usesSingleLineMode = false
+                        wrapping.cell?.wraps = true
+                        wrapping.preferredMaxLayoutWidth = labelW
+                        wrapping.frame = NSRect(x: padX, y: max(6, floor((rowH - titleMeasured.height) / 2)), width: labelW, height: titleMeasured.height)
+                        lbl = wrapping
+                    } else {
+                        let single = NSTextField.gotooOpticallyCenteredLabel(title, font: labelFont)
+                        single.frame = NSRect(x: padX, y: 0, width: labelW, height: rowH)
+                        lbl = single
+                    }
                     lbl.textColor = theme.inkPrimary
-                    lbl.frame = NSRect(x: padX, y: 0, width: 156, height: rowH)
                     rowView.addSubview(lbl)
 
-                    field.frame = NSRect(x: 176, y: 7, width: width - 176 - padX, height: 28)
+                    field.frame = NSRect(
+                        x: fieldX,
+                        y: max(4, floor((rowH - fieldH) / 2)),
+                        width: max(120, width - fieldX - padX),
+                        height: fieldH
+                    )
                     rowView.addSubview(field)
                     GotooAccessibilityHelpers.associateLabel(lbl, with: field, fallbackLabel: title)
                 }
             }
 
         case .action(let title, let subtitle, let buttons, let badgeText):
+            for btn in buttons {
+                let btnKey = btn.title.isEmpty ? (btn.accessibilityLabel() ?? "btn") : btn.title
+                assignDeterministicIdentifier(to: btn, kind: "button", key: "\(title).\(btnKey)")
+            }
             let badge = badgeText.map { makePreviewBadge(text: $0, theme: theme) }
             var usedBtnW: CGFloat = 0
+            var maxBtnH: CGFloat = DesignTokens.scaledDimension(26)
             for btn in buttons {
-                let btnW = max(68, btn.intrinsicContentSize.width + 4)
+                let sz = btn.intrinsicContentSize
+                let btnW = max(68, ceil(sz.width) + 4)
+                let btnH = max(DesignTokens.scaledDimension(26), ceil(sz.height))
                 usedBtnW += btnW + 8
+                maxBtnH = max(maxBtnH, btnH)
             }
             if let badge {
                 usedBtnW += badge.width + 8
+                maxBtnH = max(maxBtnH, badge.view.frame.height)
             }
-            let textW = max(120, width - padX * 2 - usedBtnW)
-            let subNeedsWrap: Bool = {
-                guard let subtitle, !subtitle.isEmpty else { return false }
-                let w = ceil((subtitle as NSString).size(withAttributes: [.font: DesignTokens.fontSmall(11)]).width)
-                return w > textW - 2
-            }()
+            let availableInlineTextW = width - padX * 2 - usedBtnW
             let hasSub = (subtitle?.isEmpty == false)
-            let rowH: CGFloat = subNeedsWrap ? 72 : (hasSub ? 58 : 42)
+            if availableInlineTextW < 140 && !buttons.isEmpty {
+                let textW = max(140, width - padX * 2)
+                let titleW = max(100, textW - (badge.map { $0.width + 8 } ?? 0))
+                let titleFont = DesignTokens.fontBody(13)
+                let subFont = DesignTokens.fontSmall(11)
+                let titleMeasured = Self.measuredTextHeight(title, font: titleFont, width: titleW, maxLines: 0, baseLineHeight: 17)
+                let subMeasured: (height: CGFloat, wraps: Bool) =
+                    hasSub
+                    ? Self.measuredTextHeight(subtitle ?? "", font: subFont, width: textW, maxLines: 0, baseLineHeight: 15)
+                    : (0, false)
+                let topPad: CGFloat = 10
+                let subY = topPad + titleMeasured.height + 2
+                let btnsY = hasSub ? (subY + subMeasured.height + 8) : (topPad + titleMeasured.height + 8)
+                let stackedButtons = computeStackedButtonFrames(
+                    buttons: buttons,
+                    minButtonWidth: 68,
+                    startX: padX,
+                    startY: btnsY,
+                    maxWidth: textW
+                )
+                let rowH = max(DesignTokens.scaledDimension(hasSub ? 58 : 42), btnsY + stackedButtons.totalHeight + 10)
+                return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
+                    let titleLbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: title) : NSTextField(labelWithString: title)
+                    titleLbl.font = titleFont
+                    titleLbl.textColor = theme.inkPrimary
+                    titleLbl.lineBreakMode = titleMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+                    if titleMeasured.wraps {
+                        titleLbl.maximumNumberOfLines = 0
+                        titleLbl.usesSingleLineMode = false
+                        titleLbl.cell?.wraps = true
+                        titleLbl.preferredMaxLayoutWidth = titleW
+                    }
+                    titleLbl.frame = NSRect(x: padX, y: topPad, width: titleW, height: titleMeasured.height)
+                    rowView.addSubview(titleLbl)
+
+                    if let badge {
+                        badge.view.frame = NSRect(
+                            x: width - padX - badge.width,
+                            y: topPad + max(0, floor((titleMeasured.height - badge.view.frame.height) / 2)),
+                            width: badge.width,
+                            height: badge.view.frame.height
+                        )
+                        rowView.addSubview(badge.view)
+                    }
+
+                    if let subtitle, !subtitle.isEmpty {
+                        let subLbl = subMeasured.wraps ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
+                        subLbl.font = subFont
+                        subLbl.textColor = theme.inkTertiary
+                        subLbl.lineBreakMode = subMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+                        if subMeasured.wraps {
+                            subLbl.maximumNumberOfLines = 0
+                            subLbl.usesSingleLineMode = false
+                            subLbl.cell?.wraps = true
+                            subLbl.preferredMaxLayoutWidth = textW
+                        }
+                        subLbl.frame = NSRect(x: padX, y: subY, width: textW, height: subMeasured.height)
+                        rowView.addSubview(subLbl)
+                    }
+
+                    for (btn, frame) in zip(buttons, stackedButtons.frames) {
+                        btn.frame = frame
+                        rowView.addSubview(btn)
+                    }
+                }
+            }
+
+            let textW = max(120, availableInlineTextW)
+            let metrics = computeRowLayoutMetrics(
+                title: title,
+                subtitle: subtitle,
+                x: padX,
+                textW: textW,
+                baseMinRowH: hasSub ? 58 : 42,
+                minControlH: maxBtnH
+            )
+            let rowH = metrics.rowHeight
             return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
                 var rightEdge = width - padX
                 for btn in buttons {
                     let sz = btn.intrinsicContentSize
-                    let btnW = max(68, sz.width + 4)
-                    let btnH = max(26, sz.height)
+                    let btnW = max(68, ceil(sz.width) + 4)
+                    let btnH = max(DesignTokens.scaledDimension(26), ceil(sz.height))
                     rightEdge -= btnW
-                    btn.frame = NSRect(x: rightEdge, y: floor((rowH - btnH) / 2), width: btnW, height: btnH)
+                    btn.frame = NSRect(x: rightEdge, y: metrics.centeredY(forControlHeight: btnH), width: btnW, height: btnH)
                     rowView.addSubview(btn)
                     rightEdge -= 8
                 }
@@ -4594,58 +5306,162 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     rightEdge -= badge.width
                     badge.view.frame = NSRect(
                         x: rightEdge,
-                        y: floor((rowH - badge.view.frame.height) / 2),
+                        y: metrics.centeredY(forControlHeight: badge.view.frame.height),
                         width: badge.width,
                         height: badge.view.frame.height
                     )
                     rowView.addSubview(badge.view)
                     rightEdge -= 8
                 }
+                let finalTextW = max(100, rightEdge - padX)
+                let finalMetrics =
+                    abs(finalTextW - textW) > 1
+                    ? computeRowLayoutMetrics(
+                        title: title,
+                        subtitle: subtitle,
+                        x: padX,
+                        textW: finalTextW,
+                        baseMinRowH: hasSub ? 58 : 42,
+                        minControlH: maxBtnH
+                    )
+                    : metrics
                 addRowLabelsFlipped(
                     title: title,
                     subtitle: subtitle,
+                    metrics: RowLayoutMetrics(
+                        rowHeight: rowH,
+                        titleFrame: finalMetrics.titleFrame,
+                        subtitleFrame: finalMetrics.subtitleFrame,
+                        titleWraps: finalMetrics.titleWraps,
+                        subtitleWraps: finalMetrics.subtitleWraps,
+                        usesCenteredSingleLineTitle: finalMetrics.usesCenteredSingleLineTitle
+                    ),
                     in: rowView,
-                    x: padX,
-                    rowH: rowH,
-                    textW: max(120, rightEdge - padX),
-                    wrapSubtitle: subNeedsWrap,
                     theme: theme
                 )
             }
 
         case .statusAction(let title, let statusLabel, let buttons):
-            var usedBtnW: CGFloat = 0
             for btn in buttons {
-                let btnW = max(64, btn.intrinsicContentSize.width + 4)
-                usedBtnW += btnW + 8
+                let btnKey = btn.title.isEmpty ? (btn.accessibilityLabel() ?? "btn") : btn.title
+                assignDeterministicIdentifier(to: btn, kind: "button", key: "\(title).\(btnKey)")
             }
-            let textWApprox = max(100, width - padX * 2 - usedBtnW)
+            var usedBtnW: CGFloat = 0
+            var maxBtnH: CGFloat = DesignTokens.scaledDimension(26)
+            for btn in buttons {
+                let sz = btn.intrinsicContentSize
+                let btnW = max(64, ceil(sz.width) + 4)
+                let btnH = max(DesignTokens.scaledDimension(26), ceil(sz.height))
+                usedBtnW += btnW + 8
+                maxBtnH = max(maxBtnH, btnH)
+            }
+            let titleFont = DesignTokens.fontBody(13)
+            let statusFont = statusLabel.font ?? DesignTokens.fontSmall(11)
             let statusText = statusLabel.stringValue
-            let statusW = ceil((statusText as NSString).size(withAttributes: [.font: statusLabel.font ?? DesignTokens.fontSmall(11)]).width)
-            let statusNeedsWrap = !statusText.isEmpty && statusW > textWApprox - 2
-            let rowH: CGFloat = statusNeedsWrap ? 64 : 54
+            let availableInlineTextW = width - padX * 2 - usedBtnW
+            if availableInlineTextW < 140 && !buttons.isEmpty {
+                let textW = max(140, width - padX * 2)
+                let titleMeasured = Self.measuredTextHeight(title, font: titleFont, width: textW, maxLines: 0, baseLineHeight: 17)
+                let statusMeasured = Self.measuredTextHeight(statusText, font: statusFont, width: textW, maxLines: 0, baseLineHeight: 15)
+                let topPad: CGFloat = 9
+                let statusY = topPad + titleMeasured.height + 3
+                let btnsY = statusY + max(statusMeasured.height, DesignTokens.scaledDimension(15)) + 8
+                let stackedButtons = computeStackedButtonFrames(
+                    buttons: buttons,
+                    minButtonWidth: 64,
+                    startX: padX,
+                    startY: btnsY,
+                    maxWidth: textW
+                )
+                let rowH = max(DesignTokens.scaledDimension(54), btnsY + stackedButtons.totalHeight + 10)
+                return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
+                    let titleLbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: title) : NSTextField(labelWithString: title)
+                    titleLbl.font = titleFont
+                    titleLbl.textColor = theme.inkPrimary
+                    titleLbl.lineBreakMode = titleMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+                    if titleMeasured.wraps {
+                        titleLbl.maximumNumberOfLines = 0
+                        titleLbl.usesSingleLineMode = false
+                        titleLbl.cell?.wraps = true
+                        titleLbl.preferredMaxLayoutWidth = textW
+                    }
+                    titleLbl.frame = NSRect(x: padX, y: topPad, width: textW, height: titleMeasured.height)
+                    rowView.addSubview(titleLbl)
+
+                    statusLabel.usesSingleLineMode = !statusMeasured.wraps
+                    statusLabel.cell?.wraps = statusMeasured.wraps
+                    statusLabel.lineBreakMode = statusMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+                    statusLabel.maximumNumberOfLines = statusMeasured.wraps ? 0 : 1
+                    statusLabel.preferredMaxLayoutWidth = textW
+                    statusLabel.frame = NSRect(
+                        x: padX,
+                        y: statusY,
+                        width: textW,
+                        height: max(statusMeasured.height, DesignTokens.scaledDimension(15))
+                    )
+                    rowView.addSubview(statusLabel)
+
+                    for (btn, frame) in zip(buttons, stackedButtons.frames) {
+                        btn.frame = frame
+                        rowView.addSubview(btn)
+                    }
+                }
+            }
+
+            let textW = max(100, availableInlineTextW)
+            let metrics = computeRowLayoutMetrics(
+                title: title,
+                subtitle: statusText.isEmpty ? " " : statusText,
+                x: padX,
+                textW: textW,
+                baseMinRowH: 54,
+                minControlH: maxBtnH,
+                titleFont: titleFont,
+                subtitleFont: statusFont
+            )
+            let rowH = metrics.rowHeight
             return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
                 var rightEdge = width - padX
                 for btn in buttons {
                     let sz = btn.intrinsicContentSize
-                    let btnW = max(64, sz.width + 4)
-                    let btnH = max(26, sz.height)
+                    let btnW = max(64, ceil(sz.width) + 4)
+                    let btnH = max(DesignTokens.scaledDimension(26), ceil(sz.height))
                     rightEdge -= btnW
-                    btn.frame = NSRect(x: rightEdge, y: floor((rowH - btnH) / 2), width: btnW, height: btnH)
+                    btn.frame = NSRect(x: rightEdge, y: metrics.centeredY(forControlHeight: btnH), width: btnW, height: btnH)
                     rowView.addSubview(btn)
                     rightEdge -= 8
                 }
-                let textW = max(100, rightEdge - padX)
-                let titleLbl = NSTextField(labelWithString: title)
-                titleLbl.font = DesignTokens.fontBody(13)
+                let finalTextW = max(100, rightEdge - padX)
+                let titleLbl = metrics.titleWraps ? NSTextField(wrappingLabelWithString: title) : NSTextField(labelWithString: title)
+                titleLbl.font = titleFont
                 titleLbl.textColor = theme.inkPrimary
-                titleLbl.lineBreakMode = .byTruncatingTail
-                titleLbl.frame = NSRect(x: padX, y: 9, width: textW, height: 17)
+                titleLbl.lineBreakMode = metrics.titleWraps ? .byWordWrapping : .byTruncatingTail
+                if metrics.titleWraps {
+                    titleLbl.maximumNumberOfLines = 0
+                    titleLbl.usesSingleLineMode = false
+                    titleLbl.cell?.wraps = true
+                    titleLbl.preferredMaxLayoutWidth = finalTextW
+                }
+                titleLbl.frame = NSRect(
+                    x: padX,
+                    y: metrics.titleFrame.minY,
+                    width: finalTextW,
+                    height: metrics.titleFrame.height
+                )
                 rowView.addSubview(titleLbl)
 
-                statusLabel.lineBreakMode = statusNeedsWrap ? .byWordWrapping : .byTruncatingTail
-                statusLabel.maximumNumberOfLines = statusNeedsWrap ? 2 : 1
-                statusLabel.frame = NSRect(x: padX, y: 29, width: textW, height: statusNeedsWrap ? 28 : 15)
+                let subFrame = metrics.subtitleFrame ?? NSRect(
+                    x: padX,
+                    y: metrics.titleFrame.maxY + 2,
+                    width: finalTextW,
+                    height: DesignTokens.scaledDimension(15)
+                )
+                statusLabel.usesSingleLineMode = !metrics.subtitleWraps
+                statusLabel.cell?.wraps = metrics.subtitleWraps
+                statusLabel.lineBreakMode = metrics.subtitleWraps ? .byWordWrapping : .byTruncatingTail
+                statusLabel.maximumNumberOfLines = metrics.subtitleWraps ? 0 : 1
+                statusLabel.preferredMaxLayoutWidth = finalTextW
+                statusLabel.frame = NSRect(x: padX, y: subFrame.minY, width: finalTextW, height: subFrame.height)
                 rowView.addSubview(statusLabel)
             }
 
@@ -4657,18 +5473,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             )
             valLbl.textColor = theme.inkTertiary
             let valW = max(36, ceil(valLbl.intrinsicContentSize.width) + 4)
+            let valH = max(DesignTokens.scaledDimension(18), ceil(valLbl.intrinsicContentSize.height))
             let textW = max(120, width - padX * 2 - valW - 14)
-            let subNeedsWrap: Bool = {
-                guard let subtitle, !subtitle.isEmpty else { return false }
-                let w = ceil((subtitle as NSString).size(withAttributes: [.font: DesignTokens.fontSmall(11)]).width)
-                return w > textW - 2
-            }()
             let hasSub = (subtitle?.isEmpty == false)
-            let rowH: CGFloat = subNeedsWrap ? 64 : (hasSub ? 52 : 38)
+            let metrics = computeRowLayoutMetrics(
+                title: title,
+                subtitle: subtitle,
+                x: padX,
+                textW: textW,
+                baseMinRowH: hasSub ? 52 : 38,
+                minControlH: valH
+            )
+            let rowH = metrics.rowHeight
             return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
                 valLbl.frame = NSRect(x: width - padX - valW, y: 0, width: valW, height: rowH)
                 rowView.addSubview(valLbl)
-                addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: padX, rowH: rowH, textW: textW, wrapSubtitle: subNeedsWrap, theme: theme)
+                addRowLabelsFlipped(
+                    title: title,
+                    subtitle: subtitle,
+                    metrics: metrics,
+                    in: rowView,
+                    theme: theme
+                )
             }
 
         case .customView(let height, let build):
@@ -4690,15 +5516,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         onToggle: @escaping (Bool) -> Void,
         theme: ResolvedTheme
     ) {
+        let delSize = max(24, DesignTokens.scaledDimension(24))
+        let swH: CGFloat = 20
         let sw = GotooToggleSwitch(isOn: isOn, onToggle: onToggle)
         sw.setAccessibilityLabel(title)
-        sw.frame = NSRect(x: width - 14 - 24 - 10 - 36, y: floor((height - 20) / 2), width: 36, height: 20)
+        sw.identifier = NSUserInterfaceItemIdentifier("\(deleteKey).toggle")
+        sw.frame = NSRect(x: width - 14 - delSize - 10 - 36, y: max(2, floor((height - swH) / 2)), width: 36, height: swH)
         rowView.addSubview(sw)
 
         let delBtn = GotooPillButton(
             title: "", symbol: "trash", style: .ghost, compactIconOnly: true, tooltip: GotooL10n.text("prefs.common.remove", defaultValue: "Remove"))
         delBtn.controlSize = .small
-        delBtn.frame = NSRect(x: width - 14 - 24, y: floor((height - 24) / 2), width: 24, height: 24)
+        delBtn.frame = NSRect(x: width - 14 - delSize, y: max(2, floor((height - delSize) / 2)), width: delSize, height: delSize)
         delBtn.identifier = NSUserInterfaceItemIdentifier(deleteKey)
         delBtn.target = self
         delBtn.action = #selector(deleteManageItemClicked(_:))
@@ -4706,14 +5535,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         var textX: CGFloat = 14
         if let hex = swatchHex, let col = LocationColorPalette.nsColor(fromHex: hex) {
-            let dot = BackgroundView(frame: NSRect(x: 14, y: floor((height - 10) / 2), width: 10, height: 10))
+            let dot = BackgroundView(frame: NSRect(x: 14, y: max(2, floor((height - 10) / 2)), width: 10, height: 10))
             dot.backgroundColor = col
             dot.cornerRadius = DesignTokens.radiusControl
             rowView.addSubview(dot)
             textX = 32
         }
         let textW = max(100, sw.frame.minX - textX - 10)
-        addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: textX, rowH: height, textW: textW, theme: theme)
+        addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: textX, rowH: height, textW: textW, wrapSubtitle: true, theme: theme)
     }
 
     private func layoutFlippedRow(
@@ -4735,32 +5564,109 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         title: String,
         subtitle: String,
         subtitleHighlightedWarning: Bool,
+        width: CGFloat = 540,
         onSelect: @escaping (String) -> Void
     ) -> SettingRow {
+        let modeKey = (mode == .ui) ? "ui" : "terminal"
         let picker = GotooFontPickerButton(mode: mode, selectedFamily: selectedFamily)
+        picker.identifier = NSUserInterfaceItemIdentifier("fontpicker.\(modeKey)")
         picker.onSelectFont = onSelect
         fontPickerButtons.append(picker)
 
         let resetBtn = GotooPillButton(title: GotooL10n.text("prefs.common.resetDefault", defaultValue: "Reset Default"), style: .neutral)
         resetBtn.controlSize = .small
         resetBtn.isEnabled = !selectedFamily.isEmpty
+        resetBtn.identifier = NSUserInterfaceItemIdentifier("fontpicker.\(modeKey).reset")
         resetBtn.toolTip = GotooL10n.text("prefs.themes.resetFontTooltip", defaultValue: "Reset to system default font")
         resetBtn.target = self
         resetBtn.action = (mode == .ui) ? #selector(resetUIFontClicked) : #selector(resetTerminalFontClicked)
 
-        return .customView(height: 54) { [weak self] rowView, rowW, t in
-            let padX: CGFloat = 14
-            let resetW: CGFloat = max(68, ceil(resetBtn.intrinsicContentSize.width) + 8)
-            let pickerW: CGFloat = min(204, max(140, floor(rowW * 0.34)))
-            let controlsW = pickerW + 8 + resetW
-            let textW = max(120, rowW - padX * 2 - controlsW - 12)
+        let padX: CGFloat = 14
+        let ctrlH = max(DesignTokens.scaledDimension(26), ceil(resetBtn.intrinsicContentSize.height))
+        let resetW: CGFloat = max(68, ceil(resetBtn.intrinsicContentSize.width) + 8)
+        let pickerW: CGFloat = min(204, max(140, floor(width * 0.34)))
+        let controlsW = pickerW + 8 + resetW
+        let inlineTextW = width - padX * 2 - controlsW - 12
 
-            resetBtn.frame = NSRect(x: rowW - padX - resetW, y: 14, width: resetW, height: 26)
-            picker.frame = NSRect(x: rowW - padX - resetW - 8 - pickerW, y: 14, width: pickerW, height: 26)
+        if inlineTextW < 140 {
+            let fullTextW = max(140, width - padX * 2)
+            let titleFont = DesignTokens.fontBody(13)
+            let subFont = DesignTokens.fontSmall(11)
+            let titleMeasured = Self.measuredTextHeight(title, font: titleFont, width: fullTextW, maxLines: 0, baseLineHeight: 17)
+            let subMeasured = Self.measuredTextHeight(subtitle, font: subFont, width: fullTextW, maxLines: 0, baseLineHeight: 15)
+            let topPad: CGFloat = 10
+            let subY = topPad + titleMeasured.height + 2
+            let ctrlY = subY + subMeasured.height + 8
+            let rowH = max(DesignTokens.scaledDimension(54), ctrlY + ctrlH + 10)
+            return .customView(height: rowH) { rowView, rowW, t in
+                let textW = max(140, rowW - padX * 2)
+                let titleLbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: title) : NSTextField(labelWithString: title)
+                titleLbl.font = titleFont
+                titleLbl.textColor = t.inkPrimary
+                titleLbl.lineBreakMode = titleMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+                if titleMeasured.wraps {
+                    titleLbl.maximumNumberOfLines = 0
+                    titleLbl.usesSingleLineMode = false
+                    titleLbl.cell?.wraps = true
+                    titleLbl.preferredMaxLayoutWidth = textW
+                }
+                titleLbl.frame = NSRect(x: padX, y: topPad, width: textW, height: titleMeasured.height)
+                rowView.addSubview(titleLbl)
+
+                let subLbl = subMeasured.wraps ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
+                subLbl.font = subFont
+                subLbl.textColor = subtitleHighlightedWarning ? t.warning : t.inkTertiary
+                subLbl.lineBreakMode = subMeasured.wraps ? .byWordWrapping : .byTruncatingTail
+                if subMeasured.wraps {
+                    subLbl.maximumNumberOfLines = 0
+                    subLbl.usesSingleLineMode = false
+                    subLbl.cell?.wraps = true
+                    subLbl.preferredMaxLayoutWidth = textW
+                }
+                subLbl.frame = NSRect(x: padX, y: subY, width: textW, height: subMeasured.height)
+                rowView.addSubview(subLbl)
+
+                let actualPickerW = min(max(120, textW - resetW - 8), pickerW)
+                picker.frame = NSRect(x: padX, y: ctrlY, width: actualPickerW, height: ctrlH)
+                resetBtn.frame = NSRect(x: rowW - padX - resetW, y: ctrlY, width: resetW, height: ctrlH)
+                rowView.addSubview(picker)
+                rowView.addSubview(resetBtn)
+                GotooAccessibilityHelpers.associateLabel(titleLbl, with: picker, fallbackLabel: title)
+            }
+        }
+
+        let metrics = computeRowLayoutMetrics(
+            title: title,
+            subtitle: subtitle,
+            x: padX,
+            textW: max(120, inlineTextW),
+            baseMinRowH: 54,
+            minControlH: ctrlH
+        )
+        let rowH = metrics.rowHeight
+        return .customView(height: rowH) { [weak self] rowView, rowW, t in
+            let actualPickerW: CGFloat = min(204, max(140, floor(rowW * 0.34)))
+            let actualTextW = max(120, rowW - padX * 2 - actualPickerW - 8 - resetW - 12)
+            let ctrlY = metrics.centeredY(forControlHeight: ctrlH)
+
+            resetBtn.frame = NSRect(x: rowW - padX - resetW, y: ctrlY, width: resetW, height: ctrlH)
+            picker.frame = NSRect(x: rowW - padX - resetW - 8 - actualPickerW, y: ctrlY, width: actualPickerW, height: ctrlH)
             rowView.addSubview(picker)
             rowView.addSubview(resetBtn)
 
-            self?.addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: padX, rowH: 54, textW: textW, theme: t)
+            if let self {
+                let titleLbl = self.addRowLabelsFlipped(
+                    title: title,
+                    subtitle: subtitle,
+                    in: rowView,
+                    x: padX,
+                    rowH: rowH,
+                    textW: actualTextW,
+                    wrapSubtitle: true,
+                    theme: t
+                )
+                GotooAccessibilityHelpers.associateLabel(titleLbl, with: picker, fallbackLabel: title)
+            }
             if subtitleHighlightedWarning,
                 let subLbl = rowView.subviews.compactMap({ $0 as? NSTextField }).last
             {
@@ -4774,13 +5680,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         familyName: String,
         fontSize: CGFloat
     ) -> SettingRow {
-        .customView(height: 44) { rowView, rowW, _ in
+        let stripH = DesignTokens.scaledDimension(32)
+        let rowH = max(DesignTokens.scaledDimension(44), stripH + 12)
+        return .customView(height: rowH) { rowView, rowW, _ in
             let padX: CGFloat = 14
             let previewStrip = GotooFontPreviewStripView(
                 mode: mode,
                 familyName: familyName,
                 fontSize: fontSize,
-                frame: NSRect(x: padX, y: 6, width: rowW - padX * 2, height: 32)
+                frame: NSRect(x: padX, y: max(4, floor((rowH - stripH) / 2)), width: rowW - padX * 2, height: stripH)
             )
             rowView.addSubview(previewStrip)
         }
@@ -4800,6 +5708,56 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func addRowLabelsFlipped(
         title: String,
         subtitle: String?,
+        metrics: RowLayoutMetrics,
+        in rowView: NSView,
+        theme: ResolvedTheme
+    ) -> NSTextField {
+        if metrics.usesCenteredSingleLineTitle {
+            let titleLbl = NSTextField.gotooOpticallyCenteredLabel(
+                title,
+                font: DesignTokens.fontBody(13),
+                lineBreakMode: .byTruncatingTail
+            )
+            titleLbl.textColor = theme.inkPrimary
+            titleLbl.frame = metrics.titleFrame
+            rowView.addSubview(titleLbl)
+            return titleLbl
+        }
+
+        let titleLbl = metrics.titleWraps ? NSTextField(wrappingLabelWithString: title) : NSTextField(labelWithString: title)
+        titleLbl.font = DesignTokens.fontBody(13)
+        titleLbl.textColor = theme.inkPrimary
+        titleLbl.lineBreakMode = metrics.titleWraps ? .byWordWrapping : .byTruncatingTail
+        if metrics.titleWraps {
+            titleLbl.maximumNumberOfLines = 0
+            titleLbl.usesSingleLineMode = false
+            titleLbl.cell?.wraps = true
+            titleLbl.preferredMaxLayoutWidth = metrics.titleFrame.width
+        }
+        titleLbl.frame = metrics.titleFrame
+        rowView.addSubview(titleLbl)
+
+        if let subtitle, !subtitle.isEmpty, let subFrame = metrics.subtitleFrame {
+            let subLbl = metrics.subtitleWraps ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
+            subLbl.font = DesignTokens.fontSmall(11)
+            subLbl.textColor = theme.inkTertiary
+            subLbl.lineBreakMode = metrics.subtitleWraps ? .byWordWrapping : .byTruncatingTail
+            if metrics.subtitleWraps {
+                subLbl.maximumNumberOfLines = 0
+                subLbl.usesSingleLineMode = false
+                subLbl.cell?.wraps = true
+                subLbl.preferredMaxLayoutWidth = subFrame.width
+            }
+            subLbl.frame = subFrame
+            rowView.addSubview(subLbl)
+        }
+        return titleLbl
+    }
+
+    @discardableResult
+    private func addRowLabelsFlipped(
+        title: String,
+        subtitle: String?,
         in rowView: NSView,
         x: CGFloat,
         rowH: CGFloat,
@@ -4807,44 +5765,45 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         wrapSubtitle: Bool = false,
         theme: ResolvedTheme
     ) -> NSTextField {
-        if let subtitle, !subtitle.isEmpty {
-            let s = DesignTokens.activeTextScale
-            let titleH = max(17, ceil(17 * s))
-            let subH = wrapSubtitle ? max(36, ceil(36 * s)) : max(15, ceil(15 * s))
-            let gap: CGFloat = 2
-            let blockH = titleH + gap + subH
-            let topY: CGFloat = wrapSubtitle ? 7 : max(1, floor((rowH - blockH) / 2))
-            let titleLbl = NSTextField(labelWithString: title)
-            titleLbl.font = DesignTokens.fontBody(13)
-            titleLbl.textColor = theme.inkPrimary
-            titleLbl.lineBreakMode = .byTruncatingTail
-            titleLbl.frame = NSRect(x: x, y: topY, width: textW, height: titleH)
-            rowView.addSubview(titleLbl)
-
-            let subLbl = wrapSubtitle ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
-            subLbl.font = DesignTokens.fontSmall(11)
-            subLbl.textColor = theme.inkTertiary
-            subLbl.lineBreakMode = wrapSubtitle ? .byWordWrapping : .byTruncatingTail
-            if wrapSubtitle {
-                subLbl.maximumNumberOfLines = 2
-                subLbl.usesSingleLineMode = false
-                subLbl.cell?.wraps = true
-                subLbl.preferredMaxLayoutWidth = textW
-            }
-            subLbl.frame = NSRect(x: x, y: topY + titleH + gap, width: textW, height: subH)
-            rowView.addSubview(subLbl)
-            return titleLbl
+        let computed = computeRowLayoutMetrics(
+            title: title,
+            subtitle: subtitle,
+            x: x,
+            textW: textW,
+            baseMinRowH: 38,
+            minControlH: 0,
+            allowSubtitleWrap: wrapSubtitle
+        )
+        let titleFrame: NSRect
+        let subtitleFrame: NSRect?
+        if computed.usesCenteredSingleLineTitle {
+            titleFrame = NSRect(x: x, y: 0, width: textW, height: rowH)
+            subtitleFrame = nil
         } else {
-            let titleLbl = NSTextField.gotooOpticallyCenteredLabel(
-                title,
-                font: DesignTokens.fontBody(13),
-                lineBreakMode: .byTruncatingTail
-            )
-            titleLbl.textColor = theme.inkPrimary
-            titleLbl.frame = NSRect(x: x, y: 0, width: textW, height: rowH)
-            rowView.addSubview(titleLbl)
-            return titleLbl
+            let gap: CGFloat = computed.subtitleFrame != nil ? 2 : 0
+            let subH = computed.subtitleFrame?.height ?? 0
+            let blockH = computed.titleFrame.height + gap + subH
+            let topY = max(2, floor((rowH - blockH) / 2))
+            titleFrame = NSRect(x: x, y: topY, width: textW, height: computed.titleFrame.height)
+            subtitleFrame =
+                computed.subtitleFrame != nil
+                ? NSRect(x: x, y: topY + computed.titleFrame.height + gap, width: textW, height: subH)
+                : nil
         }
+        return addRowLabelsFlipped(
+            title: title,
+            subtitle: subtitle,
+            metrics: RowLayoutMetrics(
+                rowHeight: rowH,
+                titleFrame: titleFrame,
+                subtitleFrame: subtitleFrame,
+                titleWraps: computed.titleWraps,
+                subtitleWraps: computed.subtitleWraps,
+                usesCenteredSingleLineTitle: computed.usesCenteredSingleLineTitle
+            ),
+            in: rowView,
+            theme: theme
+        )
     }
 
     // MARK: - 快捷键与异步回调处理
