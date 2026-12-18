@@ -2376,13 +2376,25 @@ public enum GotooKeyViewLoop {
     public static func rebuild(
         in window: NSWindow?,
         orderedRoots: [NSView],
+        excludedSubtrees: [NSView] = [],
         preferredInitialFirstResponder: NSView? = nil
     ) -> [NSView] {
         var collected: [NSView] = []
         var seen = Set<ObjectIdentifier>()
+        let orderedRootIDs = Set(orderedRoots.map(ObjectIdentifier.init))
+        let excludedIDs = Set(excludedSubtrees.map(ObjectIdentifier.init))
 
         for root in orderedRoots {
-            collectFocusableViews(in: root, into: &collected, seen: &seen)
+            let rootID = ObjectIdentifier(root)
+            guard !excludedIDs.contains(rootID) else { continue }
+            collectFocusableViews(
+                in: root,
+                isRoot: true,
+                orderedRootIDs: orderedRootIDs,
+                excludedIDs: excludedIDs,
+                into: &collected,
+                seen: &seen
+            )
         }
 
         if let window {
@@ -2423,12 +2435,18 @@ public enum GotooKeyViewLoop {
 
     private static func collectFocusableViews(
         in view: NSView,
+        isRoot: Bool,
+        orderedRootIDs: Set<ObjectIdentifier>,
+        excludedIDs: Set<ObjectIdentifier>,
         into result: inout [NSView],
         seen: inout Set<ObjectIdentifier>
     ) {
         guard !view.isHidden, view.alphaValue > 0.01 else { return }
 
         let id = ObjectIdentifier(view)
+        if !isRoot && (orderedRootIDs.contains(id) || excludedIDs.contains(id)) {
+            return
+        }
         if !seen.contains(id) && isEligibleKeyView(view) {
             seen.insert(id)
             result.append(view)
@@ -2440,7 +2458,14 @@ public enum GotooKeyViewLoop {
         }
 
         for sub in view.subviews {
-            collectFocusableViews(in: sub, into: &result, seen: &seen)
+            collectFocusableViews(
+                in: sub,
+                isRoot: false,
+                orderedRootIDs: orderedRootIDs,
+                excludedIDs: excludedIDs,
+                into: &result,
+                seen: &seen
+            )
         }
     }
 

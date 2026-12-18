@@ -10,6 +10,11 @@ public final class SearchFilterBarView: NSView {
     public var onQueryChanged: ((String) -> Void)?
     public var onMatchContentChanged: ((Bool) -> Void)?
     public var onSaveSmartFolder: (() -> Void)?
+    public var onExitSearch: (() -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
+    public var onAddFilterMenuDidClose: (() -> Void)?
+    public private(set) var isAddFilterMenuOpen: Bool = false
+    internal var presentAddFilterMenuOverrideForTesting: ((NSMenu) -> Void)?
 
     private let backgroundView = BackgroundView(frame: .zero)
     private let bottomDivider = NSView(frame: .zero)
@@ -260,6 +265,8 @@ public final class SearchFilterBarView: NSView {
             scopeButtons.append((scope, btn))
         }
         syncScopeSelection()
+        updateKeyViewChain()
+        onKeyViewLoopNeedsRebuild?()
     }
 
     private func syncScopeSelection() {
@@ -282,6 +289,7 @@ public final class SearchFilterBarView: NSView {
     // MARK: - Filter Chips
 
     private func rebuildChipViews() {
+        let hadChips = !chipButtons.isEmpty
         let previouslyFocusedIndex = chipButtons.firstIndex { chip in
             chip.window?.firstResponder === chip && chip.showsKeyboardFocusRing
         }
@@ -323,6 +331,9 @@ public final class SearchFilterBarView: NSView {
         }
 
         updateKeyViewChain()
+        if hadChips || !chipButtons.isEmpty {
+            onKeyViewLoopNeedsRebuild?()
+        }
 
         if let previouslyFocusedIndex {
             focusChipOrAddButton(preferredIndex: previouslyFocusedIndex)
@@ -425,7 +436,37 @@ public final class SearchFilterBarView: NSView {
         menu.addItem(contentItem)
 
         let anchor = NSPoint(x: 0, y: addChipButton.bounds.minY - 2)
-        menu.popUp(positioning: nil, at: anchor, in: addChipButton)
+        isAddFilterMenuOpen = true
+        defer {
+            isAddFilterMenuOpen = false
+            onAddFilterMenuDidClose?()
+        }
+        if let presentOverride = presentAddFilterMenuOverrideForTesting {
+            presentOverride(menu)
+        } else {
+            menu.popUp(positioning: nil, at: anchor, in: addChipButton)
+        }
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.isEmpty && event.keyCode == 53 {
+            cancelOperation(nil)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        if let onExitSearch {
+            onExitSearch()
+            return
+        }
+        if let wc = window?.windowController, wc.responds(to: #selector(NSResponder.cancelOperation(_:))) {
+            wc.cancelOperation(sender)
+            return
+        }
+        super.cancelOperation(sender)
     }
 
     private func appendTerm(_ term: SearchQuery.Term) {

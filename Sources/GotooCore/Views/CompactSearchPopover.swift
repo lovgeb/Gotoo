@@ -65,6 +65,15 @@ internal final class SidebarSearchClearButton: GotooFocusableView {
     override var isKeyboardFocusable: Bool { isEnabled }
     override var focusRingCornerRadius: CGFloat { min(bounds.width, bounds.height) / 2 }
 
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.isEmpty && event.keyCode == 53 && isEnabled {
+            onClick?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
     override func handleKeyboardPrimaryAction() -> Bool {
         guard isEnabled else { return false }
         onClick?()
