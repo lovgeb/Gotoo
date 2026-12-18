@@ -370,4 +370,323 @@ struct AccessibilityTargetSizeTests {
             #expect(tbl.rowHeight >= DesignTokens.minPointerTarget)
         }
     }
+
+    private struct SRGBColor {
+        let r: Double
+        let g: Double
+        let b: Double
+        let a: Double
+
+        init(r: Double, g: Double, b: Double, a: Double = 1.0) {
+            self.r = r
+            self.g = g
+            self.b = b
+            self.a = a
+        }
+
+        init(_ color: NSColor) {
+            let srgb = color.usingColorSpace(.sRGB) ?? color
+            self.r = Double(srgb.redComponent)
+            self.g = Double(srgb.greenComponent)
+            self.b = Double(srgb.blueComponent)
+            self.a = Double(srgb.alphaComponent)
+        }
+
+        func blended(over bg: SRGBColor) -> SRGBColor {
+            guard a < 1.0 else { return self }
+            return SRGBColor(
+                r: r * a + bg.r * (1.0 - a),
+                g: g * a + bg.g * (1.0 - a),
+                b: b * a + bg.b * (1.0 - a),
+                a: 1.0
+            )
+        }
+
+        func mixed(weight: Double, with other: SRGBColor) -> SRGBColor {
+            SRGBColor(
+                r: r * weight + other.r * (1.0 - weight),
+                g: g * weight + other.g * (1.0 - weight),
+                b: b * weight + other.b * (1.0 - weight),
+                a: a * weight + other.a * (1.0 - weight)
+            )
+        }
+
+        private var relativeLuminance: Double {
+            func linear(_ v: Double) -> Double {
+                v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+
+        func contrastRatio(over bg: SRGBColor) -> Double {
+            let fg = blended(over: bg)
+            let l1 = fg.relativeLuminance
+            let l2 = bg.relativeLuminance
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+    }
+
+    private func extractCSSBlock(from css: String, after marker: String) throws -> String {
+        let markerRange = try #require(css.range(of: marker))
+        let openBrace = try #require(css[markerRange.lowerBound...].firstIndex(of: "{"))
+        var depth = 0
+        var index = openBrace
+        while index < css.endIndex {
+            let ch = css[index]
+            if ch == "{" {
+                depth += 1
+            } else if ch == "}" {
+                depth -= 1
+                if depth == 0 {
+                    let bodyStart = css.index(after: openBrace)
+                    return String(css[bodyStart..<index])
+                }
+            }
+            index = css.index(after: index)
+        }
+        Issue.record("Unclosed CSS block for marker: \(marker)")
+        return ""
+    }
+
+    private func parseCSSDeclarations(in block: String) -> [String: String] {
+        var stripped = block
+        while let start = stripped.range(of: "/*"), let end = stripped.range(of: "*/", range: start.upperBound..<stripped.endIndex) {
+            stripped.removeSubrange(start.lowerBound..<end.upperBound)
+        }
+        var result: [String: String] = [:]
+        for rawStatement in stripped.split(separator: ";") {
+            let trimmed = rawStatement.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let colon = trimmed.firstIndex(of: ":") else { continue }
+            let key = trimmed[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = trimmed[trimmed.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty && !value.isEmpty {
+                result[key] = value
+            }
+        }
+        return result
+    }
+
+    private func cssFallbackValue(_ rawValue: String) -> String {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("var("), trimmed.hasSuffix(")"), let comma = trimmed.firstIndex(of: ",") else {
+            return trimmed
+        }
+        let start = trimmed.index(after: comma)
+        let end = trimmed.index(before: trimmed.endIndex)
+        return trimmed[start..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func parseCSSColor(_ rawValue: String) throws -> SRGBColor {
+        let value = cssFallbackValue(rawValue)
+        if value.hasPrefix("#") {
+            let hex = String(value.dropFirst())
+            #expect(hex.count == 6 || hex.count == 8)
+            let num = try #require(UInt64(hex, radix: 16))
+            if hex.count == 6 {
+                return SRGBColor(
+                    r: Double((num >> 16) & 0xFF) / 255.0,
+                    g: Double((num >> 8) & 0xFF) / 255.0,
+                    b: Double(num & 0xFF) / 255.0
+                )
+            }
+            return SRGBColor(
+                r: Double((num >> 24) & 0xFF) / 255.0,
+                g: Double((num >> 16) & 0xFF) / 255.0,
+                b: Double((num >> 8) & 0xFF) / 255.0,
+                a: Double(num & 0xFF) / 255.0
+            )
+        }
+        if value.hasPrefix("rgba(") && value.hasSuffix(")") {
+            let inner = value.dropFirst(5).dropLast()
+            let parts = inner.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            #expect(parts.count == 4)
+            let r = try #require(Double(parts[0])) / 255.0
+            let g = try #require(Double(parts[1])) / 255.0
+            let b = try #require(Double(parts[2])) / 255.0
+            let a = try #require(Double(parts[3]))
+            return SRGBColor(r: r, g: g, b: b, a: a)
+        }
+        Issue.record("Unsupported CSS color format: \(value)")
+        return SRGBColor(r: 0, g: 0, b: 0)
+    }
+
+    private func parseColorMixWeight(_ rawValue: String, targetToken: String) throws -> Double {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(trimmed.hasPrefix("color-mix(in srgb,"))
+        #expect(trimmed.contains(targetToken))
+        let pattern = try NSRegularExpression(pattern: #"(\d+(?:\.\d+)?)%"#)
+        let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        let match = try #require(pattern.firstMatch(in: trimmed, range: nsRange))
+        let pctRange = try #require(Range(match.range(at: 1), in: trimmed))
+        let pct = try #require(Double(trimmed[pctRange]))
+        return pct / 100.0
+    }
+
+    private func parseCSSPixels(_ rawValue: String?) throws -> Double {
+        let value = try #require(rawValue).trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(value.hasSuffix("px"))
+        return try #require(Double(value.dropLast(2)))
+    }
+
+    @Test("Soulver calculator CSS tokens pass WCAG 2.2 AA 4.5:1 contrast and 24x24px capsule target sizes")
+    func soulverCalculatorCSSContrastAndTargetSizes() throws {
+        let cssURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/GotooCore/BuiltInPlugins/soulver-calculator/ui/style.css")
+        let css = try String(contentsOf: cssURL, encoding: .utf8)
+
+        let lightVars = parseCSSDeclarations(in: try extractCSSBlock(from: css, after: ":root {"))
+        let mediaDarkOuter = try extractCSSBlock(from: css, after: "@media (prefers-color-scheme: dark) {")
+        let mediaDarkVars = parseCSSDeclarations(
+            in: try extractCSSBlock(from: mediaDarkOuter, after: ":root:not([data-theme=\"light\"]):not([data-gotoo-theme=\"light\"]) {")
+        )
+        let attrDarkVars = parseCSSDeclarations(
+            in: try extractCSSBlock(from: css, after: ":root[data-theme=\"dark\"],\n:root[data-gotoo-theme=\"dark\"] {")
+        )
+        let hcLightVars = parseCSSDeclarations(
+            in: try extractCSSBlock(from: css, after: ":root[data-contrast=\"high\"],\n:root[data-gotoo-contrast=\"high\"] {")
+        )
+        let hcDarkVars = parseCSSDeclarations(
+            in: try extractCSSBlock(from: css, after: ":root[data-theme=\"dark\"][data-contrast=\"high\"],")
+        )
+
+        #expect(mediaDarkVars == attrDarkVars)
+
+        let lightAccentTextWeight = try parseColorMixWeight(try #require(lightVars["--calc-accent-text"]), targetToken: "#000000")
+        let lightSoftAlpha = try parseColorMixWeight(try #require(lightVars["--calc-accent-soft"]), targetToken: "transparent")
+        let lightSoftHoverAlpha = try parseColorMixWeight(try #require(lightVars["--calc-accent-soft-hover"]), targetToken: "transparent")
+
+        let darkAccentTextWeight = try parseColorMixWeight(try #require(attrDarkVars["--calc-accent-text"]), targetToken: "#ffffff")
+        let darkSoftAlpha = try parseColorMixWeight(try #require(attrDarkVars["--calc-accent-soft"]), targetToken: "transparent")
+        let darkSoftHoverAlpha = try parseColorMixWeight(try #require(attrDarkVars["--calc-accent-soft-hover"]), targetToken: "transparent")
+
+        let black = SRGBColor(r: 0, g: 0, b: 0)
+        let white = SRGBColor(r: 1, g: 1, b: 1)
+
+        struct ThemePalette {
+            let canvas: SRGBColor
+            let surface: SRGBColor
+            let toolbar: SRGBColor
+            let raised: SRGBColor
+            let accent: SRGBColor
+            let accentFg: SRGBColor
+        }
+
+        let lightFallback = ThemePalette(
+            canvas: try parseCSSColor(try #require(lightVars["--calc-canvas"])),
+            surface: try parseCSSColor(try #require(lightVars["--calc-answer-bg"])),
+            toolbar: try parseCSSColor(try #require(lightVars["--calc-toolbar-bg"])),
+            raised: try parseCSSColor(try #require(lightVars["--calc-surface-raised"])),
+            accent: try parseCSSColor(try #require(lightVars["--calc-accent"])),
+            accentFg: try parseCSSColor(try #require(lightVars["--calc-accent-fg"]))
+        )
+        var lightPalettes = [lightFallback]
+        lightPalettes.append(
+            contentsOf: ThemePreset.allCases.map { preset in
+                let theme = ResolvedTheme.resolve(preset: preset, isDark: false)
+                return ThemePalette(
+                    canvas: SRGBColor(theme.canvasBackground),
+                    surface: SRGBColor(theme.surfaceBackground),
+                    toolbar: SRGBColor(theme.surfaceBackground),
+                    raised: SRGBColor(theme.surfaceRaised),
+                    accent: SRGBColor(theme.accent),
+                    accentFg: SRGBColor(theme.accentForeground)
+                )
+            }
+        )
+
+        let lightPillBg = try parseCSSColor(try #require(lightVars["--calc-pill-bg"]))
+        let lightLineRefBgRaw = try parseCSSColor(try #require(lightVars["--calc-tok-lineref-bg"]))
+        for palette in lightPalettes {
+            let lineRefBg = lightLineRefBgRaw.blended(over: palette.canvas)
+            #expect(try parseCSSColor(try #require(lightVars["--calc-gutter-fg"])).contrastRatio(over: palette.canvas) >= 4.5)
+            #expect(try parseCSSColor(try #require(lightVars["--calc-gutter-active"])).contrastRatio(over: palette.canvas) >= 4.5)
+            #expect(try parseCSSColor(try #require(lightVars["--calc-placeholder"])).contrastRatio(over: palette.canvas) >= 4.5)
+            #expect(try parseCSSColor(try #require(lightVars["--calc-tok-number"])).contrastRatio(over: palette.canvas) >= 4.5)
+            #expect(try parseCSSColor(try #require(lightVars["--calc-tok-percent"])).contrastRatio(over: palette.canvas) >= 4.5)
+            #expect(try parseCSSColor(try #require(lightVars["--calc-tok-lineref-fg"])).contrastRatio(over: lineRefBg) >= 4.5)
+            #expect(try parseCSSColor(try #require(lightVars["--calc-tok-comment"])).contrastRatio(over: palette.canvas) >= 4.5)
+            #expect(try parseCSSColor(try #require(lightVars["--calc-answer-var"])).contrastRatio(over: palette.surface) >= 4.5)
+            #expect(try parseCSSColor(try #require(lightVars["--calc-pill-label"])).contrastRatio(over: lightPillBg) >= 4.5)
+            #expect(try parseCSSColor(try #require(lightVars["--calc-ink-tertiary"])).contrastRatio(over: palette.toolbar) >= 4.5)
+            #expect(palette.accentFg.contrastRatio(over: palette.accent) >= 4.5)
+
+            let accentText = palette.accent.mixed(weight: lightAccentTextWeight, with: black)
+            let softBg = SRGBColor(r: palette.accent.r, g: palette.accent.g, b: palette.accent.b, a: lightSoftAlpha).blended(over: palette.toolbar)
+            let softHoverBg = SRGBColor(r: palette.accent.r, g: palette.accent.g, b: palette.accent.b, a: lightSoftHoverAlpha).blended(over: palette.toolbar)
+            #expect(accentText.contrastRatio(over: softBg) >= 4.5)
+            #expect(accentText.contrastRatio(over: softHoverBg) >= 4.5)
+            #expect(try parseCSSColor(try #require(hcLightVars["--calc-gutter-fg"])).contrastRatio(over: palette.canvas) >= 7.0)
+        }
+
+        let darkFallback = ThemePalette(
+            canvas: try parseCSSColor(try #require(attrDarkVars["--calc-canvas"])),
+            surface: try parseCSSColor(try #require(attrDarkVars["--calc-answer-bg"])),
+            toolbar: try parseCSSColor(try #require(attrDarkVars["--calc-toolbar-bg"])),
+            raised: try parseCSSColor(try #require(attrDarkVars["--calc-surface-raised"])),
+            accent: try parseCSSColor(try #require(attrDarkVars["--calc-accent"])),
+            accentFg: try parseCSSColor(try #require(attrDarkVars["--calc-accent-fg"]))
+        )
+        var darkPalettes = [darkFallback]
+        darkPalettes.append(
+            contentsOf: ThemePreset.allCases.map { preset in
+                let theme = ResolvedTheme.resolve(preset: preset, isDark: true)
+                return ThemePalette(
+                    canvas: SRGBColor(theme.canvasBackground),
+                    surface: SRGBColor(theme.surfaceBackground),
+                    toolbar: SRGBColor(theme.surfaceBackground),
+                    raised: SRGBColor(theme.surfaceRaised),
+                    accent: SRGBColor(theme.accent),
+                    accentFg: SRGBColor(theme.accentForeground)
+                )
+            }
+        )
+
+        for palette in darkPalettes {
+            #expect(try parseCSSColor(try #require(attrDarkVars["--calc-gutter-fg"])).contrastRatio(over: palette.canvas) >= 4.5)
+            #expect(try parseCSSColor(try #require(attrDarkVars["--calc-gutter-active"])).contrastRatio(over: palette.canvas) >= 4.5)
+            #expect(try parseCSSColor(try #require(attrDarkVars["--calc-placeholder"])).contrastRatio(over: palette.canvas) >= 4.5)
+            #expect(try parseCSSColor(try #require(attrDarkVars["--calc-tok-comment"])).contrastRatio(over: palette.canvas) >= 4.5)
+            #expect(try parseCSSColor(try #require(attrDarkVars["--calc-answer-var"])).contrastRatio(over: palette.surface) >= 4.5)
+            #expect(try parseCSSColor(try #require(attrDarkVars["--calc-pill-label"])).contrastRatio(over: palette.raised) >= 4.5)
+            #expect(try parseCSSColor(try #require(attrDarkVars["--calc-ink-tertiary"])).contrastRatio(over: palette.toolbar) >= 4.5)
+            #expect(palette.accentFg.contrastRatio(over: palette.accent) >= 4.5)
+
+            let accentText = palette.accent.mixed(weight: darkAccentTextWeight, with: white)
+            let softBg = SRGBColor(r: palette.accent.r, g: palette.accent.g, b: palette.accent.b, a: darkSoftAlpha).blended(over: palette.toolbar)
+            let softHoverBg = SRGBColor(r: palette.accent.r, g: palette.accent.g, b: palette.accent.b, a: darkSoftHoverAlpha).blended(over: palette.toolbar)
+            let toastSoftBg = SRGBColor(r: palette.accent.r, g: palette.accent.g, b: palette.accent.b, a: darkSoftAlpha).blended(over: palette.raised)
+            #expect(accentText.contrastRatio(over: softBg) >= 4.5)
+            #expect(accentText.contrastRatio(over: softHoverBg) >= 4.5)
+            #expect(accentText.contrastRatio(over: toastSoftBg) >= 4.5)
+            #expect(try parseCSSColor(try #require(hcDarkVars["--calc-gutter-fg"])).contrastRatio(over: palette.canvas) >= 7.0)
+        }
+
+        let saveBtn = parseCSSDeclarations(in: try extractCSSBlock(from: css, after: "\n.save-btn {"))
+        let toastAction = parseCSSDeclarations(in: try extractCSSBlock(from: css, after: "\n.toast-action {"))
+        #expect(saveBtn["color"] == "var(--calc-accent-text)")
+        #expect(toastAction["color"] == "var(--calc-accent-text)")
+
+        let totalModeBtn = parseCSSDeclarations(in: try extractCSSBlock(from: css, after: "\n.total-mode-btn {"))
+        #expect(try parseCSSPixels(totalModeBtn["min-width"]) >= 24)
+        #expect(try parseCSSPixels(totalModeBtn["min-height"]) >= 24)
+        if let fixedHeight = totalModeBtn["height"] {
+            #expect(try parseCSSPixels(fixedHeight) >= 24)
+        }
+
+        let totalValueBtn = parseCSSDeclarations(in: try extractCSSBlock(from: css, after: "\n.total-value-btn {"))
+        #expect(try parseCSSPixels(totalValueBtn["min-width"]) >= 24)
+        #expect(try parseCSSPixels(totalValueBtn["min-height"]) >= 24)
+        #expect(totalValueBtn["justify-content"] == "center")
+        #expect(totalValueBtn["flex"] == "0 1 auto")
+        #expect(totalValueBtn["max-width"] == "100%")
+        if let fixedHeight = totalValueBtn["height"] {
+            #expect(try parseCSSPixels(fixedHeight) >= 24)
+        }
+
+        let iconOnlyCapsule = parseCSSDeclarations(in: try extractCSSBlock(from: css, after: "\n.app-shell.tier-icon-only .total-capsule {"))
+        #expect(try parseCSSPixels(iconOnlyCapsule["min-height"]) >= 30)
+    }
 }
