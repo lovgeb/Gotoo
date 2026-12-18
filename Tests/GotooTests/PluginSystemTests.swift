@@ -3246,4 +3246,320 @@ struct PluginSystemTests {
             "installPluginAsync main-thread dispatch \(asyncInstallDispatchDuration) exceeded 2 ms"
         )
     }
+
+    // MARK: - 16. 异步插件 I/O、序列化 KV 缓存、过期加载取消与 Scheme 停止安全
+
+    private final class MockURLSchemeTask: NSObject, WKURLSchemeTask, @unchecked Sendable {
+        let request: URLRequest
+        private let lock = NSLock()
+        private var _receivedResponses: [URLResponse] = []
+        private var _receivedData = Data()
+        private var _didFinishCount = 0
+        private var _receivedErrors: [Error] = []
+
+        var receivedResponses: [URLResponse] { lock.withLock { _receivedResponses } }
+        var receivedData: Data { lock.withLock { _receivedData } }
+        var didFinishCount: Int { lock.withLock { _didFinishCount } }
+        var receivedErrors: [Error] { lock.withLock { _receivedErrors } }
+
+        init(url: URL) {
+            self.request = URLRequest(url: url)
+            super.init()
+        }
+
+        func didReceive(_ response: URLResponse) {
+            lock.withLock { _receivedResponses.append(response) }
+        }
+
+        func didReceive(_ data: Data) {
+            lock.withLock { _receivedData.append(data) }
+        }
+
+        func didFinish() {
+            lock.withLock { _didFinishCount += 1 }
+        }
+
+        func didFailWithError(_ error: any Error) {
+            lock.withLock { _receivedErrors.append(error) }
+        }
+    }
+
+    @MainActor
+    @Test("PluginKVStore coalesces parallel startup reads, serializes concurrent writes, and reloads on external file changes")
+    func kvStoreSerializesConcurrentWritesAndCoalescesParallelReads() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-kv-concurrent-test")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let pluginDir = workspace.appendingPathComponent("calc", isDirectory: true)
+        try Self.writePluginFixture(
+            at: pluginDir,
+            id: "com.gotoo.kvtest",
+            name: "KV Test",
+            permissions: ["storage.local"]
+        )
+        let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let loaded = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .builtIn, isEnabled: true)
+        let dataDir = workspace.appendingPathComponent("data/com.gotoo.kvtest", isDirectory: true)
+        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+
+        // Seed kv.json before first bridge access
+        let kvURL = dataDir.appendingPathComponent("kv.json")
+        let seeded: [String: Any] = [
+            "draft": "100 + 200",
+            "folder": "/tmp/notes",
+            "history": ["a", "b"],
+            "zoom": 1.25,
+        ]
+        let seededData = try JSONSerialization.data(withJSONObject: seeded, options: [.sortedKeys])
+        try seededData.write(to: kvURL, options: .atomic)
+
+        let bridge = PluginBridgeHandler(
+            plugin: loaded,
+            hostContext: MockPluginHostContext(),
+            pluginDataDirectory: dataDir
+        )
+
+        // 1) Four parallel storage.get calls on startup perform at most one disk read
+        let keys = ["draft", "folder", "history", "zoom"]
+        let parallelResults = await withTaskGroup(of: (String, Bool).self) { group in
+            for key in keys {
+                group.addTask {
+                    await Task { @MainActor in
+                        let res = await bridge.handleRequest(method: "storage.get", params: ["key": key])
+                        if case .success(let payload) = res {
+                            return (key, !(payload["value"] is NSNull))
+                        }
+                        return (key, false)
+                    }.value
+                }
+            }
+            var collected: [String: Bool] = [:]
+            for await (key, ok) in group {
+                collected[key] = ok
+            }
+            return collected
+        }
+        for key in keys {
+            #expect(parallelResults[key] == true, "Expected non-null value for key \(key)")
+        }
+        let readsAfterBoot = await bridge.kvDiskReadCountForTesting()
+        #expect(readsAfterBoot == 1, "Expected 4 parallel storage.get calls to perform at most 1 disk read, got \(readsAfterBoot)")
+
+        // 2) Twenty concurrent storage.set calls serialize cleanly with zero lost updates
+        let writeSuccessCount = await withTaskGroup(of: Bool.self) { group in
+            for idx in 0..<20 {
+                group.addTask {
+                    await Task { @MainActor in
+                        let res = await bridge.handleRequest(
+                            method: "storage.set",
+                            params: ["key": "item_\(idx)", "value": "val_\(idx)"]
+                        )
+                        if case .success = res {
+                            return true
+                        }
+                        return false
+                    }.value
+                }
+            }
+            var okCount = 0
+            for await ok in group where ok {
+                okCount += 1
+            }
+            return okCount
+        }
+        #expect(writeSuccessCount == 20)
+
+        let diskData = try Data(contentsOf: kvURL)
+        let diskDict = try #require(try JSONSerialization.jsonObject(with: diskData, options: []) as? [String: Any])
+        for idx in 0..<20 {
+            #expect((diskDict["item_\(idx)"] as? String) == "val_\(idx)")
+            let fetched = try await bridge.handleRequest(method: "storage.get", params: ["key": "item_\(idx)"]).get()
+            #expect((fetched["value"] as? String) == "val_\(idx)")
+        }
+
+        // 3) External atomic update to kv.json invalidates cache via stat metadata
+        var externalDict = diskDict
+        externalDict["external_key"] = "updated_from_outside"
+        let externalData = try JSONSerialization.data(withJSONObject: externalDict, options: [.sortedKeys])
+        try externalData.write(to: kvURL, options: .atomic)
+
+        let externalFetch = try await bridge.handleRequest(method: "storage.get", params: ["key": "external_key"]).get()
+        #expect((externalFetch["value"] as? String) == "updated_from_outside")
+    }
+
+    @MainActor
+    @Test("PluginBridgeHandler async opened-file loader runs off main thread and saveFile builds payload without re-read")
+    func asyncOpenedFileAndOffMainSaveFile() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-async-open-save-test")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let pluginDir = workspace.appendingPathComponent("calc", isDirectory: true)
+        try Self.writePluginFixture(
+            at: pluginDir,
+            id: "com.gotoo.asyncbridge",
+            permissions: ["workspace.saveFile", "workspace.read.metadata"]
+        )
+        let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let loaded = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .builtIn, isEnabled: true)
+
+        let docsDir = workspace.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        let calcFile = docsDir.appendingPathComponent("sheet.calc.md")
+        try Data("42 * 2\n".utf8).write(to: calcFile)
+        let envFile = docsDir.appendingPathComponent(".env")
+        try Data("TOKEN=secret\n".utf8).write(to: envFile)
+
+        let asyncEntry = try #require(await PluginBridgeHandler.makeOpenedFileEntryAsync(for: calcFile))
+        #expect(asyncEntry.fileName == "sheet.calc.md")
+        #expect(asyncEntry.content == "42 * 2\n")
+        #expect(asyncEntry.contentHash == PluginBridgeHandler.sha256Hex(of: Data("42 * 2\n".utf8)))
+        #expect(await PluginBridgeHandler.makeOpenedFileEntryAsync(for: envFile) == nil)
+
+        let hostContext = MockPluginHostContext()
+        hostContext.activeDir = docsDir
+        let bridge = PluginBridgeHandler(
+            plugin: loaded,
+            hostContext: hostContext,
+            pluginDataDirectory: workspace.appendingPathComponent("data", isDirectory: true)
+        )
+
+        let contentToSave = "# Async Save\n123 + 456\n"
+        let saveRes = try await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": docsDir.path,
+                "suggestedFileName": "saved.calc.md",
+                "content": contentToSave,
+                "revealInMiddlePane": false,
+            ]
+        ).get()
+        let expectedHash = PluginBridgeHandler.sha256Hex(of: Data(contentToSave.utf8))
+        #expect((saveRes["saved"] as? Bool) == true)
+        #expect((saveRes["contentHash"] as? String) == expectedHash)
+        #expect((saveRes["modifiedAt"] as? String)?.isEmpty == false)
+        #expect((bridge.currentOpenedFilePayload()?["content"] as? String) == contentToSave)
+        #expect((bridge.currentOpenedFilePayload()?["contentHash"] as? String) == expectedHash)
+    }
+
+    @MainActor
+    @Test("MainWindowController cancels stale async file-association loads and restores previous mode on failure")
+    func mainWindowFileAssociationCancelsStaleLoadsAndRestoresOnFailure() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-mwc-async-assoc-test")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let firstFile = workspace.appendingPathComponent("first.calc.md")
+        let secondFile = workspace.appendingPathComponent("second.calc.md")
+        let failingFile = workspace.appendingPathComponent("failing.calc.md")
+        try Data("1 + 1\n".utf8).write(to: firstFile)
+        try Data("2 + 2\n".utf8).write(to: secondFile)
+        try Data("3 + 3\n".utf8).write(to: failingFile)
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        controller.bootstrap()
+        defer {
+            controller.fileAssociationLoaderForTesting = nil
+            controller.rightPanelContainer.teardownAllPluginHosts()
+            controller.close()
+        }
+
+        let activePaneID = try #require(controller.state.activePane?.id)
+        controller.setRightPanelVisible(true)
+        controller.rightPanelContainer.setMode(.preview, notify: true)
+
+        // 1) Rapid selection change cancels stale load for first.calc.md and delivers only second.calc.md
+        controller.fileAssociationLoaderForTesting = { url in
+            if url.lastPathComponent == "first.calc.md" {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+            }
+            return await PluginBridgeHandler.makeOpenedFileEntryAsync(for: url)
+        }
+
+        controller.handleSelectionChangedForTesting(
+            paneID: activePaneID,
+            entries: [FileEntry(url: firstFile, isDirectory: false)]
+        )
+        controller.handleSelectionChangedForTesting(
+            paneID: activePaneID,
+            entries: [FileEntry(url: secondFile, isDirectory: false)]
+        )
+        await controller.waitForPendingFileAssociationLoadForTesting()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+
+        let activeHost = try #require(controller.rightPanelContainer.activePluginWebViewHost)
+        #expect((activeHost.bridgeHandler.currentOpenedFilePayload()?["fileName"] as? String) == "second.calc.md")
+        #expect((activeHost.bridgeHandler.currentOpenedFilePayload()?["content"] as? String) == "2 + 2\n")
+
+        // 2) Failed async load restores previous right-panel mode (.preview)
+        controller.rightPanelContainer.setMode(.preview, notify: true)
+        controller.fileAssociationLoaderForTesting = { _ in
+            try? await Task.sleep(nanoseconds: 10_000_000)
+            return nil
+        }
+
+        controller.handleSelectionChangedForTesting(
+            paneID: activePaneID,
+            entries: [FileEntry(url: failingFile, isDirectory: false)]
+        )
+        #expect(controller.rightPanelContainer.mode == .plugin)
+        await controller.waitForPendingFileAssociationLoadForTesting()
+        #expect(controller.rightPanelContainer.mode == .preview)
+        #expect(!controller.rightPanelAutoOpenedFromFileSelectionForTesting)
+    }
+
+    @MainActor
+    @Test("PluginSchemeHandler serves assets asynchronously and never notifies stopped WKURLSchemeTask instances")
+    func schemeHandlerAsyncDeliveryAndStoppedTaskSafety() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-scheme-async-test")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let pluginDir = workspace.appendingPathComponent("plugin", isDirectory: true)
+        try Self.writePluginFixture(
+            at: pluginDir,
+            id: "com.gotoo.schemeasync",
+            permissions: ["theme.read"]
+        )
+        let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let loaded = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .builtIn, isEnabled: true)
+        let handler = PluginSchemeHandler(plugin: loaded)
+        let webView = WKWebView(frame: .zero)
+        let entryURL = try #require(PluginSchemeHandler.entryURL(for: loaded))
+
+        // 1) Normal async delivery succeeds with HTTP 200 and body data
+        let okTask = MockURLSchemeTask(url: entryURL)
+        handler.webView(webView, start: okTask)
+        for _ in 0..<50 where okTask.didFinishCount == 0 && okTask.receivedErrors.isEmpty {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(okTask.didFinishCount == 1)
+        #expect(okTask.receivedErrors.isEmpty)
+        let httpResp = try #require(okTask.receivedResponses.first as? HTTPURLResponse)
+        #expect(httpResp.statusCode == 200)
+        #expect(!okTask.receivedData.isEmpty)
+        #expect(handler.pendingTaskCountForTesting == 0)
+
+        // 2) Task stopped while in flight must never receive didReceive, didFinish, or didFailWithError
+        handler.resolveOverrideForTesting = { _ in
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            return .success(
+                PluginSchemeResponse(
+                    data: Data("late".utf8),
+                    mimeType: "text/plain",
+                    headers: ["Content-Type": "text/plain"],
+                    statusCode: 200
+                )
+            )
+        }
+        let stoppedTask = MockURLSchemeTask(url: entryURL)
+        handler.webView(webView, start: stoppedTask)
+        handler.webView(webView, stop: stoppedTask)
+        try? await Task.sleep(nanoseconds: 120_000_000)
+
+        #expect(stoppedTask.receivedResponses.isEmpty)
+        #expect(stoppedTask.receivedData.isEmpty)
+        #expect(stoppedTask.didFinishCount == 0)
+        #expect(stoppedTask.receivedErrors.isEmpty)
+        #expect(handler.pendingTaskCountForTesting == 0)
+    }
 }

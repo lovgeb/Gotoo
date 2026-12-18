@@ -61,13 +61,13 @@ public struct PluginBridgeError: Error, LocalizedError, Equatable, Sendable {
 /// `window.gotoo` 强类型权限门控桥接处理器（通道名 `gotooBridge`）。
 @MainActor
 public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithReply {
-    public static let channelName = "gotooBridge"
-    public static let maxStorageBytes = 4 * 1024 * 1024
-    public static let maxOpenFileBytes = 2 * 1024 * 1024
-    public static let maxSaveFileBytes = 10 * 1024 * 1024
-    public static let maxClipboardBytes = 2 * 1024 * 1024
-    public static let maxStatusMessageChars = 300
-    public static let allowedSaveExtensions: Set<String> = [
+    nonisolated public static let channelName = "gotooBridge"
+    nonisolated public static let maxStorageBytes = 4 * 1024 * 1024
+    nonisolated public static let maxOpenFileBytes = 2 * 1024 * 1024
+    nonisolated public static let maxSaveFileBytes = 10 * 1024 * 1024
+    nonisolated public static let maxClipboardBytes = 2 * 1024 * 1024
+    nonisolated public static let maxStatusMessageChars = 300
+    nonisolated public static let allowedSaveExtensions: Set<String> = [
         "md",
         "txt",
         "csv",
@@ -75,14 +75,60 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         "json",
         "soulver",
     ]
-    public static let preferredCompoundSaveSuffixes: [String] = [".calc.md"]
+    nonisolated public static let preferredCompoundSaveSuffixes: [String] = [".calc.md"]
 
-    internal struct OpenedFileEntry {
+    internal struct OpenedFileEntry: Sendable {
         let canonicalURL: URL
-        let payload: [String: Any]
+        let fileName: String
+        let directoryPath: String
+        let content: String
+        let readOnly: Bool
+        let modifiedAt: String?
+        let contentHash: String
+
+        var payload: [String: Any] {
+            [
+                "path": canonicalURL.path,
+                "fileName": fileName,
+                "directory": directoryPath,
+                "content": content,
+                "readOnly": readOnly,
+                "modifiedAt": modifiedAt ?? NSNull(),
+                "contentHash": contentHash,
+            ]
+        }
     }
 
-    private static let blockedSystemDirectoryPrefixes: [String] = [
+    private struct SaveFileRequest: Sendable {
+        let pluginID: String
+        let fileAssociations: [PluginFileAssociation]
+        let content: String
+        let validatedFileName: String
+        let validatedStem: String
+        let validatedExt: String
+        let conflictPolicy: String
+        let explicitDirectoryRaw: String?
+        let hasExplicitDirectory: Bool
+        let activeLocalDirectory: URL?
+        let authorizedDirectories: Set<String>
+        let authorizedEditableFilePaths: Set<String>
+        let expectedModifiedAt: String?
+        let expectedContentHash: String?
+    }
+
+    private struct SaveFileOutcome: Sendable {
+        let canonicalFinalURL: URL
+        let canonicalDirURL: URL
+        let finalFileName: String
+        let content: String
+        let readOnly: Bool
+        let modifiedAt: String
+        let contentHash: String
+        let renamedFromConflict: Bool
+        let overwritten: Bool
+    }
+
+    nonisolated private static let blockedSystemDirectoryPrefixes: [String] = [
         "/system",
         "/usr",
         "/library",
@@ -102,6 +148,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     public let pluginDataDirectory: URL
 
     private let fileManager: FileManager
+    private let kvStore: PluginKVStore
     private var currentTheme: ResolvedTheme
     private var currentSettings: UserSettings
     private var currentLocale: String
@@ -134,6 +181,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         self.currentSettings = settings ?? AppState.shared.settings
         self.currentLocale = GotooL10n.normalizeLocaleIdentifier(locale ?? GotooL10n.currentLocaleIdentifier)
         self.fileManager = fileManager
+        self.kvStore = PluginKVStoreRegistry.shared.store(for: pluginDataDirectory, pluginID: plugin.id)
         self.reduceMotionProvider = reduceMotionProvider
         super.init()
     }
@@ -177,6 +225,14 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         return openedFilePayload
     }
 
+    internal var currentOpenedFileCanonicalURL: URL? {
+        openedFileCanonicalURL
+    }
+
+    internal func kvDiskReadCountForTesting() async -> Int {
+        await kvStore.diskReadCountForTesting
+    }
+
     /// 重新从磁盘刷新当前已打开文件载荷（用于外部变更重载或 WebContent 崩溃恢复）。
     @discardableResult
     public func refreshOpenedFilePayloadFromDisk() -> [String: Any]? {
@@ -194,6 +250,29 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         return openedFilePayload
     }
 
+    /// 异步从后台线程刷新当前已打开文件载荷，避免阻塞 `@MainActor`。
+    @discardableResult
+    public func refreshOpenedFilePayloadFromDiskAsync() async -> [String: Any]? {
+        guard hasEffectivePermission(.workspaceReadMetadata) else {
+            return nil
+        }
+        guard let canonicalURL = openedFileCanonicalURL else {
+            return openedFilePayload
+        }
+        if let entry = await Self.makeOpenedFileEntryAsync(for: canonicalURL) {
+            guard hasEffectivePermission(.workspaceReadMetadata) else {
+                return nil
+            }
+            guard openedFileCanonicalURL == canonicalURL else {
+                return openedFilePayload
+            }
+            openedFileCanonicalURL = entry.canonicalURL
+            openedFilePayload = entry.payload
+            return entry.payload
+        }
+        return openedFilePayload
+    }
+
     /// 供宿主或单元测试显式同步插件脏状态。
     public func updateDirtyState(_ nextState: PluginDirtyState) {
         guard dirtyState != nextState else { return }
@@ -201,7 +280,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         onDirtyStateChanged?(nextState)
     }
 
-    public static func sha256Hex(of data: Data) -> String {
+    nonisolated public static func sha256Hex(of data: Data) -> String {
         let digest = SHA256.hash(data: data)
         return digest.map { String(format: "%02x", $0) }.joined()
     }
@@ -748,9 +827,9 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     // MARK: - 受控文件读取载荷（仅限宿主推送关联文件）
 
-    internal static func makeOpenedFileEntry(
+    nonisolated internal static func loadOpenedFileEntry(
         for fileURL: URL,
-        fileManager: FileManager = .default
+        fileManager: FileManager = FileManager()
     ) -> OpenedFileEntry? {
         guard fileURL.isFileURL else { return nil }
         guard let canonicalURL = PrivacyGuard.canonicalFileURL(fileURL) else { return nil }
@@ -783,25 +862,40 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
         let readOnly = !fileManager.isWritableFile(atPath: canonicalURL.path)
         let contentHash = sha256Hex(of: data)
-        let modifiedAt: Any
+        let modifiedAt: String?
         if let modDate = attrs[.modificationDate] as? Date {
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             modifiedAt = formatter.string(from: modDate)
         } else {
-            modifiedAt = NSNull()
+            modifiedAt = nil
         }
 
-        let payload: [String: Any] = [
-            "path": canonicalURL.path,
-            "fileName": canonicalURL.lastPathComponent,
-            "directory": canonicalParent.path,
-            "content": content,
-            "readOnly": readOnly,
-            "modifiedAt": modifiedAt,
-            "contentHash": contentHash,
-        ]
-        return OpenedFileEntry(canonicalURL: canonicalURL, payload: payload)
+        return OpenedFileEntry(
+            canonicalURL: canonicalURL,
+            fileName: canonicalURL.lastPathComponent,
+            directoryPath: canonicalParent.path,
+            content: content,
+            readOnly: readOnly,
+            modifiedAt: modifiedAt,
+            contentHash: contentHash
+        )
+    }
+
+    internal static func makeOpenedFileEntry(
+        for fileURL: URL,
+        fileManager: FileManager = .default
+    ) -> OpenedFileEntry? {
+        loadOpenedFileEntry(for: fileURL, fileManager: fileManager)
+    }
+
+    internal static func makeOpenedFileEntryAsync(for fileURL: URL) async -> OpenedFileEntry? {
+        guard !Task.isCancelled else { return nil }
+        let entry = await BlockingIOExecutor.run(qos: .userInitiated) {
+            Self.loadOpenedFileEntry(for: fileURL, fileManager: FileManager())
+        }
+        guard !Task.isCancelled else { return nil }
+        return entry
     }
 
     public static func makeOpenedFilePayload(
@@ -814,7 +908,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     // MARK: - 文件名与目录安全护栏
 
     /// 规范化 macOS APFS Data 卷前缀 `/System/Volumes/Data/...`，避免前缀绕过或误伤用户目录。
-    public static func normalizedSystemBoundaryPath(for path: String) -> String {
+    nonisolated public static func normalizedSystemBoundaryPath(for path: String) -> String {
         let lower = path.lowercased()
         let dataPrefix = "/system/volumes/data"
         if lower == dataPrefix {
@@ -827,7 +921,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     }
 
     /// 拒绝写入系统敏感目录（`/System`、`/usr`、`/Library`、`/Applications`、`/etc`、`/private/var` 等）及 `PrivacyGuard` 敏感路径。
-    public static func isBlockedSystemDirectory(_ url: URL) -> Bool {
+    nonisolated public static func isBlockedSystemDirectory(_ url: URL) -> Bool {
         guard url.isFileURL else { return true }
         guard let canonical = PrivacyGuard.canonicalFileURL(url) else { return true }
         if PrivacyGuard.isSensitive(url: url) || PrivacyGuard.isSensitive(url: canonical) {
@@ -855,7 +949,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     }
 
     /// 严格校验单文件名：拒绝路径分隔符、`..`、NUL、控制字符、隐藏点文件与非白名单扩展名。
-    public static func validateSafeFileName(_ rawName: String) -> Result<(fileName: String, stem: String, ext: String), PluginBridgeError> {
+    nonisolated public static func validateSafeFileName(_ rawName: String) -> Result<(fileName: String, stem: String, ext: String), PluginBridgeError> {
         let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return .failure(
@@ -949,13 +1043,28 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             return requirePermission(.themeRead).map { currentThemePayload() }
 
         case "storage.get":
-            return requirePermission(.storageLocal).flatMap { handleStorageGet(params: params) }
+            switch requirePermission(.storageLocal) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleStorageGet(params: params)
+            }
 
         case "storage.set":
-            return requirePermission(.storageLocal).flatMap { handleStorageSet(params: params) }
+            switch requirePermission(.storageLocal) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleStorageSet(params: params)
+            }
 
         case "storage.remove":
-            return requirePermission(.storageLocal).flatMap { handleStorageRemove(params: params) }
+            switch requirePermission(.storageLocal) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleStorageRemove(params: params)
+            }
 
         case "workspace.getActiveDirectory":
             return requirePermission(.workspaceReadMetadata).map { handleGetActiveDirectory() }
@@ -964,7 +1073,12 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             return requirePermission(.workspaceReadMetadata).map { handleGetActiveSelection() }
 
         case "workspace.getOpenedFile":
-            return requirePermission(.workspaceReadMetadata).map { handleGetOpenedFile(params: params) }
+            switch requirePermission(.workspaceReadMetadata) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return .success(await handleGetOpenedFile(params: params))
+            }
 
         case "workspace.setDirtyState":
             return .success(handleSetDirtyState(params: params))
@@ -978,7 +1092,12 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             }
 
         case "workspace.saveFile":
-            return requirePermission(.workspaceSaveFile).flatMap { handleSaveFile(params: params) }
+            switch requirePermission(.workspaceSaveFile) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleSaveFile(params: params)
+            }
 
         case "workspace.revealInGotoo":
             return requireAnyPermission([.workspaceReadMetadata, .workspaceSaveFile]).flatMap {
@@ -1081,98 +1200,6 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     // MARK: - Storage 实现
 
-    private func resolveStorageFileURL() -> Result<URL, PluginBridgeError> {
-        do {
-            try fileManager.createDirectory(at: pluginDataDirectory, withIntermediateDirectories: true)
-        } catch {
-            DiagnosticsService.pluginLogger.error(
-                "Plugin \(self.plugin.id, privacy: .public) storage directory error: \(error.localizedDescription, privacy: .public)"
-            )
-            let mapped = UserFacingErrorMapper.map(
-                error,
-                action: GotooL10n.text("plugin.bridge.action.prepareStorageDir", defaultValue: "Prepare plugin storage folder")
-            )
-            return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
-        }
-        guard let canonicalDir = PrivacyGuard.canonicalFileURL(pluginDataDirectory) else {
-            return .failure(
-                PluginBridgeError(
-                    code: "unsafe_path",
-                    message: GotooL10n.text("plugin.bridge.error.resolveDataDirFailed", defaultValue: "Unable to resolve plugin data directory")
-                )
-            )
-        }
-        let kvURL = canonicalDir.appendingPathComponent("kv.json", isDirectory: false)
-        guard let canonicalKV = PrivacyGuard.canonicalFileURL(kvURL),
-            PluginManifest.isPath(canonicalKV, containedWithin: canonicalDir)
-        else {
-            return .failure(
-                PluginBridgeError(
-                    code: "unsafe_path",
-                    message: GotooL10n.text("plugin.bridge.error.storagePathEscape", defaultValue: "Plugin storage path is out of bounds")
-                )
-            )
-        }
-        return .success(canonicalKV)
-    }
-
-    private func readStorageDictionary(from kvURL: URL) -> Result<[String: Any], PluginBridgeError> {
-        guard fileManager.fileExists(atPath: kvURL.path) else {
-            return .success([:])
-        }
-        do {
-            let data = try Data(contentsOf: kvURL)
-            guard !data.isEmpty else { return .success([:]) }
-            let obj = try JSONSerialization.jsonObject(with: data, options: [])
-            guard let dict = obj as? [String: Any] else {
-                return .success([:])
-            }
-            return .success(dict)
-        } catch {
-            DiagnosticsService.pluginLogger.error(
-                "Plugin \(self.plugin.id, privacy: .public) storage read error: \(error.localizedDescription, privacy: .public)"
-            )
-            let mapped = UserFacingErrorMapper.map(
-                error,
-                action: GotooL10n.text("plugin.bridge.action.readStorage", defaultValue: "Read plugin storage")
-            )
-            return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
-        }
-    }
-
-    private func writeStorageDictionary(_ dict: [String: Any], to kvURL: URL) -> Result<Void, PluginBridgeError> {
-        guard JSONSerialization.isValidJSONObject(dict) else {
-            return .failure(
-                PluginBridgeError(
-                    code: "invalid_params",
-                    message: GotooL10n.text("plugin.bridge.error.storageUnsupportedJSON", defaultValue: "Storage value contains unsupported JSON types")
-                )
-            )
-        }
-        do {
-            let data = try JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])
-            guard data.count <= Self.maxStorageBytes else {
-                return .failure(
-                    PluginBridgeError(
-                        code: "storage_limit_exceeded",
-                        message: GotooL10n.text("plugin.bridge.error.storageLimitExceeded", defaultValue: "Plugin local storage exceeds the 4 MB limit")
-                    )
-                )
-            }
-            try data.write(to: kvURL, options: .atomic)
-            return .success(())
-        } catch {
-            DiagnosticsService.pluginLogger.error(
-                "Plugin \(self.plugin.id, privacy: .public) storage write error: \(error.localizedDescription, privacy: .public)"
-            )
-            let mapped = UserFacingErrorMapper.map(
-                error,
-                action: GotooL10n.text("plugin.bridge.action.writeStorage", defaultValue: "Write plugin storage")
-            )
-            return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
-        }
-    }
-
     private func validatedStorageKey(from params: [String: Any]) -> Result<String, PluginBridgeError> {
         guard let rawKey = params["key"] as? String else {
             return .failure(
@@ -1197,51 +1224,59 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         return .success(key)
     }
 
-    private func handleStorageGet(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
-        validatedStorageKey(from: params).flatMap { key in
-            resolveStorageFileURL().flatMap { kvURL in
-                readStorageDictionary(from: kvURL).map { dict in
-                    ["value": dict[key] ?? NSNull()]
-                }
-            }
+    private func handleStorageGet(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        let key: String
+        switch validatedStorageKey(from: params) {
+        case .success(let validKey):
+            key = validKey
+        case .failure(let error):
+            return .failure(error)
+        }
+        let result = await kvStore.get(key: key)
+        return result.map { storedValue in
+            ["value": storedValue?.foundationObject ?? NSNull()]
         }
     }
 
-    private func handleStorageSet(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
-        validatedStorageKey(from: params).flatMap { key in
-            resolveStorageFileURL().flatMap { kvURL in
-                readStorageDictionary(from: kvURL).flatMap { existing in
-                    var updated = existing
-                    let value = params["value"] ?? NSNull()
-                    if value is NSNull {
-                        updated.removeValue(forKey: key)
-                    } else {
-                        guard JSONSerialization.isValidJSONObject(["v": value]) else {
-                            return .failure(
-                                PluginBridgeError(
-                                    code: "invalid_params",
-                                    message: GotooL10n.text("plugin.bridge.error.storageInvalidJSON", defaultValue: "Storage value must be a valid JSON type")
-                                )
-                            )
-                        }
-                        updated[key] = value
-                    }
-                    return writeStorageDictionary(updated, to: kvURL).map { ["ok": true] }
-                }
-            }
+    private func handleStorageSet(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        let key: String
+        switch validatedStorageKey(from: params) {
+        case .success(let validKey):
+            key = validKey
+        case .failure(let error):
+            return .failure(error)
         }
+        let rawValue = params["value"] ?? NSNull()
+        let storageValue: PluginStorageValue?
+        if rawValue is NSNull {
+            storageValue = nil
+        } else {
+            guard JSONSerialization.isValidJSONObject(["v": rawValue]),
+                let converted = PluginStorageValue(jsonObject: rawValue)
+            else {
+                return .failure(
+                    PluginBridgeError(
+                        code: "invalid_params",
+                        message: GotooL10n.text("plugin.bridge.error.storageInvalidJSON", defaultValue: "Storage value must be a valid JSON type")
+                    )
+                )
+            }
+            storageValue = converted
+        }
+        let result = await kvStore.set(key: key, value: storageValue)
+        return result.map { ["ok": true] }
     }
 
-    private func handleStorageRemove(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
-        validatedStorageKey(from: params).flatMap { key in
-            resolveStorageFileURL().flatMap { kvURL in
-                readStorageDictionary(from: kvURL).flatMap { existing in
-                    var updated = existing
-                    updated.removeValue(forKey: key)
-                    return writeStorageDictionary(updated, to: kvURL).map { ["ok": true] }
-                }
-            }
+    private func handleStorageRemove(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        let key: String
+        switch validatedStorageKey(from: params) {
+        case .success(let validKey):
+            key = validKey
+        case .failure(let error):
+            return .failure(error)
         }
+        let result = await kvStore.remove(key: key)
+        return result.map { ["ok": true] }
     }
 
     // MARK: - Workspace 实现
@@ -1264,10 +1299,10 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         return Self.makeSelectionPayload(activeDirectory: activeDir, selectedEntries: selected, fileManager: fileManager)
     }
 
-    private func handleGetOpenedFile(params: [String: Any]) -> [String: Any] {
+    private func handleGetOpenedFile(params: [String: Any]) async -> [String: Any] {
         let shouldRefresh = (params["refresh"] as? Bool) ?? false
         if shouldRefresh {
-            let refreshed = refreshOpenedFilePayloadFromDisk()
+            let refreshed = await refreshOpenedFilePayloadFromDiskAsync()
             return ["file": refreshed ?? NSNull()]
         }
         return ["file": openedFilePayload ?? NSNull()]
@@ -1347,7 +1382,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         ])
     }
 
-    private func handleSaveFile(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
+    private func handleSaveFile(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
         guard let suggestedRaw = params["suggestedFileName"] as? String else {
             return .failure(
                 PluginBridgeError(
@@ -1361,16 +1396,6 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 PluginBridgeError(
                     code: "invalid_params",
                     message: GotooL10n.text("plugin.bridge.error.missingContent", defaultValue: "Missing content")
-                )
-            )
-        }
-
-        let contentData = Data(content.utf8)
-        guard contentData.count <= Self.maxSaveFileBytes else {
-            return .failure(
-                PluginBridgeError(
-                    code: "file_too_large",
-                    message: GotooL10n.text("plugin.bridge.error.contentTooLarge", defaultValue: "Saved content exceeds the 10 MB limit")
                 )
             )
         }
@@ -1401,15 +1426,96 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         let explicitDirectoryRaw = (params["directory"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let hasExplicitDirectory = explicitDirectoryRaw.map { !$0.isEmpty } ?? false
+        let expectedModifiedAt = (params["expectedModifiedAt"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedContentHash = (params["expectedContentHash"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let shouldReveal = (params["revealInMiddlePane"] as? Bool) ?? true
 
+        let saveRequest = SaveFileRequest(
+            pluginID: plugin.id,
+            fileAssociations: plugin.manifest.fileAssociations,
+            content: content,
+            validatedFileName: validatedName.fileName,
+            validatedStem: validatedName.stem,
+            validatedExt: validatedName.ext,
+            conflictPolicy: conflictPolicy,
+            explicitDirectoryRaw: explicitDirectoryRaw,
+            hasExplicitDirectory: hasExplicitDirectory,
+            activeLocalDirectory: hostContext?.activeLocalDirectory(),
+            authorizedDirectories: authorizedDirectories,
+            authorizedEditableFilePaths: authorizedEditableFilePaths,
+            expectedModifiedAt: expectedModifiedAt,
+            expectedContentHash: expectedContentHash
+        )
+
+        let ioResult: Result<SaveFileOutcome, PluginBridgeError> = await BlockingIOExecutor.run(qos: .userInitiated) {
+            Self.executeSaveFileOffMain(request: saveRequest, fileManager: FileManager())
+        }
+
+        let outcome: SaveFileOutcome
+        switch ioResult {
+        case .success(let saved):
+            outcome = saved
+        case .failure(let error):
+            return .failure(error)
+        }
+
+        authorizedEditableFilePaths.insert(outcome.canonicalFinalURL.path)
+        openedFileCanonicalURL = outcome.canonicalFinalURL
+        openedFilePayload = [
+            "path": outcome.canonicalFinalURL.path,
+            "fileName": outcome.finalFileName,
+            "directory": outcome.canonicalDirURL.path,
+            "content": outcome.content,
+            "readOnly": outcome.readOnly,
+            "modifiedAt": outcome.modifiedAt,
+            "contentHash": outcome.contentHash,
+        ]
+
+        var revealed = false
+        if shouldReveal, let hostContext {
+            hostContext.revealFileInMiddlePane(at: outcome.canonicalFinalURL)
+            revealed = true
+        }
+
+        return .success([
+            "saved": true,
+            "path": outcome.canonicalFinalURL.path,
+            "fileName": outcome.finalFileName,
+            "directory": outcome.canonicalDirURL.path,
+            "modifiedAt": outcome.modifiedAt,
+            "contentHash": outcome.contentHash,
+            "renamedFromConflict": outcome.renamedFromConflict,
+            "overwritten": outcome.overwritten,
+            "revealed": revealed,
+        ])
+    }
+
+    nonisolated private static func executeSaveFileOffMain(
+        request: SaveFileRequest,
+        fileManager: FileManager
+    ) -> Result<SaveFileOutcome, PluginBridgeError> {
+        let contentData = Data(request.content.utf8)
+        guard contentData.count <= maxSaveFileBytes else {
+            return .failure(
+                PluginBridgeError(
+                    code: "file_too_large",
+                    message: GotooL10n.text("plugin.bridge.error.contentTooLarge", defaultValue: "Saved content exceeds the 10 MB limit")
+                )
+            )
+        }
+
+        let defaultDocumentsDir = defaultDocumentsDirectoryURL(fileManager: fileManager)
         let rawDirectoryURL: URL
-        if let rawDir = explicitDirectoryRaw, !rawDir.isEmpty {
+        if let rawDir = request.explicitDirectoryRaw, !rawDir.isEmpty {
             let expanded = (rawDir as NSString).expandingTildeInPath
             rawDirectoryURL = URL(fileURLWithPath: expanded, isDirectory: true)
-        } else if let activeDir = hostContext?.activeLocalDirectory() {
+        } else if let activeDir = request.activeLocalDirectory {
             rawDirectoryURL = activeDir
         } else {
-            rawDirectoryURL = defaultDocumentsDirectoryURL()
+            rawDirectoryURL = defaultDocumentsDir
         }
 
         guard let canonicalDir = PrivacyGuard.canonicalFileURL(rawDirectoryURL) else {
@@ -1420,7 +1526,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 )
             )
         }
-        guard !Self.isBlockedSystemDirectory(rawDirectoryURL), !Self.isBlockedSystemDirectory(canonicalDir) else {
+        guard !isBlockedSystemDirectory(rawDirectoryURL), !isBlockedSystemDirectory(canonicalDir) else {
             return .failure(
                 PluginBridgeError(
                     code: "unsafe_path",
@@ -1431,9 +1537,8 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         guard
             isAuthorizedSaveDirectory(
                 canonicalDir,
-                hasExplicitDirectory: hasExplicitDirectory,
-                conflictPolicy: conflictPolicy,
-                fileName: validatedName.fileName
+                request: request,
+                defaultDocumentsDir: defaultDocumentsDir
             )
         else {
             return .failure(
@@ -1474,13 +1579,13 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             )
         }
 
-        var finalFileName = validatedName.fileName
+        var finalFileName = request.validatedFileName
         var finalURL = canonicalDir.appendingPathComponent(finalFileName, isDirectory: false)
         var renamedFromConflict = false
         var overwritten = false
 
-        if nodeExists(at: finalURL) {
-            if conflictPolicy == "fail" {
+        if nodeExists(at: finalURL, fileManager: fileManager) {
+            if request.conflictPolicy == "fail" {
                 return .failure(
                     PluginBridgeError(
                         code: "file_exists",
@@ -1491,7 +1596,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                     )
                 )
             }
-            if conflictPolicy == "overwrite" {
+            if request.conflictPolicy == "overwrite" {
                 var targetIsDir: ObjCBool = false
                 if fileManager.fileExists(atPath: finalURL.path, isDirectory: &targetIsDir), targetIsDir.boolValue {
                     return .failure(
@@ -1507,7 +1612,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 guard let canonicalExistingURL = PrivacyGuard.canonicalFileURL(finalURL),
                     PluginManifest.isPath(canonicalExistingURL, containedWithin: canonicalDir),
                     !PrivacyGuard.isSensitive(url: canonicalExistingURL),
-                    !Self.isBlockedSystemDirectory(canonicalExistingURL)
+                    !isBlockedSystemDirectory(canonicalExistingURL)
                 else {
                     return .failure(
                         PluginBridgeError(
@@ -1519,7 +1624,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                         )
                     )
                 }
-                guard authorizedEditableFilePaths.contains(canonicalExistingURL.path) else {
+                guard request.authorizedEditableFilePaths.contains(canonicalExistingURL.path) else {
                     return .failure(
                         PluginBridgeError(
                             code: "overwrite_not_authorized",
@@ -1547,13 +1652,8 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                         )
                     )
                 }
-                let expectedModifiedAt = (params["expectedModifiedAt"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let expectedContentHash = (params["expectedContentHash"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .lowercased()
-                let hasExpectedModifiedAt = expectedModifiedAt?.isEmpty == false
-                let hasExpectedContentHash = expectedContentHash?.isEmpty == false
+                let hasExpectedModifiedAt = request.expectedModifiedAt?.isEmpty == false
+                let hasExpectedContentHash = request.expectedContentHash?.isEmpty == false
                 if hasExpectedModifiedAt || hasExpectedContentHash {
                     let diskAttrs = try? fileManager.attributesOfItem(atPath: canonicalExistingURL.path)
                     let diskModifiedAt: String?
@@ -1566,12 +1666,12 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                     }
                     let diskContentHash: String?
                     if let diskData = try? Data(contentsOf: canonicalExistingURL) {
-                        diskContentHash = Self.sha256Hex(of: diskData)
+                        diskContentHash = sha256Hex(of: diskData)
                     } else {
                         diskContentHash = nil
                     }
-                    let hashMismatch = hasExpectedContentHash && diskContentHash != expectedContentHash
-                    let modifiedAtMismatch = hasExpectedModifiedAt && diskModifiedAt != expectedModifiedAt
+                    let hashMismatch = hasExpectedContentHash && diskContentHash != request.expectedContentHash
+                    let modifiedAtMismatch = hasExpectedModifiedAt && diskModifiedAt != request.expectedModifiedAt
                     if hashMismatch || modifiedAtMismatch {
                         return .failure(
                             PluginBridgeError(
@@ -1589,12 +1689,15 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 }
                 overwritten = true
             } else {
-                let renameParts = splitForConflictRename(validated: validatedName)
+                let renameParts = splitForConflictRename(
+                    validated: (fileName: request.validatedFileName, stem: request.validatedStem, ext: request.validatedExt),
+                    fileAssociations: request.fileAssociations
+                )
                 var foundFreeSlot = false
                 for suffix in 2...9999 {
                     let nextName = "\(renameParts.stem) (\(suffix))\(renameParts.suffixWithDot)"
                     let nextURL = canonicalDir.appendingPathComponent(nextName, isDirectory: false)
-                    if !nodeExists(at: nextURL) {
+                    if !nodeExists(at: nextURL, fileManager: fileManager) {
                         finalFileName = nextName
                         finalURL = nextURL
                         renamedFromConflict = true
@@ -1635,7 +1738,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             try contentData.write(to: canonicalFinalURL, options: .atomic)
         } catch {
             DiagnosticsService.pluginLogger.error(
-                "Plugin \(self.plugin.id, privacy: .public) file save error: \(error.localizedDescription, privacy: .public)"
+                "Plugin \(request.pluginID, privacy: .public) file save error: \(error.localizedDescription, privacy: .public)"
             )
             let mapped = UserFacingErrorMapper.map(
                 error,
@@ -1644,80 +1747,63 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             return .failure(PluginBridgeError(code: "io_error", message: mapped.inlineSummary))
         }
 
-        authorizedEditableFilePaths.insert(canonicalFinalURL.path)
-        openedFileCanonicalURL = canonicalFinalURL
-        let savedContentHash = Self.sha256Hex(of: contentData)
-        let savedModifiedAt: Any
-        if let refreshedPayload = Self.makeOpenedFilePayload(for: canonicalFinalURL, fileManager: fileManager) {
-            openedFilePayload = refreshedPayload
-            savedModifiedAt = refreshedPayload["modifiedAt"] ?? NSNull()
+        let savedContentHash = sha256Hex(of: contentData)
+        let savedAttrs = try? fileManager.attributesOfItem(atPath: canonicalFinalURL.path)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let savedModifiedAt: String
+        if let modDate = savedAttrs?[.modificationDate] as? Date {
+            savedModifiedAt = formatter.string(from: modDate)
         } else {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let fallbackModifiedAt = formatter.string(from: Date())
-            savedModifiedAt = fallbackModifiedAt
-            openedFilePayload = [
-                "path": canonicalFinalURL.path,
-                "fileName": finalFileName,
-                "directory": canonicalDir.path,
-                "content": content,
-                "readOnly": false,
-                "modifiedAt": fallbackModifiedAt,
-                "contentHash": savedContentHash,
-            ]
+            savedModifiedAt = formatter.string(from: Date())
         }
+        let readOnly = !fileManager.isWritableFile(atPath: canonicalFinalURL.path)
 
-        let shouldReveal = (params["revealInMiddlePane"] as? Bool) ?? true
-        var revealed = false
-        if shouldReveal, let hostContext {
-            hostContext.revealFileInMiddlePane(at: canonicalFinalURL)
-            revealed = true
-        }
-
-        return .success([
-            "saved": true,
-            "path": canonicalFinalURL.path,
-            "fileName": finalFileName,
-            "directory": canonicalDir.path,
-            "modifiedAt": savedModifiedAt,
-            "contentHash": savedContentHash,
-            "renamedFromConflict": renamedFromConflict,
-            "overwritten": overwritten,
-            "revealed": revealed,
-        ])
+        return .success(
+            SaveFileOutcome(
+                canonicalFinalURL: canonicalFinalURL,
+                canonicalDirURL: canonicalDir,
+                finalFileName: finalFileName,
+                content: request.content,
+                readOnly: readOnly,
+                modifiedAt: savedModifiedAt,
+                contentHash: savedContentHash,
+                renamedFromConflict: renamedFromConflict,
+                overwritten: overwritten
+            )
+        )
     }
 
-    private func defaultDocumentsDirectoryURL() -> URL {
+    nonisolated private static func defaultDocumentsDirectoryURL(fileManager: FileManager) -> URL {
         fileManager.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Documents", isDirectory: true)
     }
 
-    private func isAuthorizedSaveDirectory(
+    nonisolated private static func isAuthorizedSaveDirectory(
         _ canonicalDir: URL,
-        hasExplicitDirectory: Bool,
-        conflictPolicy: String,
-        fileName: String
+        request: SaveFileRequest,
+        defaultDocumentsDir: URL
     ) -> Bool {
-        if authorizedDirectories.contains(canonicalDir.path) {
+        if request.authorizedDirectories.contains(canonicalDir.path) {
             return true
         }
-        if let activeDir = hostContext?.activeLocalDirectory(),
+        if let activeDir = request.activeLocalDirectory,
             let canonicalActiveDir = PrivacyGuard.canonicalFileURL(activeDir),
             canonicalActiveDir.path == canonicalDir.path
         {
             return true
         }
-        if !hasExplicitDirectory,
-            let canonicalDocumentsDir = PrivacyGuard.canonicalFileURL(defaultDocumentsDirectoryURL()),
+        if !request.hasExplicitDirectory,
+            let canonicalDocumentsDir = PrivacyGuard.canonicalFileURL(defaultDocumentsDir),
             canonicalDocumentsDir.path == canonicalDir.path
         {
             return true
         }
-        if conflictPolicy == "overwrite" {
-            let candidateFileURL = canonicalDir.appendingPathComponent(fileName, isDirectory: false)
+        if request.conflictPolicy == "overwrite" {
+            let candidateFileURL = canonicalDir.appendingPathComponent(request.validatedFileName, isDirectory: false)
             if let canonicalFileURL = PrivacyGuard.canonicalFileURL(candidateFileURL),
                 canonicalFileURL.deletingLastPathComponent().path == canonicalDir.path,
-                authorizedEditableFilePaths.contains(canonicalFileURL.path)
+                request.authorizedEditableFilePaths.contains(canonicalFileURL.path)
             {
                 return true
             }
@@ -1725,11 +1811,12 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         return false
     }
 
-    private func splitForConflictRename(
-        validated: (fileName: String, stem: String, ext: String)
+    nonisolated private static func splitForConflictRename(
+        validated: (fileName: String, stem: String, ext: String),
+        fileAssociations: [PluginFileAssociation]
     ) -> (stem: String, suffixWithDot: String) {
-        var compoundCandidates = Set(Self.preferredCompoundSaveSuffixes)
-        for association in plugin.manifest.fileAssociations {
+        var compoundCandidates = Set(preferredCompoundSaveSuffixes)
+        for association in fileAssociations {
             for suffix in association.suffixes where suffix.filter({ $0 == "." }).count >= 2 {
                 compoundCandidates.insert(suffix)
             }
@@ -1805,7 +1892,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         return .success(["ok": true])
     }
 
-    private func nodeExists(at url: URL) -> Bool {
+    nonisolated private static func nodeExists(at url: URL, fileManager: FileManager) -> Bool {
         var st = stat()
         if lstat(url.path, &st) == 0 {
             return true

@@ -653,10 +653,24 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
             settings: currentSettings.pluginSystem
         )
         hasFinishedInitialLoad = false
-        if bridgeHandler.hasEffectivePermission(.workspaceReadMetadata),
-            let refreshedPayload = bridgeHandler.refreshOpenedFilePayloadFromDisk()
-        {
-            pendingOpenedFilePayload = refreshedPayload
+        let expectedCanonicalURL = bridgeHandler.currentOpenedFileCanonicalURL
+        if bridgeHandler.hasEffectivePermission(.workspaceReadMetadata), expectedCanonicalURL != nil {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.bridgeHandler.hasEffectivePermission(.workspaceReadMetadata),
+                    let refreshedPayload = await self.bridgeHandler.refreshOpenedFilePayloadFromDiskAsync(),
+                    self.bridgeHandler.currentOpenedFileCanonicalURL == expectedCanonicalURL
+                {
+                    if self.hasFinishedInitialLoad {
+                        if let json = PluginBridgeHandler.jsonObjectLiteral(refreshedPayload) {
+                            let js = "window.__gotooHostDispatch && window.__gotooHostDispatch.openFile(\(json));"
+                            self.webView.evaluateJavaScript(js, completionHandler: nil)
+                        }
+                    } else {
+                        self.pendingOpenedFilePayload = refreshedPayload
+                    }
+                }
+            }
         }
         loadPluginEntry()
     }

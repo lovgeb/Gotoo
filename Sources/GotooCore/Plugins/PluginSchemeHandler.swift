@@ -74,13 +74,23 @@ public enum PluginSchemeError: Error, LocalizedError, Equatable, Sendable {
 /// 严格执行同源主机校验、路径防穿越、符号链接防逃逸与 CSP 隔离。
 @MainActor
 public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
-    public static let scheme = "gotoo-plugin"
-    public static let maxAssetByteSize = 32 * 1024 * 1024
+    nonisolated public static let scheme = "gotoo-plugin"
+    nonisolated public static let maxAssetByteSize = 32 * 1024 * 1024
+
+    private struct ResolveSnapshot: Sendable {
+        let pluginID: String
+        let pluginRootURL: URL
+        let contentSecurityPolicy: String
+    }
 
     public let plugin: LoadedPlugin
     private var pluginSystemSettings: PluginSystemSettings
     private let fileManager: FileManager
+    private var activeTasks: [ObjectIdentifier: any WKURLSchemeTask] = [:]
     private var stoppedTasks: Set<ObjectIdentifier> = []
+
+    internal var resolveOverrideForTesting: (@Sendable (URL) async -> Result<PluginSchemeResponse, PluginSchemeError>)?
+    internal var pendingTaskCountForTesting: Int { activeTasks.count }
 
     public init(
         plugin: LoadedPlugin,
@@ -133,7 +143,7 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     /// 映射静态资源 MIME 类型。
-    public static func mimeType(for pathExtension: String) -> String {
+    nonisolated public static func mimeType(for pathExtension: String) -> String {
         switch pathExtension.lowercased() {
         case "html", "htm":
             return "text/html; charset=utf-8"
@@ -170,16 +180,36 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
         }
     }
 
+    private func makeResolveSnapshot() -> ResolveSnapshot {
+        ResolveSnapshot(
+            pluginID: plugin.id,
+            pluginRootURL: plugin.rootURL,
+            contentSecurityPolicy: contentSecurityPolicy()
+        )
+    }
+
     /// 解析并校验自定义 Scheme 请求，返回内存数据与安全响应头。
     public func resolveResource(for requestURL: URL) -> Result<PluginSchemeResponse, PluginSchemeError> {
+        Self.resolveResourceOffMain(
+            for: requestURL,
+            snapshot: makeResolveSnapshot(),
+            fileManager: fileManager
+        )
+    }
+
+    nonisolated private static func resolveResourceOffMain(
+        for requestURL: URL,
+        snapshot: ResolveSnapshot,
+        fileManager: FileManager
+    ) -> Result<PluginSchemeResponse, PluginSchemeError> {
         let actualScheme = requestURL.scheme?.lowercased() ?? ""
-        guard actualScheme == Self.scheme else {
+        guard actualScheme == scheme else {
             return .failure(.invalidScheme(actualScheme))
         }
 
         let actualHost = requestURL.host?.lowercased() ?? ""
-        guard actualHost == plugin.id.lowercased() else {
-            return .failure(.hostMismatch(expected: plugin.id, actual: actualHost))
+        guard actualHost == snapshot.pluginID.lowercased() else {
+            return .failure(.hostMismatch(expected: snapshot.pluginID, actual: actualHost))
         }
 
         // 先检查未解码的原始路径段，拦截百分号编码的 `..`、`\` 与 NUL。
@@ -207,7 +237,7 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
         let fileURL: URL
         switch PluginManifest.resolveContainedFileURL(
             relativePath: relativePath,
-            in: plugin.rootURL,
+            in: snapshot.pluginRootURL,
             fileManager: fileManager
         ) {
         case .success(let resolved):
@@ -223,7 +253,7 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
         let data: Data
         do {
             let attrs = try fileManager.attributesOfItem(atPath: fileURL.path)
-            if let sizeNum = attrs[.size] as? NSNumber, sizeNum.intValue > Self.maxAssetByteSize {
+            if let sizeNum = attrs[.size] as? NSNumber, sizeNum.intValue > maxAssetByteSize {
                 return .failure(
                     .ioError(
                         GotooL10n.text("plugin.scheme.error.assetTooLarge", defaultValue: "Plugin static asset exceeds the 32 MB limit")
@@ -235,13 +265,13 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
             return .failure(.ioError(error.localizedDescription))
         }
 
-        let contentType = Self.mimeType(for: fileURL.pathExtension)
+        let contentType = mimeType(for: fileURL.pathExtension)
         let headers: [String: String] = [
             "Content-Type": contentType,
             "Content-Length": "\(data.count)",
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": contentSecurityPolicy(),
+            "Content-Security-Policy": snapshot.contentSecurityPolicy,
         ]
         return .success(PluginSchemeResponse(data: data, mimeType: contentType, headers: headers, statusCode: 200))
     }
@@ -271,12 +301,50 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
 
-        switch resolveResource(for: requestURL) {
-        case .success(let response):
-            guard !stoppedTasks.contains(taskID) else {
-                stoppedTasks.remove(taskID)
-                return
+        let snapshot = makeResolveSnapshot()
+        let customResolver = resolveOverrideForTesting
+        activeTasks[taskID] = urlSchemeTask
+
+        Task { @MainActor [weak self] in
+            let result: Result<PluginSchemeResponse, PluginSchemeError>
+            if let customResolver {
+                result = await customResolver(requestURL)
+            } else {
+                result = await BlockingIOExecutor.run(qos: .userInitiated) {
+                    Self.resolveResourceOffMain(
+                        for: requestURL,
+                        snapshot: snapshot,
+                        fileManager: FileManager()
+                    )
+                }
             }
+            guard let self else { return }
+            self.deliverResult(result, for: taskID, requestURL: requestURL)
+        }
+    }
+
+    public func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+        let taskID = ObjectIdentifier(urlSchemeTask)
+        stoppedTasks.insert(taskID)
+        activeTasks.removeValue(forKey: taskID)
+    }
+
+    private func deliverResult(
+        _ result: Result<PluginSchemeResponse, PluginSchemeError>,
+        for taskID: ObjectIdentifier,
+        requestURL: URL
+    ) {
+        guard !stoppedTasks.contains(taskID) else {
+            stoppedTasks.remove(taskID)
+            activeTasks.removeValue(forKey: taskID)
+            return
+        }
+        guard let urlSchemeTask = activeTasks.removeValue(forKey: taskID) else {
+            return
+        }
+
+        switch result {
+        case .success(let response):
             if let httpResponse = HTTPURLResponse(
                 url: requestURL,
                 statusCode: response.statusCode,
@@ -301,10 +369,6 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
                 )
             }
         case .failure(let error):
-            guard !stoppedTasks.contains(taskID) else {
-                stoppedTasks.remove(taskID)
-                return
-            }
             urlSchemeTask.didFailWithError(
                 NSError(
                     domain: "com.gotoo.plugin.scheme",
@@ -313,9 +377,5 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
                 )
             )
         }
-    }
-
-    public func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
-        stoppedTasks.insert(ObjectIdentifier(urlSchemeTask))
     }
 }
