@@ -349,8 +349,30 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             }
         }
         let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - searchBarH))
-        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, loadStateOverlay] {
-            v.frame = contentFrame
+        let preferredBannerH = loadStateOverlay.preferredTopBannerHeight(forWidth: contentFrame.width)
+        let bannerH = min(contentFrame.height, max(0, preferredBannerH))
+        if bannerH > 0 {
+            let fileViewsFrame = NSRect(
+                x: contentFrame.minX,
+                y: contentFrame.minY,
+                width: contentFrame.width,
+                height: max(0, contentFrame.height - bannerH)
+            )
+            let bannerFrame = NSRect(
+                x: contentFrame.minX,
+                y: contentFrame.maxY - bannerH,
+                width: contentFrame.width,
+                height: bannerH
+            )
+            for v in fileViews {
+                v.frame = fileViewsFrame
+            }
+            loadStateOverlay.frame = bannerFrame
+        } else {
+            for v in fileViews {
+                v.frame = contentFrame
+            }
+            loadStateOverlay.frame = contentFrame
         }
     }
 
@@ -726,6 +748,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     public func refreshWindowFocusState() {
         listView.refreshWindowFocusState()
+        loadStateOverlay.refreshWindowFocusState()
     }
 
     public func applyTheme() {
