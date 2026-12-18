@@ -1122,10 +1122,6 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
     private var rowDividers: [HairlineView] = []
     private var copyResetWork: DispatchWorkItem?
 
-    public var failedRowTextsForTesting: [String] {
-        rowLabels.map(\.stringValue)
-    }
-
     public init(report: AIPlanExecutor.ExecutionReport, originalPlan: AIActionPlan) {
         self.report = report
         self.originalPlan = originalPlan
@@ -1358,14 +1354,6 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
 
     public override func cancelOperation(_ sender: Any?) {
         dismissSheet()
-    }
-
-    public func triggerCopyErrorsForTesting() {
-        copyErrors()
-    }
-
-    public func triggerRetryFailedForTesting() {
-        retryFailed()
     }
 
     @objc private func copyErrors() {

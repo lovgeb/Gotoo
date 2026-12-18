@@ -136,7 +136,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public var isAIIntentRunning: Bool { activeAIIntentTask != nil }
     internal var aiIntentPlannerOverrideForTesting: ((String, URL, [URL]) async -> AIActionPlan)?
     internal var activeGhostDiffWindowForTesting: GhostDiffWindowController? { ghostDiffWindow }
-    internal var activeExecutionErrorSheetForTesting: AIExecutionErrorSheetController? { executionErrorSheet }
 
     private struct PaneAIRequestKey: Equatable, Sendable {
         let directoryPath: String
@@ -163,7 +162,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var observerIDs: [UUID] = []
     private var taskListenerID: UUID?
     private var pluginManagerObserverID: UUID?
-    internal var chooseFolderOverrideForTesting: ((URL?, String?) async -> URL?)?
     private var lastForegroundResyncAt: Date = .distantPast
     private var folderBriefGenerationByPane: [UUID: UInt64] = [:]
     nonisolated(unsafe) private var spatialClusterTasks: [UUID: Task<Void, Never>] = [:]
@@ -4810,9 +4808,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func chooseFolder(defaultDirectory: URL?, title: String?) async -> URL? {
-        if let override = chooseFolderOverrideForTesting {
-            return await override(defaultDirectory, title)
-        }
         let panel = NSOpenPanel()
         panel.title = title ?? "选择保存文件夹"
         panel.prompt = "选择"

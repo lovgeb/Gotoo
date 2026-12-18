@@ -75,7 +75,6 @@ public final class SpatialCanvasView: NSView {
     private var storageDegradedReason: String?
 
     public var isStorageNoticeHiddenForTesting: Bool { storageNoticeBar.isHidden }
-    public var storageNoticeTextForTesting: String { storageNoticeLabel.stringValue }
 
     internal var zoomOutButtonForTesting: IconToolButton { zoomOutBtn }
     internal var zoomResetButtonForTesting: IconToolButton { zoomResetBtn }
@@ -231,10 +230,6 @@ public final class SpatialCanvasView: NSView {
         }
         needsLayout = true
         needsDisplay = true
-    }
-
-    public func triggerRetryStorageForTesting() {
-        retryStorageInit()
     }
 
     @objc private func retryStorageInit() {

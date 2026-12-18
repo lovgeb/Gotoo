@@ -671,26 +671,6 @@ public final class AppState {
         }
     }
 
-    public static func configureCloudSecretStoreForTesting(
-        _ secretStore: any CloudSecretStore,
-        transport: any CloudHTTPTransport = URLSessionCloudTransport(),
-        cacheManager: CloudCacheManager = CloudCacheManager()
-    ) {
-        shared.configureCloudSecretStoreForTesting(secretStore, transport: transport, cacheManager: cacheManager)
-    }
-
-    public func configureCloudSecretStoreForTesting(
-        _ secretStore: any CloudSecretStore,
-        transport: any CloudHTTPTransport = URLSessionCloudTransport(),
-        cacheManager: CloudCacheManager = CloudCacheManager()
-    ) {
-        self.cloudDriveService = CloudDriveService(
-            transport: transport,
-            secretStore: secretStore,
-            cacheManager: cacheManager
-        )
-    }
-
     public func recordUsedTags(_ tags: [String]) {
         if let sharedParent {
             sharedParent.recordUsedTags(tags)

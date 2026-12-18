@@ -741,7 +741,6 @@ public final class StatusBarView: NSView {
     public var statusActionButtonForTesting: GotooPillButton { messageActionButton }
     public var visibleMessageActionButtonFrame: NSRect { messageActionButton.isHidden ? .zero : messageActionButton.frame }
     public var visibleMessageActionTitleForTesting: String { messageActionButton.isHidden ? "" : messageActionButton.title }
-    public var visibleInlineActionButtonFrame: NSRect { visibleMessageActionButtonFrame }
     public var isInlineActionButtonHiddenForTesting: Bool { messageActionButton.isHidden }
     public var inlineActionButtonTitleForTesting: String { visibleMessageActionTitleForTesting }
     public var visibleMessageIconSymbolNameForTesting: String { messageIconView.isHidden ? "" : currentMessageSymbolName }
@@ -749,7 +748,6 @@ public final class StatusBarView: NSView {
     public var visibleMessageTextForTesting: String { messageLabel.stringValue }
     public var visibleTaskButtonFrame: NSRect { taskButton.frame }
     public var visibleFreeSpaceFrame: NSRect { freeSpaceLabel.isHidden ? .zero : freeSpaceLabel.frame }
-    public var visibleSearchTriggerFrame: NSRect { searchTriggerBtn.isHidden ? .zero : searchTriggerBtn.frame }
     public var searchTriggerButtonForTesting: GotooPillButton { searchTriggerBtn }
     public var searchClearButtonForTesting: NSView { searchClearBtn }
     internal var compactSearchPopoverForTesting: CompactSearchPopoverController? { compactSearchPopover }
@@ -771,7 +769,6 @@ public final class StatusBarView: NSView {
     public var aiInboxBadgeToneForTesting: GotooIndicatorTone { aiInboxBtn.badgeTone }
     public var aiTimelineBadgeCountForTesting: Int { aiTimelineBtn.badgeCount }
     public var taskBadgeCountForTesting: Int { taskButton.badgeCount }
-    public var taskBadgeToneForTesting: GotooIndicatorTone { taskButton.badgeTone }
     public var taskShowsIndicatorDotForTesting: Bool { taskButton.showsIndicatorDot }
 
     public func setFreeSpaceTextForTesting(_ text: String) {
