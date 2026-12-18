@@ -547,7 +547,8 @@ struct PaneLoadStateOverlayTests {
 
             #expect(browser.loadStateOverlay.frame.height == 30)
             #expect(activeView.frame.height == 0)
-            #expect(!browser.loadStateOverlay.frame.intersects(activeView.frame))
+            let overlap = browser.loadStateOverlay.frame.intersection(activeView.frame)
+            #expect(overlap.isEmpty)
 
             // 5. Idle restores full content frame for both overlay and active view
             browser.frame = NSRect(x: 0, y: 0, width: 640, height: 420)
