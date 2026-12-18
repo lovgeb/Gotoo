@@ -5,15 +5,16 @@ import Testing
 
 @MainActor
 private final class OverlayKeyableTestWindow: NSWindow {
+    var simulatedIsKeyWindow: Bool = true
     override var canBecomeKey: Bool { true }
-    override var isKeyWindow: Bool { true }
+    override var isKeyWindow: Bool { simulatedIsKeyWindow }
 }
 
 @Suite("PaneLoadState & Overlay")
 struct PaneLoadStateOverlayTests {
 
     @MainActor
-    private func makeTestWindow(contentView: NSView) -> NSWindow {
+    private func makeTestWindow(contentView: NSView) -> OverlayKeyableTestWindow {
         let win = OverlayKeyableTestWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 420),
             styleMask: [.titled, .closable, .resizable],
@@ -472,5 +473,180 @@ struct PaneLoadStateOverlayTests {
 
         browser.focusContentView()
         #expect(window.firstResponder === remoteButtons[0])
+    }
+
+    @MainActor
+    @Test("Top loading and error banners dock above file views without overlap across all five view modes")
+    func topBannersDockAboveFileViewsWithoutOverlap() {
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
+        let accountID = UUID()
+        let cloudURL = CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "folder-1")
+        let sampleEntry = FileEntry(url: URL(fileURLWithPath: "/tmp/sample.txt"), isDirectory: false)
+
+        let loadingState = PaneLoadState.loading(
+            source: .cloudDirectory(accountID: accountID, folderID: "folder-1"),
+            message: "正在刷新云端目录…"
+        )
+        let failedState = PaneLoadState.failed(
+            source: .cloudSearch(accountID: accountID, query: "invoice"),
+            title: "云端搜索失败",
+            message: "网络超时",
+            actions: [.retry, .clearSearch]
+        )
+
+        let modes: [ViewMode] = [.list, .icons, .gallery, .columns, .spatial]
+        for mode in modes {
+            let activeView = activeFileView(for: mode, in: browser)
+
+            // 1. Top loading banner docks at top of content frame
+            browser.frame = NSRect(x: 0, y: 0, width: 640, height: 420)
+            var pane = PaneState(currentURL: cloudURL, viewMode: mode, activeCloudAccountID: accountID, cloudFolderID: "folder-1")
+            pane.entries = [sampleEntry]
+            pane.loadState = loadingState
+            browser.update(pane: pane)
+            browser.layoutSubtreeIfNeeded()
+
+            let expectedLoadingH = browser.loadStateOverlay.preferredTopBannerHeight(forWidth: 640)
+            #expect(expectedLoadingH == 50)
+            #expect(browser.loadStateOverlay.frame.height == expectedLoadingH)
+            #expect(browser.loadStateOverlay.frame.maxY == browser.bounds.height)
+            #expect(activeView.frame.maxY == browser.loadStateOverlay.frame.minY)
+            #expect(activeView.frame.height == browser.bounds.height - expectedLoadingH)
+            #expect(!browser.loadStateOverlay.frame.intersects(activeView.frame))
+
+            // 2. Single-line top error banner in wide pane
+            pane.loadState = failedState
+            browser.update(pane: pane)
+            browser.layoutSubtreeIfNeeded()
+
+            let wideErrorH = browser.loadStateOverlay.preferredTopBannerHeight(forWidth: 640)
+            #expect(wideErrorH == 54)
+            #expect(browser.loadStateOverlay.frame.height == wideErrorH)
+            #expect(browser.loadStateOverlay.frame.maxY == browser.bounds.height)
+            #expect(activeView.frame.maxY == browser.loadStateOverlay.frame.minY)
+            #expect(!browser.loadStateOverlay.frame.intersects(activeView.frame))
+
+            // 3. Narrow pane wraps error banner to two rows and shrinks active view accordingly
+            browser.frame = NSRect(x: 0, y: 0, width: 280, height: 420)
+            browser.needsLayout = true
+            browser.layoutSubtreeIfNeeded()
+
+            let narrowErrorH = browser.loadStateOverlay.preferredTopBannerHeight(forWidth: 280)
+            #expect(narrowErrorH == 82)
+            #expect(narrowErrorH > wideErrorH)
+            #expect(browser.loadStateOverlay.frame.height == narrowErrorH)
+            #expect(browser.loadStateOverlay.frame.maxY == browser.bounds.height)
+            #expect(activeView.frame.maxY == browser.loadStateOverlay.frame.minY)
+            #expect(activeView.frame.height == browser.bounds.height - narrowErrorH)
+            #expect(!browser.loadStateOverlay.frame.intersects(activeView.frame))
+
+            // 4. Very short pane clamps banner height so file view height is never negative
+            browser.frame = NSRect(x: 0, y: 0, width: 280, height: 30)
+            browser.needsLayout = true
+            browser.layoutSubtreeIfNeeded()
+
+            #expect(browser.loadStateOverlay.frame.height == 30)
+            #expect(activeView.frame.height == 0)
+            #expect(!browser.loadStateOverlay.frame.intersects(activeView.frame))
+
+            // 5. Idle restores full content frame for both overlay and active view
+            browser.frame = NSRect(x: 0, y: 0, width: 640, height: 420)
+            pane.loadState = .idle
+            browser.update(pane: pane)
+            browser.layoutSubtreeIfNeeded()
+
+            #expect(browser.loadStateOverlay.preferredTopBannerHeight(forWidth: 640) == 0)
+            #expect(browser.loadStateOverlay.frame == browser.bounds)
+            #expect(activeView.frame == browser.bounds)
+        }
+    }
+
+    @MainActor
+    @Test("Full-pane overlay tracks keyboard focus, exposes focus ring mask, and clears on resign or state change")
+    func fullPaneOverlayKeyboardFocusAndRingMask() {
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
+        let window = makeTestWindow(contentView: browser)
+        let accountID = UUID()
+        let cloudURL = CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "folder-1")
+        let sampleEntry = FileEntry(url: URL(fileURLWithPath: "/tmp/sample.txt"), isDirectory: false)
+
+        var focusedCallbackCount = 0
+        browser.onFocused = {
+            focusedCallbackCount += 1
+        }
+
+        // 1. Full-pane loading state accepts first responder and draws keyboard focus ring
+        var pane = PaneState(currentURL: cloudURL, viewMode: .list, activeCloudAccountID: accountID, cloudFolderID: "folder-1")
+        pane.loadState = .loading(
+            source: .cloudDirectory(accountID: accountID, folderID: "folder-1"),
+            message: "正在读取云端目录…"
+        )
+        browser.update(pane: pane)
+        browser.layoutSubtreeIfNeeded()
+
+        let overlay = browser.loadStateOverlay
+        #expect(overlay.presentationStyle == .fullPaneLoading)
+        #expect(overlay.preferredTopBannerHeight(forWidth: 640) == 0)
+        #expect(!overlay.isKeyboardFocused)
+        #expect(overlay.focusRingMaskBounds == .zero)
+        #expect(overlay.cardViewForTesting.borderWidth == DesignTokens.strokeHairline)
+
+        #expect(window.makeFirstResponder(overlay))
+        #expect(focusedCallbackCount == 1)
+        #expect(overlay.showsKeyboardFocusRing)
+        #expect(overlay.isKeyboardFocused)
+        #expect(!overlay.focusRingMaskBounds.isEmpty)
+        #expect(overlay.focusRingMaskBounds == overlay.cardViewForTesting.frame)
+        #expect(overlay.cardViewForTesting.borderWidth == 1.5)
+
+        // Window losing key state hides focus indicator until key state returns
+        window.simulatedIsKeyWindow = false
+        browser.refreshWindowFocusState()
+        #expect(!overlay.isKeyboardFocused)
+        #expect(overlay.focusRingMaskBounds == .zero)
+        #expect(overlay.cardViewForTesting.borderWidth == DesignTokens.strokeHairline)
+
+        window.simulatedIsKeyWindow = true
+        browser.refreshWindowFocusState()
+        #expect(overlay.isKeyboardFocused)
+        #expect(overlay.focusRingMaskBounds == overlay.cardViewForTesting.frame)
+        #expect(overlay.cardViewForTesting.borderWidth == 1.5)
+
+        // Resigning first responder clears keyboard focus ring
+        #expect(window.makeFirstResponder(nil))
+        #expect(!overlay.showsKeyboardFocusRing)
+        #expect(!overlay.isKeyboardFocused)
+        #expect(overlay.focusRingMaskBounds == .zero)
+        #expect(overlay.cardViewForTesting.borderWidth == DesignTokens.strokeHairline)
+
+        // 2. Actionless full-pane error state also shows keyboard focus ring and clears on state change
+        pane.loadState = .failed(
+            source: .cloudDirectory(accountID: accountID, folderID: "folder-1"),
+            title: "无法访问目录",
+            message: "请稍后重试",
+            actions: []
+        )
+        browser.update(pane: pane)
+        browser.layoutSubtreeIfNeeded()
+
+        #expect(overlay.presentationStyle == .fullPaneError)
+        #expect(overlay.visibleActionButtons.isEmpty)
+        #expect(window.makeFirstResponder(overlay))
+        #expect(focusedCallbackCount == 2)
+        #expect(overlay.showsKeyboardFocusRing)
+        #expect(overlay.isKeyboardFocused)
+        #expect(!overlay.focusRingMaskBounds.isEmpty)
+        #expect(overlay.focusRingMaskBounds == overlay.cardViewForTesting.frame)
+        #expect(overlay.cardViewForTesting.borderWidth == 1.5)
+
+        // Leaving a focusable full-pane state clears showsKeyboardFocusRing and mask
+        pane.entries = [sampleEntry]
+        browser.update(pane: pane)
+        browser.layoutSubtreeIfNeeded()
+
+        #expect(overlay.presentationStyle == .topErrorBanner)
+        #expect(!overlay.showsKeyboardFocusRing)
+        #expect(!overlay.isKeyboardFocused)
+        #expect(overlay.focusRingMaskBounds == .zero)
     }
 }

@@ -18,13 +18,37 @@ public final class PaneLoadStateOverlayView: NSView {
     public var onFocused: (() -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
+    private static let topBannerInsetX: CGFloat = 10
+    private static let topBannerInsetY: CGFloat = 8
+    private static let topLoadingBannerCardHeight: CGFloat = 34
+
+    private struct TopErrorBannerLayoutMetrics {
+        let insetX: CGFloat
+        let insetY: CGFloat
+        let bannerW: CGFloat
+        let bannerH: CGFloat
+        let buttonH: CGFloat
+        let buttonGapX: CGFloat
+        let topRowH: CGFloat
+        let fitsSingleLine: Bool
+        let buttonSizes: [(button: GotooPillButton, width: CGFloat)]
+    }
+
     public private(set) var loadState: PaneLoadState = .idle
     public private(set) var hasEntries: Bool = false
     public private(set) var presentationStyle: PresentationStyle = .hidden
     public private(set) var typographyTier: TypographyTier = .standard
+    public private(set) var showsKeyboardFocusRing: Bool = false
 
     public var isFullPaneOverlay: Bool {
         presentationStyle == .fullPaneLoading || presentationStyle == .fullPaneError
+    }
+
+    public var isKeyboardFocused: Bool {
+        showsKeyboardFocusRing
+            && acceptsFirstResponder
+            && window?.isKeyWindow == true
+            && window?.firstResponder === self
     }
 
     private var hasFocusableActionButton: Bool {
@@ -94,6 +118,45 @@ public final class PaneLoadStateOverlayView: NSView {
         isFullPaneOverlay && !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 && !hasFocusableActionButton
     }
 
+    public override var focusRingMaskBounds: NSRect {
+        guard isKeyboardFocused, !cardView.isHidden, cardView.frame.width > 0, cardView.frame.height > 0 else {
+            return .zero
+        }
+        return cardView.frame
+    }
+
+    public override func drawFocusRingMask() {
+        let maskRect = focusRingMaskBounds
+        guard !maskRect.isEmpty else { return }
+        let radius = max(0, cardView.cornerRadius)
+        if radius > 0 {
+            NSBezierPath(roundedRect: maskRect, xRadius: radius, yRadius: radius).fill()
+        } else {
+            maskRect.fill()
+        }
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            onFocused?()
+            showsKeyboardFocusRing = !isCurrentEventMouseClick()
+            applyTheme(assumeFirstResponder: true)
+            noteFocusRingMaskChanged()
+        }
+        return accepted
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            showsKeyboardFocusRing = false
+            applyTheme()
+            noteFocusRingMaskChanged()
+        }
+        return resigned
+    }
+
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setup()
@@ -158,6 +221,11 @@ public final class PaneLoadStateOverlayView: NSView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        if showsKeyboardFocusRing {
+            showsKeyboardFocusRing = false
+            applyTheme()
+            noteFocusRingMaskChanged()
+        }
         onFocused?()
         super.mouseDown(with: event)
     }
@@ -255,8 +323,13 @@ public final class PaneLoadStateOverlayView: NSView {
             setAccessibilityLabel(summary)
         }
 
+        if !acceptsFirstResponder {
+            showsKeyboardFocusRing = false
+        }
+
         updateKeyViewChain()
         applyTheme()
+        noteFocusRingMaskChanged()
         needsLayout = true
 
         if wasFullPaneOverlay != isFullPaneOverlay || actionsChanged {
@@ -282,19 +355,45 @@ public final class PaneLoadStateOverlayView: NSView {
         needsLayout = true
     }
 
+    public func preferredTopBannerHeight(forWidth width: CGFloat) -> CGFloat {
+        switch presentationStyle {
+        case .hidden, .fullPaneLoading, .fullPaneError:
+            return 0
+        case .topLoadingBanner:
+            return Self.topLoadingBannerCardHeight + Self.topBannerInsetY * 2
+        case .topErrorBanner:
+            let metrics = topErrorBannerMetrics(forWidth: width)
+            return metrics.bannerH + metrics.insetY * 2
+        }
+    }
+
+    public func refreshWindowFocusState() {
+        applyTheme()
+        noteFocusRingMaskChanged()
+    }
+
     public func applyTheme() {
+        applyTheme(assumeFirstResponder: false)
+    }
+
+    private func applyTheme(assumeFirstResponder: Bool) {
         let theme = AppState.shared.resolvedTheme
+        let focused =
+            showsKeyboardFocusRing
+            && acceptsFirstResponder
+            && window?.isKeyWindow == true
+            && (assumeFirstResponder || window?.firstResponder === self)
         backdropView.backgroundColor = theme.canvasBackground
         cardView.backgroundColor = theme.surfaceRaised
         switch presentationStyle {
         case .fullPaneError, .topErrorBanner:
             let accentColor = errorTintColor(for: loadState, theme: theme)
-            cardView.borderColor = accentColor.withAlphaComponent(0.35)
-            cardView.borderWidth = DesignTokens.strokeRegular
+            cardView.borderColor = focused ? theme.accent : accentColor.withAlphaComponent(0.35)
+            cardView.borderWidth = focused ? 1.5 : DesignTokens.strokeRegular
             statusIcon.tintColor = accentColor
         default:
-            cardView.borderColor = theme.hairline
-            cardView.borderWidth = DesignTokens.strokeHairline
+            cardView.borderColor = focused ? theme.accent : theme.hairline
+            cardView.borderWidth = focused ? 1.5 : DesignTokens.strokeHairline
             statusIcon.tintColor = theme.accent
         }
         titleLabel.textColor = theme.inkPrimary
@@ -305,6 +404,8 @@ public final class PaneLoadStateOverlayView: NSView {
         }
         needsDisplay = true
     }
+
+    internal var cardViewForTesting: BackgroundView { cardView }
 
     public func triggerActionForTesting(_ action: PaneLoadAction) {
         guard actionItems.contains(action) else { return }
@@ -418,7 +519,10 @@ public final class PaneLoadStateOverlayView: NSView {
 
     public override func layout() {
         super.layout()
-        guard !isHidden, presentationStyle != .hidden else { return }
+        guard !isHidden, presentationStyle != .hidden else {
+            noteFocusRingMaskChanged()
+            return
+        }
 
         backdropView.frame = bounds
 
@@ -434,6 +538,7 @@ public final class PaneLoadStateOverlayView: NSView {
         case .topErrorBanner:
             layoutTopErrorBanner()
         }
+        noteFocusRingMaskChanged()
     }
 
     private func layoutFullPaneLoading() {
@@ -466,9 +571,9 @@ public final class PaneLoadStateOverlayView: NSView {
 
     private func layoutTopLoadingBanner() {
         cardView.cornerRadius = DesignTokens.radiusPanel
-        let insetX: CGFloat = 10
-        let insetY: CGFloat = 8
-        let bannerH: CGFloat = 34
+        let insetX = Self.topBannerInsetX
+        let insetY = Self.topBannerInsetY
+        let bannerH = Self.topLoadingBannerCardHeight
         let bannerW = max(120, bounds.width - insetX * 2)
         cardView.frame = NSRect(x: insetX, y: insetY, width: bannerW, height: bannerH)
 
@@ -550,11 +655,10 @@ public final class PaneLoadStateOverlayView: NSView {
         }
     }
 
-    private func layoutTopErrorBanner() {
-        cardView.cornerRadius = DesignTokens.radiusPanel
-        let insetX: CGFloat = 10
-        let insetY: CGFloat = 8
-        let bannerW = max(160, bounds.width - insetX * 2)
+    private func topErrorBannerMetrics(forWidth width: CGFloat) -> TopErrorBannerLayoutMetrics {
+        let insetX = Self.topBannerInsetX
+        let insetY = Self.topBannerInsetY
+        let bannerW = max(160, width - insetX * 2)
         let buttonH: CGFloat = 24
         let buttonGapX: CGFloat = 6
         let buttonSizes: [(button: GotooPillButton, width: CGFloat)] = actionButtons.map { btn in
@@ -567,10 +671,40 @@ public final class PaneLoadStateOverlayView: NSView {
 
         let singleLineMinTextW: CGFloat = 120
         let fitsSingleLine = (bannerW - 44 - totalButtonsW - 12) >= singleLineMinTextW
-
+        let topRowH: CGFloat = 28
+        let bannerH: CGFloat
         if fitsSingleLine {
-            let bannerH: CGFloat = 38
-            cardView.frame = NSRect(x: insetX, y: insetY, width: bannerW, height: bannerH)
+            bannerH = 38
+        } else {
+            let bottomRowH: CGFloat = buttonSizes.isEmpty ? 0 : (buttonH + 10)
+            bannerH = topRowH + bottomRowH + 4
+        }
+
+        return TopErrorBannerLayoutMetrics(
+            insetX: insetX,
+            insetY: insetY,
+            bannerW: bannerW,
+            bannerH: bannerH,
+            buttonH: buttonH,
+            buttonGapX: buttonGapX,
+            topRowH: topRowH,
+            fitsSingleLine: fitsSingleLine,
+            buttonSizes: buttonSizes
+        )
+    }
+
+    private func layoutTopErrorBanner() {
+        cardView.cornerRadius = DesignTokens.radiusPanel
+        let metrics = topErrorBannerMetrics(forWidth: bounds.width)
+        let bannerW = metrics.bannerW
+        let bannerH = metrics.bannerH
+        let buttonH = metrics.buttonH
+        let buttonGapX = metrics.buttonGapX
+        let buttonSizes = metrics.buttonSizes
+
+        cardView.frame = NSRect(x: metrics.insetX, y: metrics.insetY, width: bannerW, height: bannerH)
+
+        if metrics.fitsSingleLine {
             statusIcon.frame = NSRect(x: 10, y: 0, width: 18, height: bannerH)
             var rightX = bannerW - 10
             for item in buttonSizes.reversed() {
@@ -586,10 +720,7 @@ public final class PaneLoadStateOverlayView: NSView {
             let textW = max(40, rightX - 34)
             bannerMessageLabel.frame = NSRect(x: 34, y: 0, width: textW, height: bannerH)
         } else {
-            let topRowH: CGFloat = 28
-            let bottomRowH: CGFloat = buttonSizes.isEmpty ? 0 : (buttonH + 10)
-            let bannerH = topRowH + bottomRowH + 4
-            cardView.frame = NSRect(x: insetX, y: insetY, width: bannerW, height: bannerH)
+            let topRowH = metrics.topRowH
             statusIcon.frame = NSRect(x: 10, y: 4, width: 18, height: topRowH)
             bannerMessageLabel.frame = NSRect(x: 34, y: 4, width: max(40, bannerW - 44), height: topRowH)
             var x: CGFloat = 34
