@@ -158,6 +158,8 @@ public final class FileContextMenu: NSObject {
                 }
 
                 menu.addItem(.separator())
+                add(menu, GotooL10n.text("contextMenu.copy", defaultValue: "Copy"), #selector(actCopy), enabled: true, actionID: .copy)
+                add(menu, GotooL10n.text("contextMenu.cut", defaultValue: "Cut"), #selector(actCut), enabled: true, actionID: .cut)
                 add(menu, GotooL10n.text("contextMenu.renameEllipsis", defaultValue: "Rename…"), #selector(actCloudRename), enabled: single)
                 add(menu, GotooL10n.text("contextMenu.duplicate", defaultValue: "Duplicate"), #selector(actCloudDuplicate), enabled: true, actionID: .duplicate)
                 let cloudTrashItem = add(
@@ -188,6 +190,7 @@ public final class FileContextMenu: NSObject {
                 menu.addItem(copyPathItem)
                 menu.addItem(.separator())
             }
+            add(menu, GotooL10n.text("contextMenu.paste", defaultValue: "Paste"), #selector(actPaste), enabled: hasClipboard, actionID: .paste)
             add(
                 menu,
                 GotooL10n.text("contextMenu.cloudUpload", defaultValue: "Upload Files to This Cloud Folder…"),
@@ -232,6 +235,9 @@ public final class FileContextMenu: NSObject {
                     )
                     : GotooL10n.text("contextMenu.remoteDownload", defaultValue: "Download to Local…")
                 add(menu, downloadTitle, #selector(actRemoteDownload), enabled: true)
+                menu.addItem(.separator())
+                add(menu, GotooL10n.text("contextMenu.copy", defaultValue: "Copy"), #selector(actCopy), enabled: true, actionID: .copy)
+                add(menu, GotooL10n.text("contextMenu.cut", defaultValue: "Cut"), #selector(actCut), enabled: true, actionID: .cut)
                 add(menu, GotooL10n.text("contextMenu.remoteRename", defaultValue: "Rename Remote Item…"), #selector(actRemoteRename), enabled: single)
                 let deleteTitle =
                     entries.count > 1
@@ -243,6 +249,7 @@ public final class FileContextMenu: NSObject {
                 add(menu, deleteTitle, #selector(actRemoteDelete), enabled: true)
                 menu.addItem(.separator())
             }
+            add(menu, GotooL10n.text("contextMenu.paste", defaultValue: "Paste"), #selector(actPaste), enabled: hasClipboard, actionID: .paste)
             add(
                 menu,
                 GotooL10n.text("contextMenu.remoteUpload", defaultValue: "Upload Local Files to This Remote Folder…"),

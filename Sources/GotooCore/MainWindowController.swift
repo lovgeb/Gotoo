@@ -7209,72 +7209,1682 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func pasteHere(forceMove: Bool = false) {
         guard let pane = state.activePane else { return }
+        let destination: PasteDestination
         if pane.isBrowsingArchive {
-            state.setStatus("压缩包为只读虚拟目录，无法粘贴到此位置", severity: .info)
-            return
-        }
-        let urls = state.clipboardService.effectiveURLs()
-        guard !urls.isEmpty else {
-            state.setStatus("剪贴板中没有文件", severity: .info)
-            return
-        }
-        let mode = state.clipboardService.effectiveModeForPaste(forceMove: forceMove)
-        let isMove = (mode == .cut)
-
-        if let cloudID = pane.activeCloudAccountID,
+            destination = .archive(
+                archiveURL: pane.activeArchiveURL ?? pane.currentURL,
+                internalPath: pane.archiveInternalPath
+            )
+        } else if let cloudID = pane.activeCloudAccountID,
             let account = state.cloudAccount(id: cloudID)
         {
-            let folderID = pane.cloudFolderID ?? account.rootFolderID
-            let localFiles = urls.filter { $0.isFileURL }
-            let cloudURLs = urls.filter { CloudLocationURL.parse($0) != nil }
-            if !localFiles.isEmpty {
-                uploadLocalURLsToCloud(localFiles, account: account, folderID: folderID, paneID: pane.id)
-            }
-            if !cloudURLs.isEmpty {
-                if isMove {
-                    moveCloudURLs(cloudURLs, toAccount: account, folderID: folderID, paneID: pane.id)
-                    state.clipboardService.consumeCut()
-                } else {
-                    state.setStatus("云端目录间暂不支持直接粘贴复制，可使用移动", severity: .info)
-                }
-            }
+            destination = .cloud(accountID: cloudID, folderID: pane.cloudFolderID ?? account.rootFolderID)
+        } else if let serverID = pane.activeServerID,
+            let cfg = resolveServerConfig(id: serverID)
+        {
+            destination = .remote(serverID: serverID, kind: cfg.kind, remotePath: pane.remotePath ?? "/")
+        } else if pane.currentURL.isFileURL {
+            destination = .local(directory: activeTargetDirectory(for: pane))
+        } else {
+            state.setStatus(
+                GotooL10n.text("paste.status.unsupportedDestination", defaultValue: "Clipboard paste is not supported in this folder"),
+                severity: .info
+            )
             return
         }
 
-        guard pane.activeServerID == nil, pane.currentURL.isFileURL else {
-            state.setStatus("当前远程目录不支持剪贴板粘贴", severity: .info)
-            return
-        }
+        let payload = state.clipboardService.readPayload()
+        let mode = state.clipboardService.effectiveModeForPaste(forceMove: forceMove)
+        let expectedCutPaths = (mode == .cut && state.clipboardService.mode == .cut) ? state.clipboardService.activeCutPaths : []
+        let plan = PasteRoutingService.plan(payload: payload, destination: destination, mode: mode)
 
-        let dir = activeTargetDirectory(for: pane)
-        let archiveURLs = urls.filter { ArchiveLocationURL.isArchiveURL($0) }
-        let cloudURLs = urls.filter { CloudLocationURL.parse($0) != nil }
-        let localURLs = urls.filter { $0.isFileURL }
-        if !archiveURLs.isEmpty {
+        switch plan {
+        case .blocked(let reason):
+            switch reason {
+            case .readOnlyArchive:
+                state.setStatus(
+                    GotooL10n.text("paste.status.readOnlyArchive", defaultValue: "Archives are read-only and cannot accept pasted items"),
+                    severity: .info
+                )
+            case .emptyClipboard:
+                state.setStatus(
+                    GotooL10n.text("paste.status.emptyClipboard", defaultValue: "Nothing on clipboard to paste"),
+                    severity: .info
+                )
+            case .unsupportedRemoteProtocol(let kind):
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "paste.status.unsupportedRemoteProtocol",
+                            defaultValue: "Clipboard paste is not supported for %@ remote folders"
+                        ),
+                        kind.rawValue
+                    ),
+                    severity: .info
+                )
+            case .noSupportedSources:
+                state.setStatus(
+                    GotooL10n.text("paste.status.noSupportedSources", defaultValue: "Clipboard items cannot be pasted into this destination"),
+                    severity: .info
+                )
+            }
+            return
+
+        case .execute(let actions):
+            for action in actions {
+                executePasteRouteAction(action, paneID: pane.id, expectedCutPaths: expectedCutPaths)
+            }
+        }
+    }
+
+    private func executePasteRouteAction(
+        _ action: PasteRouteAction,
+        paneID: UUID,
+        expectedCutPaths: Set<String>
+    ) {
+        switch action {
+        case .materializeMediaToLocal(let payload, let dir):
+            materializeClipboardMediaToLocal(payload, destination: dir, paneID: paneID)
+
+        case .materializeAndUploadMediaToRemote(let payload, let serverID, let remotePath):
+            guard let cfg = resolveServerConfig(id: serverID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingRemoteServer", defaultValue: "Target remote server configuration not found"),
+                    severity: .error
+                )
+                return
+            }
+            materializeClipboardMediaToRemote(payload, config: cfg, remotePath: remotePath, paneID: paneID)
+
+        case .materializeAndUploadMediaToCloud(let payload, let accountID, let folderID):
+            guard let account = state.cloudAccount(id: accountID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingCloudAccount", defaultValue: "Target cloud drive account not found"),
+                    severity: .error
+                )
+                return
+            }
+            materializeClipboardMediaToCloud(payload, account: account, folderID: folderID, paneID: paneID)
+
+        case .extractArchivesToLocal(let archiveURLs, let dir):
             extractArchiveVirtualURLs(archiveURLs, to: dir)
-        }
-        if !cloudURLs.isEmpty {
-            downloadCloudURLs(cloudURLs, toLocalDirectory: dir)
-        }
-        if !localURLs.isEmpty {
+
+        case .downloadCloudToLocal(let sources, let dir, let deleteSourceOnSuccess):
+            downloadCloudSourcesToLocal(
+                sources,
+                toLocalDirectory: dir,
+                deleteSourceOnSuccess: deleteSourceOnSuccess,
+                expectedCutPaths: expectedCutPaths,
+                paneID: paneID
+            )
+
+        case .downloadRemoteToLocal(let sources, let dir, let deleteSourceOnSuccess):
+            downloadRemoteSourcesToLocal(
+                sources,
+                toLocalDirectory: dir,
+                deleteSourceOnSuccess: deleteSourceOnSuccess,
+                expectedCutPaths: expectedCutPaths,
+                paneID: paneID
+            )
+
+        case .transferLocalToLocal(let localURLs, let dir, let isMove):
             let entries = localURLs.map { FileService.makeEntry(for: $0) }
-            let expectedCutPaths = isMove && state.clipboardService.mode == .cut ? state.clipboardService.activeCutPaths : []
             let enqueuedTasks = enqueueTransferWithConflictCheck(
                 entries: entries,
                 isMove: isMove,
                 destination: dir
             ) { [weak self] delayedTasks in
                 guard let self, !delayedTasks.isEmpty else { return }
-                self.state.setStatus("已加入任务队列：\(isMove ? "移动" : "粘贴") \(localURLs.count) 项 → \(dir.lastPathComponent)", severity: .info)
+                let msg =
+                    isMove
+                    ? String(
+                        format: GotooL10n.text("paste.status.queuedLocalMove", defaultValue: "Queued move of %lld items to %@"),
+                        Int64(localURLs.count),
+                        dir.lastPathComponent
+                    )
+                    : String(
+                        format: GotooL10n.text("paste.status.queuedLocalPaste", defaultValue: "Queued paste of %lld items to %@"),
+                        Int64(localURLs.count),
+                        dir.lastPathComponent
+                    )
+                self.state.setStatus(msg, severity: .info)
                 if !expectedCutPaths.isEmpty {
                     self.observeCutCompletion(for: delayedTasks, expectedCutPaths: expectedCutPaths)
                 }
             }
             if !enqueuedTasks.isEmpty {
-                state.setStatus("已加入任务队列：\(isMove ? "移动" : "粘贴") \(localURLs.count) 项 → \(dir.lastPathComponent)", severity: .info)
+                let msg =
+                    isMove
+                    ? String(
+                        format: GotooL10n.text("paste.status.queuedLocalMove", defaultValue: "Queued move of %lld items to %@"),
+                        Int64(localURLs.count),
+                        dir.lastPathComponent
+                    )
+                    : String(
+                        format: GotooL10n.text("paste.status.queuedLocalPaste", defaultValue: "Queued paste of %lld items to %@"),
+                        Int64(localURLs.count),
+                        dir.lastPathComponent
+                    )
+                state.setStatus(msg, severity: .info)
                 if !expectedCutPaths.isEmpty {
                     observeCutCompletion(for: enqueuedTasks, expectedCutPaths: expectedCutPaths)
                 }
+            }
+
+        case .uploadLocalToRemote(let localURLs, let serverID, let remotePath, let deleteSourceOnSuccess):
+            guard let cfg = resolveServerConfig(id: serverID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingRemoteServer", defaultValue: "Target remote server configuration not found"),
+                    severity: .error
+                )
+                return
+            }
+            let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+            let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+            state.setStatus(
+                GotooL10n.text("paste.status.checkingRemoteConflicts", defaultValue: "Checking remote folder conflicts…"),
+                severity: .info
+            )
+            startRemoteUploadWithConflictCheck(
+                urls: localURLs,
+                config: cfg,
+                parentPath: remotePath,
+                password: pwd,
+                tailscaleRoute: tailscaleRoute,
+                paneID: paneID,
+                policyOption: state.settings.defaultConflictPolicy,
+                deleteSourceOnSuccess: deleteSourceOnSuccess,
+                expectedCutPaths: expectedCutPaths
+            )
+
+        case .moveSameServerRemote(let sources, let serverID, let destRemotePath):
+            guard let cfg = resolveServerConfig(id: serverID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingRemoteServer", defaultValue: "Target remote server configuration not found"),
+                    severity: .error
+                )
+                return
+            }
+            moveSameServerRemoteSources(
+                sources,
+                config: cfg,
+                destinationRemotePath: destRemotePath,
+                paneID: paneID,
+                expectedCutPaths: expectedCutPaths
+            )
+
+        case .stagedCopyRemoteToRemote(let sources, let destServerID, let destRemotePath, let deleteSourceOnSuccess):
+            guard let cfg = resolveServerConfig(id: destServerID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingRemoteServer", defaultValue: "Target remote server configuration not found"),
+                    severity: .error
+                )
+                return
+            }
+            stagedTransferRemoteToRemote(
+                sources,
+                destinationConfig: cfg,
+                destinationRemotePath: destRemotePath,
+                paneID: paneID,
+                deleteSourceOnSuccess: deleteSourceOnSuccess,
+                expectedCutPaths: expectedCutPaths
+            )
+
+        case .stagedCloudToRemote(let sources, let destServerID, let destRemotePath, let deleteSourceOnSuccess):
+            guard let cfg = resolveServerConfig(id: destServerID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingRemoteServer", defaultValue: "Target remote server configuration not found"),
+                    severity: .error
+                )
+                return
+            }
+            stagedTransferCloudToRemote(
+                sources,
+                config: cfg,
+                remotePath: destRemotePath,
+                paneID: paneID,
+                deleteSourceOnSuccess: deleteSourceOnSuccess,
+                expectedCutPaths: expectedCutPaths
+            )
+
+        case .uploadLocalToCloud(let localURLs, let accountID, let folderID, let deleteSourceOnSuccess):
+            guard let account = state.cloudAccount(id: accountID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingCloudAccount", defaultValue: "Target cloud drive account not found"),
+                    severity: .error
+                )
+                return
+            }
+            uploadLocalURLsToCloud(
+                localURLs,
+                account: account,
+                folderID: folderID,
+                paneID: paneID,
+                deleteSourceOnSuccess: deleteSourceOnSuccess,
+                expectedCutPaths: expectedCutPaths
+            )
+
+        case .copySameAccountCloud(let urls, let accountID, let folderID):
+            guard let account = state.cloudAccount(id: accountID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingCloudAccount", defaultValue: "Target cloud drive account not found"),
+                    severity: .error
+                )
+                return
+            }
+            copyCloudURLs(urls, toAccount: account, folderID: folderID, paneID: paneID)
+
+        case .moveSameAccountCloud(let urls, let accountID, let folderID):
+            guard let account = state.cloudAccount(id: accountID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingCloudAccount", defaultValue: "Target cloud drive account not found"),
+                    severity: .error
+                )
+                return
+            }
+            moveCloudURLs(urls, toAccount: account, folderID: folderID, paneID: paneID) { [weak self] succeeded in
+                guard let self else { return }
+                self.consumeCutIfAllSucceeded(
+                    completedCount: succeeded ? urls.count : 0,
+                    totalCount: urls.count,
+                    failedCount: succeeded ? 0 : 1,
+                    wasCancelled: false,
+                    expectedCutPaths: expectedCutPaths
+                )
+            }
+
+        case .stagedCloudToCloud(let sources, let destAccountID, let destFolderID, let deleteSourceOnSuccess):
+            guard let account = state.cloudAccount(id: destAccountID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingCloudAccount", defaultValue: "Target cloud drive account not found"),
+                    severity: .error
+                )
+                return
+            }
+            stagedTransferCloudToCloud(
+                sources,
+                destinationAccount: account,
+                destinationFolderID: destFolderID,
+                paneID: paneID,
+                deleteSourceOnSuccess: deleteSourceOnSuccess,
+                expectedCutPaths: expectedCutPaths
+            )
+
+        case .stagedRemoteToCloud(let sources, let destAccountID, let destFolderID, let deleteSourceOnSuccess):
+            guard let account = state.cloudAccount(id: destAccountID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingCloudAccount", defaultValue: "Target cloud drive account not found"),
+                    severity: .error
+                )
+                return
+            }
+            stagedTransferRemoteToCloud(
+                sources,
+                account: account,
+                folderID: destFolderID,
+                paneID: paneID,
+                deleteSourceOnSuccess: deleteSourceOnSuccess,
+                expectedCutPaths: expectedCutPaths
+            )
+        }
+    }
+
+    private func consumeCutIfAllSucceeded(
+        completedCount: Int,
+        totalCount: Int,
+        failedCount: Int,
+        wasCancelled: Bool,
+        expectedCutPaths: Set<String>
+    ) {
+        if PasteRoutingService.shouldConsumeCut(
+            completedCount: completedCount,
+            totalCount: totalCount,
+            failedCount: failedCount,
+            wasCancelled: wasCancelled,
+            expectedCutPaths: expectedCutPaths,
+            currentCutPaths: state.clipboardService.activeCutPaths
+        ) {
+            state.clipboardService.consumeCut()
+        }
+    }
+
+    private func resolveRemoteEntry(for source: RemotePasteSource) -> FileEntry {
+        let allEntries = state.tabs.flatMap(\.panes).flatMap(\.entries)
+        if let matched = allEntries.first(where: { $0.url == source.url }) {
+            return matched
+        }
+        return FileEntry(
+            url: source.url,
+            name: source.filename,
+            isDirectory: false,
+            isRemote: true
+        )
+    }
+
+    private func resolveCloudEntry(for source: CloudPasteSource) -> FileEntry {
+        let allEntries = state.tabs.flatMap(\.panes).flatMap(\.entries)
+        if let matched = allEntries.first(where: { $0.url == source.url }) {
+            return matched
+        }
+        return FileEntry(
+            url: source.url,
+            name: source.remoteID,
+            isDirectory: false,
+            isRemote: true,
+            remoteID: source.remoteID,
+            cloudSyncState: .cloudOnly
+        )
+    }
+
+    private func materializeClipboardMediaToLocal(_ payload: ClipboardPayload, destination: URL, paneID: UUID) {
+        switch PasteRoutingService.materializeMedia(payload, in: destination) {
+        case .success(let createdURL):
+            let label = String(
+                format: GotooL10n.text("paste.undo.clipboardFile", defaultValue: "Paste clipboard file %@"),
+                createdURL.lastPathComponent
+            )
+            state.undoService.record(.createdCopies([createdURL], label: label))
+            state.setStatus(
+                String(
+                    format: GotooL10n.text("paste.status.pastedClipboardMedia", defaultValue: "Pasted clipboard content: %@"),
+                    createdURL.lastPathComponent
+                ),
+                severity: .success
+            )
+            reloadAndSelect(urls: [createdURL], inPane: paneID, directory: destination, beginInlineRename: false)
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    private func materializeClipboardMediaToRemote(
+        _ payload: ClipboardPayload,
+        config cfg: ServerConnectionConfig,
+        remotePath: String,
+        paneID: UUID
+    ) {
+        do {
+            let stagingDir = try PasteRoutingService.makeTemporaryStagingDirectory(prefix: "GotooClipboardRemote")
+            switch PasteRoutingService.materializeMedia(payload, in: stagingDir) {
+            case .success(let stagedFile):
+                let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+                let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text("paste.status.uploadingClipboardMedia", defaultValue: "Uploading clipboard content: %@…"),
+                        stagedFile.lastPathComponent
+                    ),
+                    severity: .info
+                )
+                startRemoteUploadWithConflictCheck(
+                    urls: [stagedFile],
+                    config: cfg,
+                    parentPath: remotePath,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute,
+                    paneID: paneID,
+                    policyOption: state.settings.defaultConflictPolicy,
+                    cleanupStagingDir: stagingDir
+                )
+            case .failure(let err):
+                PasteRoutingService.cleanupStagingDirectory(stagingDir)
+                state.setStatus(err.message, severity: .error)
+            }
+        } catch {
+            let action = GotooL10n.text("paste.action.prepareClipboardUpload", defaultValue: "Prepare clipboard upload")
+            state.setStatus(UserFacingErrorMapper.fileOpError(from: error, action: action).message, severity: .error)
+        }
+    }
+
+    private func materializeClipboardMediaToCloud(
+        _ payload: ClipboardPayload,
+        account: CloudDriveAccount,
+        folderID: String,
+        paneID: UUID
+    ) {
+        do {
+            let stagingDir = try PasteRoutingService.makeTemporaryStagingDirectory(prefix: "GotooClipboardCloud")
+            switch PasteRoutingService.materializeMedia(payload, in: stagingDir) {
+            case .success(let stagedFile):
+                let targetFolderID = folderID.isEmpty ? account.rootFolderID : folderID
+                let service = state.cloudDriveService
+                let destURL = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: targetFolderID)
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text("paste.status.uploadingClipboardMedia", defaultValue: "Uploading clipboard content: %@…"),
+                        stagedFile.lastPathComponent
+                    ),
+                    severity: .info
+                )
+                let taskTitle = String(
+                    format: GotooL10n.text("paste.task.uploadClipboardToCloud", defaultValue: "Upload clipboard content to %@: %@"),
+                    account.displayName,
+                    stagedFile.lastPathComponent
+                )
+                _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                    kind: .upload,
+                    title: taskTitle,
+                    destination: destURL
+                ) { [weak self] taskItem, onProgress in
+                    defer { PasteRoutingService.cleanupStagingDirectory(stagingDir) }
+                    let res = await service.uploadFile(
+                        account: account,
+                        localURL: stagedFile,
+                        parentFolderID: targetFolderID,
+                        filename: stagedFile.lastPathComponent,
+                        onProgress: onProgress,
+                        onTaskCreated: { urlTask in
+                            taskItem.bindURLSessionTask(urlTask)
+                        }
+                    )
+                    let opRes = res.map { _ in () }
+                    await MainActor.run { [weak self] in
+                        guard let self, !taskItem.isCancelled else { return }
+                        switch opRes {
+                        case .success:
+                            self.state.setStatus(
+                                String(
+                                    format: GotooL10n.text(
+                                        "paste.status.uploadedClipboardMedia",
+                                        defaultValue: "Uploaded clipboard content: %@"
+                                    ),
+                                    stagedFile.lastPathComponent
+                                ),
+                                severity: .success
+                            )
+                            self.reloadPane(paneID)
+                        case .failure(let err):
+                            self.state.setStatus(err.message, severity: .error)
+                        }
+                    }
+                    return opRes
+                }
+            case .failure(let err):
+                PasteRoutingService.cleanupStagingDirectory(stagingDir)
+                state.setStatus(err.message, severity: .error)
+            }
+        } catch {
+            let action = GotooL10n.text("paste.action.prepareClipboardUpload", defaultValue: "Prepare clipboard upload")
+            state.setStatus(UserFacingErrorMapper.fileOpError(from: error, action: action).message, severity: .error)
+        }
+    }
+
+    private func downloadRemoteSourcesToLocal(
+        _ sources: [RemotePasteSource],
+        toLocalDirectory destination: URL,
+        deleteSourceOnSuccess: Bool,
+        expectedCutPaths: Set<String>,
+        paneID: UUID
+    ) {
+        struct DownloadItem: Sendable {
+            let source: RemotePasteSource
+            let entry: FileEntry
+            let config: ServerConnectionConfig
+            let password: String?
+            let tailscaleRoute: TailscaleDialRoute?
+        }
+
+        let resolvedItems: [DownloadItem] = sources.compactMap { source in
+            guard let cfg = resolveServerConfig(id: source.serverID) else { return nil }
+            let entry = resolveRemoteEntry(for: source)
+            let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+            let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+            return DownloadItem(source: source, entry: entry, config: cfg, password: pwd, tailscaleRoute: route)
+        }
+        guard !resolvedItems.isEmpty else {
+            state.setStatus(
+                GotooL10n.text("paste.error.missingSourceRemoteServer", defaultValue: "Source remote server configuration not found"),
+                severity: .error
+            )
+            return
+        }
+
+        let policyOption = state.settings.defaultConflictPolicy
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let existingByName = self.localExistingEntriesByName(in: destination)
+            guard
+                let planned = await RemoteTransferConflictPlanner.resolveAsync(
+                    in: self.window,
+                    items: resolvedItems,
+                    nameForItem: { [weak self] item in
+                        self?.sanitizedLocalDownloadFilename(item.entry.name) ?? item.source.filename
+                    },
+                    entryForItem: { $0.entry },
+                    existingByName: existingByName,
+                    policyOption: policyOption
+                )
+            else {
+                self.state.setStatus(
+                    GotooL10n.text("paste.status.downloadCancelled", defaultValue: "Paste download cancelled"),
+                    severity: .info
+                )
+                return
+            }
+            guard !planned.isEmpty else {
+                self.state.setStatus(
+                    GotooL10n.text("paste.status.allDownloadsSkipped", defaultValue: "Skipped all conflicting download items"),
+                    severity: .info
+                )
+                return
+            }
+            let queuedStatus =
+                deleteSourceOnSuccess
+                ? String(
+                    format: GotooL10n.text("paste.status.queuedRemoteMoveToLocal", defaultValue: "Queued move of %lld remote items to %@"),
+                    Int64(planned.count),
+                    destination.lastPathComponent
+                )
+                : String(
+                    format: GotooL10n.text(
+                        "paste.status.queuedRemoteDownloadToLocal",
+                        defaultValue: "Queued download of %lld remote items to %@"
+                    ),
+                    Int64(planned.count),
+                    destination.lastPathComponent
+                )
+            self.state.setStatus(queuedStatus, severity: .info)
+            _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                kind: .download,
+                title: queuedStatus,
+                destination: destination
+            ) { [weak self] taskItem, onProgress in
+                var succeededItems: [DownloadItem] = []
+                var failures: [String] = []
+                var errorEntries: [TaskQueue.TaskErrorEntry] = []
+                let total = max(1, planned.count)
+
+                for (index, plan) in planned.enumerated() {
+                    if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                        return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                    }
+                    let localTarget = destination.appendingPathComponent(plan.resolvedName)
+                    guard localTarget.deletingLastPathComponent().standardizedFileURL == destination.standardizedFileURL else {
+                        failures.append(
+                            String(
+                                format: GotooL10n.text("paste.error.unsafeTargetPath", defaultValue: "%@: unsafe target path"),
+                                plan.item.entry.name
+                            )
+                        )
+                        continue
+                    }
+                    let baseRatio = Double(index) / Double(total)
+                    let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { ratio, done, bytes in
+                        let overall = min(0.99, baseRatio + ratio / Double(total))
+                        onProgress(overall, done, bytes)
+                    }
+                    let res = await PasteRoutingService.downloadRemoteItem(
+                        config: plan.item.config,
+                        remotePath: plan.item.source.remotePath,
+                        isDirectory: plan.item.entry.isDirectory,
+                        password: plan.item.password,
+                        tailscaleRoute: plan.item.tailscaleRoute,
+                        to: localTarget,
+                        taskItem: taskItem,
+                        onProgress: itemProgress
+                    )
+                    switch res {
+                    case .success:
+                        succeededItems.append(plan.item)
+                    case .failure(let err):
+                        failures.append("\(plan.item.entry.name): \(err.message)")
+                        errorEntries.append(
+                            TaskQueue.TaskErrorEntry(
+                                itemName: plan.item.entry.name,
+                                sourcePath: plan.item.source.remotePath,
+                                message: err.message
+                            )
+                        )
+                    }
+                }
+
+                if !failures.isEmpty {
+                    taskItem.stagedErrorEntries = errorEntries
+                    await MainActor.run { [weak self] in
+                        if !taskItem.isCancelled {
+                            self?.state.setStatus(
+                                failures.first ?? GotooL10n.text("paste.error.remoteDownloadFailed", defaultValue: "Remote download failed"),
+                                severity: .error
+                            )
+                            if !succeededItems.isEmpty {
+                                self?.reloadPane(paneID)
+                            }
+                        }
+                    }
+                    return .failure(FileOpError(message: failures.joined(separator: "\n")))
+                }
+
+                if deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
+                    var deleteFailures: [String] = []
+                    for item in succeededItems {
+                        let delRes = await PasteRoutingService.deleteRemoteItem(
+                            config: item.config,
+                            remotePath: item.source.remotePath,
+                            isDirectory: item.entry.isDirectory,
+                            isSymlink: item.entry.isSymlink,
+                            password: item.password,
+                            tailscaleRoute: item.tailscaleRoute,
+                            isCancelled: { taskItem.isCancelled }
+                        )
+                        if case .failure(let err) = delRes {
+                            deleteFailures.append("\(item.entry.name): \(err.message)")
+                        }
+                    }
+                    if !deleteFailures.isEmpty {
+                        await MainActor.run { [weak self] in
+                            self?.reloadPane(paneID)
+                            self?.state.setStatus(
+                                String(
+                                    format: GotooL10n.text(
+                                        "paste.error.deleteRemoteSourceFailed",
+                                        defaultValue: "Downloaded locally, but failed to delete remote source: %@"
+                                    ),
+                                    deleteFailures.first ?? ""
+                                ),
+                                severity: .error
+                            )
+                        }
+                        return .failure(FileOpError(message: deleteFailures.joined(separator: "\n")))
+                    }
+                }
+
+                onProgress(1.0, Int64(planned.count), Int64(planned.count))
+                await MainActor.run { [weak self] in
+                    guard let self, !taskItem.isCancelled else { return }
+                    if deleteSourceOnSuccess {
+                        self.consumeCutIfAllSucceeded(
+                            completedCount: succeededItems.count,
+                            totalCount: planned.count,
+                            failedCount: 0,
+                            wasCancelled: taskItem.isCancelled,
+                            expectedCutPaths: expectedCutPaths
+                        )
+                        self.reloadAllVisiblePanes()
+                        self.state.setStatus(
+                            String(
+                                format: GotooL10n.text("paste.status.movedRemoteToLocal", defaultValue: "Moved %lld remote items to %@"),
+                                Int64(succeededItems.count),
+                                destination.lastPathComponent
+                            ),
+                            severity: .success
+                        )
+                    } else {
+                        self.reloadPane(paneID)
+                        self.state.setStatus(
+                            String(
+                                format: GotooL10n.text(
+                                    "paste.status.downloadedRemoteToLocal",
+                                    defaultValue: "Downloaded %lld remote items to %@"
+                                ),
+                                Int64(succeededItems.count),
+                                destination.lastPathComponent
+                            ),
+                            severity: .success
+                        )
+                    }
+                }
+                return .success(())
+            }
+        }
+    }
+
+    private func moveSameServerRemoteSources(
+        _ sources: [RemotePasteSource],
+        config cfg: ServerConnectionConfig,
+        destinationRemotePath: String,
+        paneID: UUID,
+        expectedCutPaths: Set<String>
+    ) {
+        struct MoveCandidate: Sendable {
+            let source: RemotePasteSource
+            let entry: FileEntry
+        }
+
+        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+        let policyOption = state.settings.defaultConflictPolicy
+        let entriesBySource = sources.map { MoveCandidate(source: $0, entry: resolveRemoteEntry(for: $0)) }
+        state.setStatus(
+            GotooL10n.text("paste.status.checkingRemoteConflicts", defaultValue: "Checking remote folder conflicts…"),
+            severity: .info
+        )
+
+        Task { [weak self] in
+            let existingEntries = await PasteRoutingService.listRemoteEntries(
+                config: cfg,
+                remotePath: destinationRemotePath,
+                password: pwd,
+                tailscaleRoute: tailscaleRoute
+            )
+            await Task { @MainActor [weak self] in
+                guard let self else { return }
+                let existingByName = Dictionary(existingEntries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+                guard
+                    let planned = await RemoteTransferConflictPlanner.resolveAsync(
+                        in: self.window,
+                        items: entriesBySource,
+                        nameForItem: { $0.entry.name },
+                        entryForItem: { $0.entry },
+                        existingByName: existingByName,
+                        policyOption: policyOption
+                    )
+                else {
+                    self.state.setStatus(
+                        GotooL10n.text("paste.status.remoteMoveCancelled", defaultValue: "Remote move cancelled"),
+                        severity: .info
+                    )
+                    return
+                }
+                guard !planned.isEmpty else {
+                    self.state.setStatus(
+                        GotooL10n.text("paste.status.allMovesSkipped", defaultValue: "Skipped all conflicting move items"),
+                        severity: .info
+                    )
+                    return
+                }
+                let moveTargets = planned.map {
+                    (
+                        fromPath: $0.item.source.remotePath,
+                        toPath: self.joinedRemotePath(parent: destinationRemotePath, child: $0.resolvedName),
+                        name: $0.item.entry.name
+                    )
+                }
+                let moveTitle = String(
+                    format: GotooL10n.text("paste.task.remoteMove", defaultValue: "Move %lld remote items in %@"),
+                    Int64(moveTargets.count),
+                    cfg.name
+                )
+                self.state.setStatus(moveTitle, severity: .info)
+                _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                    kind: .move,
+                    title: moveTitle,
+                    destination: FileManager.default.temporaryDirectory
+                ) { [weak self] taskItem, onProgress in
+                    var completed = 0
+                    var failures: [String] = []
+                    var errorEntries: [TaskQueue.TaskErrorEntry] = []
+                    let total = max(1, moveTargets.count)
+                    for target in moveTargets {
+                        if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                            return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                        }
+                        if target.fromPath == target.toPath {
+                            completed += 1
+                            onProgress(Double(completed) / Double(total), Int64(completed), Int64(total))
+                            continue
+                        }
+                        let res = await PasteRoutingService.moveRemoteItem(
+                            config: cfg,
+                            fromPath: target.fromPath,
+                            toPath: target.toPath,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute
+                        )
+                        switch res {
+                        case .success:
+                            completed += 1
+                            onProgress(Double(completed) / Double(total), Int64(completed), Int64(total))
+                        case .failure(let err):
+                            failures.append("\(target.name): \(err.message)")
+                            errorEntries.append(
+                                TaskQueue.TaskErrorEntry(itemName: target.name, sourcePath: target.fromPath, message: err.message)
+                            )
+                        }
+                    }
+                    if !failures.isEmpty {
+                        taskItem.stagedErrorEntries = errorEntries
+                        await MainActor.run { [weak self] in
+                            if !taskItem.isCancelled {
+                                self?.state.setStatus(
+                                    failures.first ?? GotooL10n.text("paste.error.remoteMoveFailed", defaultValue: "Remote move failed"),
+                                    severity: .error
+                                )
+                                if completed > 0 {
+                                    self?.reloadAllVisiblePanes()
+                                }
+                            }
+                        }
+                        return .failure(FileOpError(message: failures.joined(separator: "\n")))
+                    }
+                    await MainActor.run { [weak self] in
+                        guard let self, !taskItem.isCancelled else { return }
+                        self.consumeCutIfAllSucceeded(
+                            completedCount: completed,
+                            totalCount: moveTargets.count,
+                            failedCount: 0,
+                            wasCancelled: taskItem.isCancelled,
+                            expectedCutPaths: expectedCutPaths
+                        )
+                        self.reloadAllVisiblePanes()
+                        self.state.setStatus(
+                            String(
+                                format: GotooL10n.text("paste.status.remoteMoveCompleted", defaultValue: "Moved %lld items in %@"),
+                                Int64(completed),
+                                cfg.name
+                            ),
+                            severity: .success
+                        )
+                    }
+                    return .success(())
+                }
+            }.value
+        }
+    }
+
+    private func stagedTransferRemoteToRemote(
+        _ sources: [RemotePasteSource],
+        destinationConfig destCfg: ServerConnectionConfig,
+        destinationRemotePath: String,
+        paneID: UUID,
+        deleteSourceOnSuccess: Bool,
+        expectedCutPaths: Set<String>
+    ) {
+        struct StagedRemoteItem: Sendable {
+            let source: RemotePasteSource
+            let entry: FileEntry
+            let sourceConfig: ServerConnectionConfig
+            let sourcePassword: String?
+            let sourceRoute: TailscaleDialRoute?
+        }
+
+        let resolved: [StagedRemoteItem] = sources.compactMap { source in
+            guard let srcCfg = resolveServerConfig(id: source.serverID) else { return nil }
+            return StagedRemoteItem(
+                source: source,
+                entry: resolveRemoteEntry(for: source),
+                sourceConfig: srcCfg,
+                sourcePassword: KeychainHelper.loadPassword(account: srcCfg.id.uuidString),
+                sourceRoute: TailscaleService.resolveDialRoute(forHost: srcCfg.host, snapshot: state.tailscaleStatus)
+            )
+        }
+        guard !resolved.isEmpty else {
+            state.setStatus(
+                GotooL10n.text("paste.error.missingSourceRemoteServer", defaultValue: "Source remote server configuration not found"),
+                severity: .error
+            )
+            return
+        }
+
+        let destPassword = KeychainHelper.loadPassword(account: destCfg.id.uuidString)
+        let destRoute = TailscaleService.resolveDialRoute(forHost: destCfg.host, snapshot: state.tailscaleStatus)
+        let policyOption = state.settings.defaultConflictPolicy
+        state.setStatus(
+            GotooL10n.text("paste.status.checkingRemoteConflicts", defaultValue: "Checking remote folder conflicts…"),
+            severity: .info
+        )
+
+        Task { [weak self] in
+            let existingEntries = await PasteRoutingService.listRemoteEntries(
+                config: destCfg,
+                remotePath: destinationRemotePath,
+                password: destPassword,
+                tailscaleRoute: destRoute
+            )
+            await Task { @MainActor [weak self] in
+                guard let self else { return }
+                let existingByName = Dictionary(existingEntries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+                guard
+                    let planned = await RemoteTransferConflictPlanner.resolveAsync(
+                        in: self.window,
+                        items: resolved,
+                        nameForItem: { $0.entry.name },
+                        entryForItem: { $0.entry },
+                        existingByName: existingByName,
+                        policyOption: policyOption
+                    )
+                else {
+                    self.state.setStatus(
+                        GotooL10n.text("paste.status.transferCancelled", defaultValue: "Transfer cancelled"),
+                        severity: .info
+                    )
+                    return
+                }
+                guard !planned.isEmpty else {
+                    self.state.setStatus(
+                        GotooL10n.text("paste.status.allTransfersSkipped", defaultValue: "Skipped all conflicting transfer items"),
+                        severity: .info
+                    )
+                    return
+                }
+                let transferTargets = planned.map {
+                    (
+                        item: $0.item,
+                        remoteTarget: self.joinedRemotePath(parent: destinationRemotePath, child: $0.resolvedName),
+                        stagedName: self.sanitizedLocalDownloadFilename($0.resolvedName)
+                    )
+                }
+                let transferTitle = String(
+                    format: GotooL10n.text("paste.task.stagedRemoteTransfer", defaultValue: "Transfer %lld items to %@"),
+                    Int64(transferTargets.count),
+                    destCfg.name
+                )
+                self.state.setStatus(transferTitle, severity: .info)
+                _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                    kind: deleteSourceOnSuccess ? .move : .copy,
+                    title: transferTitle,
+                    destination: FileManager.default.temporaryDirectory
+                ) { [weak self] taskItem, onProgress in
+                    let stagingDir: URL
+                    do {
+                        stagingDir = try PasteRoutingService.makeTemporaryStagingDirectory(prefix: "GotooRemoteStaging")
+                    } catch {
+                        let action = GotooL10n.text("paste.action.createStagingDir", defaultValue: "Create temporary staging folder")
+                        return .failure(UserFacingErrorMapper.fileOpError(from: error, action: action))
+                    }
+                    defer { PasteRoutingService.cleanupStagingDirectory(stagingDir) }
+
+                    var succeededItems: [StagedRemoteItem] = []
+                    var failures: [String] = []
+                    var errorEntries: [TaskQueue.TaskErrorEntry] = []
+                    let total = max(1, transferTargets.count)
+
+                    for (index, target) in transferTargets.enumerated() {
+                        if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                            return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                        }
+                        let stagedURL = FileService.uniqueTarget(stagingDir, target.stagedName)
+                        let baseRatio = Double(index) / Double(total)
+                        let downProgress: @Sendable (Double, Int64, Int64) -> Void = { ratio, done, bytes in
+                            onProgress(min(0.99, baseRatio + (ratio * 0.5) / Double(total)), done, bytes)
+                        }
+                        let downRes = await PasteRoutingService.downloadRemoteItem(
+                            config: target.item.sourceConfig,
+                            remotePath: target.item.source.remotePath,
+                            isDirectory: target.item.entry.isDirectory,
+                            password: target.item.sourcePassword,
+                            tailscaleRoute: target.item.sourceRoute,
+                            to: stagedURL,
+                            taskItem: taskItem,
+                            onProgress: downProgress
+                        )
+                        if case .failure(let err) = downRes {
+                            failures.append("\(target.item.entry.name): \(err.message)")
+                            errorEntries.append(
+                                TaskQueue.TaskErrorEntry(
+                                    itemName: target.item.entry.name,
+                                    sourcePath: target.item.source.remotePath,
+                                    message: err.message
+                                )
+                            )
+                            continue
+                        }
+                        let upProgress: @Sendable (Double, Int64, Int64) -> Void = { ratio, done, bytes in
+                            onProgress(min(0.99, baseRatio + (0.5 + ratio * 0.5) / Double(total)), done, bytes)
+                        }
+                        let upRes = await PasteRoutingService.uploadLocalItemToRemote(
+                            localURL: stagedURL,
+                            config: destCfg,
+                            remotePath: target.remoteTarget,
+                            password: destPassword,
+                            tailscaleRoute: destRoute,
+                            taskItem: taskItem,
+                            onProgress: upProgress
+                        )
+                        if case .failure(let err) = upRes {
+                            failures.append("\(target.item.entry.name): \(err.message)")
+                            errorEntries.append(
+                                TaskQueue.TaskErrorEntry(
+                                    itemName: target.item.entry.name,
+                                    sourcePath: target.item.source.remotePath,
+                                    message: err.message
+                                )
+                            )
+                            continue
+                        }
+                        succeededItems.append(target.item)
+                    }
+
+                    if !failures.isEmpty {
+                        taskItem.stagedErrorEntries = errorEntries
+                        await MainActor.run { [weak self] in
+                            if !taskItem.isCancelled {
+                                self?.state.setStatus(
+                                    failures.first ?? GotooL10n.text("paste.error.stagedTransferFailed", defaultValue: "Staged transfer failed"),
+                                    severity: .error
+                                )
+                                if !succeededItems.isEmpty {
+                                    self?.reloadPane(paneID)
+                                }
+                            }
+                        }
+                        return .failure(FileOpError(message: failures.joined(separator: "\n")))
+                    }
+
+                    if deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
+                        var deleteFailures: [String] = []
+                        for item in succeededItems {
+                            let delRes = await PasteRoutingService.deleteRemoteItem(
+                                config: item.sourceConfig,
+                                remotePath: item.source.remotePath,
+                                isDirectory: item.entry.isDirectory,
+                                isSymlink: item.entry.isSymlink,
+                                password: item.sourcePassword,
+                                tailscaleRoute: item.sourceRoute,
+                                isCancelled: { taskItem.isCancelled }
+                            )
+                            if case .failure(let err) = delRes {
+                                deleteFailures.append("\(item.entry.name): \(err.message)")
+                            }
+                        }
+                        if !deleteFailures.isEmpty {
+                            await MainActor.run { [weak self] in
+                                self?.reloadAllVisiblePanes()
+                                self?.state.setStatus(
+                                    String(
+                                        format: GotooL10n.text(
+                                            "paste.error.deleteSourceAfterTransferFailed",
+                                            defaultValue: "Transferred to destination, but failed to delete source: %@"
+                                        ),
+                                        deleteFailures.first ?? ""
+                                    ),
+                                    severity: .error
+                                )
+                            }
+                            return .failure(FileOpError(message: deleteFailures.joined(separator: "\n")))
+                        }
+                    }
+
+                    onProgress(1.0, Int64(transferTargets.count), Int64(transferTargets.count))
+                    await MainActor.run { [weak self] in
+                        guard let self, !taskItem.isCancelled else { return }
+                        if deleteSourceOnSuccess {
+                            self.consumeCutIfAllSucceeded(
+                                completedCount: succeededItems.count,
+                                totalCount: transferTargets.count,
+                                failedCount: 0,
+                                wasCancelled: taskItem.isCancelled,
+                                expectedCutPaths: expectedCutPaths
+                            )
+                            self.reloadAllVisiblePanes()
+                        } else {
+                            self.reloadPane(paneID)
+                        }
+                        self.state.setStatus(
+                            String(
+                                format: GotooL10n.text("paste.status.stagedTransferCompleted", defaultValue: "Transferred %lld items to %@"),
+                                Int64(succeededItems.count),
+                                destCfg.name
+                            ),
+                            severity: .success
+                        )
+                    }
+                    return .success(())
+                }
+            }.value
+        }
+    }
+
+    private func stagedTransferRemoteToCloud(
+        _ sources: [RemotePasteSource],
+        account: CloudDriveAccount,
+        folderID: String,
+        paneID: UUID,
+        deleteSourceOnSuccess: Bool,
+        expectedCutPaths: Set<String>
+    ) {
+        struct RemoteToCloudItem: Sendable {
+            let source: RemotePasteSource
+            let entry: FileEntry
+            let config: ServerConnectionConfig
+            let password: String?
+            let route: TailscaleDialRoute?
+        }
+
+        let resolved: [RemoteToCloudItem] = sources.compactMap { source in
+            guard let cfg = resolveServerConfig(id: source.serverID) else { return nil }
+            return RemoteToCloudItem(
+                source: source,
+                entry: resolveRemoteEntry(for: source),
+                config: cfg,
+                password: KeychainHelper.loadPassword(account: cfg.id.uuidString),
+                route: TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+            )
+        }
+        guard !resolved.isEmpty else { return }
+
+        let service = state.cloudDriveService
+        let targetFolderID = folderID.isEmpty ? account.rootFolderID : folderID
+        let destURL = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: targetFolderID)
+        let title = String(
+            format: GotooL10n.text("paste.task.stagedRemoteTransfer", defaultValue: "Transfer %lld items to %@"),
+            Int64(resolved.count),
+            account.displayName
+        )
+        state.setStatus(title, severity: .info)
+
+        _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+            kind: .upload,
+            title: title,
+            destination: destURL
+        ) { [weak self] taskItem, onProgress in
+            let stagingDir: URL
+            do {
+                stagingDir = try PasteRoutingService.makeTemporaryStagingDirectory(prefix: "GotooRemoteToCloud")
+            } catch {
+                let action = GotooL10n.text("paste.action.createStagingDir", defaultValue: "Create temporary staging folder")
+                return .failure(UserFacingErrorMapper.fileOpError(from: error, action: action))
+            }
+            defer { PasteRoutingService.cleanupStagingDirectory(stagingDir) }
+
+            var succeeded: [RemoteToCloudItem] = []
+            var failures: [String] = []
+            for item in resolved {
+                if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                    return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                }
+                let stagedURL = FileService.uniqueTarget(stagingDir, item.source.filename)
+                let downRes = await PasteRoutingService.downloadRemoteItem(
+                    config: item.config,
+                    remotePath: item.source.remotePath,
+                    isDirectory: item.entry.isDirectory,
+                    password: item.password,
+                    tailscaleRoute: item.route,
+                    to: stagedURL,
+                    taskItem: taskItem,
+                    onProgress: onProgress
+                )
+                if case .failure(let err) = downRes {
+                    failures.append("\(item.entry.name): \(err.message)")
+                    continue
+                }
+                let upRes: OpResult
+                if item.entry.isDirectory {
+                    upRes = await service.uploadDirectoryTree(
+                        account: account,
+                        localURLs: [stagedURL],
+                        parentFolderID: targetFolderID
+                    ).map { _ in () }
+                } else {
+                    upRes = await service.uploadFile(
+                        account: account,
+                        localURL: stagedURL,
+                        parentFolderID: targetFolderID,
+                        filename: item.entry.name,
+                        onProgress: onProgress,
+                        onTaskCreated: { urlTask in
+                            taskItem.bindURLSessionTask(urlTask)
+                        }
+                    ).map { _ in () }
+                }
+                if case .failure(let err) = upRes {
+                    failures.append("\(item.entry.name): \(err.message)")
+                    continue
+                }
+                succeeded.append(item)
+            }
+
+            if !failures.isEmpty {
+                await MainActor.run { [weak self] in
+                    if !taskItem.isCancelled {
+                        self?.state.setStatus(
+                            failures.first ?? GotooL10n.text("paste.error.stagedTransferFailed", defaultValue: "Staged transfer failed"),
+                            severity: .error
+                        )
+                    }
+                }
+                return .failure(FileOpError(message: failures.joined(separator: "\n")))
+            }
+
+            if deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
+                for item in succeeded {
+                    _ = await PasteRoutingService.deleteRemoteItem(
+                        config: item.config,
+                        remotePath: item.source.remotePath,
+                        isDirectory: item.entry.isDirectory,
+                        isSymlink: item.entry.isSymlink,
+                        password: item.password,
+                        tailscaleRoute: item.route,
+                        isCancelled: { taskItem.isCancelled }
+                    )
+                }
+            }
+
+            await MainActor.run { [weak self] in
+                guard let self, !taskItem.isCancelled else { return }
+                if deleteSourceOnSuccess {
+                    self.consumeCutIfAllSucceeded(
+                        completedCount: succeeded.count,
+                        totalCount: resolved.count,
+                        failedCount: 0,
+                        wasCancelled: taskItem.isCancelled,
+                        expectedCutPaths: expectedCutPaths
+                    )
+                    self.reloadAllVisiblePanes()
+                } else {
+                    self.reloadPane(paneID)
+                }
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text("paste.status.stagedTransferCompleted", defaultValue: "Transferred %lld items to %@"),
+                        Int64(succeeded.count),
+                        account.displayName
+                    ),
+                    severity: .success
+                )
+            }
+            return .success(())
+        }
+    }
+
+    private func stagedTransferCloudToRemote(
+        _ sources: [CloudPasteSource],
+        config cfg: ServerConnectionConfig,
+        remotePath: String,
+        paneID: UUID,
+        deleteSourceOnSuccess: Bool,
+        expectedCutPaths: Set<String>
+    ) {
+        struct CloudToRemoteItem: Sendable {
+            let source: CloudPasteSource
+            let entry: FileEntry
+            let account: CloudDriveAccount
+        }
+
+        let resolved: [CloudToRemoteItem] = sources.compactMap { source in
+            guard let account = state.cloudAccount(id: source.accountID) else { return nil }
+            return CloudToRemoteItem(source: source, entry: resolveCloudEntry(for: source), account: account)
+        }
+        guard !resolved.isEmpty else { return }
+
+        let service = state.cloudDriveService
+        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+        let policyOption = state.settings.defaultConflictPolicy
+        state.setStatus(
+            GotooL10n.text("paste.status.checkingRemoteConflicts", defaultValue: "Checking remote folder conflicts…"),
+            severity: .info
+        )
+
+        Task { [weak self] in
+            let existingEntries = await PasteRoutingService.listRemoteEntries(
+                config: cfg,
+                remotePath: remotePath,
+                password: pwd,
+                tailscaleRoute: tailscaleRoute
+            )
+            await Task { @MainActor [weak self] in
+                guard let self else { return }
+                let existingByName = Dictionary(existingEntries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+                guard
+                    let planned = await RemoteTransferConflictPlanner.resolveAsync(
+                        in: self.window,
+                        items: resolved,
+                        nameForItem: { $0.entry.name },
+                        entryForItem: { $0.entry },
+                        existingByName: existingByName,
+                        policyOption: policyOption
+                    )
+                else {
+                    self.state.setStatus(
+                        GotooL10n.text("paste.status.transferCancelled", defaultValue: "Transfer cancelled"),
+                        severity: .info
+                    )
+                    return
+                }
+                guard !planned.isEmpty else {
+                    self.state.setStatus(
+                        GotooL10n.text("paste.status.allTransfersSkipped", defaultValue: "Skipped all conflicting transfer items"),
+                        severity: .info
+                    )
+                    return
+                }
+                let targets = planned.map {
+                    (
+                        item: $0.item,
+                        remoteTarget: self.joinedRemotePath(parent: remotePath, child: $0.resolvedName),
+                        stagedName: self.sanitizedLocalDownloadFilename($0.resolvedName)
+                    )
+                }
+                let title = String(
+                    format: GotooL10n.text("paste.task.stagedRemoteTransfer", defaultValue: "Transfer %lld items to %@"),
+                    Int64(targets.count),
+                    cfg.name
+                )
+                self.state.setStatus(title, severity: .info)
+                _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                    kind: .upload,
+                    title: title,
+                    destination: FileManager.default.temporaryDirectory
+                ) { [weak self] taskItem, onProgress in
+                    let stagingDir: URL
+                    do {
+                        stagingDir = try PasteRoutingService.makeTemporaryStagingDirectory(prefix: "GotooCloudToRemote")
+                    } catch {
+                        let action = GotooL10n.text("paste.action.createStagingDir", defaultValue: "Create temporary staging folder")
+                        return .failure(UserFacingErrorMapper.fileOpError(from: error, action: action))
+                    }
+                    defer { PasteRoutingService.cleanupStagingDirectory(stagingDir) }
+
+                    var succeeded: [CloudToRemoteItem] = []
+                    var failures: [String] = []
+                    for target in targets {
+                        if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                            return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                        }
+                        let stagedURL = FileService.uniqueTarget(stagingDir, target.stagedName)
+                        let downRes = await service.downloadFile(
+                            account: target.item.account,
+                            fileID: target.item.source.remoteID,
+                            filename: target.item.entry.name,
+                            mimeType: target.item.entry.mimeType,
+                            to: stagedURL,
+                            onProgress: onProgress,
+                            onTaskCreated: { urlTask in
+                                taskItem.bindURLSessionTask(urlTask)
+                            }
+                        )
+                        if case .failure(let err) = downRes {
+                            failures.append("\(target.item.entry.name): \(err.message)")
+                            continue
+                        }
+                        let upRes = await PasteRoutingService.uploadLocalItemToRemote(
+                            localURL: stagedURL,
+                            config: cfg,
+                            remotePath: target.remoteTarget,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute,
+                            taskItem: taskItem,
+                            onProgress: onProgress
+                        )
+                        if case .failure(let err) = upRes {
+                            failures.append("\(target.item.entry.name): \(err.message)")
+                            continue
+                        }
+                        succeeded.append(target.item)
+                    }
+
+                    if !failures.isEmpty {
+                        await MainActor.run { [weak self] in
+                            if !taskItem.isCancelled {
+                                self?.state.setStatus(
+                                    failures.first ?? GotooL10n.text("paste.error.stagedTransferFailed", defaultValue: "Staged transfer failed"),
+                                    severity: .error
+                                )
+                            }
+                        }
+                        return .failure(FileOpError(message: failures.joined(separator: "\n")))
+                    }
+
+                    if deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
+                        for item in succeeded {
+                            _ = await service.trash(account: item.account, fileID: item.source.remoteID)
+                        }
+                    }
+
+                    await MainActor.run { [weak self] in
+                        guard let self, !taskItem.isCancelled else { return }
+                        if deleteSourceOnSuccess {
+                            self.consumeCutIfAllSucceeded(
+                                completedCount: succeeded.count,
+                                totalCount: targets.count,
+                                failedCount: 0,
+                                wasCancelled: taskItem.isCancelled,
+                                expectedCutPaths: expectedCutPaths
+                            )
+                            self.reloadAllVisiblePanes()
+                        } else {
+                            self.reloadPane(paneID)
+                        }
+                        self.state.setStatus(
+                            String(
+                                format: GotooL10n.text("paste.status.stagedTransferCompleted", defaultValue: "Transferred %lld items to %@"),
+                                Int64(succeeded.count),
+                                cfg.name
+                            ),
+                            severity: .success
+                        )
+                    }
+                    return .success(())
+                }
+            }.value
+        }
+    }
+
+    private func stagedTransferCloudToCloud(
+        _ sources: [CloudPasteSource],
+        destinationAccount: CloudDriveAccount,
+        destinationFolderID: String,
+        paneID: UUID,
+        deleteSourceOnSuccess: Bool,
+        expectedCutPaths: Set<String>
+    ) {
+        struct CloudToCloudItem: Sendable {
+            let source: CloudPasteSource
+            let entry: FileEntry
+            let sourceAccount: CloudDriveAccount
+        }
+
+        let resolved: [CloudToCloudItem] = sources.compactMap { source in
+            guard let srcAccount = state.cloudAccount(id: source.accountID) else { return nil }
+            return CloudToCloudItem(source: source, entry: resolveCloudEntry(for: source), sourceAccount: srcAccount)
+        }
+        guard !resolved.isEmpty else { return }
+
+        let service = state.cloudDriveService
+        let targetFolderID = destinationFolderID.isEmpty ? destinationAccount.rootFolderID : destinationFolderID
+        let destURL = CloudLocationURL.make(provider: destinationAccount.provider, accountID: destinationAccount.id, remoteID: targetFolderID)
+        let title = String(
+            format: GotooL10n.text("paste.task.stagedRemoteTransfer", defaultValue: "Transfer %lld items to %@"),
+            Int64(resolved.count),
+            destinationAccount.displayName
+        )
+        state.setStatus(title, severity: .info)
+
+        _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+            kind: .upload,
+            title: title,
+            destination: destURL
+        ) { [weak self] taskItem, onProgress in
+            let stagingDir: URL
+            do {
+                stagingDir = try PasteRoutingService.makeTemporaryStagingDirectory(prefix: "GotooCloudToCloud")
+            } catch {
+                let action = GotooL10n.text("paste.action.createStagingDir", defaultValue: "Create temporary staging folder")
+                return .failure(UserFacingErrorMapper.fileOpError(from: error, action: action))
+            }
+            defer { PasteRoutingService.cleanupStagingDirectory(stagingDir) }
+
+            var succeeded: [CloudToCloudItem] = []
+            var failures: [String] = []
+            for item in resolved {
+                if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                    return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                }
+                let stagedURL = FileService.uniqueTarget(stagingDir, item.entry.name)
+                let downRes = await service.downloadFile(
+                    account: item.sourceAccount,
+                    fileID: item.source.remoteID,
+                    filename: item.entry.name,
+                    mimeType: item.entry.mimeType,
+                    to: stagedURL,
+                    onProgress: onProgress,
+                    onTaskCreated: { urlTask in
+                        taskItem.bindURLSessionTask(urlTask)
+                    }
+                )
+                if case .failure(let err) = downRes {
+                    failures.append("\(item.entry.name): \(err.message)")
+                    continue
+                }
+                let upRes = await service.uploadFile(
+                    account: destinationAccount,
+                    localURL: stagedURL,
+                    parentFolderID: targetFolderID,
+                    filename: item.entry.name,
+                    onProgress: onProgress,
+                    onTaskCreated: { urlTask in
+                        taskItem.bindURLSessionTask(urlTask)
+                    }
+                ).map { _ in () }
+                if case .failure(let err) = upRes {
+                    failures.append("\(item.entry.name): \(err.message)")
+                    continue
+                }
+                succeeded.append(item)
+            }
+
+            if !failures.isEmpty {
+                await MainActor.run { [weak self] in
+                    if !taskItem.isCancelled {
+                        self?.state.setStatus(
+                            failures.first ?? GotooL10n.text("paste.error.stagedTransferFailed", defaultValue: "Staged transfer failed"),
+                            severity: .error
+                        )
+                    }
+                }
+                return .failure(FileOpError(message: failures.joined(separator: "\n")))
+            }
+
+            if deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
+                for item in succeeded {
+                    _ = await service.trash(account: item.sourceAccount, fileID: item.source.remoteID)
+                }
+            }
+
+            await MainActor.run { [weak self] in
+                guard let self, !taskItem.isCancelled else { return }
+                if deleteSourceOnSuccess {
+                    self.consumeCutIfAllSucceeded(
+                        completedCount: succeeded.count,
+                        totalCount: resolved.count,
+                        failedCount: 0,
+                        wasCancelled: taskItem.isCancelled,
+                        expectedCutPaths: expectedCutPaths
+                    )
+                    self.reloadAllVisiblePanes()
+                } else {
+                    self.reloadPane(paneID)
+                }
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text("paste.status.stagedTransferCompleted", defaultValue: "Transferred %lld items to %@"),
+                        Int64(succeeded.count),
+                        destinationAccount.displayName
+                    ),
+                    severity: .success
+                )
+            }
+            return .success(())
+        }
+    }
+
+    private func downloadCloudSourcesToLocal(
+        _ sources: [CloudPasteSource],
+        toLocalDirectory destination: URL,
+        deleteSourceOnSuccess: Bool,
+        expectedCutPaths: Set<String>,
+        paneID: UUID
+    ) {
+        if !deleteSourceOnSuccess {
+            downloadCloudURLs(sources.map(\.url), toLocalDirectory: destination)
+            return
+        }
+        struct CloudDownloadCandidate: Sendable {
+            let source: CloudPasteSource
+            let entry: FileEntry
+            let account: CloudDriveAccount
+        }
+
+        let resolved: [CloudDownloadCandidate] = sources.compactMap { source in
+            guard let account = state.cloudAccount(id: source.accountID) else { return nil }
+            return CloudDownloadCandidate(source: source, entry: resolveCloudEntry(for: source), account: account)
+        }
+        guard !resolved.isEmpty else { return }
+        let service = state.cloudDriveService
+        let policyOption = state.settings.defaultConflictPolicy
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let existingByName = self.localExistingEntriesByName(in: destination)
+            guard
+                let planned = await RemoteTransferConflictPlanner.resolveAsync(
+                    in: self.window,
+                    items: resolved,
+                    nameForItem: { [weak self] item in
+                        let raw = self?.state.cloudDriveService.resolvedDownloadFilename(account: item.account, entry: item.entry) ?? item.entry.name
+                        return self?.sanitizedLocalDownloadFilename(raw) ?? item.entry.name
+                    },
+                    entryForItem: { $0.entry },
+                    existingByName: existingByName,
+                    policyOption: policyOption
+                )
+            else {
+                self.state.setStatus(
+                    GotooL10n.text("paste.status.transferCancelled", defaultValue: "Transfer cancelled"),
+                    severity: .info
+                )
+                return
+            }
+            guard !planned.isEmpty else { return }
+            let title = String(
+                format: GotooL10n.text("paste.task.moveCloudToLocal", defaultValue: "Move %lld cloud items to %@"),
+                Int64(planned.count),
+                destination.lastPathComponent
+            )
+            self.state.setStatus(title, severity: .info)
+            _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                kind: .download,
+                title: title,
+                destination: destination
+            ) { [weak self] taskItem, onProgress in
+                var succeeded: [(source: CloudPasteSource, account: CloudDriveAccount)] = []
+                var failures: [String] = []
+                for plan in planned {
+                    if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                        return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                    }
+                    let localTarget = destination.appendingPathComponent(plan.resolvedName)
+                    let res = await service.downloadFile(
+                        account: plan.item.account,
+                        fileID: plan.item.source.remoteID,
+                        filename: plan.item.entry.name,
+                        mimeType: plan.item.entry.mimeType,
+                        to: localTarget,
+                        onProgress: onProgress,
+                        onTaskCreated: { urlTask in
+                            taskItem.bindURLSessionTask(urlTask)
+                        }
+                    )
+                    switch res {
+                    case .success:
+                        succeeded.append((plan.item.source, plan.item.account))
+                    case .failure(let err):
+                        failures.append("\(plan.item.entry.name): \(err.message)")
+                    }
+                }
+                if !failures.isEmpty {
+                    await MainActor.run { [weak self] in
+                        if !taskItem.isCancelled {
+                            self?.state.setStatus(
+                                failures.first ?? GotooL10n.text("paste.error.cloudDownloadFailed", defaultValue: "Cloud download failed"),
+                                severity: .error
+                            )
+                        }
+                    }
+                    return .failure(FileOpError(message: failures.joined(separator: "\n")))
+                }
+                for item in succeeded {
+                    _ = await service.trash(account: item.account, fileID: item.source.remoteID)
+                }
+                await MainActor.run { [weak self] in
+                    guard let self, !taskItem.isCancelled else { return }
+                    self.consumeCutIfAllSucceeded(
+                        completedCount: succeeded.count,
+                        totalCount: planned.count,
+                        failedCount: 0,
+                        wasCancelled: taskItem.isCancelled,
+                        expectedCutPaths: expectedCutPaths
+                    )
+                    self.reloadAllVisiblePanes()
+                    self.state.setStatus(
+                        String(
+                            format: GotooL10n.text("paste.status.movedCloudToLocal", defaultValue: "Moved %lld cloud items to %@"),
+                            Int64(succeeded.count),
+                            destination.lastPathComponent
+                        ),
+                        severity: .success
+                    )
+                }
+                return .success(())
             }
         }
     }
@@ -7985,9 +9595,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         }
         if let img = NSImage(pasteboard: pb),
-            let tiff = img.tiffRepresentation,
-            let rep = NSBitmapImageRep(data: tiff),
-            let png = rep.representation(using: .png, properties: [:])
+            let png = ClipboardService.pngData(from: img)
         {
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("GotooStashClipboard", isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -10943,43 +12551,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         password pwd: String?,
         tailscaleRoute: TailscaleDialRoute?,
         paneID pid: UUID,
-        policyOption: ConflictPolicyOption
+        policyOption: ConflictPolicyOption,
+        deleteSourceOnSuccess: Bool = false,
+        expectedCutPaths: Set<String> = [],
+        cleanupStagingDir: URL? = nil
     ) {
         Task { [weak self] in
-            let existingEntries: [FileEntry]
-            if cfg.kind == .webdav {
-                let listRes = await NetworkService.listWebDAV(
-                    config: cfg,
-                    remotePath: parentPath,
-                    password: pwd,
-                    tailscaleRoute: tailscaleRoute
-                )
-                existingEntries = (try? listRes.get()) ?? []
-            } else if cfg.kind == .sftp {
-                let listRes = await Task.detached(priority: .userInitiated) {
-                    NetworkService.listSFTP(
-                        config: cfg,
-                        remotePath: parentPath,
-                        password: pwd,
-                        tailscaleRoute: tailscaleRoute
-                    )
-                }.value
-                existingEntries = (try? listRes.get()) ?? []
-            } else if cfg.kind == .ftp {
-                let listRes = await Task.detached(priority: .userInitiated) {
-                    NetworkService.listFTP(
-                        config: cfg,
-                        remotePath: parentPath,
-                        password: pwd,
-                        tailscaleRoute: tailscaleRoute
-                    )
-                }.value
-                existingEntries = (try? listRes.get()) ?? []
-            } else {
-                existingEntries = []
-            }
+            let existingEntries = await PasteRoutingService.listRemoteEntries(
+                config: cfg,
+                remotePath: parentPath,
+                password: pwd,
+                tailscaleRoute: tailscaleRoute
+            )
             await Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self else {
+                    PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir)
+                    return
+                }
                 let existingByName = Dictionary(existingEntries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
                 guard
                     let planned = await RemoteTransferConflictPlanner.resolveAsync(
@@ -10991,10 +12579,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         policyOption: policyOption
                     )
                 else {
+                    PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir)
                     self.state.setStatus("已取消上传", severity: .info)
                     return
                 }
                 guard !planned.isEmpty else {
+                    PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir)
                     self.state.setStatus("已跳过所有冲突上传项目", severity: .info)
                     return
                 }
@@ -11007,6 +12597,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         title: "上传 \(targets.count) 项 → \(cfg.name)",
                         destination: FileManager.default.temporaryDirectory
                     ) { [weak self] taskItem, onProgress in
+                        defer { PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir) }
                         var directoriesToCreate: [String] = []
                         var seenDirectories: Set<String> = []
                         var uploadItems: [NetworkService.WebDAVUploadItem] = []
@@ -11071,11 +12662,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         )
                         switch res {
                         case .success:
-                            await MainActor.run { [weak self] in
-                                if !taskItem.isCancelled {
-                                    self?.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
-                                    self?.reloadPane(pid)
+                            if deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
+                                for (localURL, _) in targets {
+                                    try? FileManager.default.removeItem(at: localURL)
                                 }
+                            }
+                            await MainActor.run { [weak self] in
+                                guard let self, !taskItem.isCancelled else { return }
+                                if deleteSourceOnSuccess {
+                                    self.consumeCutIfAllSucceeded(
+                                        completedCount: targets.count,
+                                        totalCount: targets.count,
+                                        failedCount: 0,
+                                        wasCancelled: taskItem.isCancelled,
+                                        expectedCutPaths: expectedCutPaths
+                                    )
+                                    self.reloadAllVisiblePanes()
+                                } else {
+                                    self.reloadPane(pid)
+                                }
+                                self.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
                             }
                         case .failure(let err):
                             await MainActor.run { [weak self] in
@@ -11094,6 +12700,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     title: "上传 \(targets.count) 项 → \(cfg.name)",
                     destination: FileManager.default.temporaryDirectory
                 ) { [weak self] taskItem, onProgress in
+                    defer { PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir) }
                     var uploadPlans: [(localURL: URL, remoteTarget: String, plan: LocalDirectoryUploadPlanner.UploadPlan?)] = []
                     var totalBytesAll: Int64 = 0
                     for (localURL, remoteTarget) in targets {
@@ -11250,12 +12857,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         taskItem.stagedErrorEntries = errorEntries
                         return .failure(FileOpError(message: failures.joined(separator: "\n")))
                     }
-                    onProgress(1.0, effectiveTotalBytes, effectiveTotalBytes)
-                    await MainActor.run {
-                        if !taskItem.isCancelled {
-                            self?.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
-                            self?.reloadPane(pid)
+                    if deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
+                        for (localURL, _) in targets {
+                            try? FileManager.default.removeItem(at: localURL)
                         }
+                    }
+                    onProgress(1.0, effectiveTotalBytes, effectiveTotalBytes)
+                    await MainActor.run { [weak self] in
+                        guard let self, !taskItem.isCancelled else { return }
+                        if deleteSourceOnSuccess {
+                            self.consumeCutIfAllSucceeded(
+                                completedCount: targets.count,
+                                totalCount: targets.count,
+                                failedCount: 0,
+                                wasCancelled: taskItem.isCancelled,
+                                expectedCutPaths: expectedCutPaths
+                            )
+                            self.reloadAllVisiblePanes()
+                        } else {
+                            self.reloadPane(pid)
+                        }
+                        self.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
                     }
                     return .success(())
                 }
@@ -11524,7 +13146,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return contextMenuHelper.buildMenu(
             for: entries,
             directory: targetDir,
-            hasClipboard: state.clipboardService.hasItems,
+            hasClipboard: state.clipboardService.hasPasteableContent,
             hasOtherPane: hasOther,
             canCompareWithOtherPane: canCompareOtherPane,
             isRemoteDirectory: pane?.activeServerID != nil,
@@ -14883,7 +16505,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func uploadLocalURLsToCloud(_ urls: [URL], account: CloudDriveAccount, folderID: String, paneID: UUID?) {
+    private func uploadLocalURLsToCloud(
+        _ urls: [URL],
+        account: CloudDriveAccount,
+        folderID: String,
+        paneID: UUID?,
+        deleteSourceOnSuccess: Bool = false,
+        expectedCutPaths: Set<String> = []
+    ) {
         let fm = FileManager.default
         let validURLs = urls.filter { url in
             url.isFileURL && fm.fileExists(atPath: url.path)
@@ -14925,12 +16554,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         self.state.setStatus("已跳过所有冲突上传项目", severity: .info)
                         return
                     }
+                    var enqueuedTasks: [TaskQueue.TaskItem] = []
                     for plan in planned {
-                        self.state.cloudDriveService.uploadWithTaskQueue(
+                        let task = self.state.cloudDriveService.uploadWithTaskQueue(
                             account: account,
                             localURL: plan.item,
                             parentFolderID: targetFolderID,
                             filename: plan.resolvedName
+                        )
+                        enqueuedTasks.append(task)
+                    }
+                    if deleteSourceOnSuccess && !enqueuedTasks.isEmpty {
+                        let uploadedURLs = planned.map(\.item)
+                        self.observeLocalMoveToCloudCompletion(
+                            tasks: enqueuedTasks,
+                            localURLs: uploadedURLs,
+                            expectedCutPaths: expectedCutPaths
                         )
                     }
                     self.state.setStatus("已加入任务队列上传 \(planned.count) 个文件 → \(account.displayName)", severity: .info)
@@ -14962,6 +16601,56 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             }
         }
+    }
+
+    private func observeLocalMoveToCloudCompletion(
+        tasks: [TaskQueue.TaskItem],
+        localURLs: [URL],
+        expectedCutPaths: Set<String>
+    ) {
+        guard !tasks.isEmpty else { return }
+        let box = CutCompletionListenerBox()
+        let evaluate: () -> Void = { [weak self] in
+            guard let self else {
+                if let id = box.id {
+                    TaskQueue.shared.removeChangeListener(id)
+                    box.id = nil
+                }
+                return
+            }
+            var allFinished = true
+            var hadFailureOrCancel = false
+            for task in tasks {
+                switch task.state {
+                case .waiting, .running, .paused:
+                    allFinished = false
+                case .finished:
+                    break
+                case .cancelled, .failed:
+                    hadFailureOrCancel = true
+                }
+            }
+            guard allFinished || hadFailureOrCancel else { return }
+            if let id = box.id {
+                TaskQueue.shared.removeChangeListener(id)
+                box.id = nil
+            }
+            if !hadFailureOrCancel {
+                for url in localURLs {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                self.consumeCutIfAllSucceeded(
+                    completedCount: tasks.count,
+                    totalCount: tasks.count,
+                    failedCount: 0,
+                    wasCancelled: false,
+                    expectedCutPaths: expectedCutPaths
+                )
+                self.reloadAllVisiblePanes()
+            }
+        }
+        box.id = TaskQueue.shared.addChangeListener(evaluate)
+        evaluate()
     }
 
     private func sanitizedLocalDownloadFilename(_ raw: String) -> String {
@@ -15219,7 +16908,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return map
     }
 
-    private func moveCloudURLs(_ urls: [URL], toAccount account: CloudDriveAccount, folderID: String, paneID: UUID) {
+    private func moveCloudURLs(
+        _ urls: [URL],
+        toAccount account: CloudDriveAccount,
+        folderID: String,
+        paneID: UUID,
+        onComplete: (@MainActor @Sendable (Bool) -> Void)? = nil
+    ) {
         let resolved = Self.resolveCloudMoveInputs(urls: urls, panes: state.tabs.flatMap(\.panes))
         moveCloudEntries(
             resolved.entries,
@@ -15227,7 +16922,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             folderID: folderID,
             paneID: paneID,
             sourcePaneID: resolved.sourcePaneID,
-            currentParentIDs: resolved.fallbackParentIDs
+            currentParentIDs: resolved.fallbackParentIDs,
+            onComplete: onComplete
         )
     }
 
@@ -15237,12 +16933,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         folderID: String,
         paneID: UUID,
         sourcePaneID: UUID?,
-        currentParentIDs: [String]? = nil
+        currentParentIDs: [String]? = nil,
+        onComplete: (@MainActor @Sendable (Bool) -> Void)? = nil
     ) {
         let targets = entries.compactMap { entry -> String? in
             entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID
         }
-        guard !targets.isEmpty else { return }
+        guard !targets.isEmpty else {
+            onComplete?(false)
+            return
+        }
         let perFileParentIDs = Self.parentIDsByFileID(from: entries)
         let resolvedParentIDs: [String]? =
             currentParentIDs
@@ -15268,6 +16968,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 parentIDsByFileID: perFileParentIDs.isEmpty ? nil : perFileParentIDs
             )
             await MainActor.run {
+                let succeeded = (result.lastError == nil)
                 if let lastError = result.lastError {
                     self.state.setStatus("云端移动失败：\(lastError.message)", severity: .error)
                 } else {
@@ -15277,6 +16978,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if let sourcePaneID, sourcePaneID != paneID {
                     self.reloadPane(sourcePaneID)
                 }
+                onComplete?(succeeded)
             }
         }
     }
