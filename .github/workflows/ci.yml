@@ -21,9 +21,96 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      swift: ${{ steps.filter.outputs.swift }}
+    steps:
+      - name: Checkout repository
+        if: github.event_name != 'workflow_call'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Detect changed paths
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "workflow_call" ]; then
+            echo "workflow_call event: enabling both go and swift jobs."
+            {
+              echo "go=true"
+              echo "swift=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED_FILES=""
+          FAIL_OPEN="false"
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
+              if ! CHANGED_FILES="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" 2>/dev/null || git diff --name-only HEAD^1 HEAD)"; then
+                FAIL_OPEN="true"
+              fi
+            elif ! CHANGED_FILES="$(git diff --name-only HEAD^1 HEAD)"; then
+              FAIL_OPEN="true"
+            fi
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+              FAIL_OPEN="true"
+            elif ! CHANGED_FILES="$(git diff --name-only "${BEFORE_SHA}..${AFTER_SHA}")"; then
+              FAIL_OPEN="true"
+            fi
+          else
+            FAIL_OPEN="true"
+          fi
+
+          if [ "$FAIL_OPEN" = "true" ]; then
+            echo "Unable to determine changed path diff reliably; failing open."
+            {
+              echo "go=true"
+              echo "swift=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          GO_CHANGED="false"
+          SWIFT_CHANGED="false"
+
+          if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(Tools/gotoo-tsnet/|\.github/workflows/ci\.yml$)'; then
+            GO_CHANGED="true"
+          fi
+
+          if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(Package\.swift|Package\.resolved|Sources/|Tests/|\.github/workflows/ci\.yml$)'; then
+            SWIFT_CHANGED="true"
+          fi
+
+          FILE_COUNT="$(printf '%s\n' "$CHANGED_FILES" | grep -c . || true)"
+          echo "Changed files (${FILE_COUNT}); go=${GO_CHANGED}, swift=${SWIFT_CHANGED}"
+          {
+            echo "go=${GO_CHANGED}"
+            echo "swift=${SWIFT_CHANGED}"
+          } >> "$GITHUB_OUTPUT"
+
   go:
     name: Go (gotoo-tsnet)
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: Tools/gotoo-tsnet
@@ -47,16 +134,11 @@ jobs:
         run: GOOS=darwin go build ./...
 
   swift:
-    name: Swift (${{ matrix.suite }})
-    runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - suite: GotooAITests
-            build_command: swift build --product GotooAI
-          - suite: GotooTests
-            build_command: swift build
+    name: Swift (Build & Test)
+    needs: changes
+    if: needs.changes.outputs.swift == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -74,12 +156,15 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: macos-15-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ matrix.suite }}-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
+          key: xcode-27-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
           restore-keys: |
-            macos-15-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ matrix.suite }}-
+            xcode-27-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-
 
       - name: Build Swift targets
-        run: ${{ matrix.build_command }}
+        run: swift build
 
-      - name: Run ${{ matrix.suite }}
-        run: swift test --filter ${{ matrix.suite }}
+      - name: Run GotooAITests
+        run: swift test --filter GotooAITests
+
+      - name: Run GotooTests
+        run: swift test --filter GotooTests
