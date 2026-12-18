@@ -1812,9 +1812,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         tabBarView.onEndTabDrag = { screenPt in
             TabDragCoordinator.shared.endDrag(atScreenPoint: screenPt)
         }
-        tabBarView.onCancelTabDrag = {
-            TabDragCoordinator.shared.cancelDrag()
-        }
         tabBarView.onDropURLsToTab = { [weak self] tabID, urls, isCopy in
             guard let self,
                 let tab = self.state.tabs.first(where: { $0.id == tabID }),
@@ -2512,7 +2509,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.statusBar.refreshShortcutTooltips()
                 self.previewPanel.refreshShortcutTooltips()
                 self.terminalPanel.refreshShortcutTooltips()
-                self.rightPanelContainer.refreshShortcutTooltips()
                 self.stashShelf.refreshShortcutTooltips()
                 self.sidebarView.refreshShortcutTooltips()
                 self.workspaceGrid.refreshShortcutTooltips()
@@ -4960,14 +4956,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let activePV = workspaceGrid.activePaneView(for: state.activeTab) else { return false }
         activePV.browserView.focusContentView(selectFirstIfEmpty: true)
         sidebarView.refreshFocusAppearance()
-        workspaceGrid.refreshWindowFocusState()
-        return true
-    }
-
-    @discardableResult
-    public func focusActivePaneFromTerminal() -> Bool {
-        guard let activePV = workspaceGrid.activePaneView(for: state.activeTab) else { return false }
-        activePV.browserView.focusContentView(selectFirstIfEmpty: true)
         workspaceGrid.refreshWindowFocusState()
         return true
     }
@@ -11183,7 +11171,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .setTag(let tag): applyTag(tag, to: sel)
         case .editTags: showTagEditorPopover(for: sel)
         case .invertSelection: invertSelection()
-        case .selectSameType: selectSameType()
         case .imageTransform(let tr): transformSelectedImages(tr)
         case .convertImages: showConvertImages(entries: sel)
         case .compress: compressEntries(sel)
