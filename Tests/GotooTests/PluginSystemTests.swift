@@ -486,7 +486,7 @@ struct PluginSystemTests {
     }
 
     @MainActor
-    @Test("PluginManager returns installFailed when unzip fails to extract a .zip archive")
+    @Test("PluginManager rejects non-ZIP TAR archive masquerading as .zip before extraction")
     func managerFailingZipExtractionReturnsInstallFailed() throws {
         let workspace = try Self.makeTempWorkspace(prefix: "gotoo-manager-unzip-fail-test")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -497,7 +497,7 @@ struct PluginSystemTests {
         let sourceDir = workspace.appendingPathComponent("tar-src", isDirectory: true)
         try Self.writePluginFixture(at: sourceDir, id: "com.gotoo.badzip", name: "Bad Zip", version: "1.0.0")
 
-        // Valid tar archive with a .zip suffix passes tar -tvf safety validation, then fails in /usr/bin/unzip.
+        // Valid tar archive with a .zip suffix must be rejected fail-closed by ZIP header validation before extraction.
         let nonZipArchive = workspace.appendingPathComponent("not-a-zip.gotooplugin.zip")
         try Self.createTarArchive(from: sourceDir, to: nonZipArchive)
 
@@ -511,10 +511,10 @@ struct PluginSystemTests {
         )
 
         let result = manager.installPlugin(from: nonZipArchive)
-        if case .failure(.installFailed(let message)) = result {
+        if case .failure(.unsafeArchive(let message)) = result {
             #expect(!message.isEmpty)
         } else {
-            Issue.record("Expected installFailed when unzip fails to extract archive, got \(result)")
+            Issue.record("Expected unsafeArchive when non-ZIP archive has .zip suffix, got \(result)")
         }
     }
 

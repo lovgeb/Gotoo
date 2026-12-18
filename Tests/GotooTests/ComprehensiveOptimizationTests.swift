@@ -284,10 +284,10 @@ struct ComprehensiveOptimizationTests {
         withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
     }
 
-    private func writeMinimalZip(
+    private func makeMinimalZipData(
         entries: [(name: String, payload: Data, isSymlink: Bool)],
-        to url: URL
-    ) throws {
+        baseOffset: UInt32 = 0
+    ) -> Data {
         var localParts = Data()
         var centralParts = Data()
         let utf8Flag: UInt16 = 0x0800
@@ -295,7 +295,7 @@ struct ComprehensiveOptimizationTests {
 
         for entry in entries {
             let nameData = Data(entry.name.utf8)
-            let offset = UInt32(localParts.count)
+            let offset = baseOffset + UInt32(localParts.count)
             let checksum = crc32(entry.payload)
             let size = UInt32(entry.payload.count)
 
@@ -336,7 +336,7 @@ struct ComprehensiveOptimizationTests {
             centralParts.append(nameData)
         }
 
-        let cdOffset = UInt32(localParts.count)
+        let cdOffset = baseOffset + UInt32(localParts.count)
         let cdSize = UInt32(centralParts.count)
         var archive = localParts
         archive.append(centralParts)
@@ -349,6 +349,14 @@ struct ComprehensiveOptimizationTests {
         appendLE32(cdOffset, to: &archive)
         appendLE16(0, to: &archive)
 
+        return archive
+    }
+
+    private func writeMinimalZip(
+        entries: [(name: String, payload: Data, isSymlink: Bool)],
+        to url: URL
+    ) throws {
+        let archive = makeMinimalZipData(entries: entries)
         try archive.write(to: url)
     }
 
@@ -477,6 +485,146 @@ struct ComprehensiveOptimizationTests {
         if case .success = ArchiveBrowseService.validateSafeExtraction(of: collisionZip, to: dest) {
             Issue.record("Expected validateSafeExtraction to reject NFC/NFD symlink-file collision")
         }
+    }
+
+    private final class PluginSettingsBox: @unchecked Sendable {
+        var value: PluginSystemSettings
+        init(_ value: PluginSystemSettings) {
+            self.value = value
+        }
+    }
+
+    @MainActor
+    @Test("All ZIP extraction paths reject TAR+ZIP polyglot archives without writing files outside staging")
+    func archiveExtractionRejectsTarZipPolyglot() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let tarStage = dir.appendingPathComponent("tar-stage", isDirectory: true)
+        try fm.createDirectory(at: tarStage, withIntermediateDirectories: true)
+        try Data("benign".utf8).write(to: tarStage.appendingPathComponent("benign.txt"))
+
+        let benignTar = dir.appendingPathComponent("benign.tar")
+        #expect(try runArchiveTool("/usr/bin/tar", args: ["--format", "ustar", "-cf", benignTar.path, "benign.txt"], cwd: tarStage) == 0)
+
+        let tarData = try Data(contentsOf: benignTar)
+        let evilZipData = makeMinimalZipData(
+            entries: [
+                (name: "out", payload: Data("..".utf8), isSymlink: true),
+                (name: "out/pwned.txt", payload: Data("pwned".utf8), isSymlink: false),
+            ],
+            baseOffset: UInt32(tarData.count)
+        )
+
+        var polyglotData = tarData
+        polyglotData.append(evilZipData)
+        let polyglotZip = dir.appendingPathComponent("polyglot.zip")
+        try polyglotData.write(to: polyglotZip)
+
+        let nestedParent = dir.appendingPathComponent("nested-polyglot", isDirectory: true)
+        let dest = nestedParent.appendingPathComponent("dest", isDirectory: true)
+        try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+        let outerCanary = nestedParent.appendingPathComponent("pwned.txt")
+
+        if case .success = ArchiveBrowseService.validateSafeExtraction(of: polyglotZip, to: dest) {
+            Issue.record("Expected validateSafeExtraction to reject TAR+ZIP polyglot")
+        }
+
+        if case .success = ArchiveBrowseService.listEntries(in: polyglotZip) {
+            Issue.record("Expected listEntries to fail closed on TAR+ZIP polyglot")
+        }
+
+        if case .success = FileService.extract(FileService.makeEntry(for: polyglotZip), to: dest) {
+            Issue.record("Expected FileService.extract to reject TAR+ZIP polyglot")
+        }
+        #expect(!fm.fileExists(atPath: outerCanary.path))
+
+        if case .success = ArchiveBrowseService.extractSelected(["out", "out/pwned.txt"], from: polyglotZip, to: dest) {
+            Issue.record("Expected extractSelected to reject TAR+ZIP polyglot")
+        }
+        #expect(!fm.fileExists(atPath: outerCanary.path))
+
+        let backend = SystemAppInstallerBackend()
+        do {
+            try await backend.extractZipArchive(at: polyglotZip, to: dest)
+            Issue.record("Expected SystemAppInstallerBackend.extractZipArchive to reject TAR+ZIP polyglot")
+        } catch is AppInstallerError {
+            // Expected
+        }
+        #expect(!fm.fileExists(atPath: outerCanary.path))
+        #expect(try fm.contentsOfDirectory(atPath: dest.path).isEmpty)
+
+        let settingsBox = PluginSettingsBox(PluginSystemSettings(enabled: true))
+        let pluginWorkspace = dir.appendingPathComponent("plugin-polyglot", isDirectory: true)
+        let manager = PluginManager(
+            builtInDirectory: pluginWorkspace.appendingPathComponent("BuiltIn", isDirectory: true),
+            installedDirectory: pluginWorkspace.appendingPathComponent("Installed", isDirectory: true),
+            pluginDataDirectory: pluginWorkspace.appendingPathComponent("PluginData", isDirectory: true),
+            settingsProvider: { settingsBox.value },
+            settingsUpdater: { mutate in mutate(&settingsBox.value) }
+        )
+
+        let pluginInstallResult = manager.installPlugin(from: polyglotZip)
+        if case .failure(.unsafeArchive) = pluginInstallResult {
+            // Expected
+        } else {
+            Issue.record("Expected PluginManager.installPlugin to reject TAR+ZIP polyglot with unsafeArchive, got \(pluginInstallResult)")
+        }
+        #expect(!fm.fileExists(atPath: outerCanary.path))
+    }
+
+    @MainActor
+    @Test("PluginManager.installPlugin rejects ZIP archives containing any symlink entry")
+    func pluginManagerRejectsZipWithAnySymlink() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let manifestJSON = """
+            {
+              "schemaVersion": 1,
+              "id": "com.gotoo.symlinkplugin",
+              "name": "Symlink Plugin",
+              "version": "1.0.0",
+              "kind": ["widget"],
+              "slots": ["slot.rightPanel.tab"],
+              "widget": {
+                "entry": "ui/index.html",
+                "tabTitle": "Symlink",
+                "symbolName": "link",
+                "preferredMinWidth": 220
+              },
+              "permissions": ["theme.read"]
+            }
+            """
+        let symlinkPluginZip = dir.appendingPathComponent("symlink-plugin.zip")
+        try writeMinimalZip(
+            entries: [
+                (name: "manifest.json", payload: Data(manifestJSON.utf8), isSymlink: false),
+                (name: "ui/index.html", payload: Data("<!doctype html><html><body>ok</body></html>".utf8), isSymlink: false),
+                (name: "link.txt", payload: Data("manifest.json".utf8), isSymlink: true),
+            ],
+            to: symlinkPluginZip
+        )
+
+        let settingsBox = PluginSettingsBox(PluginSystemSettings(enabled: true))
+        let installedDir = dir.appendingPathComponent("Installed", isDirectory: true)
+        let manager = PluginManager(
+            builtInDirectory: dir.appendingPathComponent("BuiltIn", isDirectory: true),
+            installedDirectory: installedDir,
+            pluginDataDirectory: dir.appendingPathComponent("PluginData", isDirectory: true),
+            settingsProvider: { settingsBox.value },
+            settingsUpdater: { mutate in mutate(&settingsBox.value) }
+        )
+
+        let installResult = manager.installPlugin(from: symlinkPluginZip)
+        if case .failure(.unsafeArchive) = installResult {
+            // Expected
+        } else {
+            Issue.record("Expected PluginManager.installPlugin to reject ZIP containing symlink entry, got \(installResult)")
+        }
+        #expect(manager.plugin(id: "com.gotoo.symlinkplugin") == nil)
+        #expect(!FileManager.default.fileExists(atPath: installedDir.appendingPathComponent("com.gotoo.symlinkplugin").path))
     }
 
     @Test("SearchService.searchDirectory prevents symlink loops and matches ext filters")

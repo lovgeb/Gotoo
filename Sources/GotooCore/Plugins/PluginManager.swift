@@ -687,7 +687,11 @@ public final class PluginManager {
                 )
             }
 
-            if case .failure(let safetyErr) = ArchiveBrowseService.validateSafeExtraction(of: sourceURL, to: extractDir) {
+            if case .failure(let safetyErr) = ArchiveBrowseService.validateSafeExtraction(
+                of: sourceURL,
+                to: extractDir,
+                allowSymlinks: false
+            ) {
                 return .failure(.unsafeArchive(safetyErr.message))
             }
 
@@ -882,13 +886,14 @@ public final class PluginManager {
 
     private static func extractZipArchive(_ archiveURL: URL, to destination: URL) -> Result<Void, PluginValidationError> {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-        process.arguments = ["-o", "-q", "-d", destination.path, archiveURL.path]
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        process.arguments = ["-xf", archiveURL.path, "-C", destination.path]
         var env = ProcessInfo.processInfo.environment
         env["LC_ALL"] = "en_US.UTF-8"
         process.environment = env
 
         let stderrPipe = Pipe()
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = stderrPipe
 
@@ -896,7 +901,7 @@ public final class PluginManager {
             try process.run()
         } catch {
             DiagnosticsService.pluginLogger.error(
-                "Failed to launch unzip for plugin archive: \(error.localizedDescription, privacy: .public)"
+                "Failed to launch tar for plugin archive: \(error.localizedDescription, privacy: .public)"
             )
             return .failure(
                 .installFailed(
