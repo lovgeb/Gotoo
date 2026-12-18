@@ -1837,7 +1837,8 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
     }
 
     private func paneMoveLabel(for paneID: UUID, index: Int) -> String {
-        let displayPath = paneViews[paneID]?.header.currentDisplayPath
+        let displayPath =
+            paneViews[paneID]?.header.currentDisplayPath
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let shortName: String
         if displayPath.isEmpty {
