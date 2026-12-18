@@ -378,4 +378,376 @@ struct RemoteDragQuickLookSaveBackTests {
         #expect(panelOpened == false)
         #expect(state.statusMessage.contains("25 MB"))
     }
+
+    // MARK: - 5. Concurrent Remote Quick Look Downloads, Progressive Panel & Multi-Task Cancellation
+
+    private final class QuickLookConcurrencyProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var currentActive = 0
+        private var peakActive = 0
+        private var startedNames: [String] = []
+        private var partialURLs: [URL] = []
+
+        func enter(name: String) {
+            lock.withLock {
+                currentActive += 1
+                if currentActive > peakActive {
+                    peakActive = currentActive
+                }
+                startedNames.append(name)
+            }
+        }
+
+        func leave() {
+            lock.withLock {
+                currentActive = max(0, currentActive - 1)
+            }
+        }
+
+        func recordPartialURL(_ url: URL) {
+            lock.withLock {
+                partialURLs.append(url)
+            }
+        }
+
+        var maxActiveCount: Int {
+            lock.withLock { peakActive }
+        }
+
+        var startedCount: Int {
+            lock.withLock { startedNames.count }
+        }
+
+        var recordedPartialURLs: [URL] {
+            lock.withLock { partialURLs }
+        }
+    }
+
+    @Test("Remote Quick Look downloads uncached files concurrently bounded by TaskQueue.maxConcurrent with wall-clock speedup")
+    func remoteQuickLookConcurrentDownloadsBoundedAndFasterThanSerial() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        let origMaxConcurrent = TaskQueue.shared.maxConcurrent
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.remoteQuickLookTaskForTesting?.cancel()
+            TaskQueue.shared.cancelAll()
+            TaskQueue.shared.clearFinished()
+            TaskQueue.shared.maxConcurrent = origMaxConcurrent
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+            if QLPreviewPanel.sharedPreviewPanelExists() {
+                QLPreviewPanel.shared()?.orderOut(nil)
+            }
+            RemotePreviewCache.shared.clearAll()
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        TaskQueue.shared.cancelAll()
+        TaskQueue.shared.clearFinished()
+        TaskQueue.shared.maxConcurrent = 3
+
+        let sftpServer = ServerConnectionConfig(name: "Concurrent QL SFTP", kind: .sftp, host: "ql-concurrent.example.internal")
+        state.updateSettings { $0.savedServers.append(sftpServer) }
+        controller.bootstrap()
+        let paneID = try #require(state.activePane?.id)
+
+        var entries: [FileEntry] = []
+        for idx in 0..<6 {
+            let name = "file-\(idx).txt"
+            let url = try #require(NetworkService.buildSFTPURL(config: sftpServer, remotePath: "/batch/\(name)"))
+            entries.append(FileEntry(url: url, name: name, isDirectory: false, fileSize: 256, isRemote: true))
+        }
+
+        state.updatePane(id: paneID) { pane in
+            pane.activeServerID = sftpServer.id
+            pane.remotePath = "/batch"
+            pane.entries = entries
+            pane.selection = Set(entries.map(\.url))
+            pane.resolvedSelectedEntries = entries
+        }
+
+        let probe = QuickLookConcurrencyProbe()
+        var panelVisible = false
+        var panelEvents: [MainWindowController.QuickLookPanelActionForTesting] = []
+        controller.quickLookPanelVisibilityOverrideForTesting = { panelVisible }
+        controller.onQuickLookPanelEventForTesting = { event in
+            if case .open = event {
+                panelVisible = true
+            }
+            panelEvents.append(event)
+        }
+        controller.remoteQuickLookServerTransferOverrideForTesting = { entry, _, _, destURL, _ in
+            probe.enter(name: entry.name)
+            defer { probe.leave() }
+            Thread.sleep(forTimeInterval: 0.14)
+            do {
+                try FileManager.default.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("payload-\(entry.name)".utf8).write(to: destURL)
+                return .success(())
+            } catch {
+                return .failure(FileOpError(message: error.localizedDescription))
+            }
+        }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        controller.toggleQuickLookPanel()
+        let downloadTask = try #require(controller.remoteQuickLookTaskForTesting)
+        await downloadTask.value
+        let elapsed = start.duration(to: clock.now)
+
+        #expect(probe.startedCount == 6)
+        #expect(probe.maxActiveCount >= 2)
+        #expect(probe.maxActiveCount <= 3)
+        #expect(controller.resolvedQuickLookURLs().count == 6)
+        #expect(controller.activeRemoteQuickLookTaskIDsForTesting.isEmpty)
+        #expect(panelEvents.first == .open(itemCount: 1))
+        #expect(panelEvents.count == 6)
+        // 6 files x 140ms serially = 840ms; concurrency 3 completes in ~280ms.
+        #expect(elapsed < .milliseconds(720))
+    }
+
+    @Test("Remote Quick Look opens progressively on first ready file, reloads on subsequent completions, and does not reopen after close")
+    func remoteQuickLookProgressiveOpenReloadAndNoReopenAfterClose() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        let origMaxConcurrent = TaskQueue.shared.maxConcurrent
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        let midGate = DispatchSemaphore(value: 0)
+        let slowGate = DispatchSemaphore(value: 0)
+        let cachedBatchGate = DispatchSemaphore(value: 0)
+        defer {
+            midGate.signal()
+            slowGate.signal()
+            cachedBatchGate.signal()
+            controller.remoteQuickLookTaskForTesting?.cancel()
+            TaskQueue.shared.cancelAll()
+            TaskQueue.shared.clearFinished()
+            TaskQueue.shared.maxConcurrent = origMaxConcurrent
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+            if QLPreviewPanel.sharedPreviewPanelExists() {
+                QLPreviewPanel.shared()?.orderOut(nil)
+            }
+            RemotePreviewCache.shared.clearAll()
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        TaskQueue.shared.cancelAll()
+        TaskQueue.shared.clearFinished()
+        TaskQueue.shared.maxConcurrent = 3
+
+        let sftpServer = ServerConnectionConfig(name: "Progressive QL SFTP", kind: .sftp, host: "ql-progressive.example.internal")
+        state.updateSettings { $0.savedServers.append(sftpServer) }
+        controller.bootstrap()
+        let paneID = try #require(state.activePane?.id)
+
+        // Part A: All uncached, staggered completions; user closes panel before the last file finishes.
+        let fastURL = try #require(NetworkService.buildSFTPURL(config: sftpServer, remotePath: "/prog/fast.txt"))
+        let midURL = try #require(NetworkService.buildSFTPURL(config: sftpServer, remotePath: "/prog/mid.txt"))
+        let slowURL = try #require(NetworkService.buildSFTPURL(config: sftpServer, remotePath: "/prog/slow.txt"))
+        let fastEntry = FileEntry(url: fastURL, name: "fast.txt", isDirectory: false, fileSize: 64, isRemote: true)
+        let midEntry = FileEntry(url: midURL, name: "mid.txt", isDirectory: false, fileSize: 64, isRemote: true)
+        let slowEntry = FileEntry(url: slowURL, name: "slow.txt", isDirectory: false, fileSize: 64, isRemote: true)
+
+        state.updatePane(id: paneID) { pane in
+            pane.activeServerID = sftpServer.id
+            pane.remotePath = "/prog"
+            pane.entries = [fastEntry, midEntry, slowEntry]
+            pane.selection = Set([fastURL, midURL, slowURL])
+            pane.resolvedSelectedEntries = [fastEntry, midEntry, slowEntry]
+        }
+
+        var panelVisible = false
+        var panelEvents: [MainWindowController.QuickLookPanelActionForTesting] = []
+        controller.quickLookPanelVisibilityOverrideForTesting = { panelVisible }
+        controller.onQuickLookPanelEventForTesting = { event in
+            if case .open = event {
+                panelVisible = true
+            }
+            panelEvents.append(event)
+        }
+        controller.remoteQuickLookServerTransferOverrideForTesting = { entry, _, _, destURL, _ in
+            if entry.name == "mid.txt" {
+                _ = midGate.wait(timeout: .now() + 5)
+            } else if entry.name == "slow.txt" {
+                _ = slowGate.wait(timeout: .now() + 5)
+            } else if entry.name == "pending.txt" {
+                _ = cachedBatchGate.wait(timeout: .now() + 5)
+            }
+            do {
+                try FileManager.default.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("content-\(entry.name)".utf8).write(to: destURL)
+                return .success(())
+            } catch {
+                return .failure(FileOpError(message: error.localizedDescription))
+            }
+        }
+
+        controller.toggleQuickLookPanel()
+        let firstBatchTask = try #require(controller.remoteQuickLookTaskForTesting)
+
+        for _ in 0..<60 where panelEvents.isEmpty {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(panelEvents == [.open(itemCount: 1)])
+        #expect(controller.resolvedQuickLookURLs().count == 1)
+
+        midGate.signal()
+        for _ in 0..<60 where panelEvents.count < 2 {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(panelEvents == [.open(itemCount: 1), .reload(itemCount: 2)])
+
+        // Simulate user closing QLPreviewPanel before slow.txt finishes; it must not reopen or reload.
+        panelVisible = false
+        slowGate.signal()
+        await firstBatchTask.value
+        #expect(controller.resolvedQuickLookURLs().count == 3)
+        #expect(panelEvents == [.open(itemCount: 1), .reload(itemCount: 2)])
+
+        // Part B: Selection with an already-cached file opens immediately while uncached download is in flight.
+        panelEvents.removeAll()
+        panelVisible = false
+        let cachedURL = try #require(NetworkService.buildSFTPURL(config: sftpServer, remotePath: "/prog/cached.txt"))
+        let pendingURL = try #require(NetworkService.buildSFTPURL(config: sftpServer, remotePath: "/prog/pending.txt"))
+        let cachedEntry = FileEntry(url: cachedURL, name: "cached.txt", isDirectory: false, fileSize: 64, isRemote: true)
+        let pendingEntry = FileEntry(url: pendingURL, name: "pending.txt", isDirectory: false, fileSize: 64, isRemote: true)
+
+        let cachedKey = MainWindowController.makeRemotePreviewCacheKey(for: cachedEntry, serverID: sftpServer.id)
+        let preCachedLocalURL = RemotePreviewCache.shared.allocateDestinationURL(for: cachedKey, filename: "cached.txt", sessionID: paneID)
+        try FileManager.default.createDirectory(at: preCachedLocalURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("pre-cached".utf8).write(to: preCachedLocalURL)
+        RemotePreviewCache.shared.commitMaterializedFile(key: cachedKey, fileURL: preCachedLocalURL, sessionID: paneID)
+
+        state.updatePane(id: paneID) { pane in
+            pane.entries = [cachedEntry, pendingEntry]
+            pane.selection = Set([cachedURL, pendingURL])
+            pane.resolvedSelectedEntries = [cachedEntry, pendingEntry]
+        }
+
+        controller.toggleQuickLookPanel()
+        let secondBatchTask = try #require(controller.remoteQuickLookTaskForTesting)
+        for _ in 0..<60 where panelEvents.isEmpty {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(panelEvents == [.open(itemCount: 1)])
+
+        cachedBatchGate.signal()
+        await secondBatchTask.value
+        #expect(panelEvents == [.open(itemCount: 1), .reload(itemCount: 2)])
+    }
+
+    @Test("Changing selection cancels all active remote Quick Look tasks and prevents scheduling remaining targets")
+    func remoteQuickLookCancelsAllActiveTasksOnSelectionChange() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        let origMaxConcurrent = TaskQueue.shared.maxConcurrent
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.remoteQuickLookTaskForTesting?.cancel()
+            TaskQueue.shared.cancelAll()
+            TaskQueue.shared.clearFinished()
+            TaskQueue.shared.maxConcurrent = origMaxConcurrent
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+            if QLPreviewPanel.sharedPreviewPanelExists() {
+                QLPreviewPanel.shared()?.orderOut(nil)
+            }
+            RemotePreviewCache.shared.clearAll()
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        TaskQueue.shared.cancelAll()
+        TaskQueue.shared.clearFinished()
+        TaskQueue.shared.maxConcurrent = 3
+
+        let sftpServer = ServerConnectionConfig(name: "Cancel QL SFTP", kind: .sftp, host: "ql-cancel.example.internal")
+        state.updateSettings { $0.savedServers.append(sftpServer) }
+        controller.bootstrap()
+        let paneID = try #require(state.activePane?.id)
+
+        var entries: [FileEntry] = []
+        for idx in 0..<6 {
+            let name = "cancel-\(idx).bin"
+            let url = try #require(NetworkService.buildSFTPURL(config: sftpServer, remotePath: "/cancel/\(name)"))
+            entries.append(FileEntry(url: url, name: name, isDirectory: false, fileSize: 512, isRemote: true))
+        }
+
+        state.updatePane(id: paneID) { pane in
+            pane.activeServerID = sftpServer.id
+            pane.remotePath = "/cancel"
+            pane.entries = entries
+            pane.selection = Set(entries.map(\.url))
+            pane.resolvedSelectedEntries = entries
+        }
+
+        let probe = QuickLookConcurrencyProbe()
+        controller.quickLookPanelVisibilityOverrideForTesting = { false }
+        controller.onQuickLookPanelEventForTesting = { _ in }
+        controller.remoteQuickLookServerTransferOverrideForTesting = { entry, _, _, destURL, item in
+            probe.enter(name: entry.name)
+            defer { probe.leave() }
+            try? FileManager.default.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data("partial".utf8).write(to: destURL)
+            probe.recordPartialURL(destURL)
+            let deadline = Date().addingTimeInterval(5.0)
+            while !item.isCancelled && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            return item.isCancelled ? .failure(FileOpError(message: "已取消下载")) : .success(())
+        }
+
+        controller.toggleQuickLookPanel()
+        let batchTask = try #require(controller.remoteQuickLookTaskForTesting)
+
+        for _ in 0..<80 where controller.activeRemoteQuickLookTaskIDsForTesting.count < 3 || probe.startedCount < 3 {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let activeIDsBeforeCancel = controller.activeRemoteQuickLookTaskIDsForTesting
+        #expect(activeIDsBeforeCancel.count >= 2)
+        let trackedTaskItems = TaskQueue.shared.tasks.filter { activeIDsBeforeCancel.contains($0.id) }
+        #expect(trackedTaskItems.count == activeIDsBeforeCancel.count)
+
+        controller.handleSelectionChangedForTesting(paneID: paneID, entries: [])
+        #expect(controller.activeRemoteQuickLookTaskIDsForTesting.isEmpty)
+        for item in trackedTaskItems {
+            #expect(item.isCancelled == true)
+        }
+
+        await batchTask.value
+        for _ in 0..<40 where probe.recordedPartialURLs.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        #expect(probe.startedCount < 6)
+        for partialURL in probe.recordedPartialURLs {
+            #expect(!FileManager.default.fileExists(atPath: partialURL.path))
+        }
+    }
 }
