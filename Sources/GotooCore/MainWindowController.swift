@@ -194,8 +194,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     nonisolated(unsafe) private var screenParamsObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var archiveQuickLookTask: Task<Void, Never>?
     nonisolated(unsafe) private var remoteQuickLookTask: Task<Void, Never>?
-    private var remoteQuickLookTaskItem: TaskQueue.TaskItem?
+    private var remoteQuickLookTaskItems: [UUID: TaskQueue.TaskItem] = [:]
     private var remoteQuickLookGeneration: UInt64 = 0
+    internal enum QuickLookPanelActionForTesting: Equatable, Sendable {
+        case open(itemCount: Int)
+        case reload(itemCount: Int)
+    }
+    internal var remoteQuickLookServerTransferOverrideForTesting: (@Sendable (FileEntry, ServerConnectionConfig, String, URL, TaskQueue.TaskItem) -> OpResult)?
+    internal var quickLookPanelVisibilityOverrideForTesting: (() -> Bool)?
+    internal var onQuickLookPanelEventForTesting: ((QuickLookPanelActionForTesting) -> Void)?
+    internal var activeRemoteQuickLookTaskIDsForTesting: Set<UUID> {
+        Set(remoteQuickLookTaskItems.keys)
+    }
+    internal var remoteQuickLookTaskForTesting: Task<Void, Never>? {
+        remoteQuickLookTask
+    }
     private var activeSaveBackUploadPaths: Set<String> = []
     private var pendingSaveBackSessionsByPath: [String: RemoteEditSession] = [:]
 
@@ -6251,20 +6264,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             handleFileAssociationRouting(for: entries)
             syncStatusBarOnly()
             quickLookOverrideURLs = nil
-            if QLPreviewPanel.sharedPreviewPanelExists(),
-                let panel = QLPreviewPanel.shared(),
-                panel.isVisible
-            {
+            if isQuickLookPanelVisible() {
                 cancelRemoteQuickLookDownload()
                 if entries.contains(where: { !$0.isDirectory && ArchiveLocationURL.isArchiveURL($0.url) }) {
                     materializeArchiveSelectionForQuickLook(openPanelWhenReady: false)
                 } else if hasRemoteQuickLookCandidate(in: entries) {
                     materializeRemoteSelectionForQuickLook(openPanelWhenReady: false)
                 } else if resolvedQuickLookURLs().isEmpty {
-                    panel.orderOut(nil)
+                    if onQuickLookPanelEventForTesting == nil {
+                        QLPreviewPanel.shared()?.orderOut(nil)
+                    }
+                } else if let onPanelEvent = onQuickLookPanelEventForTesting {
+                    onPanelEvent(.reload(itemCount: resolvedQuickLookURLs().count))
                 } else {
-                    panel.reloadData()
+                    QLPreviewPanel.shared()?.reloadData()
                 }
+            } else if remoteQuickLookTask != nil {
+                cancelRemoteQuickLookDownload()
             }
         }
     }
@@ -8679,7 +8695,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private enum RemoteQuickLookTarget {
+    private nonisolated static let quickLookDownloadCancelledResult: OpResult = .failure(FileOpError(message: "已取消下载"))
+
+    private enum RemoteQuickLookTarget: Sendable {
         case server(
             entry: FileEntry,
             config: ServerConnectionConfig,
@@ -8689,12 +8707,49 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case cloud(entry: FileEntry, account: CloudDriveAccount)
     }
 
+    private func isQuickLookPanelVisible() -> Bool {
+        if let override = quickLookPanelVisibilityOverrideForTesting {
+            return override()
+        }
+        return QLPreviewPanel.sharedPreviewPanelExists() && (QLPreviewPanel.shared()?.isVisible == true)
+    }
+
+    private func presentOrReloadQuickLookPanel(
+        openIfNotPresented: Bool,
+        hasPresentedPanel: inout Bool
+    ) {
+        let resolvedCount = resolvedQuickLookURLs().count
+        guard resolvedCount > 0 else { return }
+
+        if let onPanelEvent = onQuickLookPanelEventForTesting {
+            if openIfNotPresented && !hasPresentedPanel {
+                hasPresentedPanel = true
+                onPanelEvent(.open(itemCount: resolvedCount))
+            } else if isQuickLookPanelVisible() {
+                onPanelEvent(.reload(itemCount: resolvedCount))
+            }
+            return
+        }
+
+        guard let panel = QLPreviewPanel.shared() else { return }
+        if openIfNotPresented && !hasPresentedPanel {
+            if !panel.isVisible {
+                panel.makeKeyAndOrderFront(nil)
+            }
+            panel.reloadData()
+            hasPresentedPanel = true
+        } else if panel.isVisible {
+            panel.reloadData()
+        }
+    }
+
     private func cancelRemoteQuickLookDownload() {
         remoteQuickLookGeneration &+= 1
         remoteQuickLookTask?.cancel()
         remoteQuickLookTask = nil
-        if let activeTask = remoteQuickLookTaskItem {
-            remoteQuickLookTaskItem = nil
+        let activeTasks = Array(remoteQuickLookTaskItems.values)
+        remoteQuickLookTaskItems.removeAll()
+        for activeTask in activeTasks {
             TaskQueue.shared.cancel(activeTask)
         }
     }
@@ -8806,17 +8861,72 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         remoteQuickLookTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var firstError: String?
-            for target in uncachedTargets {
-                if Task.isCancelled || self.remoteQuickLookGeneration != generation { return }
-                let res = await self.downloadRemoteItemForQuickLook(target: target, paneID: paneID)
-                if Task.isCancelled || self.remoteQuickLookGeneration != generation { return }
-                if case .failure(let err) = res, firstError == nil {
-                    firstError = err.message
+            var hasPresentedPanel = false
+
+            if !self.resolvedQuickLookURLs().isEmpty {
+                self.presentOrReloadQuickLookPanel(
+                    openIfNotPresented: openPanelWhenReady,
+                    hasPresentedPanel: &hasPresentedPanel
+                )
+            }
+
+            let maxConcurrency = max(1, TaskQueue.shared.maxConcurrent)
+            var nextIndex = 0
+
+            await withTaskGroup(of: OpResult.self) { group in
+                let initialCount = min(maxConcurrency, uncachedTargets.count)
+                while nextIndex < initialCount {
+                    guard !Task.isCancelled, self.remoteQuickLookGeneration == generation else {
+                        group.cancelAll()
+                        break
+                    }
+                    let target = uncachedTargets[nextIndex]
+                    nextIndex += 1
+                    group.addTask { [weak self] in
+                        guard let self else {
+                            return Self.quickLookDownloadCancelledResult
+                        }
+                        return await self.downloadRemoteItemForQuickLook(target: target, paneID: paneID)
+                    }
+                }
+
+                for await res in group {
+                    guard !Task.isCancelled, self.remoteQuickLookGeneration == generation else {
+                        group.cancelAll()
+                        break
+                    }
+                    switch res {
+                    case .success:
+                        if !self.resolvedQuickLookURLs().isEmpty {
+                            self.presentOrReloadQuickLookPanel(
+                                openIfNotPresented: openPanelWhenReady,
+                                hasPresentedPanel: &hasPresentedPanel
+                            )
+                        }
+                    case .failure(let err):
+                        if firstError == nil {
+                            firstError = err.message
+                        }
+                    }
+                    if nextIndex < uncachedTargets.count,
+                        !Task.isCancelled,
+                        self.remoteQuickLookGeneration == generation
+                    {
+                        let target = uncachedTargets[nextIndex]
+                        nextIndex += 1
+                        group.addTask { [weak self] in
+                            guard let self else {
+                                return Self.quickLookDownloadCancelledResult
+                            }
+                            return await self.downloadRemoteItemForQuickLook(target: target, paneID: paneID)
+                        }
+                    }
                 }
             }
+
             guard !Task.isCancelled, self.remoteQuickLookGeneration == generation else { return }
             self.remoteQuickLookTask = nil
-            self.remoteQuickLookTaskItem = nil
+            self.remoteQuickLookTaskItems.removeAll()
 
             let resolved = self.resolvedQuickLookURLs()
             if resolved.isEmpty {
@@ -8832,11 +8942,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let limitMB = maxAutoBytes / (1024 * 1024)
                 self.state.setStatus("已跳过超过 \(limitMB) MB 的文件：\(oversized)", severity: .info)
             }
-            if let panel = QLPreviewPanel.shared() {
-                if openPanelWhenReady && !panel.isVisible {
-                    panel.makeKeyAndOrderFront(nil)
-                }
-                panel.reloadData()
+            if openPanelWhenReady && !hasPresentedPanel {
+                self.presentOrReloadQuickLookPanel(
+                    openIfNotPresented: true,
+                    hasPresentedPanel: &hasPresentedPanel
+                )
             }
         }
     }
@@ -8845,6 +8955,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         target: RemoteQuickLookTarget,
         paneID: UUID
     ) async -> OpResult {
+        guard !Task.isCancelled else {
+            return Self.quickLookDownloadCancelledResult
+        }
         switch target {
         case .server(let entry, let config, let remotePath, let cacheKey):
             let destURL = RemotePreviewCache.shared.allocateDestinationURL(
@@ -8854,6 +8967,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             )
             let password = KeychainHelper.loadPassword(account: config.id.uuidString)
             let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
+            let transferOverride = remoteQuickLookServerTransferOverrideForTesting
+            var trackedTaskID: UUID?
             let res: OpResult = await withCheckedContinuation { continuation in
                 let contBox = QuickLookTransferContinuationBox(continuation)
                 let listenerHandle = QuickLookListenerHandle()
@@ -8861,60 +8976,71 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     kind: .download,
                     title: "快速查看 \(entry.name)",
                     destination: destURL
-                ) { item, onProgress in
+                ) { [weak self] item, onProgress in
                     let transferResult: OpResult
-                    switch config.kind {
-                    case .webdav:
-                        transferResult = NetworkService.downloadWebDAVStreaming(
-                            config: config,
-                            remotePath: remotePath,
-                            password: password,
-                            to: destURL,
-                            tailscaleRoute: tailscaleRoute,
-                            onProgress: onProgress,
-                            onTaskCreated: { urlTask in
-                                item.bindURLSessionTask(urlTask)
-                            }
-                        )
-                    case .sftp:
-                        transferResult = NetworkService.downloadSFTP(
-                            config: config,
-                            remotePath: remotePath,
-                            to: destURL,
-                            password: password,
-                            tailscaleRoute: tailscaleRoute,
-                            onProgress: onProgress,
-                            onProcessCreated: { proc in
-                                item.bindSubprocess(proc)
-                            }
-                        )
-                    default:
-                        transferResult = .failure(FileOpError(message: "当前协议暂不支持快速查看"))
+                    if let transferOverride {
+                        transferResult = transferOverride(entry, config, remotePath, destURL, item)
+                    } else {
+                        switch config.kind {
+                        case .webdav:
+                            transferResult = NetworkService.downloadWebDAVStreaming(
+                                config: config,
+                                remotePath: remotePath,
+                                password: password,
+                                to: destURL,
+                                tailscaleRoute: tailscaleRoute,
+                                onProgress: onProgress,
+                                onTaskCreated: { urlTask in
+                                    item.bindURLSessionTask(urlTask)
+                                }
+                            )
+                        case .sftp:
+                            transferResult = NetworkService.downloadSFTP(
+                                config: config,
+                                remotePath: remotePath,
+                                to: destURL,
+                                password: password,
+                                tailscaleRoute: tailscaleRoute,
+                                onProgress: onProgress,
+                                onProcessCreated: { proc in
+                                    item.bindSubprocess(proc)
+                                }
+                            )
+                        default:
+                            transferResult = .failure(FileOpError(message: "当前协议暂不支持快速查看"))
+                        }
                     }
                     let wasCancelled = item.isCancelled
+                    let itemID = item.id
                     Task { @MainActor in
                         listenerHandle.clear()
+                        self?.remoteQuickLookTaskItems.removeValue(forKey: itemID)
                         if wasCancelled {
                             RemotePreviewCache.shared.cleanupPartialFile(at: destURL)
-                            contBox.resume(returning: .failure(FileOpError(message: "已取消下载")))
+                            contBox.resume(returning: Self.quickLookDownloadCancelledResult)
                         } else {
                             contBox.resume(returning: transferResult)
                         }
                     }
                     return transferResult
                 }
-                self.remoteQuickLookTaskItem = taskItem
-                listenerHandle.id = TaskQueue.shared.addChangeListener { [weak taskItem] in
+                trackedTaskID = taskItem.id
+                self.remoteQuickLookTaskItems[taskItem.id] = taskItem
+                listenerHandle.id = TaskQueue.shared.addChangeListener { [weak self, weak taskItem] in
                     guard let taskItem else {
                         listenerHandle.clear()
                         return
                     }
                     if case .cancelled = taskItem.state {
                         listenerHandle.clear()
+                        self?.remoteQuickLookTaskItems.removeValue(forKey: taskItem.id)
                         RemotePreviewCache.shared.cleanupPartialFile(at: destURL)
-                        contBox.resume(returning: .failure(FileOpError(message: "已取消下载")))
+                        contBox.resume(returning: Self.quickLookDownloadCancelledResult)
                     }
                 }
+            }
+            if let trackedTaskID {
+                remoteQuickLookTaskItems.removeValue(forKey: trackedTaskID)
             }
             if case .success = res, FileManager.default.fileExists(atPath: destURL.path) {
                 RemotePreviewCache.shared.commitMaterializedFile(key: cacheKey, fileURL: destURL, sessionID: paneID)
@@ -8926,6 +9052,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .cloud(let entry, let account):
             let service = state.cloudDriveService
             let cachedURL = service.cachedFileURL(account: account, entry: entry)
+            var trackedTaskID: UUID?
             let res: OpResult = await withCheckedContinuation { continuation in
                 let contBox = QuickLookTransferContinuationBox(continuation)
                 let listenerHandle = QuickLookListenerHandle()
@@ -8933,7 +9060,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     kind: .download,
                     title: "快速查看 \(entry.name)",
                     destination: cachedURL
-                ) { item, onProgress in
+                ) { [weak self] item, onProgress in
                     let onTask: @Sendable (URLSessionTask) -> Void = { urlTask in
                         item.bindURLSessionTask(urlTask)
                     }
@@ -8945,29 +9072,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     )
                     let opRes = matRes.map { _ in () }
                     let wasCancelled = item.isCancelled
+                    let itemID = item.id
                     await MainActor.run {
                         listenerHandle.clear()
+                        self?.remoteQuickLookTaskItems.removeValue(forKey: itemID)
                         if wasCancelled {
                             try? FileManager.default.removeItem(at: cachedURL)
-                            contBox.resume(returning: .failure(FileOpError(message: "已取消下载")))
+                            contBox.resume(returning: Self.quickLookDownloadCancelledResult)
                         } else {
                             contBox.resume(returning: opRes)
                         }
                     }
                     return opRes
                 }
-                self.remoteQuickLookTaskItem = taskItem
-                listenerHandle.id = TaskQueue.shared.addChangeListener { [weak taskItem] in
+                trackedTaskID = taskItem.id
+                self.remoteQuickLookTaskItems[taskItem.id] = taskItem
+                listenerHandle.id = TaskQueue.shared.addChangeListener { [weak self, weak taskItem] in
                     guard let taskItem else {
                         listenerHandle.clear()
                         return
                     }
                     if case .cancelled = taskItem.state {
                         listenerHandle.clear()
+                        self?.remoteQuickLookTaskItems.removeValue(forKey: taskItem.id)
                         try? FileManager.default.removeItem(at: cachedURL)
-                        contBox.resume(returning: .failure(FileOpError(message: "已取消下载")))
+                        contBox.resume(returning: Self.quickLookDownloadCancelledResult)
                     }
                 }
+            }
+            if let trackedTaskID {
+                remoteQuickLookTaskItems.removeValue(forKey: trackedTaskID)
             }
             if case .failure = res {
                 try? FileManager.default.removeItem(at: cachedURL)
