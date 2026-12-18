@@ -175,6 +175,7 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
     public var localDevPluginPaths: [String] = []
     public var disabledPluginIDs: [String] = []
     public var activeRightPanelPluginID: String? = nil
+    public var approvedPermissionsByPluginID: [String: [String]] = [:]
 
     public init(
         enabled: Bool = true,
@@ -185,7 +186,8 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
         verbosePluginLogging: Bool = false,
         localDevPluginPaths: [String] = [],
         disabledPluginIDs: [String] = [],
-        activeRightPanelPluginID: String? = nil
+        activeRightPanelPluginID: String? = nil,
+        approvedPermissionsByPluginID: [String: [String]] = [:]
     ) {
         self.enabled = enabled
         self.allowCommunityPlugins = allowCommunityPlugins
@@ -198,6 +200,7 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
         self.disabledPluginIDs = Self.normalizedPluginIDs(disabledPluginIDs)
         let cleanActive = activeRightPanelPluginID?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.activeRightPanelPluginID = (cleanActive?.isEmpty == false) ? cleanActive : nil
+        self.approvedPermissionsByPluginID = Self.normalizedApprovedPermissionsMap(approvedPermissionsByPluginID)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -210,6 +213,7 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
         case localDevPluginPaths
         case disabledPluginIDs
         case activeRightPanelPluginID
+        case approvedPermissionsByPluginID
     }
 
     public init(from decoder: Decoder) throws {
@@ -229,6 +233,8 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
         let rawActive = (try c.decodeIfPresent(String.self, forKey: .activeRightPanelPluginID))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         activeRightPanelPluginID = (rawActive?.isEmpty == false) ? rawActive : nil
+        let rawApproved = try c.decodeIfPresent([String: [String]].self, forKey: .approvedPermissionsByPluginID) ?? [:]
+        approvedPermissionsByPluginID = Self.normalizedApprovedPermissionsMap(rawApproved)
     }
 
     public func isPluginEnabled(_ pluginID: String) -> Bool {
@@ -245,6 +251,40 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
         } else if !disabledPluginIDs.contains(clean) {
             disabledPluginIDs.append(clean)
         }
+    }
+
+    public func approvedPermissions(for pluginID: String) -> Set<PluginPermission> {
+        let clean = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let rawList = approvedPermissionsByPluginID[clean] else { return [] }
+        return Set(rawList.compactMap(PluginPermission.init(rawValue:)))
+    }
+
+    public func isPermissionEffective(_ permission: PluginPermission, for plugin: LoadedPlugin) -> Bool {
+        guard plugin.manifest.hasPermission(permission) else { return false }
+        switch plugin.source {
+        case .builtIn, .localDev:
+            return true
+        case .installed:
+            return approvedPermissions(for: plugin.id).contains(permission)
+        }
+    }
+
+    public func unapprovedPermissions(for plugin: LoadedPlugin) -> [PluginPermission] {
+        guard plugin.source == .installed else { return [] }
+        let approved = approvedPermissions(for: plugin.id)
+        return plugin.manifest.permissions.filter { !approved.contains($0) }
+    }
+
+    public mutating func setApprovedPermissions(_ permissions: [PluginPermission], for pluginID: String) {
+        let clean = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        approvedPermissionsByPluginID[clean] = Self.normalizedPermissionRawValues(permissions.map(\.rawValue))
+    }
+
+    public mutating func revokeApprovedPermissions(for pluginID: String) {
+        let clean = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        approvedPermissionsByPluginID.removeValue(forKey: clean)
     }
 
     public mutating func addLocalDevPluginPaths(_ newPaths: [String]) {
@@ -283,6 +323,28 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
             if !clean.isEmpty, seen.insert(clean).inserted {
                 result.append(clean)
             }
+        }
+        return result
+    }
+
+    private static func normalizedPermissionRawValues(_ rawValues: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in rawValues {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty, seen.insert(clean).inserted {
+                result.append(clean)
+            }
+        }
+        return result
+    }
+
+    private static func normalizedApprovedPermissionsMap(_ rawMap: [String: [String]]) -> [String: [String]] {
+        var result: [String: [String]] = [:]
+        for (rawKey, rawPermissions) in rawMap {
+            let cleanKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanKey.isEmpty else { continue }
+            result[cleanKey] = normalizedPermissionRawValues(rawPermissions)
         }
         return result
     }

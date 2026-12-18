@@ -59,6 +59,15 @@ public enum PluginPermission: String, CaseIterable, Codable, Hashable, Sendable 
             return GotooL10n.text("plugin.permission.networkOutbound", defaultValue: "Access external network")
         }
     }
+
+    public var isSensitive: Bool {
+        switch self {
+        case .networkOutbound, .workspaceSaveFile, .workspaceReadMetadata:
+            return true
+        case .themeRead, .workspaceChooseFolder, .storageLocal, .clipboardWrite, .uiStatus, .remindersSchedule, .aiChat, .mcpInvoke:
+            return false
+        }
+    }
 }
 
 /// 插件设置项默认值的轻量 JSON 值封装。
@@ -315,6 +324,8 @@ public enum PluginValidationError: Error, LocalizedError, Equatable, Sendable {
     case manifestDecodeFailed(String)
     case unsupportedSchemaVersion(Int)
     case invalidPluginID(String)
+    case reservedPluginID(String)
+    case pluginAlreadyInstalled(String)
     case missingRequiredField(String)
     case invalidSlotConfiguration(String)
     case unsafeRelativePath(String)
@@ -353,6 +364,22 @@ public enum PluginValidationError: Error, LocalizedError, Equatable, Sendable {
                 format: GotooL10n.text(
                     "plugin.validation.invalidPluginID",
                     defaultValue: "Invalid plugin ID \"%@\" (must use reverse-DNS format such as com.example.plugin)"
+                ),
+                id
+            )
+        case .reservedPluginID(let id):
+            return String(
+                format: GotooL10n.text(
+                    "plugin.validation.reservedPluginID",
+                    defaultValue: "Plugin ID \"%@\" is reserved for built-in or official Gotoo plugins"
+                ),
+                id
+            )
+        case .pluginAlreadyInstalled(let id):
+            return String(
+                format: GotooL10n.text(
+                    "plugin.validation.pluginAlreadyInstalled",
+                    defaultValue: "Plugin \"%@\" is already installed; explicit confirmation is required to replace it"
                 ),
                 id
             )
@@ -429,6 +456,7 @@ public struct PluginManifest: Codable, Hashable, Sendable {
     public static let supportedSchemaVersion = 1
     public static let maxManifestByteSize = 1_048_576
     public static let defaultSymbolName = "puzzlepiece.extension"
+    public static let reservedNamespacePrefix = "com.gotoo."
 
     public let schemaVersion: Int
     public let id: String
@@ -648,6 +676,12 @@ public struct PluginManifest: Codable, Hashable, Sendable {
         guard !id.isEmpty, id.count <= 128 else { return false }
         let pattern = #"^[a-z0-9]+(\.[a-z0-9-]+)+$"#
         return id.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    /// 检查插件 ID 是否属于官方保留的 `com.gotoo.*` 命名空间。
+    public static func isReservedNamespacePluginID(_ id: String) -> Bool {
+        let lowered = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lowered == "com.gotoo" || lowered.hasPrefix(reservedNamespacePrefix)
     }
 
     /// 检查 `candidate` 的规范化路径是否严格位于 `root` 之内（防止前缀碰撞如 `/a/b2` 命中 `/a/b`）。

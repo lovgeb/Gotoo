@@ -78,13 +78,23 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
     public static let maxAssetByteSize = 32 * 1024 * 1024
 
     public let plugin: LoadedPlugin
+    private var pluginSystemSettings: PluginSystemSettings
     private let fileManager: FileManager
     private var stoppedTasks: Set<ObjectIdentifier> = []
 
-    public init(plugin: LoadedPlugin, fileManager: FileManager = .default) {
+    public init(
+        plugin: LoadedPlugin,
+        pluginSystemSettings: PluginSystemSettings = AppState.shared.settings.pluginSystem,
+        fileManager: FileManager = .default
+    ) {
         self.plugin = plugin
+        self.pluginSystemSettings = pluginSystemSettings
         self.fileManager = fileManager
         super.init()
+    }
+
+    public func updatePluginSystemSettings(_ settings: PluginSystemSettings) {
+        pluginSystemSettings = settings
     }
 
     /// 构造插件微件入口 URL：`gotoo-plugin://<plugin-id>/<entry>`。
@@ -110,10 +120,11 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
         return true
     }
 
-    /// 根据插件权限生成严格内容安全策略（无 `network.outbound` 时强制 `connect-src 'none'`）。
+    /// 根据插件已生效权限生成严格内容安全策略（未声明或未获用户批准 `network.outbound` 时强制 `connect-src 'none'`）。
     public func contentSecurityPolicy() -> String {
         let origin = "\(Self.scheme)://\(plugin.id)"
-        let connectSrc = plugin.manifest.hasPermission(.networkOutbound) ? "\(origin) https:" : "'none'"
+        let hasOutbound = pluginSystemSettings.isPermissionEffective(.networkOutbound, for: plugin)
+        let connectSrc = hasOutbound ? "\(origin) https:" : "'none'"
         return
             "default-src \(origin); script-src \(origin); style-src \(origin) 'unsafe-inline'; "
             + "img-src \(origin) data: blob:; font-src \(origin) data:; "

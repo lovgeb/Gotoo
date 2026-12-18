@@ -151,6 +151,10 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         currentSettings.pluginSystem = pluginSettings
     }
 
+    public func hasEffectivePermission(_ permission: PluginPermission) -> Bool {
+        currentSettings.pluginSystem.isPermissionEffective(permission, for: plugin)
+    }
+
     /// 登记宿主推送打开的单个安全文件并授予本次会话原地覆写资格（仅限该 canonical 路径）。
     public func registerHostOpenedFile(canonicalURL: URL, payload: [String: Any]) {
         let canonical = PrivacyGuard.canonicalFileURL(canonicalURL) ?? canonicalURL.standardizedFileURL
@@ -323,13 +327,13 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         let channelLiteral = Self.jsonLiteral(Self.channelName)
         let initialLocaleLiteral = Self.jsonLiteral(currentLocale)
         let initialThemeLiteral: String
-        if plugin.manifest.hasPermission(.themeRead) {
+        if hasEffectivePermission(.themeRead) {
             initialThemeLiteral = Self.jsonObjectLiteral(currentThemePayload()) ?? "null"
         } else {
             initialThemeLiteral = "null"
         }
-        let hasThemePermission = plugin.manifest.hasPermission(.themeRead) ? "true" : "false"
-        let hasWorkspaceMetaPermission = plugin.manifest.hasPermission(.workspaceReadMetadata) ? "true" : "false"
+        let hasThemePermission = hasEffectivePermission(.themeRead) ? "true" : "false"
+        let hasWorkspaceMetaPermission = hasEffectivePermission(.workspaceReadMetadata) ? "true" : "false"
 
         return """
             (function() {
@@ -1012,14 +1016,44 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 )
             )
         }
+        guard hasEffectivePermission(permission) else {
+            return .failure(
+                PluginBridgeError(
+                    code: "permission_denied",
+                    message: String(
+                        format: GotooL10n.text(
+                            "plugin.bridge.error.unapprovedPermission",
+                            defaultValue: "Plugin \"%@\" does not have user approval for permission: %@"
+                        ),
+                        plugin.id,
+                        permission.rawValue
+                    )
+                )
+            )
+        }
         return .success(())
     }
 
     private func requireAnyPermission(_ permissions: [PluginPermission]) -> Result<Void, PluginBridgeError> {
-        if permissions.contains(where: { plugin.manifest.hasPermission($0) }) {
+        if permissions.contains(where: { hasEffectivePermission($0) }) {
             return .success(())
         }
         let joined = permissions.map(\.rawValue).joined(separator: " / ")
+        if permissions.contains(where: { plugin.manifest.hasPermission($0) }) {
+            return .failure(
+                PluginBridgeError(
+                    code: "permission_denied",
+                    message: String(
+                        format: GotooL10n.text(
+                            "plugin.bridge.error.unapprovedAnyPermission",
+                            defaultValue: "Plugin \"%@\" requires user approval for one of: %@"
+                        ),
+                        plugin.id,
+                        joined
+                    )
+                )
+            )
+        }
         return .failure(
             PluginBridgeError(
                 code: "permission_denied",

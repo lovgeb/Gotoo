@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import GotooAI
 
-/// 插件加载来源（优先级：localDev > installed > builtIn）。
+/// 插件加载来源（优先级：localDev > builtIn > installed）。
 public enum PluginSource: String, Codable, Hashable, Sendable {
     case builtIn
     case installed
@@ -106,6 +106,26 @@ public struct PluginInstallResult: Equatable, Sendable {
         self.version = version
         self.destinationURL = destinationURL
         self.replacedExisting = replacedExisting
+        self.sha256 = sha256
+    }
+}
+
+/// 安装前对本地插件包执行安全校验与清单预检后的摘要。
+public struct PluginInstallInspection: Equatable, Sendable {
+    public let manifest: PluginManifest
+    public let willReplaceExisting: Bool
+    public let existingVersion: String?
+    public let sha256: String?
+
+    public init(
+        manifest: PluginManifest,
+        willReplaceExisting: Bool,
+        existingVersion: String? = nil,
+        sha256: String? = nil
+    ) {
+        self.manifest = manifest
+        self.willReplaceExisting = willReplaceExisting
+        self.existingVersion = existingVersion
         self.sha256 = sha256
     }
 }
@@ -261,13 +281,14 @@ public final class PluginManager {
         return fileManager.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
     }
 
-    /// 重新扫描全部插件源并按 `localDev > installed > builtIn` 优先级去重加载。
+    /// 重新扫描全部插件源并按 `localDev > builtIn > installed` 优先级去重加载。
     public func reloadAll() {
         reloadGeneration += 1
         let settings = settingsProvider()
         let now = Date()
 
         var loadedByID: [String: LoadedPlugin] = [:]
+        var builtInIDs: Set<String> = []
         var collectedDiagnostics: [PluginLoadDiagnostic] = []
         var watchedDirectories: [URL] = []
 
@@ -301,6 +322,28 @@ public final class PluginManager {
 
             switch PluginManifest.loadAndValidate(from: canonicalRoot, fileManager: fileManager) {
             case .success(let manifest):
+                let normalizedID = manifest.id.lowercased()
+                if source == .builtIn {
+                    builtInIDs.insert(normalizedID)
+                }
+                if source == .installed,
+                    PluginManifest.isReservedNamespacePluginID(manifest.id) || builtInIDs.contains(normalizedID)
+                {
+                    let err = PluginValidationError.reservedPluginID(manifest.id)
+                    collectedDiagnostics.append(
+                        PluginLoadDiagnostic(
+                            path: canonicalRoot.path,
+                            source: source,
+                            message: UserFacingErrorMapper.map(err).inlineSummary,
+                            occurredAt: now
+                        )
+                    )
+                    DiagnosticsService.logPluginDebug(
+                        "Rejected installed plugin \(manifest.id) using reserved built-in/official ID at \(canonicalRoot.path)",
+                        settings: settings
+                    )
+                    return
+                }
                 if loadedByID[manifest.id] != nil {
                     DiagnosticsService.logPluginDebug(
                         "Skipping lower-priority \(source.rawValue) plugin \(manifest.id) at \(canonicalRoot.path)",
@@ -386,17 +429,17 @@ public final class PluginManager {
             }
         }
 
-        // 2. 已安装插件目录
-        if Self.isExistingDirectory(installedDirectoryURL, fileManager: fileManager) {
-            for sub in immediatePluginSubdirectories(in: installedDirectoryURL) {
-                ingestPluginRoot(sub, source: .installed)
-            }
-        }
-
-        // 3. 内置插件目录
+        // 2. 内置插件目录（优先于已安装插件，防止第三方包劫持内置 ID）
         if let builtInDir = builtInDirectoryURL, Self.isExistingDirectory(builtInDir, fileManager: fileManager) {
             for sub in immediatePluginSubdirectories(in: builtInDir) {
                 ingestPluginRoot(sub, source: .builtIn)
+            }
+        }
+
+        // 3. 已安装插件目录
+        if Self.isExistingDirectory(installedDirectoryURL, fileManager: fileManager) {
+            for sub in immediatePluginSubdirectories(in: installedDirectoryURL) {
+                ingestPluginRoot(sub, source: .installed)
             }
         }
 
@@ -496,46 +539,104 @@ public final class PluginManager {
         reloadAll()
     }
 
-    /// 返回并确保指定插件的持久化数据目录 `PluginData/<plugin-id>/` 存在且不越界。
-    public func pluginDataDirectory(for pluginID: String) throws -> URL {
+    /// 构造插件持久化数据目录的回退路径（保持内置插件 `PluginData/<plugin-id>/` 不变，已安装与本地开发插件独立命名空间隔离）。
+    public static func fallbackPluginDataDirectory(
+        baseURL: URL = SettingsStore.defaultPluginDataDirectory,
+        pluginID: String,
+        source: PluginSource
+    ) -> URL {
+        switch source {
+        case .builtIn:
+            return baseURL.appendingPathComponent(pluginID, isDirectory: true)
+        case .installed:
+            return baseURL
+                .appendingPathComponent("installed", isDirectory: true)
+                .appendingPathComponent(pluginID, isDirectory: true)
+        case .localDev:
+            return baseURL
+                .appendingPathComponent("local-dev", isDirectory: true)
+                .appendingPathComponent(pluginID, isDirectory: true)
+        }
+    }
+
+    /// 返回并确保指定插件的持久化数据目录存在且不越界：
+    /// `.builtIn` 保留 `PluginData/<plugin-id>/` 以兼容升级前数据，`.installed` 隔离于 `PluginData/installed/<plugin-id>/`。
+    public func pluginDataDirectory(for pluginID: String, source: PluginSource = .installed) throws -> URL {
         guard PluginManifest.isValidPluginID(pluginID) else {
             throw PluginValidationError.invalidPluginID(pluginID)
         }
         try fileManager.createDirectory(at: pluginDataDirectoryURL, withIntermediateDirectories: true)
-        guard let canonicalBase = PrivacyGuard.canonicalFileURL(pluginDataDirectoryURL) else {
+        guard let canonicalRoot = PrivacyGuard.canonicalFileURL(pluginDataDirectoryURL) else {
             throw PluginValidationError.symlinkEscape(pluginDataDirectoryURL.path)
         }
-        let target = canonicalBase.appendingPathComponent(pluginID, isDirectory: true)
+        let namespaceBase: URL
+        switch source {
+        case .builtIn:
+            namespaceBase = canonicalRoot
+        case .installed:
+            namespaceBase = canonicalRoot.appendingPathComponent("installed", isDirectory: true)
+        case .localDev:
+            namespaceBase = canonicalRoot.appendingPathComponent("local-dev", isDirectory: true)
+        }
+        if source != .builtIn {
+            try fileManager.createDirectory(at: namespaceBase, withIntermediateDirectories: true)
+        }
+        guard let canonicalNamespaceBase = PrivacyGuard.canonicalFileURL(namespaceBase),
+            PluginManifest.isPath(canonicalNamespaceBase, containedWithin: canonicalRoot)
+        else {
+            throw PluginValidationError.symlinkEscape(namespaceBase.path)
+        }
+        let target = canonicalNamespaceBase.appendingPathComponent(pluginID, isDirectory: true)
         try fileManager.createDirectory(at: target, withIntermediateDirectories: true)
         guard let canonicalTarget = PrivacyGuard.canonicalFileURL(target),
-            PluginManifest.isPath(canonicalTarget, containedWithin: canonicalBase)
+            PluginManifest.isPath(canonicalTarget, containedWithin: canonicalNamespaceBase)
         else {
             throw PluginValidationError.symlinkEscape(target.path)
         }
         return canonicalTarget
     }
 
-    /// 以流式分块计算任意本地文件的 SHA-256（小写十六进制）。
-    public nonisolated static func computeSHA256(of fileURL: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: fileURL)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while true {
-            let chunk = try handle.read(upToCount: 65_536) ?? Data()
-            if chunk.isEmpty {
-                break
-            }
-            hasher.update(data: chunk)
-        }
-        let digest = hasher.finalize()
-        return digest.map { String(format: "%02x", $0) }.joined()
+    public func pluginDataDirectory(for plugin: LoadedPlugin) throws -> URL {
+        try pluginDataDirectory(for: plugin.id, source: plugin.source)
     }
 
-    /// 安全安装本地未打包插件目录（含 `.gotooplugin`）或 `.zip`/`.gotooplugin.zip` 归档。
-    public func installPlugin(
+    private func discoveredBuiltInPluginIDs() -> Set<String> {
+        var ids: Set<String> = []
+        guard let builtInDir = builtInDirectoryURL, Self.isExistingDirectory(builtInDir, fileManager: fileManager) else {
+            return ids
+        }
+        for sub in immediatePluginSubdirectories(in: builtInDir) {
+            guard let canonicalRoot = PrivacyGuard.canonicalFileURL(sub) else { continue }
+            if case .success(let manifest) = PluginManifest.loadAndValidate(from: canonicalRoot, fileManager: fileManager) {
+                ids.insert(manifest.id.lowercased())
+            }
+        }
+        return ids
+    }
+
+    /// 检查给定插件 ID 是否被内置插件或官方 `com.gotoo.*` 命名空间保留，不允许 `.installed` 安装或覆盖。
+    public func isReservedInstalledPluginID(_ pluginID: String) -> Bool {
+        let lowered = pluginID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if PluginManifest.isReservedNamespacePluginID(lowered) {
+            return true
+        }
+        if plugins.contains(where: { $0.source == .builtIn && $0.id.lowercased() == lowered }) {
+            return true
+        }
+        return discoveredBuiltInPluginIDs().contains(lowered)
+    }
+
+    private struct StagedPluginPackage {
+        let stagingRoot: URL
+        let pluginRoot: URL
+        let manifest: PluginManifest
+        let sha256: String?
+    }
+
+    private func stageAndValidatePluginPackage(
         from sourceURL: URL,
-        expectedSHA256: String? = nil
-    ) -> Result<PluginInstallResult, PluginValidationError> {
+        expectedSHA256: String?
+    ) -> Result<StagedPluginPackage, PluginValidationError> {
         guard sourceURL.isFileURL else {
             return .failure(
                 .unsupportedPackageFormat(
@@ -587,7 +688,13 @@ public final class PluginManager {
                 )
             )
         }
-        defer { try? fileManager.removeItem(at: stagingRoot) }
+
+        var transferOwnership = false
+        defer {
+            if !transferOwnership {
+                try? fileManager.removeItem(at: stagingRoot)
+            }
+        }
 
         let stagedPluginRoot: URL
         var computedSHA256: String?
@@ -711,6 +818,101 @@ public final class PluginManager {
             return .failure(err)
         }
 
+        transferOwnership = true
+        return .success(
+            StagedPluginPackage(
+                stagingRoot: stagingRoot,
+                pluginRoot: stagedPluginRoot,
+                manifest: manifest,
+                sha256: computedSHA256
+            )
+        )
+    }
+
+    /// 以流式分块计算任意本地文件的 SHA-256（小写十六进制）。
+    public nonisolated static func computeSHA256(of fileURL: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try handle.read(upToCount: 65_536) ?? Data()
+            if chunk.isEmpty {
+                break
+            }
+            hasher.update(data: chunk)
+        }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 预检本地插件目录或归档包，校验安全边界、保留 ID 与是否将覆盖已有插件，供安装前确认弹窗展示。
+    public func inspectPluginPackage(
+        at sourceURL: URL,
+        expectedSHA256: String? = nil
+    ) -> Result<PluginInstallInspection, PluginValidationError> {
+        let staged: StagedPluginPackage
+        switch stageAndValidatePluginPackage(from: sourceURL, expectedSHA256: expectedSHA256) {
+        case .success(let pkg):
+            staged = pkg
+        case .failure(let err):
+            return .failure(err)
+        }
+        defer { try? fileManager.removeItem(at: staged.stagingRoot) }
+
+        if isReservedInstalledPluginID(staged.manifest.id) {
+            return .failure(.reservedPluginID(staged.manifest.id))
+        }
+
+        guard let canonicalInstalledDir = PrivacyGuard.canonicalFileURL(installedDirectoryURL) else {
+            return .failure(.symlinkEscape(installedDirectoryURL.path))
+        }
+        let destinationURL = canonicalInstalledDir.appendingPathComponent(staged.manifest.id, isDirectory: true)
+        guard PluginManifest.isPath(destinationURL, containedWithin: canonicalInstalledDir) else {
+            return .failure(.unsafeRelativePath(staged.manifest.id))
+        }
+
+        let willReplaceExisting = fileManager.fileExists(atPath: destinationURL.path)
+        var existingVersion: String?
+        if willReplaceExisting {
+            if case .success(let existingManifest) = PluginManifest.loadAndValidate(from: destinationURL, fileManager: fileManager) {
+                existingVersion = existingManifest.version
+            } else {
+                existingVersion = plugin(id: staged.manifest.id)?.manifest.version
+            }
+        }
+
+        return .success(
+            PluginInstallInspection(
+                manifest: staged.manifest,
+                willReplaceExisting: willReplaceExisting,
+                existingVersion: existingVersion,
+                sha256: staged.sha256
+            )
+        )
+    }
+
+    /// 安全安装本地未打包插件目录（含 `.gotooplugin`）或 `.zip`/`.gotooplugin.zip` 归档。
+    /// 默认拒绝覆盖已安装插件（需显式传入 `allowReplace: true`）并拒绝保留的内置或 `com.gotoo.*` ID。
+    public func installPlugin(
+        from sourceURL: URL,
+        expectedSHA256: String? = nil,
+        allowReplace: Bool = false,
+        approvedPermissions: [PluginPermission]? = nil
+    ) -> Result<PluginInstallResult, PluginValidationError> {
+        let staged: StagedPluginPackage
+        switch stageAndValidatePluginPackage(from: sourceURL, expectedSHA256: expectedSHA256) {
+        case .success(let pkg):
+            staged = pkg
+        case .failure(let err):
+            return .failure(err)
+        }
+        defer { try? fileManager.removeItem(at: staged.stagingRoot) }
+
+        let manifest = staged.manifest
+        if isReservedInstalledPluginID(manifest.id) {
+            return .failure(.reservedPluginID(manifest.id))
+        }
+
         guard let canonicalInstalledDir = PrivacyGuard.canonicalFileURL(installedDirectoryURL) else {
             return .failure(.symlinkEscape(installedDirectoryURL.path))
         }
@@ -720,11 +922,14 @@ public final class PluginManager {
         }
 
         let replacedExisting = fileManager.fileExists(atPath: destinationURL.path)
+        if replacedExisting && !allowReplace {
+            return .failure(.pluginAlreadyInstalled(manifest.id))
+        }
         do {
             if replacedExisting {
-                _ = try fileManager.replaceItemAt(destinationURL, withItemAt: stagedPluginRoot)
+                _ = try fileManager.replaceItemAt(destinationURL, withItemAt: staged.pluginRoot)
             } else {
-                try fileManager.moveItem(at: stagedPluginRoot, to: destinationURL)
+                try fileManager.moveItem(at: staged.pluginRoot, to: destinationURL)
             }
         } catch {
             DiagnosticsService.pluginLogger.error(
@@ -740,6 +945,12 @@ public final class PluginManager {
             )
         }
 
+        if let approvedPermissions {
+            settingsUpdater { settings in
+                settings.setApprovedPermissions(approvedPermissions, for: manifest.id)
+            }
+        }
+
         reloadAll()
 
         return .success(
@@ -748,7 +959,7 @@ public final class PluginManager {
                 version: manifest.version,
                 destinationURL: destinationURL,
                 replacedExisting: replacedExisting,
-                sha256: computedSHA256
+                sha256: staged.sha256
             )
         )
     }
@@ -792,6 +1003,10 @@ public final class PluginManager {
                     ).inlineSummary
                 )
             )
+        }
+
+        settingsUpdater { settings in
+            settings.revokeApprovedPermissions(for: id)
         }
 
         reloadAll()

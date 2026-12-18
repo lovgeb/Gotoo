@@ -123,14 +123,18 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         let resolvedLocale = GotooL10n.normalizeLocaleIdentifier(locale ?? GotooL10n.currentLocaleIdentifier)
         let resolvedDataDir =
             pluginDataDirectory
-            ?? (try? PluginManager.shared.pluginDataDirectory(for: plugin.id))
-            ?? SettingsStore.defaultPluginDataDirectory.appendingPathComponent(plugin.id, isDirectory: true)
+            ?? (try? PluginManager.shared.pluginDataDirectory(for: plugin))
+            ?? PluginManager.fallbackPluginDataDirectory(
+                baseURL: SettingsStore.defaultPluginDataDirectory,
+                pluginID: plugin.id,
+                source: plugin.source
+            )
 
         self.plugin = plugin
         self.currentTheme = resolvedTheme
         self.currentSettings = resolvedSettings
         self.currentLocale = resolvedLocale
-        self.schemeHandler = PluginSchemeHandler(plugin: plugin)
+        self.schemeHandler = PluginSchemeHandler(plugin: plugin, pluginSystemSettings: resolvedSettings.pluginSystem)
         self.bridgeHandler = PluginBridgeHandler(
             plugin: plugin,
             hostContext: hostContext,
@@ -364,7 +368,7 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         panelCard.applyTheme(theme, style: .dockedHairline, surfaceColor: theme.surfaceBackground)
 
         refreshBootstrapUserScript()
-        if hasFinishedInitialLoad, plugin.manifest.hasPermission(.themeRead) {
+        if hasFinishedInitialLoad, bridgeHandler.hasEffectivePermission(.themeRead) {
             pushThemeToWebView()
         }
     }
@@ -381,7 +385,9 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
 
     public func applyPluginSystemSettings(_ settings: PluginSystemSettings) {
         currentSettings.pluginSystem = settings
+        schemeHandler.updatePluginSystemSettings(settings)
         bridgeHandler.updatePluginSystemSettings(settings)
+        refreshBootstrapUserScript()
         webView.isInspectable = settings.developerModeEnabled && settings.enableWebViewInspector
     }
 
@@ -394,7 +400,7 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     }
 
     public func notifyWorkspaceSelectionChanged(activeDirectory: URL?, selectedEntries: [FileEntry]) {
-        guard hasFinishedInitialLoad, plugin.manifest.hasPermission(.workspaceReadMetadata) else { return }
+        guard hasFinishedInitialLoad, bridgeHandler.hasEffectivePermission(.workspaceReadMetadata) else { return }
         let payload = PluginBridgeHandler.makeSelectionPayload(
             activeDirectory: activeDirectory,
             selectedEntries: selectedEntries
@@ -560,7 +566,7 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         hasFinishedInitialLoad = true
         pushLocaleToWebView()
-        if plugin.manifest.hasPermission(.themeRead) {
+        if bridgeHandler.hasEffectivePermission(.themeRead) {
             pushThemeToWebView()
         }
         if !isPanelVisible {

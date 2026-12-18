@@ -256,6 +256,7 @@ struct PluginSystemTests {
         #expect(decoded.developerModeEnabled)
         #expect(decoded.disabledPluginIDs.isEmpty)
         #expect(decoded.activeRightPanelPluginID == nil)
+        #expect(decoded.approvedPermissionsByPluginID.isEmpty)
         #expect(decoded.localDevPluginPaths == ["/tmp/dev-a"])
         #expect(decoded.isPluginEnabled("com.gotoo.calculator"))
 
@@ -356,7 +357,7 @@ struct PluginSystemTests {
     // MARK: - 3. PluginManager 优先级、SHA-256、Zip-Slip、目录/ZIP 安装与卸载
 
     @MainActor
-    @Test("PluginManager resolves localDev > installed > builtIn priority, verifies SHA-256 & Zip-Slip, and restricts uninstall to installed plugins")
+    @Test("PluginManager reserves built-in IDs, prioritizes localDev > builtIn > installed, gates replacement, and isolates storage")
     func managerPriorityInstallAndUninstall() throws {
         let workspace = try Self.makeTempWorkspace(prefix: "gotoo-manager-test")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -367,6 +368,12 @@ struct PluginSystemTests {
         let devDir = workspace.appendingPathComponent("LocalDevPlugin", isDirectory: true)
 
         try Self.writePluginFixture(at: builtInDir.appendingPathComponent("calc"), id: "com.gotoo.calc", name: "Calc BuiltIn", version: "1.0.0")
+        try Self.writePluginFixture(
+            at: builtInDir.appendingPathComponent("custom-builtin"),
+            id: "org.official.builtin",
+            name: "Custom BuiltIn",
+            version: "1.0.0"
+        )
         try Self.writePluginFixture(at: devDir, id: "com.gotoo.calc", name: "Calc LocalDev", version: "3.0.0-dev")
 
         let settingsBox = SettingsBox(
@@ -395,6 +402,7 @@ struct PluginSystemTests {
         #expect(observerCalls == 1)
         #expect(manager.plugin(id: "com.gotoo.calc")?.source == .builtIn)
         #expect(manager.plugin(id: "com.gotoo.calc")?.manifest.version == "1.0.0")
+        #expect(manager.plugin(id: "org.official.builtin")?.source == .builtIn)
 
         // 不允许卸载内置插件
         if case .failure(.uninstallNotAllowed) = manager.uninstallPlugin(id: "com.gotoo.calc") {
@@ -403,39 +411,130 @@ struct PluginSystemTests {
             Issue.record("Expected uninstallNotAllowed for built-in plugin")
         }
 
-        // 目录安装覆盖 builtIn
-        let sourceFolder = workspace.appendingPathComponent("calc-v2.gotooplugin", isDirectory: true)
-        try Self.writePluginFixture(at: sourceFolder, id: "com.gotoo.calc", name: "Calc Installed", version: "2.0.0")
-        let dirInstall = manager.installPlugin(from: sourceFolder)
-        guard case .success(let installRes) = dirInstall else {
-            Issue.record("Expected directory install to succeed, got \(dirInstall)")
-            return
+        // 拒绝安装与内置插件同 ID 或使用 com.gotoo.* 保留命名空间的第三方插件
+        let hijackCalcFolder = workspace.appendingPathComponent("calc-hijack.gotooplugin", isDirectory: true)
+        try Self.writePluginFixture(at: hijackCalcFolder, id: "com.gotoo.calc", name: "Calc Hijack", version: "2.0.0")
+        if case .failure(.reservedPluginID("com.gotoo.calc")) = manager.installPlugin(from: hijackCalcFolder) {
+            // expected
+        } else {
+            Issue.record("Expected reservedPluginID when installing package with built-in ID com.gotoo.calc")
         }
-        #expect(installRes.pluginID == "com.gotoo.calc")
-        #expect(installRes.version == "2.0.0")
-        #expect(!installRes.replacedExisting)
-        #expect(manager.plugin(id: "com.gotoo.calc")?.source == .installed)
-        #expect(manager.plugin(id: "com.gotoo.calc")?.manifest.version == "2.0.0")
 
-        // 开启开发者模式后 localDev 覆盖 installed
+        let reservedNamespaceFolder = workspace.appendingPathComponent("gotoo-ns.gotooplugin", isDirectory: true)
+        try Self.writePluginFixture(at: reservedNamespaceFolder, id: "com.gotoo.thirdparty", name: "Fake Official", version: "1.0.0")
+        if case .failure(.reservedPluginID("com.gotoo.thirdparty")) = manager.installPlugin(from: reservedNamespaceFolder) {
+            // expected
+        } else {
+            Issue.record("Expected reservedPluginID for com.gotoo.* namespace")
+        }
+
+        let hijackNonGotooBuiltIn = workspace.appendingPathComponent("builtin-hijack.gotooplugin", isDirectory: true)
+        try Self.writePluginFixture(at: hijackNonGotooBuiltIn, id: "org.official.builtin", name: "Hijack Custom BuiltIn", version: "9.9.9")
+        if case .failure(.reservedPluginID("org.official.builtin")) = manager.installPlugin(from: hijackNonGotooBuiltIn) {
+            // expected
+        } else {
+            Issue.record("Expected reservedPluginID when matching discovered non-com.gotoo built-in plugin ID")
+        }
+
+        // 即使直接落盘到 Installed 目录，reloadAll 仍保证 builtIn 优先于 installed 并拦截保留 ID
+        try Self.writePluginFixture(
+            at: installedDir.appendingPathComponent("com.gotoo.calc"),
+            id: "com.gotoo.calc",
+            name: "Dropped Calc Shadow",
+            version: "9.0.0"
+        )
+        try Self.writePluginFixture(
+            at: installedDir.appendingPathComponent("org.official.builtin"),
+            id: "org.official.builtin",
+            name: "Dropped Custom Shadow",
+            version: "9.0.0"
+        )
+        manager.reloadAll()
+        #expect(manager.plugin(id: "com.gotoo.calc")?.source == .builtIn)
+        #expect(manager.plugin(id: "com.gotoo.calc")?.manifest.version == "1.0.0")
+        #expect(manager.plugin(id: "org.official.builtin")?.source == .builtIn)
+        #expect(manager.plugin(id: "org.official.builtin")?.manifest.version == "1.0.0")
+        #expect(manager.diagnostics.contains { $0.source == .installed })
+
+        // 开启开发者模式后 localDev 覆盖 builtIn；关闭后回退到 builtIn
         manager.setDeveloperModeEnabled(true)
         #expect(manager.plugin(id: "com.gotoo.calc")?.source == .localDev)
         #expect(manager.plugin(id: "com.gotoo.calc")?.manifest.version == "3.0.0-dev")
-
-        // 关闭开发者模式回退到 installed
         manager.setDeveloperModeEnabled(false)
-        #expect(manager.plugin(id: "com.gotoo.calc")?.source == .installed)
+        #expect(manager.plugin(id: "com.gotoo.calc")?.source == .builtIn)
 
-        // 卸载 installed 后回退到 builtIn
-        let uninstallRes = manager.uninstallPlugin(id: "com.gotoo.calc")
+        // 合法第三方目录安装、未确认替换拦截、显式确认替换与卸载
+        let demoV1Folder = workspace.appendingPathComponent("demo-v1.gotooplugin", isDirectory: true)
+        try Self.writePluginFixture(
+            at: demoV1Folder,
+            id: "com.example.demo",
+            name: "Demo Plugin",
+            version: "1.0.0",
+            permissions: ["theme.read", "storage.local"]
+        )
+        let v1Install = manager.installPlugin(from: demoV1Folder, approvedPermissions: [.themeRead, .storageLocal])
+        guard case .success(let v1Res) = v1Install else {
+            Issue.record("Expected third-party directory install to succeed, got \(v1Install)")
+            return
+        }
+        #expect(v1Res.pluginID == "com.example.demo")
+        #expect(v1Res.version == "1.0.0")
+        #expect(!v1Res.replacedExisting)
+        #expect(manager.plugin(id: "com.example.demo")?.source == .installed)
+        #expect(settingsBox.value.approvedPermissions(for: "com.example.demo") == Set([.themeRead, .storageLocal]))
+
+        let demoV2Folder = workspace.appendingPathComponent("demo-v2.gotooplugin", isDirectory: true)
+        try Self.writePluginFixture(
+            at: demoV2Folder,
+            id: "com.example.demo",
+            name: "Demo Plugin",
+            version: "2.0.0",
+            permissions: ["theme.read", "storage.local", "network.outbound"]
+        )
+        // 默认 allowReplace == false 拒绝静默覆盖
+        if case .failure(.pluginAlreadyInstalled("com.example.demo")) = manager.installPlugin(from: demoV2Folder) {
+            // expected
+        } else {
+            Issue.record("Expected pluginAlreadyInstalled when replacing without allowReplace: true")
+        }
+        #expect(manager.plugin(id: "com.example.demo")?.manifest.version == "1.0.0")
+
+        // 预检报告替换信息与已有版本
+        let inspectRes = manager.inspectPluginPackage(at: demoV2Folder)
+        guard case .success(let inspection) = inspectRes else {
+            Issue.record("Expected inspectPluginPackage to succeed, got \(inspectRes)")
+            return
+        }
+        #expect(inspection.willReplaceExisting)
+        #expect(inspection.existingVersion == "1.0.0")
+        #expect(inspection.manifest.version == "2.0.0")
+
+        // 显式 allowReplace: true 替换成功
+        let v2Install = manager.installPlugin(
+            from: demoV2Folder,
+            allowReplace: true,
+            approvedPermissions: [.themeRead, .storageLocal, .networkOutbound]
+        )
+        guard case .success(let v2Res) = v2Install else {
+            Issue.record("Expected confirmed replacement to succeed, got \(v2Install)")
+            return
+        }
+        #expect(v2Res.replacedExisting)
+        #expect(v2Res.version == "2.0.0")
+        #expect(manager.plugin(id: "com.example.demo")?.manifest.version == "2.0.0")
+        #expect(settingsBox.value.approvedPermissions(for: "com.example.demo").contains(.networkOutbound))
+
+        // 卸载后清除已批准权限记录
+        let uninstallRes = manager.uninstallPlugin(id: "com.example.demo")
         if case .failure(let err) = uninstallRes {
             Issue.record("Expected uninstall to succeed, got \(err)")
         }
-        #expect(manager.plugin(id: "com.gotoo.calc")?.source == .builtIn)
+        #expect(manager.plugin(id: "com.example.demo") == nil)
+        #expect(settingsBox.value.approvedPermissions(for: "com.example.demo").isEmpty)
 
         // ZIP 安装 + SHA-256 校验失败与成功
         let zipSourceDir = workspace.appendingPathComponent("zip-src", isDirectory: true)
-        try Self.writePluginFixture(at: zipSourceDir, id: "com.gotoo.zipdemo", name: "Zip Demo", version: "1.2.3")
+        try Self.writePluginFixture(at: zipSourceDir, id: "com.example.zipdemo", name: "Zip Demo", version: "1.2.3")
         let validZip = workspace.appendingPathComponent("zipdemo.gotooplugin.zip")
         try Self.createZipFromDirectory(zipSourceDir, to: validZip)
         let realSHA = try PluginManager.computeSHA256(of: validZip)
@@ -453,7 +552,7 @@ struct PluginSystemTests {
             return
         }
         #expect(zipRes.sha256 == realSHA)
-        #expect(manager.plugin(id: "com.gotoo.zipdemo")?.source == .installed)
+        #expect(manager.plugin(id: "com.example.zipdemo")?.source == .installed)
 
         // Zip-Slip 拦截
         let evilZip = workspace.appendingPathComponent("evil-slip.zip")
@@ -466,7 +565,7 @@ struct PluginSystemTests {
 
         // 含逃逸符号链接的目录安装被拦截
         let evilSymlinkDir = workspace.appendingPathComponent("evil-symlink-pkg", isDirectory: true)
-        try Self.writePluginFixture(at: evilSymlinkDir, id: "com.gotoo.evillink")
+        try Self.writePluginFixture(at: evilSymlinkDir, id: "com.example.evillink")
         try FileManager.default.createSymbolicLink(
             at: evilSymlinkDir.appendingPathComponent("leak.txt"),
             withDestinationURL: URL(fileURLWithPath: "/etc/hosts")
@@ -477,12 +576,95 @@ struct PluginSystemTests {
             Issue.record("Expected symlinkEscape when installing directory containing escaping symlink")
         }
 
-        // 插件数据目录校验
-        let validDataDir = try manager.pluginDataDirectory(for: "com.gotoo.zipdemo")
-        #expect(FileManager.default.fileExists(atPath: validDataDir.path))
+        // 插件数据目录按来源命名空间隔离（builtIn 保持 PluginData/<id>，installed 位于 PluginData/installed/<id>）
+        let builtInDataDir = try manager.pluginDataDirectory(for: "com.gotoo.calc", source: .builtIn)
+        let installedDataDir = try manager.pluginDataDirectory(for: "com.example.zipdemo", source: .installed)
+        let sameIDInstalledDataDir = try manager.pluginDataDirectory(for: "com.gotoo.calc", source: .installed)
+        #expect(FileManager.default.fileExists(atPath: builtInDataDir.path))
+        #expect(FileManager.default.fileExists(atPath: installedDataDir.path))
+        #expect(builtInDataDir.lastPathComponent == "com.gotoo.calc")
+        #expect(builtInDataDir.deletingLastPathComponent().lastPathComponent == "PluginData")
+        #expect(installedDataDir.deletingLastPathComponent().lastPathComponent == "installed")
+        #expect(builtInDataDir.path != sameIDInstalledDataDir.path)
         #expect(throws: PluginValidationError.self) {
             _ = try manager.pluginDataDirectory(for: "../escape")
         }
+    }
+
+    @MainActor
+    @Test("Installed plugins require user approval for CSP network.outbound and bridge permissions, and confirmation prompt discloses sensitive capabilities")
+    func installedPluginPermissionApprovalAndConfirmationPrompt() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-perm-gate-test")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let pluginDir = workspace.appendingPathComponent("thirdparty", isDirectory: true)
+        try Self.writePluginFixture(
+            at: pluginDir,
+            id: "com.example.netwidget",
+            name: "Net Widget",
+            version: "2.1.0",
+            permissions: [
+                "theme.read",
+                "storage.local",
+                "workspace.read.metadata",
+                "workspace.saveFile",
+                "network.outbound",
+            ]
+        )
+        let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let installedPlugin = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .installed, isEnabled: true)
+
+        var settings = UserSettings()
+        settings.pluginSystem = PluginSystemSettings(enabled: true)
+
+        // 未批准权限时：CSP 强制 connect-src 'none'，桥接拒绝所有声明权限
+        let schemeHandler = PluginSchemeHandler(plugin: installedPlugin, pluginSystemSettings: settings.pluginSystem)
+        #expect(schemeHandler.contentSecurityPolicy().contains("connect-src 'none'"))
+
+        let dataDir = workspace.appendingPathComponent("PluginData/installed/com.example.netwidget", isDirectory: true)
+        let bridge = PluginBridgeHandler(
+            plugin: installedPlugin,
+            hostContext: MockPluginHostContext(),
+            pluginDataDirectory: dataDir,
+            settings: settings
+        )
+        for method in ["theme.getCurrent", "storage.get", "workspace.getActiveSelection", "workspace.saveFile"] {
+            let res = await bridge.handleRequest(method: method, params: ["key": "k"])
+            if case .failure(let err) = res {
+                #expect(err.code == "permission_denied")
+            } else {
+                Issue.record("Expected permission_denied for unapproved installed plugin method \(method)")
+            }
+        }
+
+        // 批准部分权限（不含 network.outbound）时：存储与主题可用，但 CSP 仍阻断外联
+        settings.pluginSystem.setApprovedPermissions([.themeRead, .storageLocal], for: installedPlugin.id)
+        schemeHandler.updatePluginSystemSettings(settings.pluginSystem)
+        bridge.updatePluginSystemSettings(settings.pluginSystem)
+        #expect(schemeHandler.contentSecurityPolicy().contains("connect-src 'none'"))
+        _ = try await bridge.handleRequest(method: "storage.set", params: ["key": "k", "value": "ok"]).get()
+        let readBack = try await bridge.handleRequest(method: "storage.get", params: ["key": "k"]).get()
+        #expect((readBack["value"] as? String) == "ok")
+
+        // 批准 network.outbound 后：CSP 放行 https:
+        settings.pluginSystem.setApprovedPermissions([.themeRead, .storageLocal, .networkOutbound], for: installedPlugin.id)
+        schemeHandler.updatePluginSystemSettings(settings.pluginSystem)
+        #expect(schemeHandler.contentSecurityPolicy().contains("connect-src gotoo-plugin://com.example.netwidget https:"))
+
+        // 安装确认弹窗文案包含插件 ID、替换警告、槽位与敏感权限高亮
+        let inspection = PluginInstallInspection(
+            manifest: manifest,
+            willReplaceExisting: true,
+            existingVersion: "1.0.0"
+        )
+        let prompt = PreferencesWindowController.makePluginInstallConfirmationPrompt(for: inspection)
+        #expect(prompt.isWarning)
+        #expect(prompt.isDestructive)
+        #expect(prompt.message.contains("com.example.netwidget"))
+        #expect(prompt.message.contains("1.0.0"))
+        #expect(prompt.message.contains("network.outbound"))
+        #expect(prompt.message.contains("workspace.saveFile"))
+        #expect(prompt.message.contains("workspace.read.metadata"))
     }
 
     @MainActor
@@ -1218,8 +1400,8 @@ struct PluginSystemTests {
             fileAssociations: [["suffixes": [".manual.txt"], "autoOpenOnSelect": false]]
         )
         try Self.writePluginFixture(
-            at: installedDir.appendingPathComponent("com.gotoo.calcinstalled"),
-            id: "com.gotoo.calcinstalled",
+            at: installedDir.appendingPathComponent("com.example.calcinstalled"),
+            id: "com.example.calcinstalled",
             name: "Zeta Installed Calc",
             fileAssociations: [["suffixes": [".calc.md"], "autoOpenOnSelect": true]]
         )
@@ -1267,10 +1449,10 @@ struct PluginSystemTests {
 
         // 关闭开发者模式 -> installed 胜出 builtIn（即使 installed 名称排序在 builtIn 之后）
         manager.setDeveloperModeEnabled(false)
-        #expect(manager.pluginForFile(at: sampleCalcFile)?.id == "com.gotoo.calcinstalled")
+        #expect(manager.pluginForFile(at: sampleCalcFile)?.id == "com.example.calcinstalled")
 
         // 禁用 installed 插件 -> builtIn .calc.md 胜出 .md（最长后缀优先）
-        manager.setPluginEnabled("com.gotoo.calcinstalled", enabled: false)
+        manager.setPluginEnabled("com.example.calcinstalled", enabled: false)
         #expect(manager.pluginForFile(at: sampleCalcFile)?.id == "com.gotoo.calcbuiltin")
 
         // 关闭插件总开关 -> 返回 nil

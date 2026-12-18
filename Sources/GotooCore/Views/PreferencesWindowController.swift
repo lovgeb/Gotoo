@@ -3551,6 +3551,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         rightCursor -= 8 + btnW
                         uninstallBtn.frame = NSRect(x: rightCursor, y: 16, width: btnW, height: btnH)
                         rowView.addSubview(uninstallBtn)
+
+                        if !pluginSettings.unapprovedPermissions(for: plugin).isEmpty {
+                            let approveBtn = GotooPillButton(
+                                title: GotooL10n.text("prefs.plugins.approvePermissionsBtn", defaultValue: "Approve Permissions"),
+                                style: .neutral
+                            )
+                            approveBtn.controlSize = .small
+                            approveBtn.identifier = NSUserInterfaceItemIdentifier("pluginapprove:\(plugin.id)")
+                            approveBtn.target = self
+                            approveBtn.action = #selector(PreferencesWindowController.approvePluginPermissionsClicked(_:))
+                            let approveW = max(72, ceil(approveBtn.intrinsicContentSize.width) + 2)
+                            rightCursor -= 8 + approveW
+                            approveBtn.frame = NSRect(x: rightCursor, y: 16, width: approveW, height: btnH)
+                            rowView.addSubview(approveBtn)
+                        }
                     }
 
                     // 标题行：插件名称 + 版本 + 来源徽标
@@ -5077,6 +5092,133 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
+    internal struct PluginInstallConfirmationPrompt: Equatable, Sendable {
+        let title: String
+        let message: String
+        let confirmTitle: String
+        let isWarning: Bool
+        let isDestructive: Bool
+    }
+
+    internal static func makePluginInstallConfirmationPrompt(
+        for inspection: PluginInstallInspection
+    ) -> PluginInstallConfirmationPrompt {
+        let manifest = inspection.manifest
+        let pluginName = manifest.localizedName()
+        let title: String
+        let confirmTitle: String
+        if inspection.willReplaceExisting {
+            title = String(
+                format: GotooL10n.text("prefs.plugins.confirm.replaceTitle", defaultValue: "Replace Plugin \"%@\"?"),
+                pluginName
+            )
+            confirmTitle = GotooL10n.text("prefs.plugins.confirm.replaceButton", defaultValue: "Replace & Install")
+        } else {
+            title = String(
+                format: GotooL10n.text("prefs.plugins.confirm.installTitle", defaultValue: "Install Plugin \"%@\"?"),
+                pluginName
+            )
+            confirmTitle = GotooL10n.text("prefs.panel.installPrompt", defaultValue: "Install")
+        }
+
+        var lines: [String] = []
+        lines.append(
+            String(
+                format: GotooL10n.text("prefs.plugins.confirm.idAndVersion", defaultValue: "Plugin ID: %@ (v%@)"),
+                manifest.id,
+                manifest.version
+            )
+        )
+        if inspection.willReplaceExisting {
+            if let existingVersion = inspection.existingVersion, !existingVersion.isEmpty {
+                lines.append(
+                    String(
+                        format: GotooL10n.text(
+                            "prefs.plugins.confirm.replaceWarningVersion",
+                            defaultValue: "Warning: This will overwrite the currently installed version (v%@)."
+                        ),
+                        existingVersion
+                    )
+                )
+            } else {
+                lines.append(
+                    GotooL10n.text(
+                        "prefs.plugins.confirm.replaceWarningGeneric",
+                        defaultValue: "Warning: This will overwrite the existing installed plugin with the same ID."
+                    )
+                )
+            }
+        }
+
+        let slotSummary = formatPluginSlotsSummary(manifest.slots)
+        lines.append(
+            String(
+                format: GotooL10n.text("prefs.plugins.confirm.slotsLine", defaultValue: "Slots: %@"),
+                slotSummary
+            )
+        )
+
+        let sensitivePermissions = manifest.permissions.filter(\.isSensitive)
+        if !sensitivePermissions.isEmpty {
+            let sensitiveList = sensitivePermissions.map(\.rawValue).joined(
+                separator: GotooL10n.text("prefs.plugins.listSeparator", defaultValue: ", ")
+            )
+            lines.append(
+                String(
+                    format: GotooL10n.text(
+                        "prefs.plugins.confirm.sensitiveWarning",
+                        defaultValue: "Sensitive permissions requested: %@"
+                    ),
+                    sensitiveList
+                )
+            )
+        }
+
+        if manifest.permissions.isEmpty {
+            lines.append(
+                String(
+                    format: GotooL10n.text("prefs.plugins.confirm.permissionsLine", defaultValue: "Declared permissions: %@"),
+                    GotooL10n.text("prefs.plugins.perm.sandboxOnly", defaultValue: "Sandboxed Static View Only")
+                )
+            )
+        } else {
+            lines.append(GotooL10n.text("prefs.plugins.confirm.permissionsHeading", defaultValue: "Declared permissions:"))
+            for permission in manifest.permissions {
+                if permission.isSensitive {
+                    lines.append(
+                        String(
+                            format: GotooL10n.text(
+                                "prefs.plugins.confirm.sensitivePermissionBullet",
+                                defaultValue: "• [Sensitive] %@ (%@)"
+                            ),
+                            permission.displayTitle,
+                            permission.rawValue
+                        )
+                    )
+                } else {
+                    lines.append(
+                        String(
+                            format: GotooL10n.text(
+                                "prefs.plugins.confirm.permissionBullet",
+                                defaultValue: "• %@ (%@)"
+                            ),
+                            permission.displayTitle,
+                            permission.rawValue
+                        )
+                    )
+                }
+            }
+        }
+
+        return PluginInstallConfirmationPrompt(
+            title: title,
+            message: lines.joined(separator: "\n"),
+            confirmTitle: confirmTitle,
+            isWarning: inspection.willReplaceExisting || !sensitivePermissions.isEmpty,
+            isDestructive: inspection.willReplaceExisting
+        )
+    }
+
     @objc private func installLocalPluginClicked() {
         let panel = NSOpenPanel()
         panel.title = GotooL10n.text("prefs.panel.installPluginTitle", defaultValue: "Install Local Plugin (Select Folder or .zip Archive)")
@@ -5089,7 +5231,38 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         Task { @MainActor [weak self] in
             guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
             guard let self else { return }
-            switch PluginManager.shared.installPlugin(from: url) {
+
+            let inspection: PluginInstallInspection
+            switch PluginManager.shared.inspectPluginPackage(at: url) {
+            case .success(let result):
+                inspection = result
+            case .failure(let err):
+                let mapped = UserFacingErrorMapper.map(
+                    err,
+                    action: GotooL10n.text("prefs.plugins.action.install", defaultValue: "Install plugin")
+                )
+                AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
+                self.showPage(.plugins, preserveScroll: true)
+                return
+            }
+
+            let prompt = Self.makePluginInstallConfirmationPrompt(for: inspection)
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: hostWindow,
+                title: prompt.title,
+                message: prompt.message,
+                confirmTitle: prompt.confirmTitle,
+                style: prompt.isWarning ? .warning : .informational,
+                isDestructive: prompt.isDestructive
+            )
+            guard confirmed else { return }
+
+            switch PluginManager.shared.installPlugin(
+                from: url,
+                expectedSHA256: inspection.sha256,
+                allowReplace: inspection.willReplaceExisting,
+                approvedPermissions: inspection.manifest.permissions
+            ) {
             case .success(let res):
                 AppState.shared.notifyPluginSettingsChanged()
                 self.refreshServiceStatusCard()
@@ -5105,6 +5278,44 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
                 self.showPage(.plugins, preserveScroll: true)
             }
+        }
+    }
+
+    @objc private func approvePluginPermissionsClicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue, raw.hasPrefix("pluginapprove:") else { return }
+        let pluginID = String(raw.dropFirst("pluginapprove:".count))
+        guard let plugin = PluginManager.shared.plugin(id: pluginID), plugin.source == .installed else { return }
+        let hostWindow = window
+        let inspection = PluginInstallInspection(manifest: plugin.manifest, willReplaceExisting: false)
+        let basePrompt = Self.makePluginInstallConfirmationPrompt(for: inspection)
+        let title = String(
+            format: GotooL10n.text("prefs.plugins.confirm.approveTitle", defaultValue: "Approve Permissions for \"%@\"?"),
+            plugin.localizedName
+        )
+        let confirmTitle = GotooL10n.text("prefs.plugins.approvePermissionsBtn", defaultValue: "Approve Permissions")
+        Task { @MainActor [weak self] in
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: hostWindow,
+                title: title,
+                message: basePrompt.message,
+                confirmTitle: confirmTitle,
+                style: basePrompt.isWarning ? .warning : .informational,
+                isDestructive: false
+            )
+            guard confirmed, let self else { return }
+            AppState.shared.updateSettings { settings in
+                settings.pluginSystem.setApprovedPermissions(plugin.manifest.permissions, for: plugin.id)
+            }
+            AppState.shared.notifyPluginSettingsChanged()
+            self.refreshServiceStatusCard()
+            AppState.shared.setStatus(
+                String(
+                    format: GotooL10n.text("prefs.status.pluginPermissionsApproved", defaultValue: "Approved permissions for plugin: %@"),
+                    plugin.id
+                ),
+                severity: .success
+            )
+            self.showPage(.plugins, preserveScroll: true)
         }
     }
 

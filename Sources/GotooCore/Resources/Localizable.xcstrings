@@ -27988,6 +27988,397 @@
           }
         }
       }
+    },
+    "plugin.validation.reservedPluginID": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin ID \"%@\" is reserved for built-in or official Gotoo plugins"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件 ID“%@”为内置或 Gotoo 官方保留命名空间，不可被第三方安装使用"
+          }
+        }
+      }
+    },
+    "plugin.validation.pluginAlreadyInstalled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin \"%@\" is already installed; explicit confirmation is required to replace it"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件“%@”已安装，需要用户明确确认后才可覆盖替换"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.reservedID.message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This plugin uses a reserved built-in or official Gotoo identifier"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该插件使用了内置或 Gotoo 官方保留的标识符"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.reservedID.recovery": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Third-party plugins cannot use built-in IDs or the com.gotoo.* namespace. Use a different plugin ID."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第三方插件不能使用内置插件 ID 或 com.gotoo.* 命名空间，请更换其他插件 ID。"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.alreadyInstalled.message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A plugin with this identifier is already installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同标识符的插件已安装"
+          }
+        }
+      }
+    },
+    "errorMapper.plugin.alreadyInstalled.recovery": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm replacement when installing, or uninstall the existing plugin first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在安装提示中确认替换，或先卸载已安装的同名插件后再试。"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.unapprovedPermission": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin \"%@\" does not have user approval for permission: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件“%@”尚未获得用户批准的权限：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.unapprovedAnyPermission": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin \"%@\" requires user approval for one of: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件“%@”需要用户批准以下任一权限：%@"
+          }
+        }
+      }
+    },
+    "prefs.plugins.approvePermissionsBtn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approve Permissions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "批准权限"
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.replaceTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace Plugin \"%@\"?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换插件“%@”？"
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.replaceButton": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace & Install"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换并安装"
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.installTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install Plugin \"%@\"?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装插件“%@”？"
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.idAndVersion": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin ID: %@ (v%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件 ID：%@（v%@）"
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.replaceWarningVersion": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warning: This will overwrite the currently installed version (v%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "警告：此操作将覆盖当前已安装的版本（v%@）。"
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.replaceWarningGeneric": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warning: This will overwrite the existing installed plugin with the same ID."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "警告：此操作将覆盖已安装的同 ID 插件。"
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.slotsLine": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slots: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "挂载槽位：%@"
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.sensitiveWarning": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sensitive permissions requested: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求了敏感权限：%@"
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.permissionsLine": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Declared permissions: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "声明权限：%@"
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.permissionsHeading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Declared permissions:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "声明权限："
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.sensitivePermissionBullet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• [Sensitive] %@ (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• [敏感] %@（%@）"
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.permissionBullet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• %@ (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• %@（%@）"
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.approveTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approve Permissions for \"%@\"?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为“%@”批准权限？"
+          }
+        }
+      }
+    },
+    "prefs.status.pluginPermissionsApproved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approved permissions for plugin: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已批准插件权限：%@"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
