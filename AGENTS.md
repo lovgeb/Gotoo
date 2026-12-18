@@ -157,9 +157,10 @@ node --test Tests/PluginJSTests/*.test.mjs
 
 ## Local Pre-Commit Setup
 
-Install `pre-commit` once after cloning so every `git commit` validates staged files in strict mode:
+Install the pinned `pre-commit` version from `.github/requirements-lint.txt` and register the hook once after cloning so every `git commit` validates staged files in strict mode:
 
 ```bash
+python3 -m pip install -r .github/requirements-lint.txt
 pre-commit install
 ```
 
@@ -173,7 +174,7 @@ pre-commit run --all-files
 
 ### Swift (macOS / Swift 6 toolchain + SwiftLint)
 
-CI pins SwiftLint `0.65.1` (`.github/workflows/lint.yml`); match this version locally to avoid rule drift.
+CI pins SwiftLint `0.65.1` by immutable container digest (`sha256:f47e083201e47a136cda5ae847595bfe00226c444ca226fa74fa5dc648a9b057`, `.github/workflows/lint.yml`); match this version locally to avoid rule drift (and update both `SWIFTLINT_VERSION` and `SWIFTLINT_DIGEST` together on upgrades).
 
 ```bash
 swiftlint lint --strict --config .swiftlint.yml Package.swift Sources Tests scripts/generate-icon.swift
