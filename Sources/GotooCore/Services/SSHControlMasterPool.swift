@@ -19,15 +19,17 @@ public final class SSHControlMasterPool: @unchecked Sendable {
         let serverID: UUID
     }
 
+    private static let socketFileNameByteLength = "/c-".utf8.count + 24 + ".sock".utf8.count
+
     private let lock = NSLock()
     private let baseDirectoryPath: String
     private var trackedBySocketPath: [String: TrackedSocket] = [:]
 
     public init(baseDirectoryPath: String? = nil) {
         if let custom = baseDirectoryPath, !custom.isEmpty {
-            self.baseDirectoryPath = custom
+            self.baseDirectoryPath = Self.normalizeDirectoryPath(custom)
         } else {
-            self.baseDirectoryPath = "/tmp/gt-ssh-\(getuid())"
+            self.baseDirectoryPath = Self.makeDefaultSocketDirectory() ?? ""
         }
     }
 
@@ -37,19 +39,17 @@ public final class SSHControlMasterPool: @unchecked Sendable {
     }
 
     /// 为指定服务器配置生成并注册稳定的 ControlPath 套接字路径（保证权限 `0700` 且总长 `< 104` 字节）。
+    /// 若目录校验失败或套接字路径超过系统限制，返回 `nil` 以安全降级为非复用 SFTP。
     public func controlSocketPath(
         for config: ServerConnectionConfig,
         targetSpec: String,
         tailscaleRoute: TailscaleDialRoute? = nil
-    ) -> String {
-        ensureSocketDirectory()
-        let keyMaterial = Self.canonicalKey(for: config, targetSpec: targetSpec, tailscaleRoute: tailscaleRoute)
-        let digest = SHA256.hash(data: Data(keyMaterial.utf8))
-        let hexPrefix = digest.prefix(12).map { String(format: "%02x", $0) }.joined()
-        var candidate = "\(baseDirectoryPath)/c-\(hexPrefix).sock"
-        if candidate.utf8.count > Self.maxUnixSocketPathBytes {
-            let shortHex = String(hexPrefix.prefix(12))
-            candidate = "/tmp/gt-\(getuid())-\(shortHex).s"
+    ) -> String? {
+        guard let candidate = candidateSocketPath(for: config, targetSpec: targetSpec, tailscaleRoute: tailscaleRoute) else {
+            return nil
+        }
+        guard ensureVerifiedSocketDirectory() else {
+            return nil
         }
         lock.withLock {
             trackedBySocketPath[candidate] = TrackedSocket(
@@ -124,11 +124,13 @@ public final class SSHControlMasterPool: @unchecked Sendable {
         targetSpec: String,
         tailscaleRoute: TailscaleDialRoute? = nil
     ) {
-        let keyMaterial = Self.canonicalKey(for: config, targetSpec: targetSpec, tailscaleRoute: tailscaleRoute)
-        let digest = SHA256.hash(data: Data(keyMaterial.utf8))
-        let hexPrefix = digest.prefix(12).map { String(format: "%02x", $0) }.joined()
-        let candidate = "\(baseDirectoryPath)/c-\(hexPrefix).sock"
+        guard let candidate = candidateSocketPath(for: config, targetSpec: targetSpec, tailscaleRoute: tailscaleRoute) else {
+            return
+        }
         let tracked = lock.withLock { trackedBySocketPath.removeValue(forKey: candidate) }
+        guard Self.verifySocketDirectory(at: baseDirectoryPath) else {
+            return
+        }
         sendControlExit(socketPath: candidate, targetSpec: tracked?.targetSpec ?? targetSpec)
         removeSocketFileIfPresent(at: candidate)
     }
@@ -162,25 +164,116 @@ public final class SSHControlMasterPool: @unchecked Sendable {
         return "\(targetSpec)|\(config.port)|\(keyPath)|\(jump)|\(proxyCmd)"
     }
 
-    private func ensureSocketDirectory() {
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: baseDirectoryPath) {
-            try? fm.createDirectory(
-                atPath: baseDirectoryPath,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
+    private func candidateSocketPath(
+        for config: ServerConnectionConfig,
+        targetSpec: String,
+        tailscaleRoute: TailscaleDialRoute?
+    ) -> String? {
+        guard !baseDirectoryPath.isEmpty else { return nil }
+        let keyMaterial = Self.canonicalKey(for: config, targetSpec: targetSpec, tailscaleRoute: tailscaleRoute)
+        let digest = SHA256.hash(data: Data(keyMaterial.utf8))
+        let hexPrefix = digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+        let candidate = "\(baseDirectoryPath)/c-\(hexPrefix).sock"
+        guard candidate.utf8.count <= Self.maxUnixSocketPathBytes else { return nil }
+        return candidate
+    }
+
+    private static func normalizeDirectoryPath(_ path: String) -> String {
+        var normalized = path
+        while normalized.count > 1 && normalized.hasSuffix("/") {
+            normalized.removeLast()
         }
-        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: baseDirectoryPath)
+        return normalized
+    }
+
+    private static func socketPathFitsLimit(inDirectory directoryPath: String) -> Bool {
+        directoryPath.utf8.count + socketFileNameByteLength <= maxUnixSocketPathBytes
+    }
+
+    private static func makeDefaultSocketDirectory() -> String? {
+        let tempDir = FileManager.default.temporaryDirectory.path
+        if let created = createUniqueSocketDirectory(in: tempDir) {
+            return created
+        }
+        return createUniqueSocketDirectory(in: "/tmp")
+    }
+
+    private static func createUniqueSocketDirectory(in parentDirectory: String) -> String? {
+        let normalizedParent = normalizeDirectoryPath(parentDirectory)
+        guard !normalizedParent.isEmpty else { return nil }
+        let template = "\(normalizedParent)/gt-ssh-XXXXXX"
+        guard socketPathFitsLimit(inDirectory: template) else { return nil }
+
+        var buffer = Array(template.utf8CString)
+        let createdPath: String? = buffer.withUnsafeMutableBufferPointer { pointer in
+            guard let baseAddress = pointer.baseAddress,
+                let result = Darwin.mkdtemp(baseAddress)
+            else {
+                return nil
+            }
+            return String(cString: result)
+        }
+        guard let createdPath, verifySocketDirectory(at: createdPath) else {
+            return nil
+        }
+        return createdPath
+    }
+
+    private static func verifySocketDirectory(at directoryPath: String) -> Bool {
+        guard !directoryPath.isEmpty else { return false }
+        var st = stat()
+        guard Darwin.lstat(directoryPath, &st) == 0 else { return false }
+        guard (st.st_mode & S_IFMT) == S_IFDIR else { return false }
+        guard st.st_uid == Darwin.getuid() else { return false }
+        guard (st.st_mode & 0o777) == 0o700 else { return false }
+        return true
+    }
+
+    private func ensureVerifiedSocketDirectory() -> Bool {
+        guard !baseDirectoryPath.isEmpty else { return false }
+        var st = stat()
+        if Darwin.lstat(baseDirectoryPath, &st) == 0 {
+            return (st.st_mode & S_IFMT) == S_IFDIR
+                && st.st_uid == Darwin.getuid()
+                && (st.st_mode & 0o777) == 0o700
+        }
+        guard errno == ENOENT else { return false }
+        if Darwin.mkdir(baseDirectoryPath, 0o700) != 0 {
+            let mkdirErrno = errno
+            if mkdirErrno == ENOENT {
+                try? FileManager.default.createDirectory(
+                    atPath: baseDirectoryPath,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+            } else if mkdirErrno != EEXIST {
+                return false
+            }
+        }
+        return Self.verifySocketDirectory(at: baseDirectoryPath)
     }
 
     private func sendControlExit(socketPath: String, targetSpec: String) {
-        guard FileManager.default.fileExists(atPath: socketPath) else { return }
+        let normalizedSocketPath = Self.normalizeDirectoryPath(socketPath)
+        let parentDir = Self.normalizeDirectoryPath((normalizedSocketPath as NSString).deletingLastPathComponent)
+        guard !baseDirectoryPath.isEmpty,
+            parentDir == baseDirectoryPath,
+            Self.verifySocketDirectory(at: parentDir)
+        else {
+            return
+        }
+        var st = stat()
+        guard Darwin.lstat(normalizedSocketPath, &st) == 0,
+            st.st_uid == Darwin.getuid(),
+            (st.st_mode & S_IFMT) == S_IFSOCK
+        else {
+            return
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         process.arguments = [
             "-S",
-            socketPath,
+            normalizedSocketPath,
             "-O",
             "exit",
             "--",
@@ -202,8 +295,24 @@ public final class SSHControlMasterPool: @unchecked Sendable {
     }
 
     private func removeSocketFileIfPresent(at socketPath: String) {
-        if FileManager.default.fileExists(atPath: socketPath) {
-            try? FileManager.default.removeItem(atPath: socketPath)
+        let normalizedSocketPath = Self.normalizeDirectoryPath(socketPath)
+        let parentDir = Self.normalizeDirectoryPath((normalizedSocketPath as NSString).deletingLastPathComponent)
+        guard !baseDirectoryPath.isEmpty,
+            parentDir == baseDirectoryPath,
+            Self.verifySocketDirectory(at: parentDir)
+        else {
+            return
         }
+        var st = stat()
+        guard Darwin.lstat(normalizedSocketPath, &st) == 0,
+            st.st_uid == Darwin.getuid()
+        else {
+            return
+        }
+        let fileType = st.st_mode & S_IFMT
+        guard fileType == S_IFSOCK || fileType == S_IFREG else {
+            return
+        }
+        _ = Darwin.unlink(normalizedSocketPath)
     }
 }

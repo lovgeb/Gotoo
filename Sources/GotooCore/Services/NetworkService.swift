@@ -985,7 +985,7 @@ public enum NetworkService {
             let output = String(data: result.stdout, encoding: .utf8) ?? ""
             let errOut = String(data: result.stderr, encoding: .utf8) ?? ""
             if result.terminationStatus != 0 {
-                if retryOnStaleSocket && SSHControlMasterPool.isStaleControlSocketError(errOut) {
+                if let controlSocketPath, retryOnStaleSocket && SSHControlMasterPool.isStaleControlSocketError(errOut) {
                     SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
                     return runSFTPBatch(
                         config: config,
@@ -1213,7 +1213,7 @@ public enum NetworkService {
                 return .success(())
             }
             let errOut = String(data: errBox.snapshot(), encoding: .utf8) ?? ""
-            if staleRetryRemaining && SSHControlMasterPool.isStaleControlSocketError(errOut) {
+            if let controlSocketPath, staleRetryRemaining && SSHControlMasterPool.isStaleControlSocketError(errOut) {
                 staleRetryRemaining = false
                 SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
                 continue
