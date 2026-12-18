@@ -58,6 +58,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     private var aiStatusGeneration: UInt64 = 0
     private var lastProbedAIDirectoryPath: String?
     private var currentAIReadiness: AIWorkspaceCoordinator.AIOrganizeReadinessStatus?
+    private var lastAnnouncedAIStatusMessage: String?
 
     private let container = FloatingSurfaceView(frame: .zero)
     let searchContainer = BackgroundView(frame: .zero)
@@ -231,7 +232,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             let bw = aiStatusBanner.bounds.width
             let bh = aiStatusBanner.bounds.height
             let btnW = max(76, ceil(aiStatusActionBtn.intrinsicContentSize.width))
-            let btnH = min(bh - 6, DesignTokens.scaledDimension(22))
+            let btnH = max(DesignTokens.minPointerTarget, min(bh - 6, DesignTokens.scaledDimension(24)))
             aiStatusIcon.frame = NSRect(x: 8, y: 0, width: 16, height: bh)
             aiStatusActionBtn.frame = NSRect(x: max(32, bw - 8 - btnW), y: floor((bh - btnH) / 2), width: btnW, height: btnH)
             let labelX: CGFloat = 28
@@ -310,6 +311,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         self.activeDirectory = activeDirectory
         self.lastProbedAIDirectoryPath = nil
         self.currentAIReadiness = nil
+        self.lastAnnouncedAIStatusMessage = nil
         applyTheme()
         buildCommands(activeEntries: activeEntries)
         let query = initialQuery ?? ""
@@ -344,6 +346,8 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         aiStatusTask = nil
         setSemanticLoading(false)
         announcementService.cancelPending(for: .commandPalette)
+        announcementService.cancelPending(for: .commandPaletteAIStatus)
+        lastAnnouncedAIStatusMessage = nil
         isSearchFocused = false
         updateSearchContainerAppearance()
         if restoreFocus {
@@ -833,6 +837,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             aiStatusGeneration &+= 1
             aiStatusTask?.cancel()
             aiStatusTask = nil
+            announcementService.cancelPending(for: .commandPaletteAIStatus)
             return
         }
 
@@ -846,7 +851,8 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 cloudAPIKey: KeychainHelper.loadPassword(account: "gotoo-ai-cloud-key")
             )
             currentAIReadiness = quick
-            updateAIStatusBannerAppearance()
+            let shouldAnnounceQuick = (onProbeAIStatus == nil) && !quick.isProbing
+            updateAIStatusBannerAppearance(announce: shouldAnnounceQuick)
 
             aiStatusTask?.cancel()
             aiStatusGeneration &+= 1
@@ -859,7 +865,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                     await MainActor.run { [weak self] in
                         guard let self, self.aiStatusGeneration == gen, !self.aiStatusBanner.isHidden else { return }
                         self.currentAIReadiness = status
-                        self.updateAIStatusBannerAppearance()
+                        self.updateAIStatusBannerAppearance(announce: true)
                         let curQ = self.searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                         if curQ.hasPrefix(">") && String(curQ.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             self.filtered = self.buildAIOrganizeStarterCommands()
@@ -872,14 +878,37 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 }
             }
         } else {
-            updateAIStatusBannerAppearance()
+            let shouldAnnounceCached = wasHidden && (onProbeAIStatus == nil) && (currentAIReadiness?.isProbing == false)
+            updateAIStatusBannerAppearance(announce: shouldAnnounceCached)
         }
     }
 
-    private func updateAIStatusBannerAppearance(theme: ResolvedTheme = AppState.shared.resolvedTheme) {
+    private func updateAIStatusBannerAppearance(
+        theme: ResolvedTheme = AppState.shared.resolvedTheme,
+        announce: Bool = false
+    ) {
         let status = currentAIReadiness
-        aiStatusLabel.stringValue = status?.bannerMessage ?? "正在检测 AI 模型配置与当前路径权限…"
+        let message = status?.bannerMessage ?? "正在检测 AI 模型配置与当前路径权限…"
         let isMissingModels = (status != nil && !status!.isProbing && !status!.hasConfiguredAnyExternalModel)
+        let shouldAnnounce =
+            announce
+            && (isPaletteOpen || isVisible)
+            && !aiStatusBanner.isHidden
+            && status != nil
+            && !status!.isProbing
+            && lastAnnouncedAIStatusMessage != message
+        let priority: NSAccessibilityPriorityLevel = isMissingModels ? .high : .medium
+        aiStatusLabel.setAccessibleStatus(
+            message,
+            priority: priority,
+            channel: .commandPaletteAIStatus,
+            service: announcementService,
+            element: self,
+            announce: shouldAnnounce
+        )
+        if shouldAnnounce {
+            lastAnnouncedAIStatusMessage = message
+        }
         if isMissingModels {
             aiStatusBanner.backgroundColor = theme.warning.withAlphaComponent(theme.isDark ? 0.14 : 0.10)
             aiStatusBanner.borderColor = theme.warning.withAlphaComponent(theme.isDark ? 0.36 : 0.28)
@@ -1041,6 +1070,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             )
         }
         mergeFilteredWithSemantic(query: query)
+    }
+
+    internal func waitForAIStatusProbeForTesting() async {
+        await aiStatusTask?.value
     }
 
     private func buildIntentCommandIfApplicable(for q: String) -> Command? {

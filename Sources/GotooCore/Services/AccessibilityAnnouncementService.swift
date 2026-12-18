@@ -100,6 +100,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
     case status
     case tasks
     case commandPalette
+    case commandPaletteAIStatus
     case folderBrief
     case ghostDiff
     case aiActivity
@@ -119,6 +120,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
         case .status: return 0.15
         case .tasks: return 0
         case .commandPalette: return 0.25
+        case .commandPaletteAIStatus: return 0.15
         case .folderBrief: return 0.20
         case .ghostDiff: return 0.20
         case .aiActivity: return 0
