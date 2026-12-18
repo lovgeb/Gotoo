@@ -65,15 +65,6 @@ internal final class SidebarSearchClearButton: GotooFocusableView {
     override var isKeyboardFocusable: Bool { isEnabled }
     override var focusRingCornerRadius: CGFloat { min(bounds.width, bounds.height) / 2 }
 
-    override func keyDown(with event: NSEvent) {
-        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if mods.isEmpty && event.keyCode == 53 && isEnabled {
-            onClick?()
-            return
-        }
-        super.keyDown(with: event)
-    }
-
     override func handleKeyboardPrimaryAction() -> Bool {
         guard isEnabled else { return false }
         onClick?()
@@ -146,7 +137,10 @@ internal final class SidebarSearchClearButton: GotooFocusableView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if isEnabled && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if isEnabled
+            && ((mods.isEmpty && event.keyCode == 53) || event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76)
+        {
             GotooTooltipController.shared.hide(for: self)
             onClick?()
             return
@@ -660,10 +654,14 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
 
         for btn in [folderScopeBtn, spotlightScopeBtn, contentToggleBtn, remoteScopeBtn] {
             btn.font = scale.microFont
+            btn.horizontalPadding = isDefaultTextScale ? 8 : DesignTokens.scaledDimension(8)
+            btn.verticalPadding = isDefaultTextScale ? 3 : DesignTokens.scaledDimension(3)
             btn.needsDisplay = true
         }
         for chip in quickChipButtons {
             chip.font = scale.microFont
+            chip.horizontalPadding = isDefaultTextScale ? 7 : DesignTokens.scaledDimension(7)
+            chip.verticalPadding = isDefaultTextScale ? 2 : DesignTokens.scaledDimension(2)
             chip.cornerRadius = isDefaultTextScale ? 9 : min(floor(chipButtonHeight / 2), DesignTokens.scaledDimension(9))
             chip.needsDisplay = true
         }

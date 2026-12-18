@@ -178,7 +178,8 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             self?.onSaveSmartFolderRequested?()
         }
         searchFilterBar.onKeyViewLoopNeedsRebuild = { [weak self] in
-            self?.notifyKeyViewLoopNeedsRebuild()
+            guard let self, !self.searchFilterBar.isHidden else { return }
+            self.notifyKeyViewLoopNeedsRebuild()
         }
         searchFilterBar.onAddFilterMenuDidClose = { [weak self] in
             self?.onSearchFilterMenuDidClose?()

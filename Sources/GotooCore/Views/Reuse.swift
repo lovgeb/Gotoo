@@ -1924,6 +1924,16 @@ public final class GotooPillButton: NSButton {
         super.mouseDown(with: event)
     }
 
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if isEnabled && mods.isEmpty && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76) {
+            GotooTooltipController.shared.hide(for: self)
+            performClick(nil)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
     public override func rightMouseDown(with event: NSEvent) {
         GotooTooltipController.shared.hide(for: self)
         if let onRightClick {
@@ -2384,7 +2394,14 @@ public enum GotooKeyViewLoop {
     public static func focusableViews(in root: NSView) -> [NSView] {
         var collected: [NSView] = []
         var seen = Set<ObjectIdentifier>()
-        collectFocusableViews(in: root, into: &collected, seen: &seen)
+        collectFocusableViews(
+            in: root,
+            isRoot: true,
+            orderedRootIDs: [ObjectIdentifier(root)],
+            excludedIDs: [],
+            into: &collected,
+            seen: &seen
+        )
         return collected
     }
 
