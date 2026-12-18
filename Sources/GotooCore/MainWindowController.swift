@@ -8711,7 +8711,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private struct RemoteQuickLookDownloadOutcome: Sendable {
+        let result: OpResult
+        let pendingCacheKey: RemotePreviewCache.CacheKey?
+        let pendingFileURL: URL?
+
+        init(
+            result: OpResult,
+            pendingCacheKey: RemotePreviewCache.CacheKey? = nil,
+            pendingFileURL: URL? = nil
+        ) {
+            self.result = result
+            self.pendingCacheKey = pendingCacheKey
+            self.pendingFileURL = pendingFileURL
+        }
+    }
+
     private nonisolated static let quickLookDownloadCancelledResult: OpResult = .failure(FileOpError(message: "已取消下载"))
+    private nonisolated static let quickLookDownloadCancelledOutcome = RemoteQuickLookDownloadOutcome(
+        result: quickLookDownloadCancelledResult
+    )
 
     private enum RemoteQuickLookTarget: Sendable {
         case server(
@@ -8889,7 +8908,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let maxConcurrency = max(1, TaskQueue.shared.maxConcurrent)
             var nextIndex = 0
 
-            await withTaskGroup(of: OpResult.self) { group in
+            await withTaskGroup(of: RemoteQuickLookDownloadOutcome.self) { group in
                 let initialCount = min(maxConcurrency, uncachedTargets.count)
                 while nextIndex < initialCount {
                     guard !Task.isCancelled, self.remoteQuickLookGeneration == generation else {
@@ -8900,19 +8919,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     nextIndex += 1
                     group.addTask { [weak self] in
                         guard let self else {
-                            return Self.quickLookDownloadCancelledResult
+                            return Self.quickLookDownloadCancelledOutcome
                         }
                         return await self.downloadRemoteItemForQuickLook(target: target, paneID: paneID)
                     }
                 }
 
-                for await res in group {
+                for await outcome in group {
                     guard !Task.isCancelled, self.remoteQuickLookGeneration == generation else {
+                        if let pendingFileURL = outcome.pendingFileURL {
+                            RemotePreviewCache.shared.cleanupPartialFile(at: pendingFileURL)
+                        }
                         group.cancelAll()
+                        for await remaining in group {
+                            if let remainingURL = remaining.pendingFileURL {
+                                RemotePreviewCache.shared.cleanupPartialFile(at: remainingURL)
+                            }
+                        }
                         break
                     }
-                    switch res {
+                    switch outcome.result {
                     case .success:
+                        if let cacheKey = outcome.pendingCacheKey, let fileURL = outcome.pendingFileURL {
+                            RemotePreviewCache.shared.commitMaterializedFile(key: cacheKey, fileURL: fileURL, sessionID: paneID)
+                        }
                         if !self.resolvedQuickLookURLs().isEmpty {
                             self.presentOrReloadQuickLookPanel(
                                 openIfNotPresented: openPanelWhenReady,
@@ -8932,7 +8962,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         nextIndex += 1
                         group.addTask { [weak self] in
                             guard let self else {
-                                return Self.quickLookDownloadCancelledResult
+                                return Self.quickLookDownloadCancelledOutcome
                             }
                             return await self.downloadRemoteItemForQuickLook(target: target, paneID: paneID)
                         }
@@ -8970,9 +9000,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func downloadRemoteItemForQuickLook(
         target: RemoteQuickLookTarget,
         paneID: UUID
-    ) async -> OpResult {
+    ) async -> RemoteQuickLookDownloadOutcome {
         guard !Task.isCancelled else {
-            return Self.quickLookDownloadCancelledResult
+            return Self.quickLookDownloadCancelledOutcome
         }
         switch target {
         case .server(let entry, let config, let remotePath, let cacheKey):
@@ -9059,11 +9089,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 remoteQuickLookTaskItems.removeValue(forKey: trackedTaskID)
             }
             if case .success = res, FileManager.default.fileExists(atPath: destURL.path) {
-                RemotePreviewCache.shared.commitMaterializedFile(key: cacheKey, fileURL: destURL, sessionID: paneID)
-                return .success(())
+                return RemoteQuickLookDownloadOutcome(
+                    result: .success(()),
+                    pendingCacheKey: cacheKey,
+                    pendingFileURL: destURL
+                )
             }
             RemotePreviewCache.shared.cleanupPartialFile(at: destURL)
-            return res
+            return RemoteQuickLookDownloadOutcome(result: res)
 
         case .cloud(let entry, let account):
             let service = state.cloudDriveService
@@ -9122,7 +9155,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if case .failure = res {
                 try? FileManager.default.removeItem(at: cachedURL)
             }
-            return res
+            return RemoteQuickLookDownloadOutcome(result: res)
         }
     }
 
