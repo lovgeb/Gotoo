@@ -98,14 +98,32 @@ public enum OutboundHostPolicy: Sendable {
         }
     }
 
-    private static func resolveIPAddresses(for host: String) -> [String] {
+    /// `getaddrinfo` 域名解析失败错误。
+    public struct DNSResolutionError: Error, Sendable, Equatable {
+        public let host: String
+        public let status: Int32
+        public let detail: String
+
+        public init(host: String, status: Int32, detail: String) {
+            self.host = host
+            self.status = status
+            self.detail = detail
+        }
+    }
+
+    /// 通过 POSIX `getaddrinfo` 解析主机对应的 IPv4 / IPv6 地址列表；失败时抛出 `DNSResolutionError`。
+    public static func resolveHostAddresses(_ host: String) throws -> [String] {
         var hints = addrinfo()
         hints.ai_family = AF_UNSPEC
         hints.ai_socktype = SOCK_STREAM
 
         var result: UnsafeMutablePointer<addrinfo>?
         let status = getaddrinfo(host, nil, &hints, &result)
-        guard status == 0, let first = result else {
+        guard status == 0 else {
+            let detail = gai_strerror(status).map { String(cString: $0) } ?? "code \(status)"
+            throw DNSResolutionError(host: host, status: status, detail: detail)
+        }
+        guard let first = result else {
             return []
         }
         defer { freeaddrinfo(first) }
@@ -142,6 +160,10 @@ public enum OutboundHostPolicy: Sendable {
             cursor = info.pointee.ai_next
         }
         return addresses
+    }
+
+    private static func resolveIPAddresses(for host: String) -> [String] {
+        (try? resolveHostAddresses(host)) ?? []
     }
 
     private static func parseIPv4HostOrder(_ host: String) -> UInt32? {
