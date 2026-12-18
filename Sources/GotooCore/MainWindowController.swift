@@ -12168,7 +12168,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                         itemName: (remoteDir as NSString).lastPathComponent,
                                         sourcePath: nil,
                                         message: err.message
-                                    ),
+                                    )
                                 ]
                                 await MainActor.run { [weak self] in
                                     if !taskItem.isCancelled {

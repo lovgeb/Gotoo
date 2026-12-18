@@ -126,11 +126,11 @@ public enum PasteRoutingService {
                 return .execute([.materializeMediaToLocal(payload: payload, destination: dir)])
             case .remote(let serverID, _, let remotePath):
                 return .execute([
-                    .materializeAndUploadMediaToRemote(payload: payload, serverID: serverID, remotePath: remotePath),
+                    .materializeAndUploadMediaToRemote(payload: payload, serverID: serverID, remotePath: remotePath)
                 ])
             case .cloud(let accountID, let folderID):
                 return .execute([
-                    .materializeAndUploadMediaToCloud(payload: payload, accountID: accountID, folderID: folderID),
+                    .materializeAndUploadMediaToCloud(payload: payload, accountID: accountID, folderID: folderID)
                 ])
             case .archive:
                 return .blocked(.readOnlyArchive)

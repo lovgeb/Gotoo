@@ -159,7 +159,7 @@ struct ClipboardPasteRoutingTests {
                             serverID: srvA,
                             remotePath: "/uploads",
                             deleteSourceOnSuccess: true
-                        ),
+                        )
                     ])
             )
         }
@@ -173,7 +173,7 @@ struct ClipboardPasteRoutingTests {
                 mode: .copy
             )
                 == .execute([
-                    .downloadRemoteToLocal(sources: [remoteSourceA], destination: localDir, deleteSourceOnSuccess: false),
+                    .downloadRemoteToLocal(sources: [remoteSourceA], destination: localDir, deleteSourceOnSuccess: false)
                 ])
         )
         #expect(
@@ -183,7 +183,7 @@ struct ClipboardPasteRoutingTests {
                 mode: .cut
             )
                 == .execute([
-                    .downloadRemoteToLocal(sources: [remoteSourceA], destination: localDir, deleteSourceOnSuccess: true),
+                    .downloadRemoteToLocal(sources: [remoteSourceA], destination: localDir, deleteSourceOnSuccess: true)
                 ])
         )
 
@@ -195,7 +195,7 @@ struct ClipboardPasteRoutingTests {
                 mode: .cut
             )
                 == .execute([
-                    .moveSameServerRemote(sources: [remoteSourceA], serverID: srvA, destinationRemotePath: "/target"),
+                    .moveSameServerRemote(sources: [remoteSourceA], serverID: srvA, destinationRemotePath: "/target")
                 ])
         )
         #expect(
@@ -210,7 +210,7 @@ struct ClipboardPasteRoutingTests {
                         destinationServerID: srvA,
                         destinationRemotePath: "/target",
                         deleteSourceOnSuccess: false
-                    ),
+                    )
                 ])
         )
 
@@ -228,7 +228,7 @@ struct ClipboardPasteRoutingTests {
                         destinationServerID: srvA,
                         destinationRemotePath: "/incoming",
                         deleteSourceOnSuccess: true
-                    ),
+                    )
                 ])
         )
 
@@ -240,7 +240,7 @@ struct ClipboardPasteRoutingTests {
                 mode: .copy
             )
                 == .execute([
-                    .copySameAccountCloud(urls: [cloudAFile], accountID: cloudA, folderID: "folder-2"),
+                    .copySameAccountCloud(urls: [cloudAFile], accountID: cloudA, folderID: "folder-2")
                 ])
         )
         #expect(
@@ -250,7 +250,7 @@ struct ClipboardPasteRoutingTests {
                 mode: .cut
             )
                 == .execute([
-                    .moveSameAccountCloud(urls: [cloudAFile], accountID: cloudA, folderID: "folder-2"),
+                    .moveSameAccountCloud(urls: [cloudAFile], accountID: cloudA, folderID: "folder-2")
                 ])
         )
 
@@ -268,7 +268,7 @@ struct ClipboardPasteRoutingTests {
                         destinationAccountID: cloudA,
                         destinationFolderID: "folder-2",
                         deleteSourceOnSuccess: false
-                    ),
+                    )
                 ])
         )
         #expect(
@@ -283,7 +283,7 @@ struct ClipboardPasteRoutingTests {
                         destinationAccountID: cloudA,
                         destinationFolderID: "folder-2",
                         deleteSourceOnSuccess: false
-                    ),
+                    )
                 ])
         )
 
