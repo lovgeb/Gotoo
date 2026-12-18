@@ -281,6 +281,18 @@ button:focus-visible {
   outline-offset: 1px;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .app-shell {
   position: relative;
   display: flex;
@@ -1019,6 +1031,16 @@ button:focus-visible {
   color: var(--calc-answer-fg);
   min-width: 0;
   transition: background-color 100ms ease;
+}
+
+button.answer-line {
+  width: 100%;
+  text-align: left;
+}
+
+button.answer-line:focus-visible {
+  outline: 1.5px solid var(--calc-accent);
+  outline-offset: -1.5px;
 }
 
 .app-shell.tier-compact .answer-line {

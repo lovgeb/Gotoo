@@ -1921,3 +1921,542 @@ test("Batched syncRowHeights avoids interleaved read-write reflows and ResizeObs
   flushRaf();
   assert.equal(elements.get("app").classList.contains("tier-wide"), true);
 });
+
+test("Calculator WebView accessibility: answer buttons, popover focus, dynamic ARIA, live region, and toast focus pause", async () => {
+  const html = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/index.html"), "utf8");
+  const css = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/style.css"), "utf8");
+  const i18nCode = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/i18n.js"), "utf8");
+  const appCode = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/app.js"), "utf8");
+
+  // Static HTML/CSS contracts for live region and answer row button styling
+  assert.ok(
+    /id="calc-sr-status"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/.test(html),
+    "index.html must define polite atomic status live region #calc-sr-status"
+  );
+  assert.ok(css.includes(".sr-only"), "style.css must define .sr-only");
+  assert.ok(css.includes("button.answer-line"), "style.css must style button.answer-line");
+
+  const idMatches = [...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
+  const elements = new Map();
+  let activeElement = null;
+  const focusLog = [];
+  const copiedTexts = [];
+  const windowListeners = new Map();
+  const docListeners = new Map();
+  let openFileCb = null;
+
+  // Deterministic timer tracking alongside real timers for short async waits
+  const activeTimers = new Map();
+  let nextTimerId = 1;
+  function trackedSetTimeout(fn, ms) {
+    const id = nextTimerId++;
+    const entry = { id, fn, ms, cleared: false };
+    activeTimers.set(id, entry);
+    return id;
+  }
+  function trackedClearTimeout(id) {
+    const entry = activeTimers.get(id);
+    if (entry) {
+      entry.cleared = true;
+      activeTimers.delete(id);
+    }
+  }
+  function flushTimers(maxMs = Infinity) {
+    const due = [...activeTimers.values()].filter((t) => !t.cleared && t.ms <= maxMs);
+    for (const t of due) {
+      if (!activeTimers.has(t.id)) continue;
+      activeTimers.delete(t.id);
+      t.fn();
+    }
+  }
+
+  function makeEl(id = "", tag = "div") {
+    const classes = new Set();
+    const attrs = new Map();
+    const listeners = new Map();
+    const el = {
+      id,
+      tagName: tag.toUpperCase(),
+      type: "",
+      hidden: false,
+      value: "",
+      textContent: "",
+      title: "",
+      clientWidth: 280,
+      clientHeight: 400,
+      offsetHeight: 400,
+      scrollWidth: 40,
+      scrollTop: 0,
+      selectionStart: 0,
+      selectionEnd: 0,
+      parentNode: null,
+      children: [],
+      style: {},
+      dataset: {},
+      get className() {
+        return [...classes].join(" ");
+      },
+      set className(val) {
+        classes.clear();
+        for (const c of String(val || "").split(/\s+/)) {
+          if (c) classes.add(c);
+        }
+      },
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, f) => {
+          if (f === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (f) {
+            classes.add(c);
+          } else {
+            classes.delete(c);
+          }
+        },
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      addEventListener: (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      dispatchEvent: (ev) => {
+        const eventObj = {
+          preventDefault() {
+            this.defaultPrevented = true;
+          },
+          stopPropagation() {
+            this.propagationStopped = true;
+          },
+          defaultPrevented: false,
+          target: el,
+          ...ev,
+        };
+        let cur = el;
+        while (cur) {
+          for (const fn of cur._listeners.get(eventObj.type) || []) {
+            fn(eventObj);
+          }
+          if (eventObj.propagationStopped) break;
+          cur = cur.parentNode;
+        }
+        return eventObj;
+      },
+      _listeners: listeners,
+      focus: () => {
+        activeElement = el;
+        focusLog.push(el.id || el.dataset.action || el.dataset.statMode || el.tagName);
+      },
+      click: () => {
+        el.dispatchEvent({ type: "click", target: el });
+      },
+      setSelectionRange: (s, e) => {
+        el.selectionStart = s;
+        el.selectionEnd = e;
+      },
+      setRangeText: (r, s, e) => {
+        el.value = el.value.slice(0, s) + r + el.value.slice(e);
+        el.selectionStart = s + r.length;
+        el.selectionEnd = s + r.length;
+      },
+      replaceChildren: (frag) => {
+        el.children = frag ? frag.children || [] : [];
+        for (const c of el.children) c.parentNode = el;
+      },
+      appendChild: (c) => {
+        c.parentNode = el;
+        el.children.push(c);
+        return c;
+      },
+      getBoundingClientRect: () => ({ height: 26 }),
+      contains: (node) => {
+        if (!node) return false;
+        let cur = node;
+        while (cur) {
+          if (cur === el) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      },
+      closest: (sel) => {
+        let cur = el;
+        while (cur) {
+          if (matchesSelector(cur, sel)) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      querySelector: (sel) => queryAllInSubtree(el, sel)[0] || null,
+      querySelectorAll: (sel) => queryAllInSubtree(el, sel),
+      get firstElementChild() {
+        return el.children[0] || null;
+      },
+    };
+    return el;
+  }
+
+  function matchesSelector(el, sel) {
+    if (sel === ".answer-line") return el.classList.contains("answer-line");
+    if (sel === ".menu-item:not([hidden])") return el.classList.contains("menu-item") && !el.hidden;
+    if (sel === ".popover-menu .menu-item.is-focused") return el.classList.contains("menu-item") && el.classList.contains("is-focused");
+    if (sel === "[data-stat-mode]") return Boolean(el.dataset.statMode);
+    if (sel === "[data-action]") return Boolean(el.dataset.action);
+    if (sel === ".menu-check") return el.classList.contains("menu-check");
+    const attrEq = sel.match(/^\[data-action="([^"]+)"\]$/);
+    if (attrEq) return el.dataset.action === attrEq[1];
+    return false;
+  }
+
+  function queryAllInSubtree(root, sel, out = []) {
+    for (const c of root.children) {
+      if (matchesSelector(c, sel)) out.push(c);
+      queryAllInSubtree(c, sel, out);
+    }
+    return out;
+  }
+
+  for (const id of idMatches) {
+    elements.set(id, makeEl(id));
+  }
+  for (const hid of [
+    "file-pill",
+    "file-dirty-dot",
+    "file-readonly-tag",
+    "status-banner",
+    "toast-bar",
+    "toast-action",
+    "total-copied-badge",
+    "total-mode-menu",
+    "more-menu",
+    "menu-item-reveal-file",
+    "menu-item-revert-saved",
+    "menu-item-restore-draft",
+  ]) {
+    if (elements.has(hid)) elements.get(hid).hidden = true;
+  }
+
+  // Wire #toast-bar children for contains() checks
+  const toastBar = elements.get("toast-bar");
+  toastBar.appendChild(elements.get("toast-message"));
+  toastBar.appendChild(elements.get("toast-action"));
+  toastBar.appendChild(elements.get("toast-close"));
+
+  // Wire #total-mode-menu radio items
+  const totalModeMenu = elements.get("total-mode-menu");
+  const statRadioItems = {};
+  for (const mode of ["sum", "avg", "count"]) {
+    const item = makeEl(`stat-${mode}`, "button");
+    item.classList.add("menu-item");
+    item.dataset.statMode = mode;
+    item.setAttribute("role", "menuitemradio");
+    item.setAttribute("aria-checked", mode === "sum" ? "true" : "false");
+    const chk = makeEl("", "span");
+    chk.classList.add("menu-check");
+    item.appendChild(chk);
+    totalModeMenu.appendChild(item);
+    statRadioItems[mode] = item;
+  }
+
+  // Wire #more-menu items (including hidden & visible items)
+  const moreMenu = elements.get("more-menu");
+  const moreMenuSpecs = [
+    { id: "menu-item-follow-dir", action: "follow-active-dir", hidden: false },
+    { id: "menu-item-reveal-file", action: "reveal-bound-file", hidden: true },
+    { id: "menu-item-save-as", action: "choose-folder", hidden: false },
+    { id: "menu-item-insert-subtotal", action: "insert-subtotal", hidden: false },
+    { id: "menu-item-insert-divider", action: "insert-divider", hidden: false },
+    { id: "menu-item-toggle-grouping", action: "toggle-grouping", hidden: false },
+    { id: "menu-item-clear-all", action: "clear-all", hidden: false },
+  ];
+  const moreItems = {};
+  for (const spec of moreMenuSpecs) {
+    const item = elements.get(spec.id) || makeEl(spec.id, "button");
+    item.classList.add("menu-item");
+    item.dataset.action = spec.action;
+    item.hidden = spec.hidden;
+    moreMenu.appendChild(item);
+    moreItems[spec.action] = item;
+  }
+
+  const sandbox = {
+    console,
+    setTimeout: trackedSetTimeout,
+    clearTimeout: trackedClearTimeout,
+    Date,
+    Map,
+    Set,
+    Array,
+    Object,
+    Promise,
+    Error,
+    Event: class {
+      constructor(type) {
+        this.type = type;
+      }
+    },
+    document: {
+      title: "",
+      readyState: "complete",
+      documentElement: { lang: "en", dataset: { gotooLocale: "en" }, style: { setProperty() {} } },
+      visibilityState: "visible",
+      get activeElement() {
+        return activeElement;
+      },
+      getElementById: (id) => elements.get(id),
+      createDocumentFragment: () => ({
+        children: [],
+        appendChild(c) {
+          this.children.push(c);
+        },
+      }),
+      createElement: (tag) => makeEl("", tag),
+      querySelectorAll: (sel) => {
+        if (sel === ".popover-menu .menu-item.is-focused") {
+          return [...queryAllInSubtree(moreMenu, sel), ...queryAllInSubtree(totalModeMenu, sel)];
+        }
+        return [];
+      },
+      addEventListener: (ev, fn) => {
+        if (!docListeners.has(ev)) docListeners.set(ev, []);
+        docListeners.get(ev).push(fn);
+      },
+      execCommand: () => false,
+    },
+    window: null,
+    navigator: { language: "en-US" },
+  };
+
+  sandbox.window = {
+    GotooCalcEngine: engine,
+    innerWidth: 280,
+    requestAnimationFrame: (fn) => {
+      fn();
+      return 1;
+    },
+    addEventListener: (ev, fn) => {
+      if (!windowListeners.has(ev)) windowListeners.set(ev, []);
+      windowListeners.get(ev).push(fn);
+    },
+    dispatchEvent: (ev) => {
+      const eventObj = {
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+        stopPropagation() {
+          this.propagationStopped = true;
+        },
+        defaultPrevented: false,
+        ...ev,
+      };
+      for (const fn of windowListeners.get(eventObj.type) || []) fn(eventObj);
+      return eventObj;
+    },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    gotoo: {
+      locale: "en",
+      theme: { getCurrent: async () => ({ isDark: false }), onChange: () => {} },
+      storage: { get: async () => null, set: async () => {}, remove: async () => {} },
+      workspace: {
+        getActiveDirectory: async () => ({ path: "/tmp/work", name: "work" }),
+        onSelectionChange: () => {},
+        onOpenFile: (cb) => {
+          openFileCb = cb;
+        },
+        getOpenedFile: async () => null,
+      },
+      clipboard: {
+        writeText: async (txt) => {
+          copiedTexts.push(txt);
+        },
+      },
+      ui: { showStatus: async () => {} },
+    },
+  };
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(i18nCode, sandbox);
+  sandbox.window.GotooCalcI18n = sandbox.GotooCalcI18n;
+  vm.runInNewContext(appCode, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+
+  const editor = elements.get("editor");
+  const answerCol = elements.get("answer-col");
+  const folderPill = elements.get("folder-pill");
+  const filePill = elements.get("file-pill");
+  const btnMore = elements.get("btn-more");
+  const totalModeBtn = elements.get("total-mode-btn");
+  const totalValueBtn = elements.get("total-value-btn");
+  const srStatus = elements.get("calc-sr-status");
+
+  // 1. Dynamic #folder-pill aria-label starts with visible folder name
+  assert.equal(elements.get("folder-name").textContent, "work");
+  assert.ok(
+    folderPill.getAttribute("aria-label").startsWith("work"),
+    `Expected #folder-pill aria-label to start with visible folder name, got: ${folderPill.getAttribute("aria-label")}`
+  );
+
+  // 2. Clickable answer rows render as <button type="button"> with dynamic aria-label & keyboard activation
+  editor.value = "# Budget\n1200 + 300\n500\n10 / 0";
+  editor.dispatchEvent({ type: "input" });
+  assert.equal(answerCol.children.length, 4);
+  assert.equal(answerCol.children[0].tagName, "DIV", "Heading row must stay non-focusable div");
+  assert.equal(answerCol.children[1].tagName, "BUTTON", "Evaluated answer row must be native button");
+  assert.equal(answerCol.children[1].type, "button");
+  assert.equal(answerCol.children[1].firstElementChild.classList.contains("answer-value"), true);
+  assert.ok(answerCol.children[1].getAttribute("aria-label").startsWith("1500"));
+  assert.equal(answerCol.children[3].tagName, "DIV", "Error row must stay non-clickable div");
+
+  // Enable thousands grouping via #more-menu keyboard flow, then test Shift+Space plain copy vs Enter formatted copy
+  btnMore.click();
+  assert.equal(moreMenu.hidden, false);
+  assert.equal(activeElement, moreItems["follow-active-dir"], "Opening #more-menu must focus first visible item");
+
+  // End -> focuses last visible item (clear-all), Home -> focuses first visible item
+  sandbox.window.dispatchEvent({ type: "keydown", key: "End" });
+  assert.equal(activeElement, moreItems["clear-all"]);
+  sandbox.window.dispatchEvent({ type: "keydown", key: "Home" });
+  assert.equal(activeElement, moreItems["follow-active-dir"]);
+
+  // Escape closes #more-menu and restores focus to #btn-more (not editor)
+  sandbox.window.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.equal(moreMenu.hidden, true);
+  assert.equal(activeElement, btnMore, "Escape on #more-menu must restore focus to #btn-more");
+
+  // Tab closes #more-menu without preventing default
+  btnMore.click();
+  const tabEv = sandbox.window.dispatchEvent({ type: "keydown", key: "Tab" });
+  assert.equal(moreMenu.hidden, true);
+  assert.equal(tabEv.defaultPrevented, false, "Tab dismissal should not trap focus");
+  assert.equal(activeElement, btnMore);
+
+  // Non-editor menu action (toggle-grouping) via Space restores focus to #btn-more
+  btnMore.click();
+  sandbox.window.dispatchEvent({ type: "keydown", key: "End" });
+  sandbox.window.dispatchEvent({ type: "keydown", key: "ArrowUp" });
+  assert.equal(activeElement, moreItems["toggle-grouping"]);
+  sandbox.window.dispatchEvent({ type: "keydown", key: " " });
+  assert.equal(moreMenu.hidden, true);
+  assert.equal(activeElement, btnMore, "Non-editor #more-menu action must restore focus to #btn-more");
+
+  // Keyboard activation on button.answer-line: Enter (formatted), Shift+Space (plain), Alt+Enter ($N ref)
+  const flushAsync = () => new Promise((r) => setImmediate(r));
+  const row1Btn = answerCol.children[1];
+  row1Btn.focus();
+  const enterEv = row1Btn.dispatchEvent({ type: "keydown", key: "Enter" });
+  assert.equal(enterEv.defaultPrevented, true);
+  await flushAsync();
+  assert.equal(copiedTexts.at(-1), "1,500");
+  assert.ok(srStatus.textContent.includes("1,500"), "Row copy must announce result in #calc-sr-status");
+  assert.equal(activeElement, row1Btn, "Copy announcement must not steal focus");
+
+  // Repeated copy of identical value clears and re-sets #calc-sr-status after timer
+  row1Btn.dispatchEvent({ type: "keydown", key: "Enter" });
+  await flushAsync();
+  assert.equal(srStatus.textContent, "", "Repeated identical copy must clear live region first");
+  flushTimers(30);
+  assert.ok(srStatus.textContent.includes("1,500"), "Repeated identical copy must re-set live region text");
+
+  // Shift+Space copies plain number without commas
+  row1Btn.dispatchEvent({ type: "keydown", key: " ", shiftKey: true });
+  await flushAsync();
+  assert.equal(copiedTexts.at(-1), "1500");
+
+  // Option/Alt+Enter inserts $2 line reference and moves focus to editor
+  editor.selectionStart = editor.value.length;
+  editor.selectionEnd = editor.value.length;
+  row1Btn.dispatchEvent({ type: "keydown", key: "Enter", altKey: true });
+  assert.ok(editor.value.endsWith("$2"));
+  assert.equal(activeElement, editor);
+
+  // Editor-modifying action in #more-menu (insert-subtotal) focuses editor instead of #btn-more
+  btnMore.click();
+  moreItems["insert-subtotal"].click();
+  assert.equal(moreMenu.hidden, true);
+  assert.equal(activeElement, editor, "insert-subtotal must focus editor");
+
+  // 3. Summary capsule popover focus (checked radio) and narrow .tier-icon-only dynamic aria-labels
+  totalModeBtn.click();
+  assert.equal(totalModeMenu.hidden, false);
+  assert.equal(activeElement, statRadioItems.sum, "Opening #total-mode-menu must focus checked radio item");
+  sandbox.window.dispatchEvent({ type: "keydown", key: "ArrowDown" });
+  assert.equal(activeElement, statRadioItems.avg);
+  sandbox.window.dispatchEvent({ type: "keydown", key: " " });
+  assert.equal(totalModeMenu.hidden, true);
+  assert.equal(activeElement, totalModeBtn, "Selecting summary mode must restore focus to #total-mode-btn");
+
+  // Reopening #total-mode-menu focuses newly checked radio (avg)
+  totalModeBtn.click();
+  assert.equal(activeElement, statRadioItems.avg);
+  sandbox.window.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.equal(activeElement, totalModeBtn);
+
+  // Narrow < 246pt (.tier-icon-only) preserves active mode name in dynamic aria-labels
+  elements.get("app").clientWidth = 220;
+  sandbox.window.innerWidth = 220;
+  sandbox.window.dispatchEvent({ type: "resize" });
+  assert.equal(elements.get("app").classList.contains("tier-icon-only"), true);
+  assert.ok(totalModeBtn.getAttribute("aria-label").startsWith("Average"));
+  assert.ok(totalValueBtn.getAttribute("aria-label").includes("Average"));
+
+  // Total copy announces in #calc-sr-status
+  totalValueBtn.focus();
+  totalValueBtn.click();
+  await flushAsync();
+  assert.ok(srStatus.textContent.includes(elements.get("total-value").textContent));
+  assert.equal(activeElement, totalValueBtn);
+
+  // 4. #file-pill dynamic aria-label includes file name, read-only state, and dirty state
+  const roMd = exportMarkdown("100 + 50", null, { fileName: "locked.calc.md", locale: "en" });
+  openFileCb({
+    path: "/tmp/work/locked.calc.md",
+    fileName: "locked.calc.md",
+    directory: "/tmp/work",
+    content: roMd,
+    readOnly: true,
+  });
+  const roLabel = filePill.getAttribute("aria-label");
+  assert.ok(roLabel.includes("locked.calc.md") && roLabel.includes("Read-only"), `Got: ${roLabel}`);
+  editor.value = "100 + 50\n25";
+  editor.dispatchEvent({ type: "input" });
+  const roDirtyLabel = filePill.getAttribute("aria-label");
+  assert.ok(
+    roDirtyLabel.includes("locked.calc.md") &&
+      roDirtyLabel.includes("Read-only") &&
+      roDirtyLabel.toLowerCase().includes("unsaved"),
+    `Got: ${roDirtyLabel}`
+  );
+
+  // 5. #toast-bar pauses auto-dismiss on focusin and resumes only when focus leaves and pointer not hovering
+  btnMore.click();
+  moreItems["clear-all"].click(); // shows Undo toast (6000ms) and focuses editor
+  assert.equal(activeElement, editor, "clear-all must focus editor");
+  assert.equal(toastBar.hidden, false);
+
+  // Focus enters toast -> timer pauses
+  toastBar.dispatchEvent({ type: "focusin", target: elements.get("toast-action") });
+  flushTimers(10000);
+  assert.equal(toastBar.hidden, false, "Toast must remain visible while focused");
+
+  // Focus moves between two buttons inside toast -> stays paused
+  toastBar.dispatchEvent({
+    type: "focusout",
+    target: elements.get("toast-action"),
+    relatedTarget: elements.get("toast-close"),
+  });
+  flushTimers(10000);
+  assert.equal(toastBar.hidden, false, "Toast must stay paused when relatedTarget is inside #toast-bar");
+
+  // Focus leaves toast while pointer hovers -> stays paused
+  toastBar.dispatchEvent({ type: "mouseenter" });
+  toastBar.dispatchEvent({ type: "focusout", target: elements.get("toast-close"), relatedTarget: editor });
+  flushTimers(10000);
+  assert.equal(toastBar.hidden, false, "Toast must stay paused while pointer still hovers");
+
+  // Pointer leaves -> timer restarts and dismisses toast
+  toastBar.dispatchEvent({ type: "mouseleave" });
+  flushTimers(3000);
+  assert.equal(toastBar.hidden, true, "Toast must auto-dismiss once focus and pointer both leave");
+});
