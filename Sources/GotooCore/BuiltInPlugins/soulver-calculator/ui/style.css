@@ -28,8 +28,9 @@
   --calc-answer-bg: var(--gotoo-surface, #f7f7f7);
   --calc-toolbar-bg: var(--gotoo-surface, #fafafa);
   --calc-surface-raised: var(--gotoo-surface-raised, #fefefe);
-  --calc-accent: var(--gotoo-accent, #007aff);
+  --calc-accent: var(--gotoo-accent, #0062cc);
   --calc-accent-fg: var(--gotoo-accent-foreground, #ffffff);
+  --calc-accent-text: color-mix(in srgb, var(--calc-accent) 78%, #000000);
   --calc-accent-soft: color-mix(in srgb, var(--calc-accent) 12%, transparent);
   --calc-accent-soft-hover: color-mix(in srgb, var(--calc-accent) 19%, transparent);
   --calc-file-pill-bg: color-mix(in srgb, var(--calc-accent) 8%, transparent);
@@ -43,24 +44,24 @@
   --calc-selection: rgba(0, 132, 232, 0.18);
   --calc-caret: #007aff;
 
-  --calc-gutter-fg: #b8bdc4;
-  --calc-gutter-active: #7f8794;
-  --calc-placeholder: #a4acb8;
+  --calc-gutter-fg: #6b7280;
+  --calc-gutter-active: #4b5563;
+  --calc-placeholder: #6b7280;
 
-  --calc-tok-number: #0084e8;
+  --calc-tok-number: #0068c9;
   --calc-tok-operator: #4a525d;
-  --calc-tok-percent: #0e8a6d;
+  --calc-tok-percent: #0b7a5e;
   --calc-tok-variable: #8b4cd9;
   --calc-tok-lineref-bg: rgba(0, 132, 232, 0.12);
-  --calc-tok-lineref-fg: #006ec4;
+  --calc-tok-lineref-fg: #005fa8;
   --calc-tok-text: #3f454e;
-  --calc-tok-comment: #8e95a0;
+  --calc-tok-comment: #68707d;
   --calc-tok-heading: #1f242c;
   --calc-tok-subtotal: #5f6876;
   --calc-divider-line: rgba(0, 0, 0, 0.12);
 
   --calc-answer-fg: #1f242c;
-  --calc-answer-var: #7d8592;
+  --calc-answer-var: #5f6774;
   --calc-answer-subtotal-rule: rgba(0, 0, 0, 0.16);
   --calc-answer-hover: rgba(0, 0, 0, 0.04);
   --calc-danger: var(--gotoo-danger, #c93b3b);
@@ -68,12 +69,12 @@
 
   --calc-ink-primary: var(--gotoo-ink-primary, #1f242c);
   --calc-ink-secondary: var(--gotoo-ink-secondary, #69727f);
-  --calc-ink-tertiary: var(--gotoo-ink-tertiary, #98a0ad);
+  --calc-ink-tertiary: var(--gotoo-ink-tertiary, #636b78);
 
   --calc-pill-bg: #fefefe;
   --calc-pill-border: rgba(0, 0, 0, 0.085);
   --calc-pill-shadow: 0 2px 10px rgba(0, 0, 0, 0.08), 0 0.5px 1px rgba(0, 0, 0, 0.05);
-  --calc-pill-label: #8e95a0;
+  --calc-pill-label: #666e7a;
   --calc-pill-value: #2b3038;
 
   --calc-popover-bg: rgba(255, 255, 255, 0.96);
@@ -90,7 +91,8 @@
     --calc-toolbar-bg: var(--gotoo-surface, #20242a);
     --calc-surface-raised: var(--gotoo-surface-raised, #2d333c);
     --calc-accent: var(--gotoo-accent, #4caeff);
-    --calc-accent-fg: var(--gotoo-accent-foreground, #ffffff);
+    --calc-accent-fg: var(--gotoo-accent-foreground, #081321);
+    --calc-accent-text: color-mix(in srgb, var(--calc-accent) 72%, #ffffff);
     --calc-accent-soft: color-mix(in srgb, var(--calc-accent) 17%, transparent);
     --calc-accent-soft-hover: color-mix(in srgb, var(--calc-accent) 26%, transparent);
     --calc-file-pill-bg: color-mix(in srgb, var(--calc-accent) 12%, transparent);
@@ -104,9 +106,9 @@
     --calc-selection: rgba(76, 174, 255, 0.28);
     --calc-caret: #4caeff;
 
-    --calc-gutter-fg: rgba(255, 255, 255, 0.28);
-    --calc-gutter-active: rgba(255, 255, 255, 0.56);
-    --calc-placeholder: rgba(255, 255, 255, 0.3);
+    --calc-gutter-fg: rgba(255, 255, 255, 0.56);
+    --calc-gutter-active: rgba(255, 255, 255, 0.78);
+    --calc-placeholder: rgba(255, 255, 255, 0.56);
 
     --calc-tok-number: #4caeff;
     --calc-tok-operator: #b8c1ce;
@@ -115,13 +117,13 @@
     --calc-tok-lineref-bg: rgba(76, 174, 255, 0.18);
     --calc-tok-lineref-fg: #7cc4ff;
     --calc-tok-text: #d4dae3;
-    --calc-tok-comment: #7d8593;
+    --calc-tok-comment: #959fae;
     --calc-tok-heading: #f2f6fc;
     --calc-tok-subtotal: #9aa5b5;
     --calc-divider-line: rgba(255, 255, 255, 0.14);
 
     --calc-answer-fg: #eff4fc;
-    --calc-answer-var: #8f98a7;
+    --calc-answer-var: #98a2b2;
     --calc-answer-subtotal-rule: rgba(255, 255, 255, 0.22);
     --calc-answer-hover: rgba(255, 255, 255, 0.06);
     --calc-danger: var(--gotoo-danger, #ff7b7b);
@@ -129,12 +131,12 @@
 
     --calc-ink-primary: var(--gotoo-ink-primary, #eff4fc);
     --calc-ink-secondary: var(--gotoo-ink-secondary, #9ea8b7);
-    --calc-ink-tertiary: var(--gotoo-ink-tertiary, #737d8c);
+    --calc-ink-tertiary: var(--gotoo-ink-tertiary, #95a0b0);
 
     --calc-pill-bg: var(--gotoo-surface-raised, #2d333c);
     --calc-pill-border: rgba(255, 255, 255, 0.11);
     --calc-pill-shadow: 0 4px 14px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    --calc-pill-label: #98a2b3;
+    --calc-pill-label: #a8b2c2;
     --calc-pill-value: #f2f6fc;
 
     --calc-popover-bg: rgba(38, 43, 50, 0.97);
@@ -152,7 +154,8 @@
   --calc-toolbar-bg: var(--gotoo-surface, #20242a);
   --calc-surface-raised: var(--gotoo-surface-raised, #2d333c);
   --calc-accent: var(--gotoo-accent, #4caeff);
-  --calc-accent-fg: var(--gotoo-accent-foreground, #ffffff);
+  --calc-accent-fg: var(--gotoo-accent-foreground, #081321);
+  --calc-accent-text: color-mix(in srgb, var(--calc-accent) 72%, #ffffff);
   --calc-accent-soft: color-mix(in srgb, var(--calc-accent) 17%, transparent);
   --calc-accent-soft-hover: color-mix(in srgb, var(--calc-accent) 26%, transparent);
   --calc-file-pill-bg: color-mix(in srgb, var(--calc-accent) 12%, transparent);
@@ -166,9 +169,9 @@
   --calc-selection: rgba(76, 174, 255, 0.28);
   --calc-caret: #4caeff;
 
-  --calc-gutter-fg: rgba(255, 255, 255, 0.28);
-  --calc-gutter-active: rgba(255, 255, 255, 0.56);
-  --calc-placeholder: rgba(255, 255, 255, 0.3);
+  --calc-gutter-fg: rgba(255, 255, 255, 0.56);
+  --calc-gutter-active: rgba(255, 255, 255, 0.78);
+  --calc-placeholder: rgba(255, 255, 255, 0.56);
 
   --calc-tok-number: #4caeff;
   --calc-tok-operator: #b8c1ce;
@@ -177,13 +180,13 @@
   --calc-tok-lineref-bg: rgba(76, 174, 255, 0.18);
   --calc-tok-lineref-fg: #7cc4ff;
   --calc-tok-text: #d4dae3;
-  --calc-tok-comment: #7d8593;
+  --calc-tok-comment: #959fae;
   --calc-tok-heading: #f2f6fc;
   --calc-tok-subtotal: #9aa5b5;
   --calc-divider-line: rgba(255, 255, 255, 0.14);
 
   --calc-answer-fg: #eff4fc;
-  --calc-answer-var: #8f98a7;
+  --calc-answer-var: #98a2b2;
   --calc-answer-subtotal-rule: rgba(255, 255, 255, 0.22);
   --calc-answer-hover: rgba(255, 255, 255, 0.06);
   --calc-danger: var(--gotoo-danger, #ff7b7b);
@@ -191,12 +194,12 @@
 
   --calc-ink-primary: var(--gotoo-ink-primary, #eff4fc);
   --calc-ink-secondary: var(--gotoo-ink-secondary, #9ea8b7);
-  --calc-ink-tertiary: var(--gotoo-ink-tertiary, #737d8c);
+  --calc-ink-tertiary: var(--gotoo-ink-tertiary, #95a0b0);
 
   --calc-pill-bg: var(--gotoo-surface-raised, #2d333c);
   --calc-pill-border: rgba(255, 255, 255, 0.11);
   --calc-pill-shadow: 0 4px 14px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --calc-pill-label: #98a2b3;
+  --calc-pill-label: #a8b2c2;
   --calc-pill-value: #f2f6fc;
 
   --calc-popover-bg: rgba(38, 43, 50, 0.97);
@@ -210,7 +213,7 @@
 :root[data-gotoo-contrast="high"] {
   --calc-col-divider: rgba(0, 0, 0, 0.18);
   --calc-toolbar-border: rgba(0, 0, 0, 0.2);
-  --calc-gutter-fg: #737b87;
+  --calc-gutter-fg: #4b5563;
   --calc-pill-border: rgba(0, 0, 0, 0.24);
   --calc-file-pill-border: color-mix(in srgb, var(--calc-accent) 44%, transparent);
 }
@@ -221,7 +224,7 @@
 :root[data-gotoo-theme="dark"][data-contrast="high"] {
   --calc-col-divider: rgba(255, 255, 255, 0.22);
   --calc-toolbar-border: rgba(255, 255, 255, 0.24);
-  --calc-gutter-fg: rgba(255, 255, 255, 0.52);
+  --calc-gutter-fg: rgba(255, 255, 255, 0.72);
   --calc-pill-border: rgba(255, 255, 255, 0.26);
   --calc-file-pill-border: color-mix(in srgb, var(--calc-accent) 52%, transparent);
 }
@@ -589,7 +592,7 @@ button:focus-visible {
   border-radius: 6px;
   font-size: 11.5px;
   font-weight: 500;
-  color: var(--calc-accent);
+  color: var(--calc-accent-text);
   background: var(--calc-accent-soft);
   transition: background-color 120ms ease, transform 80ms ease;
 }
@@ -758,7 +761,7 @@ button:focus-visible {
   flex: 0 0 auto;
   font-size: 11.5px;
   font-weight: 500;
-  color: var(--calc-accent);
+  color: var(--calc-accent-text);
   padding: 2px 6px;
   border-radius: 5px;
   background: var(--calc-accent-soft);
@@ -1148,8 +1151,10 @@ button.answer-line:focus-visible {
 .total-mode-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 2px;
-  height: 22px;
+  min-width: 24px;
+  min-height: 24px;
   padding: 0 4px;
   border-radius: 5px;
   font-size: 11.5px;
@@ -1178,7 +1183,7 @@ button.answer-line:focus-visible {
   max-width: calc(100% - 16px);
   gap: 4px;
   padding: 3px 8px 3px 6px;
-  min-height: 28px;
+  min-height: 30px;
 }
 
 .app-shell.tier-icon-only #total-mode-label {
@@ -1210,8 +1215,11 @@ button.answer-line:focus-visible {
 .total-value-btn {
   display: inline-flex;
   align-items: center;
-  min-width: 0;
-  height: 22px;
+  justify-content: center;
+  flex: 0 1 auto;
+  min-width: 24px;
+  max-width: 100%;
+  min-height: 24px;
   padding: 0 2px;
   border-radius: 5px;
   font-size: 13.5px;
