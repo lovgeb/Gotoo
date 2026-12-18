@@ -214,3 +214,41 @@ jobs:
             exit 1
           fi
           node --test "${test_files[@]}"
+
+  ci-gate:
+    name: ci-gate
+    needs: [changes, go, swift, plugin-js]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify CI job results
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          GO_RESULT: ${{ needs.go.result }}
+          SWIFT_RESULT: ${{ needs.swift.result }}
+          PLUGIN_JS_RESULT: ${{ needs.plugin-js.result }}
+        run: |
+          set -euo pipefail
+
+          echo "CI results: changes=${CHANGES_RESULT}, go=${GO_RESULT}, swift=${SWIFT_RESULT}, plugin-js=${PLUGIN_JS_RESULT}"
+
+          FAILED="false"
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Required job 'changes' did not succeed (result: ${CHANGES_RESULT})."
+            FAILED="true"
+          fi
+
+          for job in "go:${GO_RESULT}" "swift:${SWIFT_RESULT}" "plugin-js:${PLUGIN_JS_RESULT}"; do
+            name="${job%%:*}"
+            result="${job#*:}"
+            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
+              echo "::error::CI job '${name}' did not pass (result: ${result})."
+              FAILED="true"
+            fi
+          done
+
+          if [ "$FAILED" = "true" ]; then
+            exit 1
+          fi
