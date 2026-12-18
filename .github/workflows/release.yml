@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       tag: ${{ steps.validate.outputs.tag }}
+      tag_ref: ${{ steps.validate.outputs.tag_ref }}
       version: ${{ steps.validate.outputs.version }}
       prerelease: ${{ steps.validate.outputs.prerelease }}
 
@@ -36,6 +37,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
 
@@ -51,6 +54,12 @@ jobs:
             exit 1
           fi
 
+          TAG_REF="refs/tags/${TAG}"
+          if ! RESOLVED_REF="$(gh api "repos/${REPO}/git/ref/tags/${TAG}" --jq 'if type == "object" then .ref // "" else "" end')" || [ "$RESOLVED_REF" != "$TAG_REF" ]; then
+            echo "::error::Release tag '${TAG_REF}' does not exist in ${REPO}"
+            exit 1
+          fi
+
           VERSION="${TAG#v}"
           IS_PRERELEASE="false"
           if [[ "$VERSION" == *-* ]]; then
@@ -59,6 +68,7 @@ jobs:
 
           {
             echo "tag=$TAG"
+            echo "tag_ref=$TAG_REF"
             echo "version=$VERSION"
             echo "prerelease=$IS_PRERELEASE"
           } >> "$GITHUB_OUTPUT"
@@ -68,7 +78,7 @@ jobs:
     needs: validate
     uses: ./.github/workflows/ci.yml
     with:
-      ref: ${{ needs.validate.outputs.tag }}
+      ref: ${{ needs.validate.outputs.tag_ref }}
       run_all: true
 
   lint:
@@ -76,7 +86,7 @@ jobs:
     needs: validate
     uses: ./.github/workflows/lint.yml
     with:
-      ref: ${{ needs.validate.outputs.tag }}
+      ref: ${{ needs.validate.outputs.tag_ref }}
 
   build:
     name: Build & Package (${{ matrix.arch }})
@@ -98,7 +108,7 @@ jobs:
       - name: Check out release tag
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ needs.validate.outputs.tag }}
+          ref: ${{ needs.validate.outputs.tag_ref }}
 
       - name: Set up Go toolchain
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -119,14 +129,57 @@ jobs:
         run: |
           set -euo pipefail
 
-          SIGNING_MODE="ad-hoc"
-          NOTARIZED="false"
-
-          if [ -n "$APPLE_CERT_P12_BASE64" ] && [ -n "$APPLE_CERT_PASSWORD" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
-            SIGNING_MODE="developer-id"
-            if [ -n "$APPLE_NOTARY_KEY_ID" ] && [ -n "$APPLE_NOTARY_ISSUER_ID" ] && [ -n "$APPLE_NOTARY_PRIVATE_KEY" ]; then
-              NOTARIZED="true"
+          SIGNING_COUNT=0
+          MISSING_SIGNING=()
+          for var in APPLE_CERT_P12_BASE64 APPLE_CERT_PASSWORD APPLE_SIGNING_IDENTITY; do
+            if [ -n "${!var:-}" ]; then
+              SIGNING_COUNT=$((SIGNING_COUNT + 1))
+            else
+              MISSING_SIGNING+=("$var")
             fi
+          done
+
+          NOTARY_COUNT=0
+          MISSING_NOTARY=()
+          for var in APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID APPLE_NOTARY_PRIVATE_KEY; do
+            if [ -n "${!var:-}" ]; then
+              NOTARY_COUNT=$((NOTARY_COUNT + 1))
+            else
+              MISSING_NOTARY+=("$var")
+            fi
+          done
+
+          CONFIG_ERROR=0
+
+          if [ "$SIGNING_COUNT" -eq 1 ] || [ "$SIGNING_COUNT" -eq 2 ]; then
+            echo "::error::Incomplete Apple signing secret configuration (${SIGNING_COUNT}/3 set). Missing: ${MISSING_SIGNING[*]}"
+            CONFIG_ERROR=1
+          fi
+
+          if [ "$NOTARY_COUNT" -eq 1 ] || [ "$NOTARY_COUNT" -eq 2 ]; then
+            echo "::error::Incomplete Apple notarization secret configuration (${NOTARY_COUNT}/3 set). Missing: ${MISSING_NOTARY[*]}"
+            CONFIG_ERROR=1
+          fi
+
+          if [ "$SIGNING_COUNT" -eq 0 ] && [ "$NOTARY_COUNT" -gt 0 ]; then
+            echo "::error::Apple notarization secrets are configured (${NOTARY_COUNT}/3 set) without Apple signing secrets. Missing signing secrets: ${MISSING_SIGNING[*]}"
+            CONFIG_ERROR=1
+          fi
+
+          if [ "$CONFIG_ERROR" -ne 0 ]; then
+            exit 1
+          fi
+
+          if [ "$SIGNING_COUNT" -eq 3 ]; then
+            SIGNING_MODE="developer-id"
+            if [ "$NOTARY_COUNT" -eq 3 ]; then
+              NOTARIZED="true"
+            else
+              NOTARIZED="false"
+            fi
+          else
+            SIGNING_MODE="ad-hoc"
+            NOTARIZED="false"
           fi
 
           echo "Signing mode: $SIGNING_MODE (notarized: $NOTARIZED)"
@@ -398,6 +451,7 @@ jobs:
             --title "Gotoo $TAG"
             --notes-file release-notes.md
             --generate-notes
+            --verify-tag
           )
           if [ "$IS_PRERELEASE" = "true" ]; then
             GH_ARGS+=(--prerelease)
