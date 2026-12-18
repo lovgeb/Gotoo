@@ -549,11 +549,13 @@ public final class PluginManager {
         case .builtIn:
             return baseURL.appendingPathComponent(pluginID, isDirectory: true)
         case .installed:
-            return baseURL
+            return
+                baseURL
                 .appendingPathComponent("installed", isDirectory: true)
                 .appendingPathComponent(pluginID, isDirectory: true)
         case .localDev:
-            return baseURL
+            return
+                baseURL
                 .appendingPathComponent("local-dev", isDirectory: true)
                 .appendingPathComponent(pluginID, isDirectory: true)
         }
