@@ -5628,7 +5628,7 @@ public final class GotooHoverButton: NSButton {
 
     public override var isBordered: Bool {
         didSet {
-            if !isBordered && (bezelStyle == .rounded || bezelStyle == .recessed) {
+            if !isBordered && (bezelStyle == .push || bezelStyle == .accessoryBar) {
                 bezelStyle = .flexiblePush
             }
         }
