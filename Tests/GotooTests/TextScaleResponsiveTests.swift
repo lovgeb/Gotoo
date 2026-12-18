@@ -236,4 +236,93 @@ struct TextScaleResponsiveTests {
         #expect(archiveTable.rowHeight == 36)
         #expect(ghostDiffTable.rowHeight == 54)
     }
+
+    @MainActor
+    @Test("CloudDriveWindowController conforms to TextScaleResponsive and scales cleanly at 150% and 200%")
+    func cloudDriveWindowControllerTextScalingAndSwatches() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer {
+            AppState.shared.applyTextScale(prevScale)
+        }
+
+        AppState.shared.applyTextScale(1.0)
+        let unconfigured = GoogleDriveClient.BundledOAuthConfiguration(clientID: nil, clientSecret: nil)
+        let cloudWC = CloudDriveWindowController(bundledGoogleOAuthConfig: unconfigured)
+        defer { cloudWC.close() }
+
+        let responsive: any TextScaleResponsive = cloudWC
+        _ = responsive
+
+        let content = try #require(cloudWC.window?.contentView)
+        cloudWC.setSectionsExpandedForTesting(googleCustomOAuth: true, googleManual: true, advanced: true)
+        cloudWC.setQuotaForTesting(
+            CloudQuotaInfo(
+                usedBytes: 512_000_000,
+                totalBytes: 15_000_000_000,
+                accountEmailOrName: "user@example.com"
+            )
+        )
+        content.layoutSubtreeIfNeeded()
+
+        let w100 = content.bounds.width
+        let h100 = content.bounds.height
+        #expect(w100 == 540)
+
+        func assertNoVerticalOverlap(_ buttons: [NSButton]) {
+            let rects = buttons
+                .map { $0.convert($0.bounds, to: content) }
+                .sorted { $0.maxY > $1.maxY }
+            for rect in rects {
+                #expect(rect.height >= DesignTokens.minPointerTarget)
+            }
+            for i in 1..<rects.count {
+                #expect(!rects[i - 1].intersects(rects[i]))
+                #expect(rects[i - 1].minY - rects[i].maxY >= DesignTokens.compactControlGap - 0.5)
+            }
+        }
+
+        assertNoVerticalOverlap(cloudWC.disclosureAndGuideButtonsForTesting)
+
+        // 150% text scale
+        AppState.shared.applyTextScale(1.5)
+        content.layoutSubtreeIfNeeded()
+        let w150 = content.bounds.width
+        let h150 = content.bounds.height
+        #expect(w150 > w100)
+        #expect(h150 > h100)
+        assertNoVerticalOverlap(cloudWC.disclosureAndGuideButtonsForTesting)
+
+        // 200% text scale
+        AppState.shared.applyTextScale(2.0)
+        content.layoutSubtreeIfNeeded()
+        let w200 = content.bounds.width
+        let h200 = content.bounds.height
+        #expect(w200 >= w150)
+        #expect(h200 > h150)
+        assertNoVerticalOverlap(cloudWC.disclosureAndGuideButtonsForTesting)
+
+        // Verify 123Pan mode at 200% text scale has no overlap
+        cloudWC.selectProviderForTesting(.cloud123)
+        cloudWC.setSectionsExpandedForTesting(panManual: true, advanced: true)
+        content.layoutSubtreeIfNeeded()
+        assertNoVerticalOverlap(cloudWC.disclosureAndGuideButtonsForTesting)
+
+        // Verify color swatches remain accessible and update selected value
+        let targetHex = try #require(LocationColorPalette.options.last?.hex)
+        cloudWC.selectColorForTesting(targetHex)
+        for item in cloudWC.colorPickerButtonsForTesting {
+            let label = item.button.accessibilityLabel()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            #expect(!label.isEmpty)
+            if let hex = item.hex {
+                let isSelected = (hex.caseInsensitiveCompare(targetHex) == .orderedSame)
+                #expect((item.button.accessibilityValue() as? String) == (isSelected ? "已选" : "未选"))
+            }
+        }
+
+        // Restoring to 100% returns default 540pt width
+        AppState.shared.applyTextScale(1.0)
+        content.layoutSubtreeIfNeeded()
+        #expect(content.bounds.width == 540)
+    }
 }

@@ -370,4 +370,89 @@ struct AccessibilityTargetSizeTests {
             #expect(tbl.rowHeight >= DesignTokens.minPointerTarget)
         }
     }
+
+    @Test("CloudDriveWindowController disclosure, guide, and color swatch targets meet 24pt minimum without overlap")
+    func cloudDriveWindowTargetsAndSwatches() throws {
+        _ = NSApplication.shared
+        let prevScale = DesignTokens.activeTextScale
+        DesignTokens.configureTextScale(1.0)
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        func assertStackedButtonsNonOverlapping(_ buttons: [NSButton], in content: NSView) {
+            #expect(!buttons.isEmpty)
+            let rects = buttons
+                .map { $0.convert($0.bounds, to: content) }
+                .sorted { $0.maxY > $1.maxY }
+            for rect in rects {
+                #expect(rect.width >= DesignTokens.minPointerTarget)
+                #expect(rect.height >= DesignTokens.minPointerTarget)
+            }
+            for i in 1..<rects.count {
+                #expect(!rects[i - 1].intersects(rects[i]))
+                #expect(rects[i - 1].minY - rects[i].maxY >= DesignTokens.compactControlGap - 0.5)
+            }
+        }
+
+        // 1. Google Drive with bundled OAuth (collapsed custom OAuth section)
+        let bundled = GoogleDriveClient.BundledOAuthConfiguration(
+            clientID: "bundled-client.apps.googleusercontent.com",
+            clientSecret: "bundled-secret"
+        )
+        let bundledWC = CloudDriveWindowController(bundledGoogleOAuthConfig: bundled)
+        defer { bundledWC.close() }
+        let bundledContent = try #require(bundledWC.window?.contentView)
+        bundledContent.layoutSubtreeIfNeeded()
+        assertStackedButtonsNonOverlapping(bundledWC.disclosureAndGuideButtonsForTesting, in: bundledContent)
+
+        // 2. Google Drive without bundled OAuth (guide + custom OAuth + manual + advanced expanded)
+        let unconfigured = GoogleDriveClient.BundledOAuthConfiguration(clientID: nil, clientSecret: nil)
+        let googleWC = CloudDriveWindowController(bundledGoogleOAuthConfig: unconfigured)
+        defer { googleWC.close() }
+        googleWC.setSectionsExpandedForTesting(googleCustomOAuth: true, googleManual: true, advanced: true)
+        let googleContent = try #require(googleWC.window?.contentView)
+        googleContent.layoutSubtreeIfNeeded()
+        assertStackedButtonsNonOverlapping(googleWC.disclosureAndGuideButtonsForTesting, in: googleContent)
+
+        // 3. 123Pan provider (collapsed and expanded)
+        googleWC.selectProviderForTesting(.cloud123)
+        googleContent.layoutSubtreeIfNeeded()
+        assertStackedButtonsNonOverlapping(googleWC.disclosureAndGuideButtonsForTesting, in: googleContent)
+
+        googleWC.setSectionsExpandedForTesting(panManual: true, advanced: true)
+        googleContent.layoutSubtreeIfNeeded()
+        assertStackedButtonsNonOverlapping(googleWC.disclosureAndGuideButtonsForTesting, in: googleContent)
+
+        // 4. Color picker radio group & 24x24pt GotooHoverButton swatches
+        let stack = googleWC.colorPickerStackForTesting
+        #expect(stack.accessibilityRole() == .radioGroup)
+        #expect(stack.accessibilityLabel() == "位置颜色")
+        #expect(stack.spacing >= DesignTokens.compactControlGap)
+        #expect(stack.frame.height >= DesignTokens.minPointerTarget)
+
+        let colorItems = googleWC.colorPickerButtonsForTesting
+        #expect(colorItems.count == LocationColorPalette.options.count + 1)
+        let swatchFrames = colorItems.map { $0.button.convert($0.button.bounds, to: googleContent) }
+        for frame in swatchFrames {
+            #expect(frame.width >= DesignTokens.minPointerTarget)
+            #expect(frame.height >= DesignTokens.minPointerTarget)
+        }
+        for i in 1..<swatchFrames.count {
+            #expect(!swatchFrames[i - 1].intersects(swatchFrames[i]))
+            #expect(swatchFrames[i].minX >= swatchFrames[i - 1].maxX - 0.5)
+        }
+
+        let firstHex = try #require(LocationColorPalette.options.first?.hex)
+        googleWC.selectColorForTesting(firstHex)
+        for item in colorItems {
+            let label = item.button.accessibilityLabel()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            #expect(!label.isEmpty)
+            if let hex = item.hex {
+                let hoverBtn = try #require(item.button as? GotooHoverButton)
+                let expectedMatch = (hex.caseInsensitiveCompare(firstHex) == .orderedSame)
+                #expect(hoverBtn.state == (expectedMatch ? .on : .off))
+                #expect(hoverBtn.tagSelectionState == (expectedMatch ? .on : .off))
+                #expect((hoverBtn.accessibilityValue() as? String) == (expectedMatch ? "已选" : "未选"))
+            }
+        }
+    }
 }
