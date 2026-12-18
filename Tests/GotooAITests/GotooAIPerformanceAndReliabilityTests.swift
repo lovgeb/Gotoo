@@ -2599,4 +2599,115 @@ struct GotooAIPerformanceAndReliabilityTests {
         #expect(relatedMetrics.cachedVectorsScored == defaultCacheLimit)
         #expect(relatedMetrics.streamedBlobRowsRead == uncachedCount)
     }
+
+    @Test("Batch privacy evaluator on 1,000 files with 20 path rules reduces syscalls and latency with exact parity")
+    func batchPrivacyEvaluator1000Files20RulesBenchmark() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rootDir = dir.appendingPathComponent("workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true)
+        try Data("*.tmp\nsecret_draft_*.txt\n".utf8).write(to: rootDir.appendingPathComponent(".gotooignore"))
+
+        var fileURLs: [URL] = []
+        var fileSummaries: [FileContextSummary] = []
+        fileURLs.reserveCapacity(1_000)
+        fileSummaries.reserveCapacity(1_000)
+
+        let subdirCount = 10
+        let filesPerSubdir = 100
+        for s in 0..<subdirCount {
+            let sub = rootDir.appendingPathComponent("folder_\(s)", isDirectory: true)
+            try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+            for f in 0..<filesPerSubdir {
+                let url = sub.appendingPathComponent("document_\(s)_\(f).txt")
+                try Data("sample".utf8).write(to: url)
+                fileURLs.append(url)
+                fileSummaries.append(
+                    FileContextSummary(
+                        path: url.path,
+                        name: url.lastPathComponent,
+                        isDirectory: false,
+                        kind: "txt",
+                        sizeBytes: 6,
+                        modifiedAt: Date(),
+                        ocrSnippet: nil
+                    )
+                )
+            }
+        }
+
+        var settings = AISettings()
+        settings.privacyMode = .strictLocal
+        settings.providerPreference = .auto
+        settings.indexedRoots = [rootDir.path]
+        settings.setPathPermission(.allowCloud, forPath: rootDir.path)
+        for r in 0..<19 {
+            let siblingRuleDir = dir.appendingPathComponent("policy_rule_\(r)", isDirectory: true)
+            try FileManager.default.createDirectory(at: siblingRuleDir, withIntermediateDirectories: true)
+            settings.setPathPermission(r % 2 == 0 ? .localOnly : .allowCloud, forPath: siblingRuleDir.path)
+        }
+        #expect(settings.pathPermissionRules.count == 20)
+
+        // Baseline: uncached per-file evaluation mirroring the pre-batch O(N * R) + O(N * 32) behavior.
+        let clock = ContinuousClock()
+        var baselineAllowed = true
+        let baselineElapsed = clock.measure {
+            for url in fileURLs {
+                let detail = PrivacyGuard.effectivePathPermissionDetail(for: url, settings: settings)
+                let ignore = PrivacyGuard.loadGotooIgnore(around: url.deletingLastPathComponent())
+                let sensitive = PrivacyGuard.isSensitive(
+                    url: url,
+                    customPatterns: settings.customIgnorePatterns,
+                    ignorePatterns: ignore
+                )
+                if sensitive || detail.permission != .allowCloud {
+                    baselineAllowed = false
+                }
+            }
+        }
+
+        // Batch context: pre-canonicalized rules + memoized file canonicalization and .gotooignore reads.
+        var batchMetrics = PrivacyGuard.BatchEvaluationContext.Metrics()
+        var batchHasAllow = false
+        var batchEvaluation: PrivacyGuard.CloudAccessEvaluation = .blockedByGlobalLocalOnly
+        let batchElapsed = clock.measure {
+            var context = PrivacyGuard.BatchEvaluationContext(settings: settings)
+            batchHasAllow = context.hasAllowCloudPathRule(matching: fileURLs)
+            batchEvaluation = context.cloudAccessEvaluation(for: fileURLs)
+            batchMetrics = context.metrics
+        }
+
+        #expect(baselineAllowed == true)
+        #expect(batchHasAllow == true)
+        #expect(batchEvaluation == .allowed)
+        #expect(batchMetrics.ruleCanonicalizations == 20)
+        #expect(batchMetrics.fileCanonicalizations == 1_000)
+        #expect(batchMetrics.hasAllowCloudPathRuleEvaluations == 1)
+        #expect(batchMetrics.cloudAccessEvaluations == 1)
+        // Unique directories visited: 10 subdirs + shared ancestors across lexical & canonical paths, far fewer than 1,000 * depth.
+        #expect(batchMetrics.gotooIgnoreDirectoryReads <= 2 * (subdirCount + 32))
+        #expect(batchElapsed < baselineElapsed, "Expected batch (\(batchElapsed)) to be faster than baseline (\(baselineElapsed))")
+
+        // Verify AIProviderRouter shares one request-scoped evaluation across buildProviders + recordPreChainSkips + chain.
+        let router = AIProviderRouter()
+        let planRun = await router.planOrganizationWithMetrics(
+            request: AIPlanningRequest(intent: "整理文档", targetDirectory: rootDir, files: fileSummaries),
+            settings: settings,
+            cloudAPIKey: nil
+        )
+        #expect(planRun.metrics.ruleCanonicalizations == 20)
+        #expect(planRun.metrics.hasAllowCloudPathRuleEvaluations == 1)
+        #expect(planRun.metrics.cloudAccessEvaluations <= 1)
+
+        let renameRun = await router.suggestRenamesWithMetrics(
+            files: fileSummaries,
+            pattern: "{name}",
+            settings: settings,
+            cloudAPIKey: nil
+        )
+        #expect(renameRun.metrics.ruleCanonicalizations == 20)
+        #expect(renameRun.metrics.hasAllowCloudPathRuleEvaluations == 1)
+        #expect(renameRun.metrics.cloudAccessEvaluations <= 1)
+    }
 }
