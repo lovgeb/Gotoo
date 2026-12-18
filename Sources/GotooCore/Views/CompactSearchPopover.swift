@@ -234,7 +234,10 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     var searchFieldForTesting: GotooFocusAwareTextField { searchField }
     var searchInputContainerForTesting: NSView { searchBox }
     var currentTypographyTier: TypographyTier { typographyTier }
-    var searchDebounceInterval: TimeInterval = AppState.isRunningUnitTests ? 0 : 0.25
+    var searchDebounceInterval: TimeInterval {
+        get { searchDebouncer.interval }
+        set { searchDebouncer.interval = newValue }
+    }
     var visibleScopeTitlesForTesting: [String] {
         [folderScopeBtn, spotlightScopeBtn, remoteScopeBtn].filter { !$0.isHidden }.map(\.title)
     }
@@ -256,8 +259,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     private var currentScope: SearchScope = .currentFolder
     private var currentMatchContent = false
     private var searchBackend: PaneSearchBackend = .local
-    nonisolated(unsafe) private var searchDebounceWorkItem: DispatchWorkItem?
-    private var pendingDebouncedSearch: (query: String, scope: SearchScope)?
+    private let searchDebouncer = SearchQueryDebouncer()
 
     private let searchBox = BackgroundView(frame: .zero)
     private let searchIcon = GotooCenteredSymbolView(
@@ -315,8 +317,22 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         alignment: .center
     )
 
+    override init(nibName nibNameOrNil: NSNib.Name?, bundle nibBundleOrNil: Bundle?) {
+        super.init(nibName: nibNameOrNil, bundle: nibBundleOrNil)
+        searchDebouncer.onFire = { [weak self] query, scope in
+            self?.onQueryChanged?(query, scope)
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        searchDebouncer.onFire = { [weak self] query, scope in
+            self?.onQueryChanged?(query, scope)
+        }
+    }
+
     deinit {
-        searchDebounceWorkItem?.cancel()
+        searchDebouncer.cancelWorkItem()
     }
 
     override func loadView() {
@@ -429,7 +445,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         if !isViewLoaded { _ = view }
         guard let hostWin = anchorView.window else { return }
 
-        cancelPendingSearchDebounce()
+        searchDebouncer.cancel()
         currentQuery = query
         currentScope = searchBackend.normalizedScope(scope)
         currentMatchContent = searchBackend.allowsMatchContent ? matchContent : false
@@ -516,9 +532,9 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         recordOutsideDismiss: Bool = false
     ) {
         if reason == .userKeyboard {
-            cancelPendingSearchDebounce()
+            searchDebouncer.cancel()
         } else {
-            flushPendingSearchDebounce()
+            searchDebouncer.flush()
         }
         let hadPanel = panelHost.panel != nil
         let wasVisible = panelHost.dismiss(
@@ -729,7 +745,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     }
 
     private func appendQuickToken(_ token: String) {
-        cancelPendingSearchDebounce()
+        searchDebouncer.cancel()
         let trimmed = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let next: String
         if trimmed.isEmpty {
@@ -754,7 +770,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     private func handleClearOrCloseClicked() {
         let trimmed = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            cancelPendingSearchDebounce()
+            searchDebouncer.cancel()
             currentQuery = ""
             searchField.stringValue = ""
             onQueryChanged?("", currentScope)
@@ -768,43 +784,11 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     }
 
     private func clearAndExit() {
-        cancelPendingSearchDebounce()
+        searchDebouncer.cancel()
         currentQuery = ""
         searchField.stringValue = ""
         onExitSearch?()
         closePopover(reason: .userKeyboard)
-    }
-
-    private func cancelPendingSearchDebounce() {
-        searchDebounceWorkItem?.cancel()
-        searchDebounceWorkItem = nil
-        pendingDebouncedSearch = nil
-    }
-
-    private func flushPendingSearchDebounce() {
-        guard let pending = pendingDebouncedSearch else { return }
-        cancelPendingSearchDebounce()
-        onQueryChanged?(pending.query, pending.scope)
-    }
-
-    private func scheduleDebouncedSearch(_ query: String, scope: SearchScope) {
-        cancelPendingSearchDebounce()
-        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searchDebounceInterval <= 0 {
-            onQueryChanged?(query, scope)
-            return
-        }
-        pendingDebouncedSearch = (query: query, scope: scope)
-        let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.searchDebounceWorkItem = nil
-                let pending = self.pendingDebouncedSearch ?? (query: query, scope: scope)
-                self.pendingDebouncedSearch = nil
-                self.onQueryChanged?(pending.query, pending.scope)
-            }
-        }
-        searchDebounceWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + searchDebounceInterval, execute: work)
     }
 
     // MARK: - NSTextFieldDelegate
@@ -825,12 +809,12 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         currentQuery = q
         updateHeaderControls()
         updateSearchBoxAppearance()
-        scheduleDebouncedSearch(q, scope: currentScope)
+        searchDebouncer.schedule(query: q, scope: currentScope)
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            cancelPendingSearchDebounce()
+            searchDebouncer.cancel()
             currentQuery = searchField.stringValue
             onSubmitSearch?(currentQuery, currentScope)
             closePopover(reason: .selectionMovedFocus)

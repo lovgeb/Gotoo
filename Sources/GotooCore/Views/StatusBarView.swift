@@ -627,14 +627,42 @@ public final class StatusBarView: NSView {
         weight: .medium,
         tooltip: "清除搜索"
     )
-    private var compactSearchPopover: CompactSearchPopoverController?
+    private lazy var compactSearchHost = CompactSearchPopoverHost(
+        configuration: CompactSearchPopoverHost.Configuration(
+            placement: { .above },
+            shouldForwardFocus: { [weak self] in
+                self?.isSidebarVisible == false
+            },
+            onApplyQueryText: { [weak self] query, scope in
+                self?.setSearchQueryText(query, scope: scope)
+            },
+            onSearch: { [weak self] query, scope in
+                self?.onSearch?(query, scope)
+            },
+            onExitSearch: { [weak self] in
+                self?.exitSearchFromStatusBar()
+            },
+            onScopeChanged: { [weak self] scope in
+                self?.onSearchScopeChanged?(scope)
+            },
+            onMatchContentChanged: { [weak self] matchContent in
+                self?.onSearchMatchContentChanged?(matchContent)
+            },
+            onFocusChanged: { [weak self] focused in
+                self?.onSearchFocusChanged?(focused)
+            },
+            onRefreshUI: { [weak self] in
+                guard let self else { return }
+                self.applyCompactButtonAppearance()
+                self.needsLayout = true
+            }
+        )
+    )
     private var isSidebarVisible: Bool = true
-    private var currentSearchQuery: String = ""
-    private var currentSearchScope: SearchScope = .currentFolder
-    private var currentIsSearching: Bool = false
-    private var currentSearchMatchContent: Bool = false
-    private var currentHasActiveSmartFolder: Bool = false
-    private var currentSearchBackend: PaneSearchBackend = .local
+    internal var searchDebounceInterval: TimeInterval {
+        get { compactSearchHost.searchDebounceInterval }
+        set { compactSearchHost.searchDebounceInterval = newValue }
+    }
     private let summaryLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11))
     private let pathBarView = StatusBarPathView(frame: .zero)
     private let messageIconView = NSImageView(frame: .zero)
@@ -721,7 +749,7 @@ public final class StatusBarView: NSView {
             btn.font = btnFont
             btn.needsDisplay = true
         }
-        compactSearchPopover?.setTypographyTier(tier)
+        compactSearchHost.setTypographyTier(tier)
         pathBarView.setTypographyTier(tier)
         messageActionButton.needsDisplay = true
         taskButton.needsDisplay = true
@@ -752,15 +780,10 @@ public final class StatusBarView: NSView {
     public var visibleSearchTriggerFrame: NSRect { searchTriggerBtn.isHidden ? .zero : searchTriggerBtn.frame }
     public var searchTriggerButtonForTesting: GotooPillButton { searchTriggerBtn }
     public var searchClearButtonForTesting: NSView { searchClearBtn }
-    internal var compactSearchPopoverForTesting: CompactSearchPopoverController? { compactSearchPopover }
-    public var isCompactSearchPopoverShownForTesting: Bool { compactSearchPopover?.isShown == true }
-    public var isSearchFocused: Bool { compactSearchPopover?.isShown == true }
-    private var hasActiveSearch: Bool {
-        !currentSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || currentIsSearching
-            || currentSearchMatchContent
-            || currentHasActiveSmartFolder
-    }
+    internal var compactSearchPopoverForTesting: CompactSearchPopoverController? { compactSearchHost.popover }
+    public var isCompactSearchPopoverShownForTesting: Bool { compactSearchHost.isShown }
+    public var isSearchFocused: Bool { compactSearchHost.isShown }
+    private var hasActiveSearch: Bool { compactSearchHost.hasActiveSearch }
     public var visibleAIInboxButtonFrame: NSRect { aiInboxBtn.isHidden ? .zero : aiInboxBtn.frame }
     public var visibleAIDedupeButtonFrame: NSRect { aiDedupeBtn.isHidden ? .zero : aiDedupeBtn.frame }
     public var visibleAITimelineButtonFrame: NSRect { aiTimelineBtn.isHidden ? .zero : aiTimelineBtn.frame }
@@ -924,19 +947,17 @@ public final class StatusBarView: NSView {
 
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil {
-            compactSearchPopover?.closePopover()
-        }
+        compactSearchHost.handleViewWillMove(toWindow: newWindow)
     }
 
     public override func viewDidHide() {
         super.viewDidHide()
-        compactSearchPopover?.closePopover()
+        compactSearchHost.handleViewDidHide()
     }
 
     public func setSidebarVisible(_ visible: Bool) {
-        if visible, compactSearchPopover?.isShown == true {
-            compactSearchPopover?.closePopover(reason: .hostWindowEvent)
+        if visible {
+            compactSearchHost.dismissIfShown(reason: .hostWindowEvent)
         }
         guard isSidebarVisible != visible else { return }
         isSidebarVisible = visible
@@ -951,20 +972,14 @@ public final class StatusBarView: NSView {
         hasActiveSmartFolder: Bool,
         searchBackend: PaneSearchBackend
     ) {
-        currentSearchQuery = query
-        currentSearchScope = searchBackend.normalizedScope(scope)
-        currentIsSearching = isSearching
-        currentSearchMatchContent = searchBackend.allowsMatchContent ? matchContent : false
-        currentHasActiveSmartFolder = hasActiveSmartFolder
-        currentSearchBackend = searchBackend
-        if compactSearchPopover?.isShown == true {
-            compactSearchPopover?.updateState(
-                query: query,
-                scope: currentSearchScope,
-                matchContent: currentSearchMatchContent,
-                searchBackend: searchBackend
-            )
-        }
+        compactSearchHost.syncSearchState(
+            query: query,
+            scope: scope,
+            isSearching: isSearching,
+            matchContent: matchContent,
+            hasActiveSmartFolder: hasActiveSmartFolder,
+            searchBackend: searchBackend
+        )
         applyCompactButtonAppearance()
         refreshShortcutTooltips()
         needsLayout = true
@@ -989,18 +1004,7 @@ public final class StatusBarView: NSView {
     }
 
     public func setSearchQueryText(_ text: String, scope: SearchScope? = nil) {
-        currentSearchQuery = text
-        if let scope {
-            currentSearchScope = currentSearchBackend.normalizedScope(scope)
-        }
-        if compactSearchPopover?.isShown == true {
-            compactSearchPopover?.updateState(
-                query: text,
-                scope: currentSearchScope,
-                matchContent: currentSearchMatchContent,
-                searchBackend: currentSearchBackend
-            )
-        }
+        compactSearchHost.setSearchQueryText(text, scope: scope)
         applyCompactButtonAppearance()
         refreshShortcutTooltips()
         needsLayout = true
@@ -1008,98 +1012,26 @@ public final class StatusBarView: NSView {
 
     public func focusSearch() {
         guard !isSidebarVisible else { return }
-        openSearchPopover()
+        compactSearchHost.present(from: searchTriggerBtn)
     }
 
     public func resignSearchFocusIfNeeded() {
-        if compactSearchPopover?.isShown == true {
-            compactSearchPopover?.closePopover(reason: .hostWindowEvent)
-        }
+        compactSearchHost.dismissIfShown(reason: .hostWindowEvent)
     }
 
     @objc private func searchTriggerClicked() {
-        if compactSearchPopover?.isShown == true {
-            compactSearchPopover?.closePopover(reason: .userKeyboard)
-            return
-        }
-        if compactSearchPopover?.recentlyDismissed == true {
-            return
-        }
-        openSearchPopover()
-    }
-
-    private func ensureCompactSearchPopover() -> CompactSearchPopoverController {
-        if let existing = compactSearchPopover {
-            return existing
-        }
-        let pop = CompactSearchPopoverController()
-        pop.setTypographyTier(typographyTier)
-        pop.onQueryChanged = { [weak self] q, scope in
-            guard let self else { return }
-            self.setSearchQueryText(q, scope: scope)
-            self.onSearch?(q, scope)
-        }
-        pop.onSubmitSearch = { [weak self] q, scope in
-            guard let self else { return }
-            self.setSearchQueryText(q, scope: scope)
-            self.onSearch?(q, scope)
-        }
-        pop.onExitSearch = { [weak self] in
-            self?.exitSearchFromStatusBar()
-        }
-        pop.onScopeChanged = { [weak self] scope in
-            guard let self else { return }
-            self.currentSearchScope = scope
-            self.onSearchScopeChanged?(scope)
-        }
-        pop.onMatchContentChanged = { [weak self] matchContent in
-            guard let self else { return }
-            self.currentSearchMatchContent = matchContent
-            self.onSearchMatchContentChanged?(matchContent)
-        }
-        pop.onFocusChanged = { [weak self] focused in
-            guard let self, !self.isSidebarVisible else { return }
-            self.onSearchFocusChanged?(focused)
-        }
-        pop.onPopoverClosed = { [weak self] in
-            guard let self else { return }
-            self.applyCompactButtonAppearance()
-            self.needsLayout = true
-        }
-        compactSearchPopover = pop
-        return pop
-    }
-
-    private func openSearchPopover() {
-        let pop = ensureCompactSearchPopover()
-        pop.setTypographyTier(typographyTier)
-        pop.present(
-            from: searchTriggerBtn,
-            placement: .above,
-            query: currentSearchQuery,
-            scope: currentSearchScope,
-            matchContent: currentSearchMatchContent,
-            searchBackend: currentSearchBackend
-        )
-        applyCompactButtonAppearance()
-        needsLayout = true
+        compactSearchHost.handleTriggerClick(from: searchTriggerBtn)
     }
 
     private func exitSearchFromStatusBar() {
-        currentSearchQuery = ""
-        currentIsSearching = false
-        currentSearchMatchContent = false
-        currentHasActiveSmartFolder = false
-        if compactSearchPopover?.isShown == true {
-            compactSearchPopover?.closePopover(reason: .userKeyboard)
-        }
+        compactSearchHost.clearForExit()
         applyCompactButtonAppearance()
         refreshShortcutTooltips()
         needsLayout = true
         if let onExitSearch {
             onExitSearch()
         } else {
-            onSearch?("", currentSearchScope)
+            onSearch?("", compactSearchHost.state.scope)
         }
     }
 
@@ -1111,12 +1043,7 @@ public final class StatusBarView: NSView {
         freeSpaceLabel.textColor = theme.inkSecondary
         aiClusterSep.lineColor = theme.hairline
         pathBarView.applyTheme()
-        if let pop = compactSearchPopover {
-            pop.applyTheme()
-            if let popView = pop.viewIfLoaded {
-                DesignTokens.refreshFonts(in: popView)
-            }
-        }
+        compactSearchHost.applyThemeAndRefreshFonts()
         searchTriggerBtn.needsDisplay = true
         searchClearBtn.needsDisplay = true
         messageActionButton.needsDisplay = true
@@ -1200,7 +1127,7 @@ public final class StatusBarView: NSView {
             btn.horizontalPadding = 5
             btn.title = ""
         }
-        searchTriggerBtn.isToggledOn = hasActiveSearch || (compactSearchPopover?.isShown == true)
+        searchTriggerBtn.isToggledOn = hasActiveSearch || compactSearchHost.isShown
         searchClearBtn.isHidden = isSidebarVisible || !hasActiveSearch
         searchClearBtn.needsDisplay = true
         aiInboxBtn.style = (activeAIMode != .inbox && (lastPendingInboxCount > 0 || lastUnreadAIInboxErrorCount > 0)) ? .neutral : .ghost
@@ -1698,7 +1625,7 @@ public final class StatusBarView: NSView {
 
     public func refreshShortcutTooltips() {
         pathBarView.refreshShortcutTooltips()
-        let trimmedQuery = currentSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedQuery = compactSearchHost.state.query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedQuery.isEmpty {
             searchTriggerBtn.toolTip = "搜索中：「\(trimmedQuery)」· 点击编辑"
         } else {

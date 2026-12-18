@@ -86,7 +86,52 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         weight: .medium,
         tooltip: GotooL10n.text("sidebar.search.clear", defaultValue: "Clear Search")
     )
-    private var compactSearchPopover: CompactSearchPopoverController?
+    private lazy var compactSearchHost = CompactSearchPopoverHost(
+        configuration: CompactSearchPopoverHost.Configuration(
+            placement: { [weak self] in
+                let sidebarFrameInWindow = self.map { $0.convert($0.bounds, to: nil) } ?? .zero
+                return .beside(sidebarFrameInWindow: sidebarFrameInWindow)
+            },
+            shouldForwardFocus: { [weak self] in
+                self?.isCompactRail == true
+            },
+            prepareQueryForPresentation: { [weak self] in
+                guard let self else { return "" }
+                let query = self.activeSearchQuery
+                if self.searchField.stringValue != query {
+                    self.isUpdatingSearchFieldProgrammatically = true
+                    self.searchField.isSuppressingResignFocus = true
+                    self.searchField.stringValue = query
+                    self.searchField.isSuppressingResignFocus = false
+                    self.isUpdatingSearchFieldProgrammatically = false
+                }
+                return query
+            },
+            onApplyQueryText: { [weak self] query, scope in
+                self?.setSearchQueryText(query, scope: scope)
+            },
+            onSearch: { [weak self] query, scope in
+                self?.onSearch?(query, scope)
+            },
+            onExitSearch: { [weak self] in
+                self?.exitSearchFromSidebar()
+            },
+            onScopeChanged: { [weak self] scope in
+                self?.onSearchScopeChanged?(scope)
+            },
+            onMatchContentChanged: { [weak self] matchContent in
+                self?.onSearchMatchContentChanged?(matchContent)
+            },
+            onFocusChanged: { [weak self] focused in
+                self?.onSearchFocusChanged?(focused)
+            },
+            onRefreshUI: { [weak self] in
+                guard let self else { return }
+                self.refreshSearchUIState()
+                self.needsLayout = true
+            }
+        )
+    )
     private let scrollView = GotooScrollView(frame: .zero)
     private let outline = SidebarOutlineView(frame: .zero)
     private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
@@ -98,12 +143,6 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private var hasTemporaryFocusSelection = false
     private var isSearchExpanded = false
     public private(set) var isSearchFocused = false
-    private var currentSearchQuery = ""
-    private var currentSearchScope: SearchScope = .currentFolder
-    private var currentIsSearching = false
-    private var currentSearchMatchContent = false
-    private var currentHasActiveSmartFolder = false
-    private var currentSearchBackend: PaneSearchBackend = .local
     private var isUpdatingSearchFieldProgrammatically = false
     private var lastPlaceholderText: String?
     private var lastPlaceholderFont: NSFont?
@@ -114,9 +153,14 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private var hoverExpandTask: Task<Void, Never>?
     private var hoverCollapseTask: Task<Void, Never>?
     private var springLoadingState = SpringLoadingState<String>()
-    private var searchDebounceWorkItem: DispatchWorkItem?
-    private var pendingDebouncedSearch: (query: String, scope: SearchScope)?
-    internal var searchDebounceInterval: TimeInterval = AppState.isRunningUnitTests ? 0 : 0.25
+    private let searchDebouncer = SearchQueryDebouncer()
+    internal var searchDebounceInterval: TimeInterval {
+        get { searchDebouncer.interval }
+        set {
+            searchDebouncer.interval = newValue
+            compactSearchHost.searchDebounceInterval = newValue
+        }
+    }
     private var isContextMenuOpen = false
     private var pendingContextMenuRow: Int?
     public private(set) var isCompactRail: Bool = false
@@ -142,8 +186,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     internal var searchTriggerButtonForTesting: GotooPillButton { searchTriggerBtn }
     internal var addIntegrationButtonForTesting: NSView { addIntegrationBtn }
     internal var compactSearchClearButtonForTesting: SidebarSearchClearButton { compactSearchClearBtn }
-    internal var compactSearchPopoverForTesting: CompactSearchPopoverController? { compactSearchPopover }
-    internal var isCompactSearchPopoverShownForTesting: Bool { compactSearchPopover?.isShown == true }
+    internal var compactSearchPopoverForTesting: CompactSearchPopoverController? { compactSearchHost.popover }
+    internal var isCompactSearchPopoverShownForTesting: Bool { compactSearchHost.isShown }
 
     internal func openSearchFromTriggerForTesting() {
         searchTriggerClicked()
@@ -185,7 +229,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         addIntegrationBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.sectionSize)
         addIntegrationBtn.needsDisplay = true
         searchField.font = scale.controlFont
-        compactSearchPopover?.setTypographyTier(tier)
+        compactSearchHost.setTypographyTier(tier)
         applyTheme()
     }
 
@@ -194,10 +238,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     }
 
     private var hasActiveSearch: Bool {
-        !activeSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || currentIsSearching
-            || currentSearchMatchContent
-            || currentHasActiveSmartFolder
+        compactSearchHost.state.hasActiveSearch(effectiveQuery: activeSearchQuery)
     }
 
     private func isSectionCollapsedInCompactRail(_ node: SidebarNode) -> Bool {
@@ -264,6 +305,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         )
         searchField.onFocusChanged = { [weak self] focused in
             self?.handleSearchFieldFocusChanged(focused)
+        }
+        searchDebouncer.onFire = { [weak self] query, scope in
+            self?.onSearch?(query, scope)
         }
 
         searchClearBtn.onClick = { [weak self] in
@@ -418,7 +462,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if searchField.currentEditor() != nil {
             return searchField.stringValue
         }
-        return currentSearchQuery
+        return compactSearchHost.state.query
     }
 
     private var usesCompactSearchChrome: Bool {
@@ -427,14 +471,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     @objc private func searchTriggerClicked() {
         if usesCompactSearchChrome {
-            if compactSearchPopover?.isShown == true {
-                compactSearchPopover?.closePopover(reason: .userKeyboard)
-                return
-            }
-            if compactSearchPopover?.recentlyDismissed == true {
-                return
-            }
-            openCompactSearchPopover()
+            compactSearchHost.handleTriggerClick(from: searchTriggerBtn)
         } else {
             focusSearch()
         }
@@ -505,12 +542,14 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         hasActiveSmartFolder: Bool,
         searchBackend: PaneSearchBackend
     ) {
-        currentSearchQuery = query
-        currentSearchScope = searchBackend.normalizedScope(scope)
-        currentIsSearching = isSearching
-        currentSearchMatchContent = searchBackend.allowsMatchContent ? matchContent : false
-        currentHasActiveSmartFolder = hasActiveSmartFolder
-        currentSearchBackend = searchBackend
+        compactSearchHost.syncSearchState(
+            query: query,
+            scope: scope,
+            isSearching: isSearching,
+            matchContent: matchContent,
+            hasActiveSmartFolder: hasActiveSmartFolder,
+            searchBackend: searchBackend
+        )
 
         if searchField.currentEditor() == nil && searchField.stringValue != query {
             isUpdatingSearchFieldProgrammatically = true
@@ -528,14 +567,6 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             }
         }
 
-        if compactSearchPopover?.isShown == true {
-            compactSearchPopover?.updateState(
-                query: query,
-                scope: currentSearchScope,
-                matchContent: currentSearchMatchContent,
-                searchBackend: searchBackend
-            )
-        }
         refreshSearchUIState()
         needsLayout = true
     }
@@ -559,11 +590,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     }
 
     public func setSearchQueryText(_ text: String, scope: SearchScope? = nil) {
-        cancelPendingSearchDebounce()
-        currentSearchQuery = text
-        if let scope {
-            currentSearchScope = currentSearchBackend.normalizedScope(scope)
-        }
+        searchDebouncer.cancel()
+        compactSearchHost.setSearchQueryText(text, scope: scope)
         isUpdatingSearchFieldProgrammatically = true
         searchField.isSuppressingResignFocus = true
         if searchField.stringValue != text {
@@ -575,21 +603,13 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if !usesCompactSearchChrome && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             isSearchExpanded = true
         }
-        if compactSearchPopover?.isShown == true {
-            compactSearchPopover?.updateState(
-                query: text,
-                scope: currentSearchScope,
-                matchContent: currentSearchMatchContent,
-                searchBackend: currentSearchBackend
-            )
-        }
         refreshSearchUIState()
         needsLayout = true
     }
 
     public func focusSearch() {
         guard !usesCompactSearchChrome else {
-            openCompactSearchPopover()
+            compactSearchHost.present(from: searchTriggerBtn)
             return
         }
         isSearchExpanded = true
@@ -616,15 +636,13 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     }
 
     public func resignSearchFocusIfNeeded() {
-        if compactSearchPopover?.isShown == true {
-            compactSearchPopover?.closePopover(reason: .hostWindowEvent)
-        }
+        compactSearchHost.dismissIfShown(reason: .hostWindowEvent)
         let fieldFocused =
             isSearchFocused
             || window?.firstResponder === searchField
             || window?.firstResponder === searchField.currentEditor()
         guard fieldFocused else { return }
-        cancelPendingSearchDebounce()
+        searchDebouncer.cancel()
         isSearchFocused = false
         if !hasActiveSearch {
             isSearchExpanded = false
@@ -642,133 +660,22 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     }
 
     public func dismissCompactSearchPopoverIfNeeded() {
-        if compactSearchPopover?.isShown == true {
-            compactSearchPopover?.closePopover(reason: .hostWindowEvent)
-        }
-    }
-
-    private func ensureCompactSearchPopover() -> CompactSearchPopoverController {
-        if let existing = compactSearchPopover {
-            return existing
-        }
-        let pop = CompactSearchPopoverController()
-        pop.setTypographyTier(typographyTier)
-        pop.searchDebounceInterval = searchDebounceInterval
-        pop.onQueryChanged = { [weak self] q, scope in
-            guard let self else { return }
-            self.setSearchQueryText(q, scope: scope)
-            self.onSearch?(q, scope)
-        }
-        pop.onSubmitSearch = { [weak self] q, scope in
-            guard let self else { return }
-            self.setSearchQueryText(q, scope: scope)
-            self.onSearch?(q, scope)
-        }
-        pop.onExitSearch = { [weak self] in
-            self?.exitSearchFromSidebar()
-        }
-        pop.onScopeChanged = { [weak self] scope in
-            guard let self else { return }
-            self.currentSearchScope = scope
-            self.onSearchScopeChanged?(scope)
-        }
-        pop.onMatchContentChanged = { [weak self] matchContent in
-            guard let self else { return }
-            self.currentSearchMatchContent = matchContent
-            self.onSearchMatchContentChanged?(matchContent)
-        }
-        pop.onFocusChanged = { [weak self] focused in
-            guard let self else { return }
-            if !self.isCompactRail { return }
-            self.onSearchFocusChanged?(focused)
-        }
-        pop.onPopoverClosed = { [weak self] in
-            guard let self else { return }
-            self.refreshSearchUIState()
-            self.needsLayout = true
-        }
-        compactSearchPopover = pop
-        return pop
-    }
-
-    private func openCompactSearchPopover() {
-        let pop = ensureCompactSearchPopover()
-        pop.setTypographyTier(typographyTier)
-        pop.searchDebounceInterval = searchDebounceInterval
-        let query = activeSearchQuery
-        if searchField.stringValue != query {
-            isUpdatingSearchFieldProgrammatically = true
-            searchField.isSuppressingResignFocus = true
-            searchField.stringValue = query
-            searchField.isSuppressingResignFocus = false
-            isUpdatingSearchFieldProgrammatically = false
-        }
-        let sidebarFrameInWindow = convert(bounds, to: nil)
-        pop.present(
-            from: searchTriggerBtn,
-            placement: .beside(sidebarFrameInWindow: sidebarFrameInWindow),
-            query: query,
-            scope: currentSearchScope,
-            matchContent: currentSearchMatchContent,
-            searchBackend: currentSearchBackend
-        )
-        refreshSearchUIState()
-        needsLayout = true
-    }
-
-    private func scheduleDebouncedSearch(_ query: String, scope: SearchScope) {
-        cancelPendingSearchDebounce()
-        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searchDebounceInterval <= 0 {
-            onSearch?(query, scope)
-            return
-        }
-        pendingDebouncedSearch = (query: query, scope: scope)
-        let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.searchDebounceWorkItem = nil
-                let pending = self.pendingDebouncedSearch ?? (query: query, scope: scope)
-                self.pendingDebouncedSearch = nil
-                self.onSearch?(pending.query, pending.scope)
-            }
-        }
-        searchDebounceWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + searchDebounceInterval, execute: work)
-        refreshSearchUIState()
-        needsLayout = true
-    }
-
-    private func cancelPendingSearchDebounce() {
-        searchDebounceWorkItem?.cancel()
-        searchDebounceWorkItem = nil
-        pendingDebouncedSearch = nil
-    }
-
-    private func flushPendingSearchDebounce() {
-        guard let pending = pendingDebouncedSearch else { return }
-        cancelPendingSearchDebounce()
-        onSearch?(pending.query, pending.scope)
+        compactSearchHost.dismissIfShown(reason: .hostWindowEvent)
     }
 
     private func exitSearchFromSidebar() {
-        cancelPendingSearchDebounce()
+        searchDebouncer.cancel()
         isUpdatingSearchFieldProgrammatically = true
         searchField.isSuppressingResignFocus = true
         searchField.stringValue = ""
         searchField.isSuppressingResignFocus = false
         isUpdatingSearchFieldProgrammatically = false
-        currentSearchQuery = ""
-        currentIsSearching = false
-        currentSearchMatchContent = false
-        currentHasActiveSmartFolder = false
         isSearchExpanded = false
         isSearchFocused = false
         searchContainer.isHidden = true
         searchTriggerBtn.isHidden = false
         addIntegrationBtn.isHidden = false
-        if compactSearchPopover?.isShown == true {
-            compactSearchPopover?.closePopover(reason: .userKeyboard)
-        }
+        compactSearchHost.clearForExit()
         if let win = window,
             win.firstResponder === searchField || win.firstResponder === searchField.currentEditor()
         {
@@ -779,13 +686,13 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if let onExitSearch {
             onExitSearch()
         } else {
-            onSearch?("", currentSearchScope)
+            onSearch?("", compactSearchHost.state.scope)
         }
     }
 
     private func handleSearchFieldFocusChanged(_ focused: Bool) {
         if !focused {
-            flushPendingSearchDebounce()
+            searchDebouncer.flush()
         }
         let didChange = (isSearchFocused != focused)
         isSearchFocused = focused
@@ -828,7 +735,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
         let baseTooltip = GotooL10n.text("sidebar.search.tooltip", defaultValue: "Search Files")
         if usesCompactSearchChrome {
-            searchTriggerBtn.isToggledOn = active || (compactSearchPopover?.isShown == true)
+            searchTriggerBtn.isToggledOn = active || compactSearchHost.isShown
             if !query.isEmpty {
                 let activeFmt = GotooL10n.text("sidebar.search.activeTooltip", defaultValue: "Searching: \"%@\" · Click to edit")
                 searchTriggerBtn.toolTip = String(format: activeFmt, query)
@@ -982,12 +889,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         updateSearchPlaceholder(forFieldWidth: max(80, searchField.bounds.width), force: true)
         searchTriggerBtn.applyTheme()
         addIntegrationBtn.applyTheme()
-        if let pop = compactSearchPopover {
-            pop.applyTheme()
-            if let popView = pop.viewIfLoaded {
-                DesignTokens.refreshFonts(in: popView)
-            }
-        }
+        compactSearchHost.applyThemeAndRefreshFonts()
         refreshSearchUIState()
         scrollView.applyThemeToScrollers()
         outline.rowHeight = AppState.shared.settings.density.scaledSidebarRowHeight(for: typographyTier)
@@ -1042,7 +944,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     public func setCompactRail(_ compact: Bool) {
         guard isCompactRail != compact else { return }
-        let wasPopoverOpen = compactSearchPopover?.isShown == true
+        let wasPopoverOpen = compactSearchHost.isShown
         let wasInlineFocused = searchField.currentEditor() != nil
 
         isCompactRail = compact
@@ -1062,12 +964,13 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         } else {
             hideCompactRailFocusTooltip()
             if wasPopoverOpen {
-                compactSearchPopover?.closePopover()
+                compactSearchHost.closePopover()
             }
-            if searchField.currentEditor() == nil && searchField.stringValue != currentSearchQuery {
+            let currentQuery = compactSearchHost.state.query
+            if searchField.currentEditor() == nil && searchField.stringValue != currentQuery {
                 isUpdatingSearchFieldProgrammatically = true
                 searchField.isSuppressingResignFocus = true
-                searchField.stringValue = currentSearchQuery
+                searchField.stringValue = currentQuery
                 searchField.isSuppressingResignFocus = false
                 isUpdatingSearchFieldProgrammatically = false
             }
@@ -1098,8 +1001,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
+        compactSearchHost.handleViewWillMove(toWindow: newWindow)
         if newWindow == nil {
-            compactSearchPopover?.closePopover()
             cancelHoverTimers()
             pendingHoverExpandSectionID = nil
             if hoverExpandedSectionID != nil {
@@ -1110,7 +1013,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     public override func viewDidHide() {
         super.viewDidHide()
-        compactSearchPopover?.closePopover()
+        compactSearchHost.handleViewDidHide()
     }
 
     public override func layout() {
@@ -1129,7 +1032,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             searchTriggerBtn.isHidden = false
             searchTriggerBtn.compactIconOnly = true
             searchTriggerBtn.horizontalPadding = 5
-            searchTriggerBtn.isToggledOn = active || (compactSearchPopover?.isShown == true)
+            searchTriggerBtn.isToggledOn = active || compactSearchHost.isShown
 
             if active {
                 let clearW = target
@@ -1643,22 +1546,25 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public func controlTextDidChange(_ obj: Notification) {
         guard !isUpdatingSearchFieldProgrammatically else { return }
         let txt = searchField.stringValue
-        currentSearchQuery = txt
+        compactSearchHost.state.query = txt
         if txt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            cancelPendingSearchDebounce()
-            onSearch?("", currentSearchScope)
+            searchDebouncer.cancel()
+            onSearch?("", compactSearchHost.state.scope)
             refreshSearchUIState()
             needsLayout = true
             return
         }
-        scheduleDebouncedSearch(txt, scope: currentSearchScope)
+        if searchDebouncer.schedule(query: txt, scope: compactSearchHost.state.scope) {
+            refreshSearchUIState()
+            needsLayout = true
+        }
     }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            cancelPendingSearchDebounce()
-            currentSearchQuery = searchField.stringValue
-            onSearch?(currentSearchQuery, currentSearchScope)
+            searchDebouncer.cancel()
+            compactSearchHost.state.query = searchField.stringValue
+            onSearch?(compactSearchHost.state.query, compactSearchHost.state.scope)
             return true
         }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
