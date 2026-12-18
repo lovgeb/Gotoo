@@ -317,6 +317,36 @@ public enum UserFacingErrorMapper {
                 ),
                 technicalDetail: id.isEmpty ? nil : id
             )
+        case .reservedPluginID(let id):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text(
+                        "errorMapper.plugin.reservedID.message",
+                        defaultValue: "This plugin uses a reserved built-in or official Gotoo identifier"
+                    ),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.reservedID.recovery",
+                    defaultValue: "Third-party plugins cannot use built-in IDs or the com.gotoo.* namespace. Use a different plugin ID."
+                ),
+                technicalDetail: id.isEmpty ? nil : id
+            )
+        case .pluginAlreadyInstalled(let id):
+            return UserFacingError(
+                message: applyActionPrefix(
+                    GotooL10n.text(
+                        "errorMapper.plugin.alreadyInstalled.message",
+                        defaultValue: "A plugin with this identifier is already installed"
+                    ),
+                    action: action
+                ),
+                recoverySuggestion: GotooL10n.text(
+                    "errorMapper.plugin.alreadyInstalled.recovery",
+                    defaultValue: "Confirm replacement when installing, or uninstall the existing plugin first."
+                ),
+                technicalDetail: id.isEmpty ? nil : id
+            )
         case .missingRequiredField(let field):
             return UserFacingError(
                 message: applyActionPrefix(
