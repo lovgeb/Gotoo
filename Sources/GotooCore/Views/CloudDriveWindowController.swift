@@ -2,7 +2,7 @@ import AppKit
 
 /// 连接云盘窗口（Google Drive 主推 + 123云盘 次选，凭据与令牌仅存 macOS Keychain）。
 @MainActor
-public final class CloudDriveWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
+public final class CloudDriveWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public var onAccountSaved: ((CloudDriveAccount) -> Void)?
     public var onUserDidMove: (() -> Void)?
@@ -10,6 +10,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
 
     public static let googleOAuthSetupGuideURL = URL(string: "https://console.cloud.google.com/apis/credentials")!
     public static let pan123SetupGuideURL = URL(string: "https://www.123pan.com/developer")!
+    private static let displayNameFieldTitle = "显示名称"
 
     private let bundledGoogleOAuthConfig: GoogleDriveClient.BundledOAuthConfiguration
     private var dockedMinHeight: CGFloat?
@@ -143,6 +144,57 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         relayout()
     }
 
+    internal func setSectionsExpandedForTesting(
+        googleCustomOAuth: Bool? = nil,
+        googleManual: Bool? = nil,
+        panManual: Bool? = nil,
+        advanced: Bool? = nil
+    ) {
+        if let googleCustomOAuth {
+            showGoogleCustomOAuthSection = googleCustomOAuth
+        }
+        if let googleManual {
+            showGoogleManualSection = googleManual
+        }
+        if let panManual {
+            showPanManualSection = panManual
+        }
+        if let advanced {
+            showAdvancedSection = advanced
+        }
+        relayout()
+    }
+
+    internal func setQuotaForTesting(_ quota: CloudQuotaInfo) {
+        updateQuotaPreview(quota)
+    }
+
+    internal var disclosureAndGuideButtonsForTesting: [NSButton] {
+        let candidates: [NSButton] =
+            (selectedProvider == .googleDrive)
+            ? [googleCustomOAuthToggleBtn, googleOAuthGuideBtn, googleManualToggleBtn, advancedToggleBtn]
+            : [panGuideBtn, panManualToggleBtn, advancedToggleBtn]
+        return candidates.filter { !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    internal var colorPickerButtonsForTesting: [(hex: String?, button: NSButton)] { colorButtons }
+
+    internal var colorPickerStackForTesting: NSStackView { colorStack }
+
+    internal func selectColorForTesting(_ hex: String?) {
+        guard
+            let target = colorButtons.first(where: { item in
+                if let itemHex = item.hex, let targetHex = hex {
+                    return itemHex.caseInsensitiveCompare(targetHex) == .orderedSame
+                }
+                return item.hex == nil && hex == nil
+            })
+        else {
+            return
+        }
+        pickColor(target.button)
+    }
+
     public func effectiveGoogleClientID() -> String {
         GoogleDriveClient.resolvedClientID(
             override: googleClientIDField.stringValue,
@@ -224,6 +276,13 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         relayout()
     }
 
+    public func applyTextScale() {
+        if let content = window?.contentView {
+            DesignTokens.refreshFonts(in: content)
+        }
+        relayout()
+    }
+
     public func applyTheme() {
         guard let win = window, let content = win.contentView else { return }
         let theme = AppState.shared.resolvedTheme
@@ -252,6 +311,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         cancelBtn.applyTheme()
         saveBtn.applyTheme()
         updateColorSelectionUI()
+        applyTextScale()
     }
 
     public func applyDockedFrame(_ frame: NSRect) {
@@ -314,6 +374,8 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
 
         statusLabel.font = DesignTokens.fontSmall(11.5)
         statusLabel.lineBreakMode = .byWordWrapping
+        statusLabel.maximumNumberOfLines = 0
+        statusLabel.cell?.wraps = true
         quotaLabel.font = DesignTokens.fontMonoDigits(11)
         quotaLabel.lineBreakMode = .byTruncatingMiddle
 
@@ -346,7 +408,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
     private func buildGoogleForm() {
         googleNameField.stringValue = "我的 Google Drive"
         googleNameField.placeholderString = "例如：我的 Google Drive"
-        googleNameField.setAccessibilityLabel("显示名称")
+        googleNameField.setAccessibilityLabel(Self.displayNameFieldTitle)
         if hasBundledGoogleOAuth {
             googleClientIDField.placeholderString = "可选自定义 Client ID（留空使用内置配置）"
             googleClientSecretField.placeholderString = "可选 Client Secret（存系统钥匙串）"
@@ -425,7 +487,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
     private func buildPanForm() {
         panNameField.stringValue = "我的 123云盘"
         panNameField.placeholderString = "例如：我的 123云盘"
-        panNameField.setAccessibilityLabel("显示名称")
+        panNameField.setAccessibilityLabel(Self.displayNameFieldTitle)
         panClientIDField.placeholderString = "123云盘开放平台应用 ID"
         panClientIDField.setAccessibilityLabel("Client ID")
         panClientSecretField.placeholderString = "123云盘开放平台应用密钥（安全保存在系统钥匙串）"
@@ -484,14 +546,18 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         colorLabel.font = DesignTokens.fontSmall(11.5)
         colorLabel.alignment = .right
         colorStack.orientation = .horizontal
-        colorStack.spacing = 6
+        colorStack.spacing = DesignTokens.compactControlGap
         colorStack.alignment = .centerY
+        colorStack.setAccessibilityRole(.radioGroup)
+        colorStack.setAccessibilityLabel(colorLabel.stringValue)
 
         let defaultBtn = GotooPillButton(title: "默认", style: .neutral, isToggleable: true)
         defaultBtn.controlSize = .mini
         defaultBtn.font = DesignTokens.fontMicro(10)
         defaultBtn.horizontalPadding = 8
         defaultBtn.verticalPadding = 2
+        defaultBtn.toolTip = defaultBtn.title
+        defaultBtn.setAccessibilityLabel(defaultBtn.title)
         defaultBtn.target = self
         defaultBtn.action = #selector(pickColor(_:))
         defaultBtn.identifier = NSUserInterfaceItemIdentifier("")
@@ -499,31 +565,36 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         colorButtons.append((nil, defaultBtn))
 
         for opt in LocationColorPalette.options {
-            let btn = NSButton(title: "", target: self, action: #selector(pickColor(_:)))
+            let swatchColor = LocationColorPalette.nsColor(fromHex: opt.hex) ?? .systemBlue
+            let btn = GotooHoverButton(title: "", target: self, action: #selector(pickColor(_:)))
             btn.isBordered = false
-            btn.wantsLayer = true
-            btn.layer?.cornerRadius = DesignTokens.radiusPanel
-            btn.layer?.backgroundColor = (LocationColorPalette.nsColor(fromHex: opt.hex) ?? .systemBlue).cgColor
+            btn.imagePosition = .imageOnly
+            btn.minimumTargetSize = NSSize(width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget)
+            if let img = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: opt.name) {
+                let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+                let configured = img.withSymbolConfiguration(cfg) ?? img
+                configured.isTemplate = true
+                btn.image = configured
+            }
+            btn.contentTintColor = swatchColor
             btn.toolTip = opt.name
+            btn.setAccessibilityLabel(opt.name)
             btn.identifier = NSUserInterfaceItemIdentifier(opt.hex)
-            btn.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                btn.widthAnchor.constraint(equalToConstant: 18),
-                btn.heightAnchor.constraint(equalToConstant: 18),
-            ])
             colorStack.addArrangedSubview(btn)
             colorButtons.append((opt.hex, btn))
         }
     }
 
-    private func updateColorSelectionUI() {
+    private func updateColorSelectionUI(postNotification: Bool = false) {
         let theme = AppState.shared.resolvedTheme
         for (hex, btn) in colorButtons {
             let isMatch: Bool
             if let hex {
                 isMatch = selectedColorHex?.caseInsensitiveCompare(hex) == .orderedSame
-                btn.layer?.borderWidth = isMatch ? 2.0 : 0.75
-                btn.layer?.borderColor = isMatch ? theme.inkPrimary.cgColor : theme.hairline.cgColor
+                if let hoverBtn = btn as? GotooHoverButton {
+                    hoverBtn.tagSelectionState = isMatch ? .on : .off
+                    hoverBtn.tagRingColor = LocationColorPalette.nsColor(fromHex: hex) ?? theme.accent
+                }
             } else {
                 isMatch = (selectedColorHex == nil)
                 if let pill = btn as? GotooPillButton {
@@ -533,6 +604,15 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                     btn.contentTintColor = isMatch ? theme.accent : theme.inkSecondary
                 }
             }
+            btn.state = isMatch ? .on : .off
+            btn.setAccessibilitySelected(isMatch)
+            btn.setAccessibilityValue(isMatch ? "已选" : "未选")
+            if postNotification && isMatch {
+                NSAccessibility.post(element: btn, notification: .valueChanged)
+            }
+        }
+        if postNotification {
+            NSAccessibility.post(element: colorStack, notification: .valueChanged)
         }
     }
 
@@ -544,30 +624,155 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         return lbl
     }
 
+    private func measuredWrappedHeight(for label: NSTextField, width: CGFloat, minimumHeight: CGFloat) -> CGFloat {
+        let text = label.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, width > 1 else { return minimumHeight }
+        let font = label.font ?? DesignTokens.fontSmall(11.5)
+        let rect = (text as NSString).boundingRect(
+            with: NSSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        let lineH = ceil(font.ascender - font.descender + font.leading)
+        return max(minimumHeight, max(ceil(rect.height), lineH) + 4)
+    }
+
+    private func compactButtonHeight(_ button: NSButton) -> CGFloat {
+        max(DesignTokens.minPointerTarget, ceil(button.intrinsicContentSize.height))
+    }
+
     private func relayout() {
         guard let win = window, let content = win.contentView else { return }
         let theme = AppState.shared.resolvedTheme
-        let W: CGFloat = 540
+        let scale = DesignTokens.activeTextScale
+        let compactGap = DesignTokens.compactControlGap
+        let minTarget = DesignTokens.minPointerTarget
+
         let labelX: CGFloat = 32
-        let labelW: CGFloat = 84
-        let fieldX: CGFloat = 124
+        let labelW = DesignTokens.scaledDimension(84)
+        let fieldX = labelX + labelW + 8
+
+        let footerGap: CGFloat = 8
+        let testQuotaW = max(DesignTokens.scaledDimension(170), ceil(testQuotaBtn.intrinsicContentSize.width))
+        let cancelW = max(DesignTokens.scaledDimension(76), ceil(cancelBtn.intrinsicContentSize.width))
+        let saveW = max(DesignTokens.scaledDimension(96), ceil(saveBtn.intrinsicContentSize.width))
+        let footerRequiredW = 16 + testQuotaW + 16 + cancelW + footerGap + saveW + 16
+
+        let defaultColorBtnSize = colorButtons.first?.button.intrinsicContentSize ?? NSSize(width: 40, height: minTarget)
+        let swatchCount = CGFloat(max(0, colorButtons.count - 1))
+        let colorStackMinW =
+            max(minTarget, ceil(defaultColorBtnSize.width))
+            + swatchCount * minTarget
+            + swatchCount * compactGap
+        let formRequiredW = fieldX + max(384, ceil(colorStackMinW)) + 32
+
+        let W: CGFloat = scale <= 1.0 ? 540 : max(540, ceil(max(formRequiredW, footerRequiredW)))
         let fieldW: CGFloat = W - fieldX - 32
 
-        let showGoogleGuide = !hasBundledGoogleOAuth && showGoogleCustomOAuthSection
-        let googleGuideH: CGFloat = showGoogleGuide ? 46 : 0
-        let googleCustomOAuthH: CGFloat = showGoogleCustomOAuthSection ? 58 : 0
-        let googleManualH: CGFloat = showGoogleManualSection ? 58 : 0
-        let panManualH: CGFloat = showPanManualSection ? 38 : 0
-        let advH: CGFloat = showAdvancedSection ? 38 : 0
-        let hasQuota = !quotaLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let statusCardH: CGFloat = hasQuota ? 48 : 32
+        let segH = max(DesignTokens.scaledDimension(28), ceil(providerSegmented.intrinsicContentSize.height))
+        let fieldH: CGFloat =
+            scale <= 1.0
+            ? 26
+            : max(DesignTokens.scaledDimension(26), ceil(googleNameField.intrinsicContentSize.height))
+        let labelFont = DesignTokens.fontSmall(11.5)
+        let labelLineH = ceil(labelFont.ascender - labelFont.descender + labelFont.leading)
+        let formLabelH = max(DesignTokens.scaledDimension(16), labelLineH + 2)
+        let rowGap: CGFloat = 8
+        let rowStep = fieldH + rowGap
+        let subRowGap: CGFloat = 4
+        let subRowStep = fieldH + subRowGap
 
-        let formH: CGFloat =
-            (selectedProvider == .googleDrive)
-            ? (102 + googleGuideH + googleCustomOAuthH + googleManualH)
-            : (190 + panManualH)
-        let cardContentH: CGFloat = 8 + formH + 24 + advH + 24 + 8
-        let contentH: CGFloat = 48 + (statusCardH + 6) + cardContentH + 48
+        let googleOAuthBtnH = max(DesignTokens.scaledDimension(26), ceil(googleOAuthBtn.intrinsicContentSize.height))
+        let panAuthBtnH = max(DesignTokens.scaledDimension(26), ceil(panAuthBtn.intrinsicContentSize.height))
+
+        googleCustomOAuthToggleBtn.symbolName = showGoogleCustomOAuthSection ? "chevron.down" : "chevron.right"
+        googleCustomOAuthToggleBtn.horizontalPadding = 4
+        let gCustomToggleH = compactButtonHeight(googleCustomOAuthToggleBtn)
+
+        googleOAuthGuideBtn.horizontalPadding = 4
+        let gGuideBtnH = compactButtonHeight(googleOAuthGuideBtn)
+
+        googleManualToggleBtn.symbolName = showGoogleManualSection ? "chevron.down" : "chevron.right"
+        googleManualToggleBtn.horizontalPadding = 4
+        let gManualToggleH = compactButtonHeight(googleManualToggleBtn)
+
+        panGuideBtn.horizontalPadding = 4
+        let pGuideBtnH = compactButtonHeight(panGuideBtn)
+
+        panManualToggleBtn.symbolName = showPanManualSection ? "chevron.down" : "chevron.right"
+        panManualToggleBtn.horizontalPadding = 4
+        let pManualToggleH = compactButtonHeight(panManualToggleBtn)
+
+        advancedToggleBtn.symbolName = showAdvancedSection ? "chevron.down" : "chevron.right"
+        advancedToggleBtn.horizontalPadding = 4
+        let advToggleH = compactButtonHeight(advancedToggleBtn)
+
+        let showGoogleGuide = !hasBundledGoogleOAuth && showGoogleCustomOAuthSection
+        let googleGuideLabelH =
+            showGoogleGuide
+            ? measuredWrappedHeight(for: googleOAuthGuideLabel, width: fieldW, minimumHeight: DesignTokens.scaledDimension(26))
+            : 0
+        let googleGuideH: CGFloat = showGoogleGuide ? (googleGuideLabelH + compactGap + gGuideBtnH) : 0
+        let googleCustomOAuthH: CGFloat = showGoogleCustomOAuthSection ? (fieldH * 2 + subRowGap + 2) : 0
+        let googleManualH: CGFloat = showGoogleManualSection ? (fieldH * 2 + subRowGap + 2) : 0
+        let panManualH: CGFloat = showPanManualSection ? (fieldH + 12) : 0
+        let advH: CGFloat = showAdvancedSection ? (fieldH + 12) : 0
+
+        let googleFormH: CGFloat =
+            2 + fieldH
+            + rowGap + googleOAuthBtnH
+            + 6 + gCustomToggleH
+            + (showGoogleGuide ? (compactGap + googleGuideH) : 0)
+            + (showGoogleCustomOAuthSection ? (compactGap + googleCustomOAuthH) : 0)
+            + compactGap + gManualToggleH
+            + (showGoogleManualSection ? (compactGap + googleManualH) : 0)
+
+        let panFormH: CGFloat =
+            2 + 3 * fieldH + 2 * rowGap
+            + rowGap + panAuthBtnH
+            + 6 + pGuideBtnH
+            + compactGap + pManualToggleH
+            + (showPanManualSection ? (compactGap + panManualH) : 0)
+
+        let formH: CGFloat = (selectedProvider == .googleDrive) ? googleFormH : panFormH
+
+        let colorStackH = max(minTarget, ceil(defaultColorBtnSize.height))
+        let colorRowH = max(colorStackH, formLabelH)
+
+        let hasQuota = !quotaLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let textX: CGFloat = 27
+        let statusTextW = max(120, (W - 32) - textX - 8)
+        let statusTextH = measuredWrappedHeight(
+            for: statusLabel,
+            width: statusTextW,
+            minimumHeight: DesignTokens.scaledDimension(22)
+        )
+        let quotaFont = quotaLabel.font ?? DesignTokens.fontMonoDigits(11)
+        let quotaLineH = ceil(quotaFont.ascender - quotaFont.descender + quotaFont.leading)
+        let quotaH = max(DesignTokens.scaledDimension(15), quotaLineH + 2)
+        let statusCardH: CGFloat =
+            hasQuota
+            ? max(DesignTokens.scaledDimension(48), statusTextH + quotaH + 10)
+            : max(DesignTokens.scaledDimension(32), statusTextH + 8)
+
+        let footerBtnH = max(
+            DesignTokens.scaledDimension(28),
+            max(
+                ceil(testQuotaBtn.intrinsicContentSize.height),
+                max(ceil(cancelBtn.intrinsicContentSize.height), ceil(saveBtn.intrinsicContentSize.height))
+            )
+        )
+        let footerH = footerBtnH + 18
+        let footerAreaH = footerH + 2
+
+        let cardContentH: CGFloat =
+            8 + formH
+            + compactGap + advToggleH
+            + (showAdvancedSection ? (compactGap + advH) : 0)
+            + 6 + colorRowH
+            + 8
+        let topAreaH: CGFloat = 10 + segH + 10
+        let contentH: CGFloat = topAreaH + cardContentH + 6 + statusCardH + footerAreaH
         let targetFrameSize = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: W, height: contentH)).size
 
         var frame = win.frame
@@ -575,15 +780,29 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
             let topY = frame.maxY
             frame.size = targetFrameSize
             frame.origin.y = topY - frame.height
+            if let visible = (win.screen ?? NSScreen.main)?.visibleFrame {
+                if frame.maxY > visible.maxY {
+                    frame.origin.y = visible.maxY - frame.height
+                }
+                if frame.minY < visible.minY {
+                    frame.origin.y = min(visible.minY, visible.maxY - frame.height)
+                }
+                if frame.maxX > visible.maxX {
+                    frame.origin.x = visible.maxX - frame.width
+                }
+                if frame.minX < visible.minX {
+                    frame.origin.x = visible.minX
+                }
+            }
             isProgrammaticFrameUpdate = true
             win.setFrame(frame, display: win.isVisible)
             isProgrammaticFrameUpdate = false
         }
 
         let ch = content.bounds.height
-        var y = ch - 38
+        var y = ch - 10 - segH
 
-        providerSegmented.frame = NSRect(x: 16, y: y, width: W - 32, height: 28)
+        providerSegmented.frame = NSRect(x: 16, y: y, width: W - 32, height: segH)
         y -= 10
 
         let cardBottom = y - cardContentH
@@ -599,64 +818,68 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
             layoutFormRows(
                 in: googleFormBox,
                 rows: [
-                    ("显示名称", googleNameField)
+                    (Self.displayNameFieldTitle, googleNameField)
                 ],
                 labelX: labelX,
                 labelW: labelW,
+                labelH: formLabelH,
                 fieldX: fieldX,
                 fieldW: fieldW,
+                fieldH: fieldH,
+                rowStep: rowStep,
                 theme: theme
             )
-            var gy = formH - 58
-            googleOAuthBtn.frame = NSRect(x: fieldX, y: gy, width: 226, height: 26)
-            gy -= 24
+            var gy = formH - 2 - fieldH - rowGap - googleOAuthBtnH
+            let gOAuthW = min(fieldW, max(DesignTokens.scaledDimension(226), ceil(googleOAuthBtn.intrinsicContentSize.width)))
+            googleOAuthBtn.frame = NSRect(x: fieldX, y: gy, width: gOAuthW, height: googleOAuthBtnH)
 
-            googleCustomOAuthToggleBtn.symbolName = showGoogleCustomOAuthSection ? "chevron.down" : "chevron.right"
-            googleCustomOAuthToggleBtn.horizontalPadding = 4
-            let gCustomW = min(fieldW, ceil(googleCustomOAuthToggleBtn.intrinsicContentSize.width))
-            googleCustomOAuthToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gCustomW, height: 20)
+            gy -= (6 + gCustomToggleH)
+            let gCustomW = min(fieldW, max(minTarget, ceil(googleCustomOAuthToggleBtn.intrinsicContentSize.width)))
+            googleCustomOAuthToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gCustomW, height: gCustomToggleH)
 
             googleOAuthGuideBox.isHidden = !showGoogleGuide
             if showGoogleGuide {
-                gy -= googleGuideH
+                gy -= (compactGap + googleGuideH)
                 googleOAuthGuideBox.frame = NSRect(x: 0, y: gy, width: W, height: googleGuideH)
-                googleOAuthGuideLabel.frame = NSRect(x: fieldX, y: 20, width: fieldW, height: 26)
-                googleOAuthGuideBtn.horizontalPadding = 4
-                let gGuideW = min(fieldW, ceil(googleOAuthGuideBtn.intrinsicContentSize.width))
-                googleOAuthGuideBtn.frame = NSRect(x: fieldX - 4, y: 0, width: gGuideW, height: 20)
+                googleOAuthGuideLabel.frame = NSRect(x: fieldX, y: gGuideBtnH + compactGap, width: fieldW, height: googleGuideLabelH)
+                let gGuideW = min(fieldW, max(minTarget, ceil(googleOAuthGuideBtn.intrinsicContentSize.width)))
+                googleOAuthGuideBtn.frame = NSRect(x: fieldX - 4, y: 0, width: gGuideW, height: gGuideBtnH)
             }
 
             googleCustomOAuthBox.isHidden = !showGoogleCustomOAuthSection
             if showGoogleCustomOAuthSection {
-                gy -= googleCustomOAuthH
+                gy -= (compactGap + googleCustomOAuthH)
                 googleCustomOAuthBox.frame = NSRect(x: 0, y: gy, width: W, height: googleCustomOAuthH)
                 layoutSubBoxRows(
                     in: googleCustomOAuthBox,
-                    fields: [(googleClientIDField, 30), (googleClientSecretField, 0)],
+                    fields: [(googleClientIDField, subRowStep), (googleClientSecretField, 0)],
                     labelX: labelX,
                     labelW: labelW,
+                    labelH: formLabelH,
                     fieldX: fieldX,
                     fieldW: fieldW,
+                    fieldH: fieldH,
                     theme: theme
                 )
             }
-            gy -= 20
 
-            googleManualToggleBtn.symbolName = showGoogleManualSection ? "chevron.down" : "chevron.right"
-            googleManualToggleBtn.horizontalPadding = 4
-            let gManualW = ceil(googleManualToggleBtn.intrinsicContentSize.width)
-            googleManualToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gManualW, height: 20)
+            gy -= (compactGap + gManualToggleH)
+            let gManualW = min(fieldW, max(minTarget, ceil(googleManualToggleBtn.intrinsicContentSize.width)))
+            googleManualToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gManualW, height: gManualToggleH)
 
             googleManualBox.isHidden = !showGoogleManualSection
             if showGoogleManualSection {
-                googleManualBox.frame = NSRect(x: 0, y: 0, width: W, height: googleManualH)
+                gy -= (compactGap + googleManualH)
+                googleManualBox.frame = NSRect(x: 0, y: gy, width: W, height: googleManualH)
                 layoutSubBoxRows(
                     in: googleManualBox,
-                    fields: [(googleAccessTokenField, 30), (googleRefreshTokenField, 0)],
+                    fields: [(googleAccessTokenField, subRowStep), (googleRefreshTokenField, 0)],
                     labelX: labelX,
                     labelW: labelW,
+                    labelH: formLabelH,
                     fieldX: fieldX,
                     fieldW: fieldW,
+                    fieldH: fieldH,
                     theme: theme
                 )
             }
@@ -665,36 +888,44 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
             layoutFormRows(
                 in: panFormBox,
                 rows: [
-                    ("显示名称", panNameField),
+                    (Self.displayNameFieldTitle, panNameField),
                     ("Client ID", panClientIDField),
                     ("Client Secret", panClientSecretField),
                 ],
                 labelX: labelX,
                 labelW: labelW,
+                labelH: formLabelH,
                 fieldX: fieldX,
                 fieldW: fieldW,
+                fieldH: fieldH,
+                rowStep: rowStep,
                 theme: theme
             )
-            let btnY = formH - 128
-            panAuthBtn.frame = NSRect(x: fieldX, y: btnY, width: 196, height: 26)
-            panGuideBtn.horizontalPadding = 4
-            let pGuideW = min(fieldW, ceil(panGuideBtn.intrinsicContentSize.width))
-            panGuideBtn.frame = NSRect(x: fieldX - 4, y: btnY - 28, width: pGuideW, height: 22)
-            panManualToggleBtn.symbolName = showPanManualSection ? "chevron.down" : "chevron.right"
-            panManualToggleBtn.horizontalPadding = 4
-            let pManualW = ceil(panManualToggleBtn.intrinsicContentSize.width)
-            panManualToggleBtn.frame = NSRect(x: fieldX - 4, y: btnY - 54, width: pManualW, height: 22)
+            var py = formH - 2 - 3 * fieldH - 2 * rowGap - rowGap - panAuthBtnH
+            let pAuthW = min(fieldW, max(DesignTokens.scaledDimension(196), ceil(panAuthBtn.intrinsicContentSize.width)))
+            panAuthBtn.frame = NSRect(x: fieldX, y: py, width: pAuthW, height: panAuthBtnH)
+
+            py -= (6 + pGuideBtnH)
+            let pGuideW = min(fieldW, max(minTarget, ceil(panGuideBtn.intrinsicContentSize.width)))
+            panGuideBtn.frame = NSRect(x: fieldX - 4, y: py, width: pGuideW, height: pGuideBtnH)
+
+            py -= (compactGap + pManualToggleH)
+            let pManualW = min(fieldW, max(minTarget, ceil(panManualToggleBtn.intrinsicContentSize.width)))
+            panManualToggleBtn.frame = NSRect(x: fieldX - 4, y: py, width: pManualW, height: pManualToggleH)
 
             panManualBox.isHidden = !showPanManualSection
             if showPanManualSection {
-                panManualBox.frame = NSRect(x: 0, y: 0, width: W, height: panManualH)
+                py -= (compactGap + panManualH)
+                panManualBox.frame = NSRect(x: 0, y: py, width: W, height: panManualH)
                 layoutSubBoxRows(
                     in: panManualBox,
                     fields: [(panAccessTokenField, 6)],
                     labelX: labelX,
                     labelW: labelW,
+                    labelH: formLabelH,
                     fieldX: fieldX,
                     fieldW: fieldW,
+                    fieldH: fieldH,
                     theme: theme
                 )
             }
@@ -702,51 +933,67 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
 
         y -= formH
 
-        advancedToggleBtn.symbolName = showAdvancedSection ? "chevron.down" : "chevron.right"
-        advancedToggleBtn.horizontalPadding = 4
-        let advW = ceil(advancedToggleBtn.intrinsicContentSize.width)
-        advancedToggleBtn.frame = NSRect(x: fieldX - 4, y: y - 22, width: advW, height: 22)
-        y -= 24
+        y -= (compactGap + advToggleH)
+        let advW = min(fieldW, max(minTarget, ceil(advancedToggleBtn.intrinsicContentSize.width)))
+        advancedToggleBtn.frame = NSRect(x: fieldX - 4, y: y, width: advW, height: advToggleH)
 
         advancedBox.isHidden = !showAdvancedSection
         if showAdvancedSection {
-            advancedBox.frame = NSRect(x: 0, y: y - advH, width: W, height: advH)
+            y -= (compactGap + advH)
+            advancedBox.frame = NSRect(x: 0, y: y, width: W, height: advH)
             layoutSubBoxRows(
                 in: advancedBox,
                 fields: [(customBaseURLField, 6)],
                 labelX: labelX,
                 labelW: labelW,
+                labelH: formLabelH,
                 fieldX: fieldX,
                 fieldW: fieldW,
+                fieldH: fieldH,
                 theme: theme
             )
-            y -= advH
         }
 
-        y -= 4
-        colorLabel.frame = NSRect(x: labelX, y: y - 18, width: labelW, height: 16)
-        colorStack.frame = NSRect(x: fieldX, y: y - 19, width: fieldW, height: 18)
+        y -= (6 + colorRowH)
+        colorLabel.frame = NSRect(
+            x: labelX,
+            y: y + floor((colorRowH - formLabelH) / 2),
+            width: labelW,
+            height: formLabelH
+        )
+        colorStack.frame = NSRect(
+            x: fieldX,
+            y: y + floor((colorRowH - colorStackH) / 2),
+            width: fieldW,
+            height: colorStackH
+        )
 
         let statusY = cardBottom - 6 - statusCardH
         statusCard.frame = NSRect(x: 16, y: statusY, width: W - 32, height: statusCardH)
-        let indicatorY = hasQuota ? (statusCardH - 22) : floor((statusCardH - 15) / 2)
-        authSpinner.frame = NSRect(x: 6, y: indicatorY, width: 15, height: 15)
-        statusIcon.frame = NSRect(x: 6, y: indicatorY, width: 15, height: 15)
-        let textX: CGFloat = 27
         if hasQuota {
-            statusLabel.frame = NSRect(x: textX, y: 20, width: statusCard.bounds.width - textX - 8, height: 22)
             quotaLabel.isHidden = false
-            quotaLabel.frame = NSRect(x: textX, y: 4, width: statusCard.bounds.width - textX - 8, height: 15)
+            quotaLabel.frame = NSRect(x: textX, y: 4, width: statusTextW, height: quotaH)
+            statusLabel.frame = NSRect(x: textX, y: 4 + quotaH + 2, width: statusTextW, height: statusTextH)
         } else {
-            statusLabel.frame = NSRect(x: textX, y: 0, width: statusCard.bounds.width - textX - 8, height: statusCardH)
+            statusLabel.frame = NSRect(x: textX, y: 0, width: statusTextW, height: statusCardH)
             quotaLabel.isHidden = true
             quotaLabel.frame = .zero
         }
+        let indicatorSize: CGFloat = 15
+        let indicatorY =
+            hasQuota
+            ? floor(statusLabel.frame.midY - indicatorSize / 2)
+            : floor((statusCardH - indicatorSize) / 2)
+        authSpinner.frame = NSRect(x: 6, y: indicatorY, width: indicatorSize, height: indicatorSize)
+        statusIcon.frame = NSRect(x: 6, y: indicatorY, width: indicatorSize, height: indicatorSize)
 
-        footerDivider.frame = NSRect(x: 0, y: 46, width: W, height: 0.5)
-        testQuotaBtn.frame = NSRect(x: 16, y: 9, width: 170, height: 28)
-        cancelBtn.frame = NSRect(x: W - 196, y: 9, width: 76, height: 28)
-        saveBtn.frame = NSRect(x: W - 112, y: 9, width: 96, height: 28)
+        footerDivider.frame = NSRect(x: 0, y: footerH, width: W, height: 0.5)
+        let footerBtnY = floor((footerH - footerBtnH) / 2)
+        testQuotaBtn.frame = NSRect(x: 16, y: footerBtnY, width: testQuotaW, height: footerBtnH)
+        let saveX = W - 16 - saveW
+        let cancelX = saveX - footerGap - cancelW
+        cancelBtn.frame = NSRect(x: cancelX, y: footerBtnY, width: cancelW, height: footerBtnH)
+        saveBtn.frame = NSRect(x: saveX, y: footerBtnY, width: saveW, height: footerBtnH)
         rebuildKeyViewLoop()
     }
 
@@ -755,20 +1002,24 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         rows: [(String, GotooCapsuleTextField)],
         labelX: CGFloat,
         labelW: CGFloat,
+        labelH: CGFloat,
         fieldX: CGFloat,
         fieldW: CGFloat,
+        fieldH: CGFloat,
+        rowStep: CGFloat,
         theme: ResolvedTheme
     ) {
         container.subviews.filter { ($0 as? NSTextField)?.isEditable == false }.forEach { $0.removeFromSuperview() }
-        var rowY = container.bounds.height - 28
+        var rowY = container.bounds.height - 2 - fieldH
+        let labelOffsetY = floor((fieldH - labelH) / 2)
         for (title, field) in rows {
             let lbl = makeFormLabel(title)
             lbl.textColor = theme.inkSecondary
-            lbl.frame = NSRect(x: labelX, y: rowY + 4, width: labelW, height: 16)
+            lbl.frame = NSRect(x: labelX, y: rowY + labelOffsetY, width: labelW, height: labelH)
             container.addSubview(lbl)
             GotooAccessibilityHelpers.associateLabel(lbl, with: field, fallbackLabel: title)
-            field.frame = NSRect(x: fieldX, y: rowY, width: fieldW, height: 26)
-            rowY -= 34
+            field.frame = NSRect(x: fieldX, y: rowY, width: fieldW, height: fieldH)
+            rowY -= rowStep
         }
     }
 
@@ -777,18 +1028,22 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         fields: [(GotooCapsuleTextField, CGFloat)],
         labelX: CGFloat,
         labelW: CGFloat,
+        labelH: CGFloat,
         fieldX: CGFloat,
         fieldW: CGFloat,
+        fieldH: CGFloat,
         theme: ResolvedTheme
     ) {
         let labels = container.subviews.compactMap { $0 as? NSTextField }.filter { !$0.isEditable }
+        let labelOffsetY = floor((fieldH - labelH) / 2)
         for (idx, (field, y)) in fields.enumerated() {
             if let lbl = labels[safe: idx] {
+                lbl.font = DesignTokens.fontSmall(11.5)
                 lbl.textColor = theme.inkSecondary
-                lbl.frame = NSRect(x: labelX, y: y + 4, width: labelW, height: 16)
+                lbl.frame = NSRect(x: labelX, y: y + labelOffsetY, width: labelW, height: labelH)
                 GotooAccessibilityHelpers.associateLabel(lbl, with: field)
             }
-            field.frame = NSRect(x: fieldX, y: y, width: fieldW, height: 26)
+            field.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
         }
     }
 
@@ -850,10 +1105,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
             authSpinner.stopAnimation(nil)
             authSpinner.isHidden = true
         }
-        let hasQuota = !quotaLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if hasQuota == quotaLabel.isHidden {
-            relayout()
-        }
+        relayout()
     }
 
     private func updateQuotaPreview(_ quota: CloudQuotaInfo) {
@@ -947,7 +1199,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
     @objc private func pickColor(_ sender: NSButton) {
         let raw = sender.identifier?.rawValue ?? ""
         selectedColorHex = raw.isEmpty ? nil : raw
-        updateColorSelectionUI()
+        updateColorSelectionUI(postNotification: true)
     }
 
     @objc private func cancelClicked() {
