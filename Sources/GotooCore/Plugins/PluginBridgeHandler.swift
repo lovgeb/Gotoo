@@ -153,6 +153,9 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     /// 登记宿主推送打开的单个安全文件并授予本次会话原地覆写资格（仅限该 canonical 路径）。
     public func registerHostOpenedFile(canonicalURL: URL, payload: [String: Any]) {
+        guard plugin.manifest.hasPermission(.workspaceReadMetadata) else {
+            return
+        }
         let canonical = PrivacyGuard.canonicalFileURL(canonicalURL) ?? canonicalURL.standardizedFileURL
         guard !Self.isBlockedSystemDirectory(canonical), !PrivacyGuard.isSensitive(url: canonical) else {
             return
@@ -164,12 +167,18 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     /// 返回当前由宿主推送或本插件最近保存/更新的文件载荷。
     public func currentOpenedFilePayload() -> [String: Any]? {
-        openedFilePayload
+        guard plugin.manifest.hasPermission(.workspaceReadMetadata) else {
+            return nil
+        }
+        return openedFilePayload
     }
 
     /// 重新从磁盘刷新当前已打开文件载荷（用于外部变更重载或 WebContent 崩溃恢复）。
     @discardableResult
     public func refreshOpenedFilePayloadFromDisk() -> [String: Any]? {
+        guard plugin.manifest.hasPermission(.workspaceReadMetadata) else {
+            return nil
+        }
         guard let canonicalURL = openedFileCanonicalURL else {
             return openedFilePayload
         }
@@ -459,6 +468,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                   });
                 },
                 openFile: function(payload) {
+                  if (!CAN_READ_WORKSPACE) { return; }
                   lastOpenedFile = (payload && typeof payload === "object") ? payload : null;
                   if (lastOpenedFile === null) { return; }
                   openFileListeners.forEach(function(cb) {
@@ -599,7 +609,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                     };
                   },
                   onOpenFile: function(cb) {
-                    if (typeof cb !== "function") {
+                    if (!CAN_READ_WORKSPACE || typeof cb !== "function") {
                       return function() {};
                     }
                     openFileListeners.add(cb);
@@ -950,7 +960,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             return requirePermission(.workspaceReadMetadata).map { handleGetActiveSelection() }
 
         case "workspace.getOpenedFile":
-            return .success(handleGetOpenedFile(params: params))
+            return requirePermission(.workspaceReadMetadata).map { handleGetOpenedFile(params: params) }
 
         case "workspace.setDirtyState":
             return .success(handleSetDirtyState(params: params))

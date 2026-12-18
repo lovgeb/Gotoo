@@ -171,6 +171,10 @@ public final class PluginManager {
         plugins.first { $0.id == id }
     }
 
+    internal func setPluginsForTesting(_ loadedPlugins: [LoadedPlugin]) {
+        plugins = loadedPlugins
+    }
+
     /// 按声明式 `fileAssociations` 查找匹配目标文件的已启用右栏插件：
     /// 优先最长命中后缀（如 `.calc.md` > `.md`），同长度按加载优先级（`localDev > installed > builtIn`）与列表顺序。
     public func pluginForFile(at url: URL, requireAutoOpen: Bool = true) -> LoadedPlugin? {
@@ -184,6 +188,9 @@ public final class PluginManager {
 
         var bestMatch: (plugin: LoadedPlugin, suffixLength: Int, sourcePriority: Int)?
         for candidate in enabledRightPanelPlugins {
+            guard candidate.manifest.hasPermission(.workspaceReadMetadata) else {
+                continue
+            }
             var longestSuffixLength = 0
             for association in candidate.manifest.fileAssociations {
                 if requireAutoOpen && !association.autoOpenOnSelect {

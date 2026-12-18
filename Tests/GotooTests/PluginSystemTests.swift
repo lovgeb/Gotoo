@@ -1135,6 +1135,7 @@ struct PluginSystemTests {
             at: validDir,
             id: "com.gotoo.calcassoc",
             name: "灵算",
+            permissions: ["theme.read", "storage.local", "workspace.read.metadata"],
             fileAssociations: [
                 [
                     "suffixes": [".MD", ".CALC.MD"],
@@ -1170,6 +1171,7 @@ struct PluginSystemTests {
             try Self.writePluginFixture(
                 at: badDir,
                 id: "com.gotoo.badsuffix\(idx)",
+                permissions: ["theme.read", "workspace.read.metadata"],
                 fileAssociations: [["suffixes": badSuffixes]]
             )
             if case .failure(.invalidSlotConfiguration) = PluginManifest.loadAndValidate(from: badDir) {
@@ -1185,6 +1187,7 @@ struct PluginSystemTests {
             at: noRightSlotDir,
             id: "com.gotoo.norightslot",
             slots: ["slot.commandPalette.actions"],
+            permissions: ["theme.read", "workspace.read.metadata"],
             fileAssociations: [["suffixes": [".calc.md"]]]
         )
         if case .failure(.invalidSlotConfiguration) = PluginManifest.loadAndValidate(from: noRightSlotDir) {
@@ -1203,30 +1206,35 @@ struct PluginSystemTests {
             at: builtInDir.appendingPathComponent("md-viewer"),
             id: "com.gotoo.mdviewer",
             name: "Alpha Markdown",
+            permissions: ["theme.read", "workspace.read.metadata"],
             fileAssociations: [["suffixes": [".md"], "autoOpenOnSelect": true]]
         )
         try Self.writePluginFixture(
             at: builtInDir.appendingPathComponent("calc-builtin"),
             id: "com.gotoo.calcbuiltin",
             name: "Beta Calc",
+            permissions: ["theme.read", "workspace.read.metadata"],
             fileAssociations: [["suffixes": [".calc.md"], "autoOpenOnSelect": true]]
         )
         try Self.writePluginFixture(
             at: builtInDir.appendingPathComponent("manual-only"),
             id: "com.gotoo.manualonly",
             name: "Manual Viewer",
+            permissions: ["theme.read", "workspace.read.metadata"],
             fileAssociations: [["suffixes": [".manual.txt"], "autoOpenOnSelect": false]]
         )
         try Self.writePluginFixture(
             at: installedDir.appendingPathComponent("com.gotoo.calcinstalled"),
             id: "com.gotoo.calcinstalled",
             name: "Zeta Installed Calc",
+            permissions: ["theme.read", "workspace.read.metadata"],
             fileAssociations: [["suffixes": [".calc.md"], "autoOpenOnSelect": true]]
         )
         try Self.writePluginFixture(
             at: devDir,
             id: "com.gotoo.calcdev",
             name: "ZZ LocalDev Calc",
+            permissions: ["theme.read", "workspace.read.metadata"],
             fileAssociations: [["suffixes": [".calc.md"], "autoOpenOnSelect": true]]
         )
 
@@ -2090,7 +2098,7 @@ struct PluginSystemTests {
                   "displayName": "示例文档"
                 }
               ],
-              "permissions": ["theme.read"],
+              "permissions": ["theme.read", "workspace.read.metadata"],
               "settingsSchema": [
                 {
                   "key": "precision",
@@ -2202,5 +2210,174 @@ struct PluginSystemTests {
 
         zhBridge.updateLocale("en-US")
         #expect(zhBridge.localeIdentifier == "en")
+    }
+
+    @MainActor
+    @Test("Opened file access, fileAssociations validation, and file routing require workspace.read.metadata permission")
+    func openedFileAccessRequiresWorkspacePermission() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-openfile-perm-test")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let docsDir = workspace.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        let sampleFile = docsDir.appendingPathComponent("secret-notes.calc.md")
+        try Data("# Confidential\n42 * 2\n".utf8).write(to: sampleFile)
+        let canonicalSample = try #require(PrivacyGuard.canonicalFileURL(sampleFile))
+        let entry = try #require(PluginBridgeHandler.makeOpenedFileEntry(for: sampleFile))
+
+        // 1) Manifest declaring fileAssociations with permissions: [] fails validation
+        let emptyPermAssocDir = workspace.appendingPathComponent("empty-perm-assoc", isDirectory: true)
+        try Self.writePluginFixture(
+            at: emptyPermAssocDir,
+            id: "com.gotoo.unauthorized.assoc",
+            name: "Unauthorized Assoc",
+            permissions: [],
+            fileAssociations: [["suffixes": [".calc.md"], "autoOpenOnSelect": true]]
+        )
+        if case .failure(.invalidSlotConfiguration) = PluginManifest.loadAndValidate(from: emptyPermAssocDir) {
+            // expected
+        } else {
+            Issue.record("Expected invalidSlotConfiguration when fileAssociations lacks workspace.read.metadata")
+        }
+
+        // 2) Valid plugin with permissions: [] (no fileAssociations) is rejected by bridge, WebView host, and RightPanelContainerView
+        let sandboxDir = workspace.appendingPathComponent("sandbox-only", isDirectory: true)
+        try Self.writePluginFixture(
+            at: sandboxDir,
+            id: "com.gotoo.sandbox.only",
+            name: "Sandbox Only",
+            permissions: []
+        )
+        let sandboxManifest = try PluginManifest.loadAndValidate(from: sandboxDir).get()
+        let sandboxPlugin = LoadedPlugin(manifest: sandboxManifest, rootURL: sandboxDir, source: .installed, isEnabled: true)
+
+        let hostContext = MockPluginHostContext()
+        hostContext.activeDir = docsDir
+        let bridge = PluginBridgeHandler(
+            plugin: sandboxPlugin,
+            hostContext: hostContext,
+            pluginDataDirectory: workspace.appendingPathComponent("data/sandbox", isDirectory: true)
+        )
+
+        let bootstrapJS = bridge.makeBootstrapScriptSource()
+        #expect(bootstrapJS.contains("const CAN_READ_WORKSPACE = false;"))
+        #expect(bootstrapJS.contains("if (!CAN_READ_WORKSPACE) { return; }"))
+        #expect(bootstrapJS.contains("if (!CAN_READ_WORKSPACE || typeof cb !== \"function\")"))
+
+        let getOpenedResult = await bridge.handleRequest(method: "workspace.getOpenedFile", params: [:])
+        if case .failure(let err) = getOpenedResult {
+            #expect(err.code == "permission_denied")
+        } else {
+            Issue.record("Expected permission_denied from workspace.getOpenedFile without workspace.read.metadata")
+        }
+
+        bridge.registerHostOpenedFile(canonicalURL: canonicalSample, payload: entry.payload)
+        #expect(bridge.currentOpenedFilePayload() == nil)
+        #expect(bridge.refreshOpenedFilePayloadFromDisk() == nil)
+
+        // Ensure registerHostOpenedFile does not grant overwrite authorization when workspace.read.metadata is absent
+        let saveOnlyDir = workspace.appendingPathComponent("save-only", isDirectory: true)
+        try Self.writePluginFixture(
+            at: saveOnlyDir,
+            id: "com.gotoo.save.only",
+            name: "Save Only",
+            permissions: ["workspace.saveFile"]
+        )
+        let saveOnlyManifest = try PluginManifest.loadAndValidate(from: saveOnlyDir).get()
+        let saveOnlyPlugin = LoadedPlugin(manifest: saveOnlyManifest, rootURL: saveOnlyDir, source: .installed, isEnabled: true)
+        let saveOnlyBridge = PluginBridgeHandler(
+            plugin: saveOnlyPlugin,
+            hostContext: hostContext,
+            pluginDataDirectory: workspace.appendingPathComponent("data/saveonly", isDirectory: true)
+        )
+        saveOnlyBridge.registerHostOpenedFile(canonicalURL: canonicalSample, payload: entry.payload)
+        #expect(saveOnlyBridge.currentOpenedFilePayload() == nil)
+        let deniedOverwrite = await saveOnlyBridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": docsDir.path,
+                "suggestedFileName": "secret-notes.calc.md",
+                "content": "overwritten",
+                "conflictPolicy": "overwrite",
+                "revealInMiddlePane": false,
+            ]
+        )
+        if case .failure(let err) = deniedOverwrite {
+            #expect(err.code == "overwrite_not_authorized")
+        } else {
+            Issue.record("Expected overwrite_not_authorized when registerHostOpenedFile is rejected")
+        }
+        #expect(try String(contentsOf: sampleFile, encoding: .utf8) == "# Confidential\n42 * 2\n")
+
+        // 3) PluginWebViewHost rejects deliverOpenedFile and deliverOpenedFileEntry without buffering
+        let webHost = PluginWebViewHost(
+            plugin: sandboxPlugin,
+            hostContext: hostContext,
+            pluginDataDirectory: workspace.appendingPathComponent("data/webhost", isDirectory: true),
+            frame: NSRect(x: 0, y: 0, width: 300, height: 500)
+        )
+        defer { webHost.teardown() }
+
+        #expect(webHost.deliverOpenedFile(at: sampleFile) == false)
+        #expect(webHost.deliverOpenedFileEntry(entry) == false)
+        #expect(webHost.hasPendingOpenedFileForTesting == false)
+        #expect(webHost.bridgeHandler.currentOpenedFilePayload() == nil)
+
+        // 4) RightPanelContainerView.openFileInPlugin rejects unauthorized plugin without creating a host
+        let previewPanel = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
+        let terminalPanel = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
+        let container = RightPanelContainerView(
+            previewPanel: previewPanel,
+            terminalPanel: terminalPanel,
+            frame: NSRect(x: 0, y: 0, width: 300, height: 480)
+        )
+        defer { container.teardownAllPluginHosts() }
+
+        container.syncPlugins([sandboxPlugin], pluginSystemSettings: PluginSystemSettings(), notifyOnFallback: false)
+        #expect(container.openFileInPlugin(at: sampleFile, pluginID: sandboxPlugin.id) == false)
+        #expect(container.cachedPluginHostCountForTesting == 0)
+
+        // 5) PluginManager.pluginForFile skips unauthorized plugins (both via reloadAll and in-memory defense-in-depth)
+        let builtInDir = workspace.appendingPathComponent("BuiltIn", isDirectory: true)
+        let installedDir = workspace.appendingPathComponent("Installed", isDirectory: true)
+        let dataDir = workspace.appendingPathComponent("PluginData", isDirectory: true)
+        try Self.writePluginFixture(
+            at: installedDir.appendingPathComponent("com.gotoo.unauthorized.assoc"),
+            id: "com.gotoo.unauthorized.assoc",
+            name: "Unauthorized Assoc",
+            permissions: [],
+            fileAssociations: [["suffixes": [".calc.md"], "autoOpenOnSelect": true]]
+        )
+        let settingsBox = SettingsBox(PluginSystemSettings(enabled: true))
+        let manager = PluginManager(
+            builtInDirectory: builtInDir,
+            installedDirectory: installedDir,
+            pluginDataDirectory: dataDir,
+            settingsProvider: { settingsBox.value },
+            settingsUpdater: { mutate in mutate(&settingsBox.value) }
+        )
+        manager.reloadAll()
+        #expect(manager.pluginForFile(at: sampleFile) == nil)
+        #expect(!manager.diagnostics.isEmpty)
+
+        let inMemoryUnauthorizedManifest = PluginManifest(
+            id: "com.gotoo.inmemory.unauth",
+            name: "In-Memory Unauthorized",
+            version: "1.0.0",
+            kind: [.widget],
+            slots: [.rightPanelTab],
+            widget: PluginWidgetConfig(entry: "ui/index.html"),
+            permissions: [],
+            fileAssociations: [PluginFileAssociation(suffixes: [".calc.md"], autoOpenOnSelect: true)]
+        )
+        let inMemoryUnauthorized = LoadedPlugin(
+            manifest: inMemoryUnauthorizedManifest,
+            rootURL: sandboxDir,
+            source: .localDev,
+            isEnabled: true
+        )
+        manager.setPluginsForTesting([inMemoryUnauthorized])
+        #expect(manager.pluginForFile(at: sampleFile, requireAutoOpen: true) == nil)
+        #expect(manager.pluginForFile(at: sampleFile, requireAutoOpen: false) == nil)
     }
 }

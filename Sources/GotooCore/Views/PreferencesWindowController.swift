@@ -3596,9 +3596,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
                     let slotSummary = Self.formatPluginSlotsSummary(plugin.manifest.slots)
                     let permSummary = Self.formatPluginPermissionsSummary(plugin.manifest.permissions)
-                    let metaLine = String(
+                    let baseMetaLine = String(
                         format: GotooL10n.text("prefs.plugins.metaLineFormat", defaultValue: "ID: %@ · Slots: %@ · Permissions: %@"), plugin.id, slotSummary,
                         permSummary)
+                    let metaLine: String
+                    if let fileAssocSummary = Self.formatPluginFileAssociationsSummary(plugin.manifest.fileAssociations) {
+                        metaLine = String(
+                            format: GotooL10n.text("prefs.plugins.metaLineWithFilesFormat", defaultValue: "%@ · File Associations: %@"),
+                            baseMetaLine,
+                            fileAssocSummary
+                        )
+                    } else {
+                        metaLine = baseMetaLine
+                    }
                     let metaLbl = NSTextField(labelWithString: metaLine)
                     metaLbl.font = DesignTokens.fontSmall(10.5)
                     metaLbl.textColor = t.inkTertiary
@@ -3700,6 +3710,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return String(
             format: GotooL10n.text("prefs.plugins.permissionsMoreFormat", defaultValue: "%@ (%lld total)"),
             titles.prefix(3).joined(separator: GotooL10n.text("prefs.plugins.listSeparator", defaultValue: ", ")), Int64(titles.count))
+    }
+
+    private static func formatPluginFileAssociationsSummary(_ associations: [PluginFileAssociation]) -> String? {
+        var suffixes: [String] = []
+        var seen: Set<String> = []
+        for association in associations {
+            for suffix in association.suffixes where seen.insert(suffix).inserted {
+                suffixes.append(suffix)
+            }
+        }
+        guard !suffixes.isEmpty else { return nil }
+        return suffixes.joined(separator: GotooL10n.text("prefs.plugins.listSeparator", defaultValue: ", "))
     }
 
     // MARK: - 页签：通知与提醒
