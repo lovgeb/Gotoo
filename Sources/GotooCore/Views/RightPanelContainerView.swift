@@ -35,6 +35,18 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
     internal var cachedPluginHostCountForTesting: Int { cachedPluginHosts.count }
     internal var pendingDirtyPluginGuardTaskForTesting: Task<Void, Never>? { pendingDirtyPluginGuardTask }
 
+    internal func cachedPluginHostForTesting(id: String) -> PluginWebViewHost? {
+        cachedPluginHosts[id]?.host
+    }
+
+    public override var isHidden: Bool {
+        didSet {
+            if oldValue != isHidden {
+                syncPluginHostVisibility()
+            }
+        }
+    }
+
     public var activePluginWebViewHost: PluginWebViewHost? {
         guard mode == .plugin, let activePluginID else { return nil }
         return cachedPluginHosts[activePluginID]?.host
@@ -410,8 +422,15 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
     }
 
     public func notifyWorkspaceSelectionChanged(activeDirectory: URL?, selectedEntries: [FileEntry]) {
-        for cached in cachedPluginHosts.values {
-            cached.host.notifyWorkspaceSelectionChanged(activeDirectory: activeDirectory, selectedEntries: selectedEntries)
+        for (id, cached) in cachedPluginHosts {
+            if isPluginHostVisible(id: id) {
+                cached.host.notifyWorkspaceSelectionChanged(
+                    activeDirectory: activeDirectory,
+                    selectedEntries: selectedEntries
+                )
+            } else {
+                cached.host.markWorkspaceSelectionNeedsSync()
+            }
         }
     }
 
@@ -460,10 +479,13 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
         needsLayout = true
     }
 
+    private func isPluginHostVisible(id: String) -> Bool {
+        isContainerVisible && !isHidden && mode == .plugin && id == activePluginID
+    }
+
     private func syncPluginHostVisibility() {
         for (id, cached) in cachedPluginHosts {
-            let visible = isContainerVisible && !isHidden && mode == .plugin && id == activePluginID
-            cached.host.setPanelVisible(visible)
+            cached.host.setPanelVisible(isPluginHostVisible(id: id))
         }
     }
 
@@ -497,6 +519,7 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
             host.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
         ])
         cachedPluginHosts[plugin.id] = CachedPluginHost(revision: plugin.revision, host: host)
+        host.setPanelVisible(isPluginHostVisible(id: plugin.id))
         return host
     }
 
