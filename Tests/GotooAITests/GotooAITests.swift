@@ -1752,6 +1752,19 @@ extension GotooAITests {
             }
         )
 
+        // Throwing POSIX DNS helper resolves IP literals and reports typed DNSResolutionError on failure
+        let resolvedLoopback = try OutboundHostPolicy.resolveHostAddresses("127.0.0.1")
+        #expect(resolvedLoopback.contains("127.0.0.1"))
+
+        do {
+            _ = try OutboundHostPolicy.resolveHostAddresses("")
+            Issue.record("Expected OutboundHostPolicy.resolveHostAddresses to throw DNSResolutionError for empty host")
+        } catch let error as OutboundHostPolicy.DNSResolutionError {
+            #expect(error.host.isEmpty)
+            #expect(error.status != 0)
+            #expect(!error.detail.isEmpty)
+        }
+
         // Cloud session redirect validator blocks cross-origin POST redirects while allowing same-origin POST and cross-origin GET
         var crossOriginPost = URLRequest(url: publicRedirect)
         crossOriginPost.httpMethod = "POST"

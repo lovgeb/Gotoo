@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import GotooAI
 
@@ -104,28 +103,12 @@ public enum CloudURLValidator: Sendable {
     }
 
     public static func isSameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
-        guard let lScheme = lhs.scheme?.lowercased(),
-            let rScheme = rhs.scheme?.lowercased(),
-            lScheme == rScheme,
-            let lHost = lhs.host.map(normalizedHost),
-            let rHost = rhs.host.map(normalizedHost),
-            !lHost.isEmpty,
-            lHost == rHost
-        else {
-            return false
-        }
-        return effectivePort(for: lhs, scheme: lScheme) == effectivePort(for: rhs, scheme: rScheme)
+        HTTPRedirectPolicy.isSameOrigin(lhs, rhs)
     }
 
     public static func stripAuthorizationHeaders(from request: URLRequest) -> URLRequest {
         var sanitized = request
-        if let headers = request.allHTTPHeaderFields {
-            for key in headers.keys where HTTPRedirectPolicy.sensitiveHeaderNames.contains(key.lowercased()) {
-                sanitized.setValue(nil, forHTTPHeaderField: key)
-            }
-        }
-        sanitized.setValue(nil, forHTTPHeaderField: "Authorization")
-        sanitized.setValue(nil, forHTTPHeaderField: "Platform")
+        HTTPRedirectPolicy.stripSensitiveHeaders(from: &sanitized)
         return sanitized
     }
 
@@ -170,8 +153,12 @@ public enum CloudURLValidator: Sendable {
         return try await withCheckedThrowingContinuation { continuation in
             dnsQueue.async {
                 do {
-                    let addresses = try resolveHostSync(normalized)
+                    let addresses = try OutboundHostPolicy.resolveHostAddresses(normalized)
                     continuation.resume(returning: addresses)
+                } catch let err as OutboundHostPolicy.DNSResolutionError {
+                    continuation.resume(
+                        throwing: FileOpError(message: "域名解析失败（\(err.host)）：\(err.detail)")
+                    )
                 } catch {
                     continuation.resume(throwing: error)
                 }
@@ -277,60 +264,6 @@ public enum CloudURLValidator: Sendable {
             return .failure(err)
         } catch {
             return .failure(FileOpError.from(error))
-        }
-    }
-
-    private static func resolveHostSync(_ host: String) throws -> [String] {
-        var hints = addrinfo()
-        hints.ai_family = AF_UNSPEC
-        hints.ai_socktype = SOCK_STREAM
-
-        var resultPtr: UnsafeMutablePointer<addrinfo>?
-        let status = getaddrinfo(host, nil, &hints, &resultPtr)
-        guard status == 0 else {
-            let detail = gai_strerror(status).map { String(cString: $0) } ?? "code \(status)"
-            throw FileOpError(message: "域名解析失败（\(host)）：\(detail)")
-        }
-        guard let firstInfo = resultPtr else {
-            return []
-        }
-        defer { freeaddrinfo(firstInfo) }
-
-        var addresses: [String] = []
-        var cursor: UnsafeMutablePointer<addrinfo>? = firstInfo
-        while let infoPtr = cursor {
-            let info = infoPtr.pointee
-            if let sa = info.ai_addr {
-                switch Int32(sa.pointee.sa_family) {
-                case AF_INET where Int(info.ai_addrlen) >= MemoryLayout<sockaddr_in>.size:
-                    var addr = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
-                    var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-                    if inet_ntop(AF_INET, &addr, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil {
-                        addresses.append(String(cString: buffer))
-                    }
-                case AF_INET6 where Int(info.ai_addrlen) >= MemoryLayout<sockaddr_in6>.size:
-                    var addr6 = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
-                    var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
-                    if inet_ntop(AF_INET6, &addr6, &buffer, socklen_t(INET6_ADDRSTRLEN)) != nil {
-                        addresses.append(String(cString: buffer))
-                    }
-                default:
-                    break
-                }
-            }
-            cursor = info.ai_next
-        }
-        return addresses
-    }
-
-    private static func effectivePort(for url: URL, scheme: String) -> Int? {
-        if let port = url.port {
-            return port
-        }
-        switch scheme {
-        case "https": return 443
-        case "http": return 80
-        default: return nil
         }
     }
 }

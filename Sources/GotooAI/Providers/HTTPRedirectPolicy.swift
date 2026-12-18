@@ -34,12 +34,16 @@ public enum HTTPRedirectPolicy: Sendable {
             let rhsScheme = rhs.scheme?.lowercased(),
             (lhsScheme == "http" || lhsScheme == "https"),
             (rhsScheme == "http" || rhsScheme == "https"),
-            let lhsHost = lhs.host?.lowercased(),
-            let rhsHost = rhs.host?.lowercased(),
-            !lhsHost.isEmpty, !rhsHost.isEmpty,
+            let lhsRawHost = lhs.host,
+            let rhsRawHost = rhs.host,
             let lhsPort = effectivePort(for: lhs),
             let rhsPort = effectivePort(for: rhs)
         else {
+            return false
+        }
+        let lhsHost = OutboundHostPolicy.normalizedHost(lhsRawHost)
+        let rhsHost = OutboundHostPolicy.normalizedHost(rhsRawHost)
+        guard !lhsHost.isEmpty, !rhsHost.isEmpty else {
             return false
         }
         return lhsScheme == rhsScheme && lhsHost == rhsHost && lhsPort == rhsPort
@@ -88,7 +92,8 @@ public enum HTTPRedirectPolicy: Sendable {
         return sanitized
     }
 
-    private static func stripSensitiveHeaders(from request: inout URLRequest) {
+    /// 从可变请求副本中大小写不敏感地移除敏感请求头。
+    public static func stripSensitiveHeaders(from request: inout URLRequest) {
         if let fields = request.allHTTPHeaderFields {
             for key in fields.keys where sensitiveHeaderNames.contains(key.lowercased()) {
                 request.setValue(nil, forHTTPHeaderField: key)

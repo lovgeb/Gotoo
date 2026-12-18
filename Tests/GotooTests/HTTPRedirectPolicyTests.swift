@@ -54,6 +54,60 @@ struct HTTPRedirectPolicyTests {
         #expect(HTTPRedirectPolicy.effectivePort(for: URL(string: "ftp://example.com/a")!) == nil)
     }
 
+    @Test("isSameOrigin normalizes trailing dots, IPv6 brackets, and zone IDs consistently with OutboundHostPolicy")
+    func isSameOriginNormalizesHosts() throws {
+        // Trailing dots and case normalization
+        let plain = try #require(URL(string: "https://API.Example.com/v1/items"))
+        let trailingDot = try #require(URL(string: "HTTPS://api.example.com.:443/v2/items"))
+        let multiTrailingDots = try #require(URL(string: "https://api.example.com.../v3/items"))
+        #expect(HTTPRedirectPolicy.isSameOrigin(plain, trailingDot))
+        #expect(HTTPRedirectPolicy.isSameOrigin(plain, multiTrailingDots))
+        #expect(CloudURLValidator.isSameOrigin(plain, trailingDot))
+        #expect(CloudURLValidator.isSameOrigin(plain, multiTrailingDots))
+
+        // IPv6 bracketed hosts with case and default port
+        let ipv6Lower = try #require(URL(string: "https://[2001:db8::1]/a"))
+        let ipv6UpperDefaultPort = try #require(URL(string: "https://[2001:DB8::1]:443/b"))
+        let ipv6OtherPort = try #require(URL(string: "https://[2001:db8::1]:8443/b"))
+        #expect(HTTPRedirectPolicy.isSameOrigin(ipv6Lower, ipv6UpperDefaultPort))
+        #expect(CloudURLValidator.isSameOrigin(ipv6Lower, ipv6UpperDefaultPort))
+        #expect(!HTTPRedirectPolicy.isSameOrigin(ipv6Lower, ipv6OtherPort))
+
+        // IPv6 zone IDs are stripped consistently with OutboundHostPolicy.normalizedHost
+        let ipv6Bare = try #require(URL(string: "https://[fe80::1]/a"))
+        let ipv6ZoneEn0 = try #require(URL(string: "https://[fe80::1%25en0]/b"))
+        let ipv6ZoneEn1 = try #require(URL(string: "https://[FE80::1%25en1]:443/c"))
+        #expect(HTTPRedirectPolicy.isSameOrigin(ipv6Bare, ipv6ZoneEn0))
+        #expect(HTTPRedirectPolicy.isSameOrigin(ipv6ZoneEn0, ipv6ZoneEn1))
+        #expect(CloudURLValidator.isSameOrigin(ipv6Bare, ipv6ZoneEn0))
+
+        // Hosts that normalize to empty (e.g. dots only) are never same-origin
+        let dotOnly = try #require(URL(string: "https://.../a"))
+        #expect(!HTTPRedirectPolicy.isSameOrigin(dotOnly, dotOnly))
+        #expect(!CloudURLValidator.isSameOrigin(dotOnly, dotOnly))
+    }
+
+    @Test("HTTPRedirectPolicy.stripSensitiveHeaders and CloudURLValidator.stripAuthorizationHeaders strip sensitive headers identically")
+    func stripSensitiveHeadersSharedHelper() throws {
+        var request = URLRequest(url: try #require(URL(string: "https://cdn.example.com/file")))
+        request.setValue("Bearer secret-token", forHTTPHeaderField: "authorization")
+        request.setValue("open_platform", forHTTPHeaderField: "PLATFORM")
+        request.setValue("Gotoo/1.0", forHTTPHeaderField: "User-Agent")
+
+        var direct = request
+        HTTPRedirectPolicy.stripSensitiveHeaders(from: &direct)
+        #expect(direct.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(direct.value(forHTTPHeaderField: "authorization") == nil)
+        #expect(direct.value(forHTTPHeaderField: "Platform") == nil)
+        #expect(direct.value(forHTTPHeaderField: "PLATFORM") == nil)
+        #expect(direct.value(forHTTPHeaderField: "User-Agent") == "Gotoo/1.0")
+
+        let delegated = CloudURLValidator.stripAuthorizationHeaders(from: request)
+        #expect(delegated.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(delegated.value(forHTTPHeaderField: "Platform") == nil)
+        #expect(delegated.value(forHTTPHeaderField: "User-Agent") == "Gotoo/1.0")
+    }
+
     @Test("Rejects HTTPS to HTTP downgrade redirects and non-HTTP schemes")
     func rejectsDowngradesAndNonHTTPSchemes() {
         var original = URLRequest(url: URL(string: "https://api.example.com/v1/items")!)
