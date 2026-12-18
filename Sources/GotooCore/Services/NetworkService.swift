@@ -1807,6 +1807,50 @@ public enum NetworkService {
         )
     }
 
+    public static func createFTPDirectoriesBatch(
+        config: ServerConnectionConfig,
+        remotePaths: [String],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        allowExisting: Bool = true,
+        chunkSize: Int = FTPService.defaultQuoteChunkSize,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) -> OpResult {
+        FTPService.createFTPDirectoriesBatch(
+            config: config,
+            remotePaths: remotePaths,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            allowExisting: allowExisting,
+            chunkSize: chunkSize,
+            isCancelled: isCancelled
+        )
+    }
+
+    public static func uploadFTPBatch(
+        items: [FTPService.FTPUploadItem],
+        config: ServerConnectionConfig,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxConcurrency: Int = FTPService.defaultMaxConcurrency,
+        chunkSize: Int = FTPService.defaultTransferBatchSize,
+        inactivityTimeout: TimeInterval = 60,
+        taskItem: TaskQueue.TaskItem? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
+    ) async -> FTPService.FTPBatchUploadResult {
+        await FTPService.uploadFTPBatch(
+            items: items,
+            config: config,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            maxConcurrency: maxConcurrency,
+            chunkSize: chunkSize,
+            inactivityTimeout: inactivityTimeout,
+            taskItem: taskItem,
+            onProgress: onProgress
+        )
+    }
+
     public static func deleteFTP(
         config: ServerConnectionConfig,
         remotePath: String,
@@ -1823,6 +1867,28 @@ public enum NetworkService {
             isSymlink: isSymlink,
             password: password,
             tailscaleRoute: tailscaleRoute,
+            isCancelled: isCancelled
+        )
+    }
+
+    public static func deleteFTPBatch(
+        config: ServerConnectionConfig,
+        targets: [FTPService.FTPDeleteTarget],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxConcurrency: Int = FTPService.defaultMaxConcurrency,
+        listBatchSize: Int = FTPService.defaultListBatchSize,
+        quoteChunkSize: Int = FTPService.defaultQuoteChunkSize,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) -> FTPService.FTPBatchDeleteResult {
+        FTPService.deleteFTPBatch(
+            config: config,
+            targets: targets,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            maxConcurrency: maxConcurrency,
+            listBatchSize: listBatchSize,
+            quoteChunkSize: quoteChunkSize,
             isCancelled: isCancelled
         )
     }
