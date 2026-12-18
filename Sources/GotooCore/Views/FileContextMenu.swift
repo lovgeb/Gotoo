@@ -1,5 +1,6 @@
 import AppKit
 import GotooAI
+import UniformTypeIdentifiers
 
 /// 文件与文件夹完整上下文菜单。
 @MainActor
@@ -11,6 +12,7 @@ public final class FileContextMenu: NSObject {
         case showPackageContents
         case showOriginal
         case installToApplications
+        case openWithApp(URL)
         case openWithOther
         case openInTerminal
         case openInEmbeddedTerminal
@@ -133,6 +135,10 @@ public final class FileContextMenu: NSObject {
                     ? GotooL10n.text("contextMenu.openCloudFolder", defaultValue: "Open Cloud Folder")
                     : GotooL10n.text("contextMenu.open", defaultValue: "Open")
                 add(menu, openTitle, #selector(actOpen), enabled: true, actionID: .openSelected)
+                if entries.allSatisfy({ !$0.isEffectiveFolder }) {
+                    addOpenWithSubmenu(to: menu, entries: entries)
+                    add(menu, GotooL10n.text("contextMenu.openInEditor", defaultValue: "Open in Editor"), #selector(actOpenEditor), enabled: true)
+                }
 
                 let canDownloadNow = entries.contains { $0.isDirectory || $0.cloudSyncState != .materialized }
                 let canRemoveDownload = entries.contains { !$0.isDirectory && $0.cloudSyncState == .materialized }
@@ -204,6 +210,10 @@ public final class FileContextMenu: NSObject {
                         enabled: true,
                         actionID: .openSelected
                     )
+                }
+                if entries.allSatisfy({ !$0.isEffectiveFolder }) {
+                    addOpenWithSubmenu(to: menu, entries: entries)
+                    add(menu, GotooL10n.text("contextMenu.openInEditor", defaultValue: "Open in Editor"), #selector(actOpenEditor), enabled: true)
                 }
                 add(
                     menu,
@@ -398,40 +408,9 @@ public final class FileContextMenu: NSObject {
                 add(menu, GotooL10n.text("contextMenu.cloudRemoveDownload", defaultValue: "Remove Download"), #selector(actCloudRemoveDownload), enabled: true)
             }
 
-            let canOpenWith = entries.allSatisfy { !$0.isEffectiveFolder && !$0.isRemote }
+            let canOpenWith = entries.allSatisfy { !$0.isEffectiveFolder }
             if canOpenWith {
-                let openWithItem = NSMenuItem(
-                    title: GotooL10n.text("contextMenu.openWith", defaultValue: "Open With"),
-                    action: nil,
-                    keyEquivalent: ""
-                )
-                let sub = NSMenu()
-                sub.autoenablesItems = false
-                let appURLs = commonApplicationsToOpen(entries)
-                if appURLs.isEmpty {
-                    let none = NSMenuItem(
-                        title: GotooL10n.text("contextMenu.noRecommendedApps", defaultValue: "No Recommended Apps"),
-                        action: nil,
-                        keyEquivalent: ""
-                    )
-                    none.isEnabled = false
-                    sub.addItem(none)
-                } else {
-                    for appURL in appURLs.prefix(12) {
-                        let name = appURL.deletingPathExtension().lastPathComponent
-                        let ai = NSMenuItem(title: name, action: #selector(actOpenWithApp(_:)), keyEquivalent: "")
-                        ai.target = self
-                        ai.representedObject = entries.map(\.url) + [appURL]
-                        let icon = NSWorkspace.shared.icon(forFile: appURL.path)
-                        icon.size = NSSize(width: 16, height: 16)
-                        ai.image = icon
-                        sub.addItem(ai)
-                    }
-                }
-                sub.addItem(.separator())
-                add(sub, GotooL10n.text("contextMenu.otherAppEllipsis", defaultValue: "Other…"), #selector(actOpenWithOther), enabled: true)
-                openWithItem.submenu = sub
-                menu.addItem(openWithItem)
+                addOpenWithSubmenu(to: menu, entries: entries)
             }
 
             menu.addItem(.separator())
@@ -560,29 +539,81 @@ public final class FileContextMenu: NSObject {
 
     private static var openWithCache: [String: (timestamp: TimeInterval, apps: [URL])] = [:]
 
+    private func addOpenWithSubmenu(to menu: NSMenu, entries: [FileEntry]) {
+        let openWithItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.openWith", defaultValue: "Open With"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+        let appURLs = commonApplicationsToOpen(entries)
+        if appURLs.isEmpty {
+            let none = NSMenuItem(
+                title: GotooL10n.text("contextMenu.noRecommendedApps", defaultValue: "No Recommended Apps"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            none.isEnabled = false
+            sub.addItem(none)
+        } else {
+            for appURL in appURLs.prefix(12) {
+                let name = appURL.deletingPathExtension().lastPathComponent
+                let ai = NSMenuItem(title: name, action: #selector(actOpenWithApp(_:)), keyEquivalent: "")
+                ai.target = self
+                ai.representedObject = appURL
+                let icon = NSWorkspace.shared.icon(forFile: appURL.path)
+                icon.size = NSSize(width: 16, height: 16)
+                ai.image = icon
+                sub.addItem(ai)
+            }
+        }
+        sub.addItem(.separator())
+        add(sub, GotooL10n.text("contextMenu.otherAppEllipsis", defaultValue: "Other…"), #selector(actOpenWithOther), enabled: true)
+        openWithItem.submenu = sub
+        menu.addItem(openWithItem)
+    }
+
     private func commonApplicationsToOpen(_ entries: [FileEntry]) -> [URL] {
         guard let first = entries.first else { return [] }
-        let primary = cachedApplicationsToOpen(first.url)
+        let primary = cachedApplicationsToOpen(first)
         guard entries.count > 1 else { return primary }
         var seenExts: Set<String> = [first.fileExtension.lowercased()]
         var common = Set(primary.map { $0.standardizedFileURL.path })
         for e in entries.dropFirst() {
             let ext = e.fileExtension.lowercased()
             if seenExts.insert(ext).inserted {
-                let paths = Set(cachedApplicationsToOpen(e.url).map { $0.standardizedFileURL.path })
+                let paths = Set(cachedApplicationsToOpen(e).map { $0.standardizedFileURL.path })
                 common.formIntersection(paths)
             }
         }
         return primary.filter { common.contains($0.standardizedFileURL.path) }
     }
 
-    private func cachedApplicationsToOpen(_ url: URL) -> [URL] {
-        let key = url.pathExtension.isEmpty ? "__noext__" : url.pathExtension.lowercased()
+    private func cachedApplicationsToOpen(_ entry: FileEntry) -> [URL] {
+        let isLocalFile = !entry.isRemote && entry.url.isFileURL
+        let rawExt = (entry.fileExtension.isEmpty ? entry.url.pathExtension : entry.fileExtension).lowercased()
+        let extKey = rawExt.isEmpty ? "__noext__" : rawExt
+        let key = isLocalFile ? "local:\(extKey)" : "remote:\(extKey)"
         let now = ProcessInfo.processInfo.systemUptime
         if let hit = Self.openWithCache[key], (now - hit.timestamp) < 15 {
             return hit.apps
         }
-        let apps = NSWorkspace.shared.urlsForApplications(toOpen: url)
+        let apps: [URL]
+        if isLocalFile {
+            apps = NSWorkspace.shared.urlsForApplications(toOpen: entry.url)
+        } else {
+            let contentType: UTType = rawExt.isEmpty ? .plainText : (UTType(filenameExtension: rawExt) ?? .plainText)
+            var resolved = NSWorkspace.shared.urlsForApplications(toOpen: contentType)
+            if resolved.isEmpty && contentType != .plainText {
+                resolved = NSWorkspace.shared.urlsForApplications(toOpen: .plainText)
+            }
+            if resolved.isEmpty {
+                resolved = QuickLaunchService.detectInstalledEditors(including: AppState.shared.settings.customEditorApp)
+                    .map { URL(fileURLWithPath: $0.path) }
+            }
+            apps = resolved
+        }
         Self.openWithCache[key] = (now, apps)
         return apps
     }
@@ -1339,12 +1370,13 @@ public final class FileContextMenu: NSObject {
     }
     @objc private func actQuickLook() { onAction?(.quickLook) }
     @objc private func actOpenWithApp(_ sender: NSMenuItem) {
-        guard let urls = sender.representedObject as? [URL], urls.count >= 2,
-            let appURL = urls.last
-        else { return }
-        let fileURLs = Array(urls.dropLast())
-        let cfg = NSWorkspace.OpenConfiguration()
-        NSWorkspace.shared.open(fileURLs, withApplicationAt: appURL, configuration: cfg)
+        if let appURL = sender.representedObject as? URL {
+            onAction?(.openWithApp(appURL))
+            return
+        }
+        if let urls = sender.representedObject as? [URL], let appURL = urls.last {
+            onAction?(.openWithApp(appURL))
+        }
     }
     @objc private func actRename() { onAction?(.rename) }
     @objc private func actBatchRename() { onAction?(.batchRename) }

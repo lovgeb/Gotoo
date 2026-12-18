@@ -6873,6 +6873,144 @@ struct GotooTests {
         #expect(moreSortTitles.contains(GotooL10n.text("contextMenu.resetFolderSort", defaultValue: "Reset Folder to Default Sort")))
     }
 
+    @MainActor
+    @Test("FileContextMenu exposes Open With and Open in Editor for remote and cloud files")
+    func fileContextMenuRemoteAndCloudOpenWithAndEditor() throws {
+        let menuBuilder = FileContextMenu()
+        var dispatchedAppURLs: [URL] = []
+        var dispatchedOtherCount = 0
+        var dispatchedEditorCount = 0
+        menuBuilder.onAction = { action in
+            switch action {
+            case .openWithApp(let appURL):
+                dispatchedAppURLs.append(appURL)
+            case .openWithOther:
+                dispatchedOtherCount += 1
+            case .openInEditor:
+                dispatchedEditorCount += 1
+            default:
+                break
+            }
+        }
+
+        let openWithTitle = GotooL10n.text("contextMenu.openWith", defaultValue: "Open With")
+        let otherTitle = GotooL10n.text("contextMenu.otherAppEllipsis", defaultValue: "Other…")
+        let openInEditorTitle = GotooL10n.text("contextMenu.openInEditor", defaultValue: "Open in Editor")
+
+        // 1. Remote file (with known extension) exposes Open With submenu + Other… + Open in Editor
+        let serverID = UUID()
+        let remoteDir = RemoteLocationURL.make(serverID: serverID, remotePath: "/srv")
+        let remoteFile = FileEntry(
+            url: RemoteLocationURL.make(serverID: serverID, remotePath: "/srv/notes.txt"),
+            name: "notes.txt",
+            isDirectory: false,
+            isRemote: true
+        )
+        let remoteMenu = menuBuilder.buildMenu(
+            for: [remoteFile],
+            directory: remoteDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isRemoteDirectory: true
+        )
+        let remoteOpenWithItem = try #require(remoteMenu.items.first { $0.title == openWithTitle })
+        let remoteOpenWithSub = try #require(remoteOpenWithItem.submenu)
+        let remoteOtherItem = try #require(remoteOpenWithSub.items.first { $0.title == otherTitle })
+        #expect(remoteOtherItem.isEnabled)
+        let remoteAppItems = remoteOpenWithSub.items.filter { $0.representedObject is URL }
+        #expect(!remoteAppItems.isEmpty)
+        if let firstAppItem = remoteAppItems.first, let action = firstAppItem.action {
+            _ = menuBuilder.perform(action, with: firstAppItem)
+        }
+        #expect(dispatchedAppURLs.count == 1)
+        if let action = remoteOtherItem.action {
+            _ = menuBuilder.perform(action, with: remoteOtherItem)
+        }
+        #expect(dispatchedOtherCount == 1)
+
+        let remoteEditorItem = try #require(remoteMenu.items.first { $0.title == openInEditorTitle })
+        #expect(remoteEditorItem.isEnabled)
+        if let action = remoteEditorItem.action {
+            _ = menuBuilder.perform(action, with: remoteEditorItem)
+        }
+        #expect(dispatchedEditorCount == 1)
+
+        // 2. Remote extensionless file falls back cleanly to plainText / installed editors
+        let remoteNoExtFile = FileEntry(
+            url: RemoteLocationURL.make(serverID: serverID, remotePath: "/srv/README"),
+            name: "README",
+            isDirectory: false,
+            isRemote: true
+        )
+        let remoteNoExtMenu = menuBuilder.buildMenu(
+            for: [remoteNoExtFile],
+            directory: remoteDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isRemoteDirectory: true
+        )
+        let noExtOpenWithSub = try #require(remoteNoExtMenu.items.first { $0.title == openWithTitle }?.submenu)
+        #expect(noExtOpenWithSub.items.contains { $0.representedObject is URL })
+        #expect(noExtOpenWithSub.items.contains { $0.title == otherTitle })
+
+        // 3. Remote directory omits Open With and Open in Editor
+        let remoteFolder = FileEntry(
+            url: RemoteLocationURL.make(serverID: serverID, remotePath: "/srv/sub"),
+            name: "sub",
+            isDirectory: true,
+            isRemote: true
+        )
+        let remoteFolderMenu = menuBuilder.buildMenu(
+            for: [remoteFolder],
+            directory: remoteDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isRemoteDirectory: true
+        )
+        #expect(!remoteFolderMenu.items.contains { $0.title == openWithTitle })
+        #expect(!remoteFolderMenu.items.contains { $0.title == openInEditorTitle })
+
+        // 4. Cloud file exposes Open With submenu + Open in Editor; cloud directory omits them
+        let accountID = UUID()
+        let cloudDir = CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "root")
+        let cloudFile = FileEntry(
+            url: CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "file-42"),
+            name: "spec.md",
+            isDirectory: false,
+            isRemote: true,
+            remoteID: "file-42",
+            cloudSyncState: .cloudOnly
+        )
+        let cloudFileMenu = menuBuilder.buildMenu(
+            for: [cloudFile],
+            directory: cloudDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isCloudDirectory: true
+        )
+        let cloudOpenWithSub = try #require(cloudFileMenu.items.first { $0.title == openWithTitle }?.submenu)
+        #expect(cloudOpenWithSub.items.contains { $0.representedObject is URL })
+        #expect(cloudOpenWithSub.items.contains { $0.title == otherTitle })
+        #expect(cloudFileMenu.items.contains { $0.title == openInEditorTitle })
+
+        let cloudFolder = FileEntry(
+            url: CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "folder-1"),
+            name: "Docs",
+            isDirectory: true,
+            isRemote: true,
+            remoteID: "folder-1"
+        )
+        let cloudFolderMenu = menuBuilder.buildMenu(
+            for: [cloudFolder],
+            directory: cloudDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isCloudDirectory: true
+        )
+        #expect(!cloudFolderMenu.items.contains { $0.title == openWithTitle })
+        #expect(!cloudFolderMenu.items.contains { $0.title == openInEditorTitle })
+    }
+
     private func srgbLuminance(_ color: NSColor) -> Double {
         let c = color.usingColorSpace(.sRGB) ?? color
         func linearize(_ v: CGFloat) -> Double {

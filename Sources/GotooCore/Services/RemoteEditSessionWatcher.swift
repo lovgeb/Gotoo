@@ -14,6 +14,12 @@ public enum RemoteEditTarget: Sendable {
         password: String?,
         tailscaleRoute: TailscaleDialRoute?
     )
+    case ftp(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?
+    )
     case cloud(
         account: CloudDriveAccount,
         parentFolderID: String,

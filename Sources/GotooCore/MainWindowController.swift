@@ -3907,11 +3907,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setStatus("已刷新", severity: .info)
     }
 
-    public func openEntry(_ entry: FileEntry, inPane paneID: UUID) {
+    public func openEntry(_ entry: FileEntry, inPane paneID: UUID, preferredApplicationURL: URL? = nil) {
         if let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
             let cloudID = pane.activeCloudAccountID ?? CloudLocationURL.parse(entry.url)?.accountID
         {
-            openCloudEntry(entry, accountID: cloudID, inPane: paneID)
+            openCloudEntry(entry, accountID: cloudID, inPane: paneID, preferredApplicationURL: preferredApplicationURL)
             return
         }
         if entry.isRemote {
@@ -3923,7 +3923,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let remotePath = entry.url.path.isEmpty ? "/" : entry.url.path
                 loadRemoteDirectory(config: cfg, path: remotePath, into: paneID)
             } else {
-                openRemoteFilePreview(entry: entry, config: cfg, paneID: paneID)
+                openRemoteFilePreview(
+                    entry: entry,
+                    config: cfg,
+                    paneID: paneID,
+                    preferredApplicationURL: preferredApplicationURL
+                )
             }
             return
         }
@@ -3937,6 +3942,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         if entry.isDirectory && !entry.isPackage {
             navigatePane(paneID, to: entry.url)
+        } else if let appURL = preferredApplicationURL {
+            let cfg = NSWorkspace.OpenConfiguration()
+            NSWorkspace.shared.open([entry.url], withApplicationAt: appURL, configuration: cfg, completionHandler: nil)
         } else if !entry.isDirectory && !entry.isPackage && !entry.isRemote && entry.url.isFileURL
             && state.settings.openArchivesInline
             && ArchiveBrowseService.isSupportedArchive(entry.url)
@@ -3948,6 +3956,68 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         } else {
             NSWorkspace.shared.open(entry.url)
+        }
+    }
+
+    private func openMaterializedLocalFile(_ localURL: URL, preferredApplicationURL: URL? = nil) {
+        let fm = FileManager.default
+        if let appURL = preferredApplicationURL {
+            let expandedAppPath = (appURL.path as NSString).expandingTildeInPath
+            if !expandedAppPath.isEmpty && fm.fileExists(atPath: expandedAppPath) {
+                let cfg = NSWorkspace.OpenConfiguration()
+                NSWorkspace.shared.open(
+                    [localURL],
+                    withApplicationAt: URL(fileURLWithPath: expandedAppPath),
+                    configuration: cfg,
+                    completionHandler: nil
+                )
+                return
+            }
+        }
+        let configuredEditor = state.settings.customEditorApp.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !configuredEditor.isEmpty {
+            let expandedEditor = (configuredEditor as NSString).expandingTildeInPath
+            if fm.fileExists(atPath: expandedEditor),
+                QuickLaunchService.openInEditor(urls: [localURL], configuredPath: expandedEditor)
+            {
+                return
+            }
+        }
+        NSWorkspace.shared.open(localURL)
+    }
+
+    private func resolvedDefaultEditorAppURL() -> URL? {
+        let fm = FileManager.default
+        let configuredEditor = state.settings.customEditorApp.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !configuredEditor.isEmpty {
+            let expanded = (configuredEditor as NSString).expandingTildeInPath
+            if fm.fileExists(atPath: expanded) {
+                return URL(fileURLWithPath: expanded)
+            }
+        }
+        let fallbackPath = QuickLaunchService.defaultEditorPath()
+        guard fm.fileExists(atPath: fallbackPath) else { return nil }
+        return URL(fileURLWithPath: fallbackPath)
+    }
+
+    private func openEntries(_ entries: [FileEntry], inPane paneID: UUID, withApplicationAt appURL: URL) {
+        let files = entries.filter { !$0.isEffectiveFolder }
+        guard !files.isEmpty else { return }
+        var localURLs: [URL] = []
+        var remoteOrCloudEntries: [FileEntry] = []
+        for entry in files {
+            if entry.isRemote || CloudLocationURL.parse(entry.url) != nil || !entry.url.isFileURL {
+                remoteOrCloudEntries.append(entry)
+            } else {
+                localURLs.append(entry.url)
+            }
+        }
+        if !localURLs.isEmpty {
+            let cfg = NSWorkspace.OpenConfiguration()
+            NSWorkspace.shared.open(localURLs, withApplicationAt: appURL, configuration: cfg, completionHandler: nil)
+        }
+        for entry in remoteOrCloudEntries {
+            openEntry(entry, inPane: paneID, preferredApplicationURL: appURL)
         }
     }
 
@@ -9435,6 +9505,39 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return res
             }
 
+        case .ftp(let config, let remotePath, let password, let tailscaleRoute):
+            let destURL = NetworkService.buildFTPURL(config: config, remotePath: remotePath) ?? session.localURL
+            let saveBackTitle = String(
+                format: GotooL10n.text("remoteEdit.autoSaveBackTitle", defaultValue: "Auto-upload %@"),
+                session.displayName
+            )
+            _ = TaskQueue.shared.enqueueRemoteTransfer(
+                kind: .upload,
+                title: saveBackTitle,
+                destination: destURL,
+                isSilentAutoSaveBack: true
+            ) { item, onProgress in
+                let res = NetworkService.uploadFTP(
+                    localURL: session.localURL,
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    isCancelled: { item.isCancelled },
+                    isPaused: { item.isPaused },
+                    waitIfPaused: { item.pauseGate.waitIfPaused() },
+                    onProgress: onProgress,
+                    onProcessCreated: { proc in
+                        item.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                    }
+                )
+                let cancelled = item.isCancelled
+                Task { @MainActor in
+                    finishSaveBack(res, cancelled)
+                }
+                return res
+            }
+
         case .cloud(let account, let parentFolderID, let filename, let mimeType):
             let service = state.cloudDriveService
             let destURL = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: parentFolderID)
@@ -10407,7 +10510,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return "\(base)/\(child)"
     }
 
-    private func openRemoteFilePreview(entry: FileEntry, config: ServerConnectionConfig, paneID: UUID) {
+    private func openRemoteFilePreview(
+        entry: FileEntry,
+        config: ServerConnectionConfig,
+        paneID: UUID,
+        preferredApplicationURL: URL? = nil
+    ) {
         let remotePath = entry.url.path.isEmpty ? "/\(entry.name)" : entry.url.path
         let cacheKey = Self.makeRemotePreviewCacheKey(for: entry, serverID: config.id)
         let safeName = sanitizedLocalDownloadFilename(entry.name)
@@ -10465,6 +10573,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         password: pwd,
                         tailscaleRoute: tailscaleRoute
                     )
+                case .ftp:
+                    editTarget = .ftp(
+                        config: config,
+                        remotePath: remotePath,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
                 default:
                     editTarget = nil
                 }
@@ -10478,9 +10593,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             isCachedInRemotePreviewCache: true
                         )
                     )
+                    self.state.setStatus("已打开远程文件（保存将自动回传）：\(entry.name)", severity: .success)
+                } else {
+                    let previewOnlyStatus = String(
+                        format: GotooL10n.text(
+                            "remoteEdit.openedPreviewOnly",
+                            defaultValue: "Opened remote file (preview only, auto-upload unavailable): %@"
+                        ),
+                        entry.name
+                    )
+                    self.state.setStatus(previewOnlyStatus, severity: .info)
                 }
-                self.state.setStatus("已打开远程文件（保存将自动回传）：\(entry.name)", severity: .success)
-                NSWorkspace.shared.open(committedURL)
+                self.openMaterializedLocalFile(committedURL, preferredApplicationURL: preferredApplicationURL)
             case .failure(let err):
                 RemotePreviewCache.shared.cleanupPartialFile(at: localURL)
                 self.state.setStatus(err.message, severity: .error)
@@ -11423,8 +11547,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             showOriginal(for: sel.first)
         case .installToApplications:
             installPackages(at: sel.map(\.url))
+        case .openWithApp(let appURL):
+            openEntries(sel, inPane: pid, withApplicationAt: appURL)
         case .openWithOther:
-            openSelectedWithOtherApp()
+            openSelectedWithOtherApp(entries: sel, inPane: pid)
         case .openInNewTab:
             if let first = sel.first {
                 let tab = state.addTab(url: first.url)
@@ -11456,7 +11582,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 openExternalTerminal(in: dir)
             }
         case .openInEditor:
-            openActiveOrSelectionInEditor()
+            openActiveOrSelectionInEditor(entries: sel, inPane: pid)
         case .runQuickLaunch(let id):
             runQuickLaunch(id: id)
         case .quickLook: toggleQuickLookPanel()
@@ -11981,16 +12107,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         invokeTerminalInCurrentFolder(targetDirectory: url, toggleIfAlreadyActive: false)
     }
 
-    public func openActiveOrSelectionInEditor() {
-        guard let pane = state.activePane,
-            pane.activeCloudAccountID == nil,
-            pane.activeServerID == nil,
-            pane.currentURL.isFileURL
-        else {
+    public func openActiveOrSelectionInEditor(entries overrideEntries: [FileEntry]? = nil, inPane paneID: UUID? = nil) {
+        guard let pane = paneID.flatMap({ id in state.activeTab?.panes.first(where: { $0.id == id }) }) ?? state.activePane else {
+            return
+        }
+        if pane.activeCloudAccountID != nil || pane.activeServerID != nil {
+            let selectedFiles = (overrideEntries ?? activeSelection).filter { !$0.isEffectiveFolder }
+            guard !selectedFiles.isEmpty else {
+                state.setStatus(
+                    GotooL10n.text(
+                        "editor.selectRemoteOrCloudFile",
+                        defaultValue: "Select a remote or cloud file to open in the editor"
+                    ),
+                    severity: .info
+                )
+                return
+            }
+            let editorURL = resolvedDefaultEditorAppURL()
+            for entry in selectedFiles {
+                openEntry(entry, inPane: pane.id, preferredApplicationURL: editorURL)
+            }
+            return
+        }
+        guard pane.currentURL.isFileURL else {
             state.setStatus("仅支持在编辑器中打开本地目录或文件", severity: .info)
             return
         }
-        let localSel = activeSelection.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+        let localSel = (overrideEntries ?? activeSelection).filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
         let targets = localSel.isEmpty ? [pane.currentURL] : localSel
         _ = QuickLaunchService.openInEditor(urls: targets, configuredPath: state.settings.customEditorApp)
         state.setStatus("已在编辑器中打开 \(targets.count) 项", severity: .success)
@@ -12035,9 +12178,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func openSelectedWithOtherApp() {
-        let localFiles = activeSelection.filter { !$0.isRemote && !$0.isEffectiveFolder && $0.url.isFileURL }.map(\.url)
-        guard !localFiles.isEmpty else { return }
+    private func openSelectedWithOtherApp(entries overrideEntries: [FileEntry]? = nil, inPane paneID: UUID? = nil) {
+        let targetEntries = (overrideEntries ?? activeSelection).filter { !$0.isEffectiveFolder }
+        guard !targetEntries.isEmpty, let pid = paneID ?? state.activePane?.id else { return }
         let panel = NSOpenPanel()
         panel.title = "选择打开方式应用"
         panel.canChooseFiles = true
@@ -12046,10 +12189,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         panel.allowedContentTypes = [.applicationBundle]
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         let hostWindow = window
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
             guard let appURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
-            let cfg = NSWorkspace.OpenConfiguration()
-            NSWorkspace.shared.open(localFiles, withApplicationAt: appURL, configuration: cfg, completionHandler: nil)
+            guard let self else { return }
+            self.openEntries(targetEntries, inPane: pid, withApplicationAt: appURL)
         }
     }
 
@@ -14129,7 +14272,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
     }
 
-    private func openCloudEntry(_ entry: FileEntry, accountID: UUID, inPane paneID: UUID) {
+    private func openCloudEntry(
+        _ entry: FileEntry,
+        accountID: UUID,
+        inPane paneID: UUID,
+        preferredApplicationURL: URL? = nil
+    ) {
         guard let account = state.cloudAccount(id: accountID) else {
             state.setStatus("云盘账号不存在或已断开，请重新连接", severity: .error)
             return
@@ -14159,15 +14307,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     style: .warning
                 )
                 guard confirmed else { return }
-                self.continueOpeningCloudEntry(entry, account: account, inPane: paneID)
+                self.continueOpeningCloudEntry(
+                    entry,
+                    account: account,
+                    inPane: paneID,
+                    preferredApplicationURL: preferredApplicationURL
+                )
             }
             return
         }
 
-        continueOpeningCloudEntry(entry, account: account, inPane: paneID)
+        continueOpeningCloudEntry(
+            entry,
+            account: account,
+            inPane: paneID,
+            preferredApplicationURL: preferredApplicationURL
+        )
     }
 
-    private func continueOpeningCloudEntry(_ entry: FileEntry, account: CloudDriveAccount, inPane paneID: UUID) {
+    private func continueOpeningCloudEntry(
+        _ entry: FileEntry,
+        account: CloudDriveAccount,
+        inPane paneID: UUID,
+        preferredApplicationURL: URL? = nil
+    ) {
         let service = state.cloudDriveService
         let cloudSourceURL = Self.cloudQuarantineSourceURL(account: account, entry: entry)
         let parentFolderID =
@@ -14196,7 +14359,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return
             }
             registerCloudEditWatch(cachedURL)
-            NSWorkspace.shared.open(cachedURL)
+            openMaterializedLocalFile(cachedURL, preferredApplicationURL: preferredApplicationURL)
             state.setStatus("已打开本地缓存文件（保存将自动回传）：\(entry.name)", severity: .success)
             return
         }
@@ -14228,7 +14391,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     registerCloudEditWatch(localURL)
                     self.state.setStatus("已打开云端文件（保存将自动回传）：\(entry.name)", severity: .success)
                     self.reloadPane(paneID)
-                    NSWorkspace.shared.open(localURL)
+                    self.openMaterializedLocalFile(localURL, preferredApplicationURL: preferredApplicationURL)
                 case .failure(let err):
                     self.state.setStatus("下载失败：\(err.message)", severity: .error)
                 }

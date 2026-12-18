@@ -308,6 +308,72 @@ struct RemoteDragQuickLookSaveBackTests {
         #expect(watcher.activeSessionCount == 0)
     }
 
+    @Test("RemoteEditSessionWatcher registers FTP targets and detects debounced saves")
+    func remoteEditSessionWatcherFTPSaves() async throws {
+        let fm = FileManager.default
+        let tempRoot = try makeTempDir("gotoo-ftp-edit-test")
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let cache = RemotePreviewCache(rootDirectory: tempRoot.appendingPathComponent("cache", isDirectory: true))
+        let watcher = RemoteEditSessionWatcher(previewCache: cache, debounceInterval: 0.12, rearmDelay: 0.08)
+        defer { watcher.stopAll() }
+
+        let paneID = UUID()
+        let key = RemotePreviewCache.CacheKey(sourceID: "ftp-edit", remotePath: "/pub/notes.txt")
+        let watchedFile = cache.allocateDestinationURL(for: key, filename: "notes.txt", sessionID: paneID)
+        try fm.createDirectory(at: watchedFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("v1".utf8).write(to: watchedFile)
+        cache.commitMaterializedFile(key: key, fileURL: watchedFile, sessionID: paneID)
+
+        var detectedSessions: [RemoteEditSession] = []
+        watcher.onSaveDetected = { session in
+            detectedSessions.append(session)
+        }
+
+        let ftpServer = ServerConnectionConfig(
+            name: "Edit FTP",
+            kind: .ftp,
+            host: "ftp.example.internal",
+            port: 21,
+            username: "ftpuser",
+            basePath: "/pub"
+        )
+        let session = RemoteEditSession(
+            paneID: paneID,
+            localURL: watchedFile,
+            displayName: "notes.txt",
+            target: .ftp(config: ftpServer, remotePath: "/pub/notes.txt", password: nil, tailscaleRoute: nil),
+            isCachedInRemotePreviewCache: true
+        )
+        watcher.register(session: session)
+        #expect(watcher.isWatching(url: watchedFile))
+        #expect(cache.isPinned(fileURL: watchedFile))
+        #expect(watcher.activeSessionCount == 1)
+
+        // Rapid writes within debounce window should coalesce into a single save callback
+        try await Task.sleep(nanoseconds: 50_000_000)
+        try Data("v2".utf8).write(to: watchedFile, options: [])
+        try await Task.sleep(nanoseconds: 20_000_000)
+        try Data("v3-coalesced".utf8).write(to: watchedFile, options: [])
+        for _ in 0..<30 where detectedSessions.isEmpty {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(detectedSessions.count == 1)
+        if let detected = detectedSessions.first,
+            case .ftp(let cfg, let remotePath, _, _) = detected.target
+        {
+            #expect(cfg.id == ftpServer.id)
+            #expect(remotePath == "/pub/notes.txt")
+        } else {
+            Issue.record("Expected .ftp RemoteEditTarget in detected save callback")
+        }
+
+        watcher.stopSessions(forPane: paneID)
+        #expect(!watcher.isWatching(url: watchedFile))
+        #expect(!cache.isPinned(fileURL: watchedFile))
+        #expect(watcher.activeSessionCount == 0)
+    }
+
     // MARK: - 4. Remote Quick Look Cache Resolution & Size Guardrail
 
     @Test("MainWindowController resolves cached SFTP files for Quick Look and enforces 25 MB auto-download limit")
