@@ -111,8 +111,11 @@ public struct SystemAppInstallerBackend: AppInstallerBackend, Sendable {
     }
 
     public func extractZipArchive(at zipURL: URL, to destinationDirectory: URL) async throws {
-        let validationResult = await Task.detached(priority: .userInitiated) {
-            ArchiveBrowseService.validateSafeExtraction(of: zipURL, to: destinationDirectory)
+        let validationResult = await Task.detached(priority: .userInitiated) { () -> Result<Void, FileOpError> in
+            if case .failure(let headerErr) = ArchiveBrowseService.validateZipHeader(at: zipURL) {
+                return .failure(headerErr)
+            }
+            return ArchiveBrowseService.validateSafeExtraction(of: zipURL, to: destinationDirectory)
         }.value
         if case .failure(let err) = validationResult {
             throw AppInstallerError.unsafeArchive(err.message)

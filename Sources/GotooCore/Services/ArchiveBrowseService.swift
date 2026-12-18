@@ -163,6 +163,23 @@ public enum ArchiveBrowseService {
         archiveKind(for: url) != nil
     }
 
+    /// 校验 `.zip` 归档文件是否以合法 ZIP 签名（`PK\x03\x04` 或 `PK\x05\x06`）起始于字节偏移 0，防止 TAR+ZIP 多态文件绕过。
+    public static func validateZipHeader(at archiveURL: URL) -> Result<Void, FileOpError> {
+        guard let handle = try? FileHandle(forReadingFrom: archiveURL) else {
+            return .failure(FileOpError(message: "拒绝解压：无法读取 ZIP 文件头「\(archiveURL.lastPathComponent)」"))
+        }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 4), header.count == 4 else {
+            return .failure(FileOpError(message: "拒绝解压：无效的 ZIP 文件头「\(archiveURL.lastPathComponent)」"))
+        }
+        let isLocalFileHeader = header.elementsEqual([0x50, 0x4B, 0x03, 0x04])
+        let isEmptyArchiveEOCD = header.elementsEqual([0x50, 0x4B, 0x05, 0x06])
+        guard isLocalFileHeader || isEmptyArchiveEOCD else {
+            return .failure(FileOpError(message: "拒绝解压：ZIP 文件头签名无效「\(archiveURL.lastPathComponent)」"))
+        }
+        return .success(())
+    }
+
     /// 检查 ZIP 文件是否包含加密条目（解析中央目录或首个本地文件头的加密标志位 bit 0，无外部进程开销）。
     public static func zipContainsEncryptedEntries(at url: URL) -> Bool {
         guard archiveKind(for: url) == .zip,
@@ -573,7 +590,8 @@ public enum ArchiveBrowseService {
     public static func validateSafeExtraction(
         of archiveURL: URL,
         to destination: URL,
-        password: String? = nil
+        password: String? = nil,
+        allowSymlinks: Bool = true
     ) -> Result<Void, FileOpError> {
         guard FileManager.default.fileExists(atPath: archiveURL.path) else {
             return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
@@ -584,11 +602,26 @@ public enum ArchiveBrowseService {
         case .failure(let err): return .failure(err)
         }
         let kind = archiveKind(for: archiveURL)
+        if kind == .zip {
+            if case .failure(let headerErr) = validateZipHeader(at: archiveURL) {
+                return .failure(headerErr)
+            }
+        }
         if kind == .rar {
-            return validateSafeRarExtraction(of: archiveURL, to: destination, password: validPassword)
+            return validateSafeRarExtraction(
+                of: archiveURL,
+                to: destination,
+                password: validPassword,
+                allowSymlinks: allowSymlinks
+            )
         }
         if kind == .sevenZ && validPassword != nil && availableRarTool() != nil {
-            return validateSafeRarExtraction(of: archiveURL, to: destination, password: validPassword)
+            return validateSafeRarExtraction(
+                of: archiveURL,
+                to: destination,
+                password: validPassword,
+                allowSymlinks: allowSymlinks
+            )
         }
 
         let process = Process()
@@ -615,7 +648,7 @@ public enum ArchiveBrowseService {
         }
 
         let text = String(decoding: res.stdout, as: UTF8.self)
-        let validationResult = parseAndValidateTarListing(text, destination: destination)
+        let validationResult = parseAndValidateTarListing(text, destination: destination, allowSymlinks: allowSymlinks)
         if case .failure = validationResult {
             return validationResult
         }
@@ -628,7 +661,8 @@ public enum ArchiveBrowseService {
     private static func validateSafeExtractionAsync(
         of archiveURL: URL,
         to destination: URL,
-        password: String? = nil
+        password: String? = nil,
+        allowSymlinks: Bool = true
     ) async -> Result<Void, FileOpError> {
         if Task.isCancelled {
             return .failure(FileOpError(message: "任务已取消"))
@@ -642,11 +676,26 @@ public enum ArchiveBrowseService {
         case .failure(let err): return .failure(err)
         }
         let kind = archiveKind(for: archiveURL)
+        if kind == .zip {
+            if case .failure(let headerErr) = validateZipHeader(at: archiveURL) {
+                return .failure(headerErr)
+            }
+        }
         if kind == .rar {
-            return await validateSafeRarExtractionAsync(of: archiveURL, to: destination, password: validPassword)
+            return await validateSafeRarExtractionAsync(
+                of: archiveURL,
+                to: destination,
+                password: validPassword,
+                allowSymlinks: allowSymlinks
+            )
         }
         if kind == .sevenZ && validPassword != nil && availableRarTool() != nil {
-            return await validateSafeRarExtractionAsync(of: archiveURL, to: destination, password: validPassword)
+            return await validateSafeRarExtractionAsync(
+                of: archiveURL,
+                to: destination,
+                password: validPassword,
+                allowSymlinks: allowSymlinks
+            )
         }
 
         var env = ProcessInfo.processInfo.environment
@@ -679,7 +728,7 @@ public enum ArchiveBrowseService {
         }
 
         let text = String(decoding: res.stdout, as: UTF8.self)
-        let validationResult = parseAndValidateTarListing(text, destination: destination)
+        let validationResult = parseAndValidateTarListing(text, destination: destination, allowSymlinks: allowSymlinks)
         if case .failure = validationResult {
             return validationResult
         }
@@ -689,7 +738,11 @@ public enum ArchiveBrowseService {
         return .success(())
     }
 
-    private static func parseAndValidateTarListing(_ text: String, destination: URL) -> Result<Void, FileOpError> {
+    private static func parseAndValidateTarListing(
+        _ text: String,
+        destination: URL,
+        allowSymlinks: Bool = true
+    ) -> Result<Void, FileOpError> {
         guard let regex = tarListRegex else {
             return .failure(FileOpError(message: "拒绝解压：内部归档解析器初始化失败"))
         }
@@ -726,6 +779,9 @@ public enum ArchiveBrowseService {
             }
 
             if mode.hasPrefix("l") {
+                if !allowSymlinks {
+                    return .failure(FileOpError(message: "拒绝解压：归档包含不允许的符号链接「\(rawEntry)」"))
+                }
                 guard let arrow = rawEntry.range(of: " -> ") else {
                     return .failure(FileOpError(message: "拒绝解压：无法解析符号链接条目「\(rawEntry)」"))
                 }
@@ -1149,7 +1205,7 @@ public enum ArchiveBrowseService {
         }
 
         let kind = archiveKind(for: archiveURL)
-        if kind == .zip && safePaths.contains(where: { $0.hasPrefix("-") }) {
+        if kind == .zip && validPassword != nil && safePaths.contains(where: { $0.hasPrefix("-") }) {
             return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
         }
         if kind == .rar && safePaths.contains(where: { $0.hasPrefix("-") }) {
@@ -1247,7 +1303,7 @@ public enum ArchiveBrowseService {
         }
 
         let kind = archiveKind(for: archiveURL)
-        if kind == .zip && safePaths.contains(where: { $0.hasPrefix("-") }) {
+        if kind == .zip && validPassword != nil && safePaths.contains(where: { $0.hasPrefix("-") }) {
             return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
         }
         if kind == .rar && safePaths.contains(where: { $0.hasPrefix("-") }) {
@@ -1374,15 +1430,19 @@ public enum ArchiveBrowseService {
             }
 
         case .zip:
-            var args = ["-o", "-q"]
             if let password, !password.isEmpty {
-                args.append(contentsOf: ["-P", password])
+                return .success(
+                    ExtractCommandSpec(
+                        executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
+                        arguments: ["-o", "-q", "-P", password, "-d", stagingDir.path, archiveURL.path],
+                        environment: env
+                    )
+                )
             }
-            args.append(contentsOf: ["-d", stagingDir.path, archiveURL.path])
             return .success(
                 ExtractCommandSpec(
-                    executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
-                    arguments: args,
+                    executableURL: URL(fileURLWithPath: "/usr/bin/tar"),
+                    arguments: ["-xf", archiveURL.path, "-C", stagingDir.path],
                     environment: env
                 )
             )
@@ -1469,16 +1529,21 @@ public enum ArchiveBrowseService {
                 )
             }
         } else if kind == .zip {
-            var args = ["-o", "-q"]
             if let password, !password.isEmpty {
-                args.append(contentsOf: ["-P", password])
+                var args = ["-o", "-q", "-P", password, "-d", stagingDir.path, archiveURL.path]
+                args.append(contentsOf: escapedPaths)
+                return .success(
+                    ExtractCommandSpec(
+                        executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
+                        arguments: args,
+                        environment: env
+                    )
+                )
             }
-            args.append(contentsOf: ["-d", stagingDir.path, archiveURL.path])
-            args.append(contentsOf: escapedPaths)
             return .success(
                 ExtractCommandSpec(
-                    executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
-                    arguments: args,
+                    executableURL: URL(fileURLWithPath: "/usr/bin/tar"),
+                    arguments: ["-xf", archiveURL.path, "-C", stagingDir.path, "--"] + escapedPaths,
                     environment: env
                 )
             )
@@ -1647,6 +1712,9 @@ public enum ArchiveBrowseService {
         if kind == .zip {
             guard !safe.hasPrefix("-") else {
                 return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
+            }
+            if case .failure(let headerErr) = validateZipHeader(at: archiveURL) {
+                return .failure(headerErr)
             }
             if zipContainsEncryptedEntries(at: archiveURL) && validPassword == nil {
                 return .failure(FileOpError.archivePasswordRequired(archiveName: archiveURL.lastPathComponent))
@@ -1904,6 +1972,9 @@ public enum ArchiveBrowseService {
         } else if kind == .zip {
             guard !safe.hasPrefix("-") else {
                 return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
+            }
+            if case .failure(let headerErr) = validateZipHeader(at: archiveURL) {
+                return .failure(headerErr)
             }
             if zipContainsEncryptedEntries(at: archiveURL) && validPassword == nil {
                 return .failure(FileOpError.archivePasswordRequired(archiveName: archiveURL.lastPathComponent))
@@ -2213,10 +2284,6 @@ public enum ArchiveBrowseService {
 
     // MARK: - 解析器
 
-    private static let zipListRegex = try? NSRegularExpression(
-        pattern: #"^([d\-l][rwxstST\-]{9})\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\d+\s+\S+\s+(\d{8}\.\d{6})\s+(.+)$"#
-    )
-
     private static let tarListRegex = try? NSRegularExpression(
         pattern: #"^([d\-lh][rwxstST\-]{9})\s+\d+\s+\S+\s+\S+\s+(\d+)\s+([A-Za-z]{3}\s+\d+\s+[\d:]+)\s+(.+)$"#
     )
@@ -2301,27 +2368,16 @@ public enum ArchiveBrowseService {
     }
 
     private static func listZipEntries(in url: URL, password: String? = nil) -> Result<[ArchiveEntry], FileOpError> {
+        if case .failure(let headerErr) = validateZipHeader(at: url) {
+            return .failure(headerErr)
+        }
         let isEncrypted = zipContainsEncryptedEntries(at: url)
         if isEncrypted && password == nil {
             return .failure(FileOpError.archivePasswordRequired(archiveName: url.lastPathComponent))
         }
 
-        let entriesResult: Result<[ArchiveEntry], FileOpError>
-        // bsdtar (`LC_ALL=en_US.UTF-8`) preserves UTF-8 filenames in ZIPs without zipinfo's `?` replacement.
-        if case .success(let entries) = listTarEntries(in: url, ignoreMacOSJunk: true, kind: .zip, passwordProvided: password != nil) {
-            entriesResult = .success(entries)
-        } else {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/zipinfo")
-            process.arguments = ["-l", "-T", url.path]
-            let res = runAndCapture(process, useNullStdin: true)
-            if res.status != 0 && res.status != 1 {  // zipinfo returns 1 on empty/warnings
-                let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                return .failure(FileOpError(message: msg.isEmpty ? "读取 ZIP 目录失败" : msg))
-            }
-            entriesResult = .success(parseZipInfoOutput(String(decoding: res.stdout, as: UTF8.self)))
-        }
-
+        // bsdtar (`LC_ALL=en_US.UTF-8`) preserves UTF-8 filenames in ZIPs and keeps listing aligned with validation.
+        let entriesResult = listTarEntries(in: url, ignoreMacOSJunk: true, kind: .zip, passwordProvided: password != nil)
         guard case .success(let entries) = entriesResult else {
             return entriesResult
         }
@@ -2338,37 +2394,18 @@ public enum ArchiveBrowseService {
         if Task.isCancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
+        if case .failure(let headerErr) = validateZipHeader(at: url) {
+            return .failure(headerErr)
+        }
         let isEncrypted = zipContainsEncryptedEntries(at: url)
         if isEncrypted && password == nil {
             return .failure(FileOpError.archivePasswordRequired(archiveName: url.lastPathComponent))
         }
 
-        let entries: [ArchiveEntry]
-        // bsdtar (`LC_ALL=en_US.UTF-8`) preserves UTF-8 filenames in ZIPs without zipinfo's `?` replacement.
-        if case .success(let tarEntries) = await listTarEntriesAsync(in: url, ignoreMacOSJunk: true, kind: .zip, passwordProvided: password != nil) {
-            entries = tarEntries
-        } else {
-            if Task.isCancelled {
-                return .failure(FileOpError(message: "任务已取消"))
-            }
-
-            let res = await AsyncProcessRunner.run(
-                executableURL: URL(fileURLWithPath: "/usr/bin/zipinfo"),
-                arguments: ["-l", "-T", url.path],
-                useNullStdin: true
-            )
-            if res.cancelled || Task.isCancelled {
-                return .failure(FileOpError(message: "任务已取消"))
-            }
-            if let error = res.launchError {
-                let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-                return .failure(FileOpError(message: msg.isEmpty ? "读取 ZIP 目录失败" : msg))
-            }
-            if res.terminationStatus != 0 && res.terminationStatus != 1 {  // zipinfo returns 1 on empty/warnings
-                let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                return .failure(FileOpError(message: msg.isEmpty ? "读取 ZIP 目录失败" : msg))
-            }
-            entries = parseZipInfoOutput(String(decoding: res.stdout, as: UTF8.self))
+        // bsdtar (`LC_ALL=en_US.UTF-8`) preserves UTF-8 filenames in ZIPs and keeps listing aligned with validation.
+        let entriesResult = await listTarEntriesAsync(in: url, ignoreMacOSJunk: true, kind: .zip, passwordProvided: password != nil)
+        guard case .success(let entries) = entriesResult else {
+            return entriesResult
         }
 
         if isEncrypted, let password {
@@ -2378,36 +2415,6 @@ public enum ArchiveBrowseService {
             }
         }
         return .success(entries)
-    }
-
-    private static func parseZipInfoOutput(_ text: String) -> [ArchiveEntry] {
-        var rawEntries: [ArchiveEntry] = []
-        let regex = zipListRegex
-
-        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            let lineStr = String(line)
-            guard let regex else { continue }
-            let range = NSRange(lineStr.startIndex..<lineStr.endIndex, in: lineStr)
-            guard let match = regex.firstMatch(in: lineStr, range: range),
-                let modeR = Range(match.range(at: 1), in: lineStr),
-                let sizeR = Range(match.range(at: 2), in: lineStr),
-                let dateR = Range(match.range(at: 3), in: lineStr),
-                let pathR = Range(match.range(at: 4), in: lineStr)
-            else {
-                continue
-            }
-            let mode = String(lineStr[modeR])
-            let rawPath = String(lineStr[pathR])
-            // zipinfo -l -T 不输出符号链接目标，无法校验其安全性，因此排除符号链接条目
-            if mode.hasPrefix("l") { continue }
-            let isDir = mode.hasPrefix("d") || rawPath.hasSuffix("/")
-            guard let safe = sanitizeRelativePath(rawPath) else { continue }
-            if safe.hasPrefix("__MACOSX") || safe.hasSuffix("/.DS_Store") || safe == ".DS_Store" { continue }
-            let size = Int64(lineStr[sizeR]) ?? 0
-            let modText = formatCompactTimestamp(String(lineStr[dateR]))
-            rawEntries.append(ArchiveEntry(path: safe, isDirectory: isDir, uncompressedSize: size, modifiedText: modText))
-        }
-        return synthesizeAncestors(rawEntries)
     }
 
     private static func listTarEntries(
@@ -2827,7 +2834,8 @@ public enum ArchiveBrowseService {
     private static func validateSafeRarExtraction(
         of archiveURL: URL,
         to destination: URL,
-        password: String? = nil
+        password: String? = nil,
+        allowSymlinks: Bool = true
     ) -> Result<Void, FileOpError> {
         let rawResult = listRawRarEntries(in: archiveURL, password: password)
         guard case .success(let rawEntries) = rawResult else {
@@ -2836,13 +2844,14 @@ public enum ArchiveBrowseService {
             }
             return .failure(FileOpError(message: "拒绝解压：无法校验 RAR 归档内容"))
         }
-        return validateRawRarEntries(rawEntries, destination: destination)
+        return validateRawRarEntries(rawEntries, destination: destination, allowSymlinks: allowSymlinks)
     }
 
     private static func validateSafeRarExtractionAsync(
         of archiveURL: URL,
         to destination: URL,
-        password: String? = nil
+        password: String? = nil,
+        allowSymlinks: Bool = true
     ) async -> Result<Void, FileOpError> {
         let rawResult = await listRawRarEntriesAsync(in: archiveURL, password: password)
         guard case .success(let rawEntries) = rawResult else {
@@ -2851,10 +2860,14 @@ public enum ArchiveBrowseService {
             }
             return .failure(FileOpError(message: "拒绝解压：无法校验 RAR 归档内容"))
         }
-        return validateRawRarEntries(rawEntries, destination: destination)
+        return validateRawRarEntries(rawEntries, destination: destination, allowSymlinks: allowSymlinks)
     }
 
-    private static func validateRawRarEntries(_ rawEntries: [RawRarEntry], destination: URL) -> Result<Void, FileOpError> {
+    private static func validateRawRarEntries(
+        _ rawEntries: [RawRarEntry],
+        destination: URL,
+        allowSymlinks: Bool = true
+    ) -> Result<Void, FileOpError> {
 
         let destStd = destination.resolvingSymlinksInPath().standardizedFileURL
         let destPath = destStd.path
@@ -2878,6 +2891,9 @@ public enum ArchiveBrowseService {
                 return .failure(FileOpError(message: "拒绝解压：RAR 归档包含越界路径「\(item.rawPath)」"))
             }
             if item.isSymlink {
+                if !allowSymlinks {
+                    return .failure(FileOpError(message: "拒绝解压：RAR 归档包含不允许的符号链接「\(item.rawPath)」"))
+                }
                 guard let target = item.linkTarget,
                     !target.isEmpty,
                     !target.hasPrefix("/"),
@@ -2970,16 +2986,6 @@ public enum ArchiveBrowseService {
             }
         }
         return Array(byPath.values)
-    }
-
-    private static func formatCompactTimestamp(_ raw: String) -> String {
-        guard raw.count == 15, raw.contains(".") else { return raw }
-        let yyyy = raw.prefix(4)
-        let mm = raw.dropFirst(4).prefix(2)
-        let dd = raw.dropFirst(6).prefix(2)
-        let hh = raw.dropFirst(9).prefix(2)
-        let mi = raw.dropFirst(11).prefix(2)
-        return "\(yyyy)-\(mm)-\(dd) \(hh):\(mi)"
     }
 
     private static func runAndCapture(_ process: Process, useNullStdin: Bool = false) -> (status: Int32, stdout: Data, stderr: Data) {
