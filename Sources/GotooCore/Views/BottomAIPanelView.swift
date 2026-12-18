@@ -159,7 +159,7 @@ internal final class BottomPanelResizeBar: GotooFocusableView {
 
 /// 主窗口底部一体化集约型 AI 抽屉容器：顶栏提供模式切换器、待审徽章、目录上下文、当前模式工具条与展开/收起按钮，并与底部状态栏保持同步。
 @MainActor
-public final class BottomAIPanelView: NSView {
+public final class BottomAIPanelView: NSView, TextScaleResponsive {
 
     private enum HeightMenuAction {
         case step(CGFloat)
@@ -209,6 +209,10 @@ public final class BottomAIPanelView: NSView {
     internal var heightMenuButtonForTesting: IconToolButton { heightMenuBtn }
     internal var expandToggleButtonForTesting: IconToolButton { expandToggleBtn }
     internal var collapseButtonForTesting: IconToolButton { collapseBtn }
+    internal var pendingBadgeContainerForTesting: BackgroundView { pendingBadgeContainer }
+    internal var pendingBadgeLabelForTesting: GotooCenteredLabel { pendingBadgeLabel }
+    internal var contextLabelForTesting: GotooCenteredLabel { contextLabel }
+    internal var collapseHintLabelForTesting: NSTextField { collapseHintLabel }
 
     private let panelCard = FramedPanelCardView(frame: .zero)
     private var cardContainer: NSView { panelCard.contentContainer }
@@ -228,6 +232,12 @@ public final class BottomAIPanelView: NSView {
     private let bodyContainer = NSView(frame: .zero)
 
     private var leadingConstraint: NSLayoutConstraint?
+    private var headerBarHeightConstraint: NSLayoutConstraint?
+    private var modeSegHeightConstraint: NSLayoutConstraint?
+    private var pendingBadgeHeightConstraint: NSLayoutConstraint?
+    private var pendingBadgeMinWidthConstraint: NSLayoutConstraint?
+    private var contextLabelHeightConstraint: NSLayoutConstraint?
+    private var collapseHintHeightConstraint: NSLayoutConstraint?
     private var mountedViews: [BottomAIPanelMode: NSView] = [:]
     private var mountedAccessories: [BottomAIPanelMode: NSView] = [:]
     private var dragInitialHeight: CGFloat = BottomAIPanelView.defaultHeight
@@ -241,14 +251,75 @@ public final class BottomAIPanelView: NSView {
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
-        let scale = DesignTokens.typography(for: tier)
+        applyTypographyFonts()
+        updateScaledHeaderMetrics()
+        needsLayout = true
+    }
+
+    public func applyTextScale() {
+        applyTypographyFonts()
+        modeSeg.applyTextScale()
+        updateScaledHeaderMetrics()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    private func applyTypographyFonts() {
+        let scale = DesignTokens.typography(for: typographyTier)
         collapseHintLabel.font = DesignTokens.fontMedium(scale.metaSize)
         collapseHintLabel.needsDisplay = true
         contextLabel.font = DesignTokens.fontSmall(scale.metaSize)
         contextLabel.needsDisplay = true
         pendingBadgeLabel.font = DesignTokens.fontMonoDigits(max(9.5, scale.microSize), weight: .semibold)
         pendingBadgeLabel.needsDisplay = true
-        needsLayout = true
+    }
+
+    private func updateScaledHeaderMetrics() {
+        let isScaled = DesignTokens.activeTextScale > 1.0
+
+        let badgeLineH = ceil(pendingBadgeLabel.font.ascender - pendingBadgeLabel.font.descender)
+        let badgeHeight: CGFloat =
+            isScaled
+            ? max(DesignTokens.scaledDimension(16), badgeLineH + 4)
+            : 16
+        let badgeMinWidth: CGFloat = isScaled ? DesignTokens.scaledDimension(18) : 18
+
+        let contextLineH = ceil(contextLabel.font.ascender - contextLabel.font.descender)
+        let contextHeight: CGFloat =
+            isScaled
+            ? max(DesignTokens.scaledDimension(22), contextLineH + 6)
+            : 22
+
+        let collapseFont =
+            collapseHintLabel.font
+            ?? DesignTokens.fontMedium(DesignTokens.typography(for: typographyTier).metaSize)
+        let collapseLineH = ceil(collapseFont.ascender - collapseFont.descender)
+        let collapseHeight: CGFloat =
+            isScaled
+            ? max(DesignTokens.scaledDimension(22), collapseLineH + 6)
+            : 22
+
+        let modeSegHeight: CGFloat =
+            isScaled
+            ? max(DesignTokens.scaledDimension(24), modeSeg.intrinsicContentSize.height)
+            : 24
+
+        let maxContentHeight = max(
+            DesignTokens.minPointerTargetSize,
+            max(modeSegHeight, max(badgeHeight, max(contextHeight, collapseHeight)))
+        )
+        let headerHeight: CGFloat =
+            isScaled
+            ? max(DesignTokens.scaledDimension(34), maxContentHeight + 10)
+            : 34
+
+        pendingBadgeHeightConstraint?.constant = badgeHeight
+        pendingBadgeMinWidthConstraint?.constant = badgeMinWidth
+        pendingBadgeContainer.cornerRadius = badgeHeight / 2
+        contextLabelHeightConstraint?.constant = contextHeight
+        collapseHintHeightConstraint?.constant = collapseHeight
+        modeSegHeightConstraint?.constant = modeSegHeight
+        headerBarHeightConstraint?.constant = headerHeight
     }
 
     public override init(frame frameRect: NSRect) {
@@ -320,9 +391,13 @@ public final class BottomAIPanelView: NSView {
         pendingBadgeLabel.setContentHuggingPriority(.required, for: .horizontal)
         pendingBadgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         pendingBadgeContainer.addSubview(pendingBadgeLabel)
+        let badgeH = pendingBadgeContainer.heightAnchor.constraint(equalToConstant: 16)
+        let badgeMinW = pendingBadgeContainer.widthAnchor.constraint(greaterThanOrEqualToConstant: 18)
+        pendingBadgeHeightConstraint = badgeH
+        pendingBadgeMinWidthConstraint = badgeMinW
         NSLayoutConstraint.activate([
-            pendingBadgeContainer.heightAnchor.constraint(equalToConstant: 16),
-            pendingBadgeContainer.widthAnchor.constraint(greaterThanOrEqualToConstant: 18),
+            badgeH,
+            badgeMinW,
             pendingBadgeLabel.leadingAnchor.constraint(equalTo: pendingBadgeContainer.leadingAnchor, constant: 5),
             pendingBadgeLabel.trailingAnchor.constraint(equalTo: pendingBadgeContainer.trailingAnchor, constant: -5),
             pendingBadgeLabel.topAnchor.constraint(equalTo: pendingBadgeContainer.topAnchor),
@@ -334,10 +409,12 @@ public final class BottomAIPanelView: NSView {
         contextLabel.translatesAutoresizingMaskIntoConstraints = false
         contextLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         contextLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let contextH = contextLabel.heightAnchor.constraint(equalToConstant: 22)
+        contextLabelHeightConstraint = contextH
         let contextMaxW = contextLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 140)
         contextMaxW.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            contextLabel.heightAnchor.constraint(equalToConstant: 22),
+            contextH,
             contextMaxW,
         ])
 
@@ -367,7 +444,7 @@ public final class BottomAIPanelView: NSView {
 
         expandToggleBtn.acceptsKeyboardFocus = true
         expandToggleBtn.symbolPointSize = 10.5
-        expandToggleBtn.setAccessibilityLabel("展开或还原底栏高度")
+        expandToggleBtn.setAccessibilityLabel("展开底栏高度")
         expandToggleBtn.translatesAutoresizingMaskIntoConstraints = false
         expandToggleBtn.onClick = { [weak self] in
             self?.onToggleExpandRequested?()
@@ -393,6 +470,12 @@ public final class BottomAIPanelView: NSView {
 
         let lead = panelCard.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4)
         leadingConstraint = lead
+        let headerH = headerBar.heightAnchor.constraint(equalToConstant: 34)
+        headerBarHeightConstraint = headerH
+        let modeSegH = modeSeg.heightAnchor.constraint(equalToConstant: 24)
+        modeSegHeightConstraint = modeSegH
+        let collapseHintH = collapseHintLabel.heightAnchor.constraint(equalToConstant: 22)
+        collapseHintHeightConstraint = collapseHintH
         let btnSize = DesignTokens.minPointerTargetSize
         let btnGap = DesignTokens.compactControlGap
 
@@ -405,7 +488,7 @@ public final class BottomAIPanelView: NSView {
             headerBar.topAnchor.constraint(equalTo: cardContainer.topAnchor),
             headerBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
             headerBar.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
-            headerBar.heightAnchor.constraint(equalToConstant: 34),
+            headerH,
 
             resizeBar.topAnchor.constraint(equalTo: cardContainer.topAnchor),
             resizeBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 8),
@@ -414,7 +497,7 @@ public final class BottomAIPanelView: NSView {
 
             modeSeg.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 8),
             modeSeg.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            modeSeg.heightAnchor.constraint(equalToConstant: 24),
+            modeSegH,
 
             leftMetaStack.leadingAnchor.constraint(equalTo: modeSeg.trailingAnchor, constant: 6),
             leftMetaStack.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
@@ -442,7 +525,7 @@ public final class BottomAIPanelView: NSView {
             collapseHintLabel.leadingAnchor.constraint(greaterThanOrEqualTo: headerBar.leadingAnchor, constant: 10),
             collapseHintLabel.trailingAnchor.constraint(equalTo: heightMenuBtn.leadingAnchor, constant: -8),
             collapseHintLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            collapseHintLabel.heightAnchor.constraint(equalToConstant: 22),
+            collapseHintH,
 
             headerHairline.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor),
             headerHairline.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor),
@@ -455,6 +538,8 @@ public final class BottomAIPanelView: NSView {
             bodyContainer.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor),
         ])
 
+        applyTypographyFonts()
+        updateScaledHeaderMetrics()
         refreshCollapseTooltip()
         applyTheme()
     }
@@ -467,6 +552,7 @@ public final class BottomAIPanelView: NSView {
                 isCompactHeader = compact
                 rebuildModeSwitcherItems()
                 syncHeaderVisibility()
+                updateScaledHeaderMetrics()
             }
         }
         super.layout()
@@ -543,11 +629,17 @@ public final class BottomAIPanelView: NSView {
     public func setExpandedState(_ expanded: Bool, announce: Bool = true) {
         let changed = (isExpanded != expanded)
         isExpanded = expanded
+        let tooltip = expanded ? "还原默认高度" : "展开底栏高度"
+        expandToggleBtn.isToggledOn = expanded
         expandToggleBtn.symbolName =
             expanded
             ? "arrow.down.right.and.arrow.up.left"
             : "arrow.up.left.and.arrow.down.right"
-        expandToggleBtn.toolTip = expanded ? "还原默认高度" : "展开底栏高度"
+        expandToggleBtn.toolTip = tooltip
+        expandToggleBtn.setAccessibilityLabel(tooltip)
+        if changed {
+            NSAccessibility.post(element: expandToggleBtn, notification: .valueChanged)
+        }
         if announce && changed {
             announcementService.announce(
                 expanded ? "已展开底部面板" : "已还原底部面板高度",
@@ -585,7 +677,9 @@ public final class BottomAIPanelView: NSView {
         let clamped = max(0, count)
         pendingInboxCount = clamped
         pendingBadgeLabel.stringValue = clamped > 99 ? "99+" : (clamped > 0 ? "\(clamped)" : "")
-        pendingBadgeContainer.toolTip = clamped > 0 ? "智能收件箱有 \(clamped) 项待审建议" : nil
+        let description = clamped > 0 ? "智能收件箱有 \(clamped) 项待审建议" : nil
+        pendingBadgeContainer.toolTip = description
+        pendingBadgeLabel.setAccessibilityLabel(description)
         rebuildModeSwitcherItems()
         syncHeaderVisibility()
         needsLayout = true
@@ -708,10 +802,16 @@ public final class BottomAIPanelView: NSView {
         )
 
         modeSeg.applyTheme()
-        pendingBadgeContainer.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.28 : 0.16)
+        let badgeBg = theme.accent.withAlphaComponent(theme.isDark ? 0.28 : 0.16)
+        let effectiveBadgeSurface = badgeBg.composited(over: theme.canvasBackground)
+        pendingBadgeContainer.backgroundColor = badgeBg
         pendingBadgeContainer.borderColor = theme.accent.withAlphaComponent(theme.isDark ? 0.45 : 0.30)
         pendingBadgeContainer.borderWidth = DesignTokens.strokeHairline
-        pendingBadgeLabel.textColor = theme.accent
+        pendingBadgeLabel.textColor = theme.accent.blendedToEnsureContrast(
+            over: effectiveBadgeSurface,
+            minimumRatio: 4.5,
+            target: theme.inkPrimary
+        )
         contextLabel.textColor = theme.inkTertiary
 
         collapseHintLabel.textColor = theme.warning
