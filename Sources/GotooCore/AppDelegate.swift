@@ -143,9 +143,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 self.activeState.setStatus(message, severity: .info, category: .plugin)
             }
         }
-        PluginManager.shared.reloadAll()
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
+        PluginManager.shared.triggerReloadAllAsync()
         controller.bootstrap()
 
         buildMainMenu()

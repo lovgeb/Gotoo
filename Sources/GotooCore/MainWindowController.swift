@@ -2706,7 +2706,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func bootstrap() {
         state.undoService.journal = state.aiCoordinator.journal
         if PluginManager.shared.reloadGeneration == 0 {
-            PluginManager.shared.reloadAll()
+            Task { @MainActor in
+                await PluginManager.shared.ensureLoadedAsync()
+            }
         }
         if state.tabs.isEmpty {
             if let activeWS = state.activeWorkspace {
@@ -2730,9 +2732,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
         applyThemeToAll()
         hasBootstrapped = true
-        if PluginManager.shared.reloadGeneration == 0 {
-            PluginManager.shared.reloadAll()
-        }
         syncPluginRuntimeState()
         reloadAllVisiblePanes()
         syncTabBar()
@@ -4679,7 +4678,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func toggleRightPlugin() {
         rightPanelAutoOpenedFromFileSelection = false
         if PluginManager.shared.reloadGeneration == 0 {
-            PluginManager.shared.reloadAll()
+            Task { @MainActor [weak self] in
+                await PluginManager.shared.ensureLoadedAsync()
+                guard let self, PluginManager.shared.reloadGeneration > 0 else { return }
+                self.toggleRightPlugin()
+            }
+            return
         }
         let enabled = PluginManager.shared.enabledRightPanelPlugins
         guard !enabled.isEmpty else {
@@ -4700,7 +4704,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func openRightPanelPlugin(id pluginID: String) {
         rightPanelAutoOpenedFromFileSelection = false
         if PluginManager.shared.reloadGeneration == 0 {
-            PluginManager.shared.reloadAll()
+            Task { @MainActor [weak self] in
+                await PluginManager.shared.ensureLoadedAsync()
+                guard let self, PluginManager.shared.reloadGeneration > 0 else { return }
+                self.openRightPanelPlugin(id: pluginID)
+            }
+            return
         }
         let enabled = PluginManager.shared.enabledRightPanelPlugins
         rightPanelContainer.syncPlugins(
@@ -4739,21 +4748,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     promptTitle: "重载插件前是否保存未保存的更改？"
                 )
                 guard !Task.isCancelled && resolved else { return }
-                PluginManager.shared.reloadAll()
+                await PluginManager.shared.reloadAllAsync()
                 let count = PluginManager.shared.enabledPlugins.count
                 self.state.setStatus("已重载插件（当前已启用 \(count) 个）", severity: .info)
             }
             return
         }
-        PluginManager.shared.reloadAll()
-        let count = PluginManager.shared.enabledPlugins.count
-        state.setStatus("已重载插件（当前已启用 \(count) 个）", severity: .info)
+        Task { @MainActor [weak self] in
+            await PluginManager.shared.reloadAllAsync()
+            guard let self else { return }
+            let count = PluginManager.shared.enabledPlugins.count
+            self.state.setStatus("已重载插件（当前已启用 \(count) 个）", severity: .info)
+        }
     }
 
     @discardableResult
     private func openAssociatedFileInRightPanelPlugin(at fileURL: URL) -> Bool {
         if PluginManager.shared.reloadGeneration == 0 {
-            PluginManager.shared.reloadAll()
+            Task { @MainActor in
+                await PluginManager.shared.ensureLoadedAsync()
+            }
         }
         guard let matchedPlugin = PluginManager.shared.pluginForFile(at: fileURL, requireAutoOpen: false) else {
             return false
@@ -6298,7 +6312,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard rightPanelMode == .preview || rightPanelMode == .plugin else { return }
 
         if PluginManager.shared.reloadGeneration == 0 {
-            PluginManager.shared.reloadAll()
+            Task { @MainActor in
+                await PluginManager.shared.ensureLoadedAsync()
+            }
         }
 
         if entries.count == 1,
@@ -13237,7 +13253,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         previewVisible = layout.showPreview
         rightPanelAutoOpenedFromFileSelection = false
         if PluginManager.shared.reloadGeneration == 0 {
-            PluginManager.shared.reloadAll()
+            Task { @MainActor in
+                await PluginManager.shared.ensureLoadedAsync()
+            }
         }
         let enabledPlugins = PluginManager.shared.enabledRightPanelPlugins
         rightPanelContainer.syncPlugins(

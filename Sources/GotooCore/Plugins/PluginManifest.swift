@@ -694,6 +694,12 @@ public struct PluginManifest: Codable, Hashable, Sendable {
         else {
             return false
         }
+        return isCanonicalPath(canonicalCandidate, containedWithinCanonicalRoot: canonicalRoot)
+    }
+
+    /// 对已通过 `PrivacyGuard.canonicalFileURL` 规范化的路径直接执行词法前缀边界比较，避免重复 `lstat`/`realpath`。
+    public static func isCanonicalPath(_ canonicalCandidate: URL, containedWithinCanonicalRoot canonicalRoot: URL) -> Bool {
+        guard canonicalCandidate.isFileURL, canonicalRoot.isFileURL else { return false }
         let rootPath = canonicalRoot.path
         let candidatePath = canonicalCandidate.path
         if rootPath == "/" {
@@ -751,7 +757,7 @@ public struct PluginManifest: Codable, Hashable, Sendable {
             return .failure(.missingReferencedFile(relativePath))
         }
 
-        guard isPath(canonicalCandidate, containedWithin: canonicalRoot) else {
+        guard isCanonicalPath(canonicalCandidate, containedWithinCanonicalRoot: canonicalRoot) else {
             return .failure(.symlinkEscape(relativePath))
         }
 

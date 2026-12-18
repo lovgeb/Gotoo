@@ -161,6 +161,9 @@ public final class PluginManager {
     private var observers: [UUID: @MainActor () -> Void] = [:]
     private var pluginRevisions: [String: Int] = [:]
     private var devWatchers: [String: DirectoryWatcher] = [:]
+    private var reloadRequestToken: UInt64 = 0
+    private var activeReloadTaskID: UUID?
+    nonisolated(unsafe) private var activeReloadTask: Task<Void, Never>?
     nonisolated(unsafe) private var pendingHotReloadTask: Task<Void, Never>?
 
     public init(
@@ -185,6 +188,7 @@ public final class PluginManager {
 
     deinit {
         pendingHotReloadTask?.cancel()
+        activeReloadTask?.cancel()
     }
 
     public func plugin(id: String) -> LoadedPlugin? {
@@ -256,7 +260,7 @@ public final class PluginManager {
     }
 
     /// 定位默认内置插件目录：依次检查 `Bundle.module`、`Bundle.main` 与打包后的 `Gotoo_GotooCore.bundle`。
-    public static func resolveDefaultBuiltInDirectory(fileManager: FileManager = .default) -> URL? {
+    public nonisolated static func resolveDefaultBuiltInDirectory(fileManager: FileManager = .default) -> URL? {
         if let moduleURL = Bundle.module.url(forResource: "BuiltInPlugins", withExtension: nil),
             isExistingDirectory(moduleURL, fileManager: fileManager)
         {
@@ -283,18 +287,142 @@ public final class PluginManager {
         return nil
     }
 
-    private static func isExistingDirectory(_ url: URL, fileManager: FileManager) -> Bool {
+    private nonisolated static func isExistingDirectory(_ url: URL, fileManager: FileManager) -> Bool {
         var isDir: ObjCBool = false
         return fileManager.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
     }
 
-    /// 重新扫描全部插件源并按 `localDev > builtIn > installed` 优先级去重加载。
+    /// 重新扫描全部插件源并按 `localDev > builtIn > installed` 优先级去重加载（同步兼容接口）。
     public func reloadAll() {
-        reloadGeneration += 1
+        reloadRequestToken &+= 1
         let settings = settingsProvider()
-        let now = Date()
+        let snapshot = Self.scanPluginsSnapshot(
+            settings: settings,
+            explicitBuiltInDirectory: explicitBuiltInDirectory,
+            installedDirectoryURL: installedDirectoryURL,
+            fileManager: fileManager
+        )
+        applyScanSnapshot(snapshot)
+    }
 
-        var loadedByID: [String: LoadedPlugin] = [:]
+    /// 在 `BlockingIOExecutor` 后台线程异步扫描全部插件源并按 `localDev > builtIn > installed` 优先级去重加载。
+    /// 使用单调递增请求令牌保证并发/重叠扫描不会用过期结果覆盖更新的插件状态。
+    public func reloadAllAsync() async {
+        reloadRequestToken &+= 1
+        let requestToken = reloadRequestToken
+        let settings = settingsProvider()
+        let explicitBuiltIn = explicitBuiltInDirectory
+        let installedDir = installedDirectoryURL
+
+        let snapshot = await BlockingIOExecutor.run {
+            let fm = FileManager()
+            return Self.scanPluginsSnapshot(
+                settings: settings,
+                explicitBuiltInDirectory: explicitBuiltIn,
+                installedDirectoryURL: installedDir,
+                fileManager: fm
+            )
+        }
+
+        guard requestToken == reloadRequestToken else { return }
+        applyScanSnapshot(snapshot)
+    }
+
+    /// 启动一次非阻塞后台重载并追踪当前在途任务，供 UI 启动与开发者模式切换使用。
+    @discardableResult
+    public func triggerReloadAllAsync() -> Task<Void, Never> {
+        let taskID = UUID()
+        let task = Task { @MainActor [weak self] in
+            await self?.reloadAllAsync()
+            if self?.activeReloadTaskID == taskID {
+                self?.activeReloadTask = nil
+                self?.activeReloadTaskID = nil
+            }
+        }
+        activeReloadTask = task
+        activeReloadTaskID = taskID
+        return task
+    }
+
+    /// 若尚未完成首次扫描，则复用在途扫描或启动一次异步扫描，避免重复盘扫。
+    public func ensureLoadedAsync() async {
+        if reloadGeneration > 0 { return }
+        if let task = activeReloadTask {
+            await task.value
+            if reloadGeneration > 0 { return }
+        }
+        await triggerReloadAllAsync().value
+    }
+
+    /// 等待所有通过 `triggerReloadAllAsync()` 启动的在途重载完成（便于测试与协同）。
+    public func waitForPendingReload() async {
+        while let task = activeReloadTask {
+            await task.value
+        }
+    }
+
+    private func applyScanSnapshot(_ snapshot: PluginScanSnapshot) {
+        reloadGeneration += 1
+        let currentSettings = settingsProvider()
+        var loadedPlugins: [LoadedPlugin] = []
+        loadedPlugins.reserveCapacity(snapshot.entries.count)
+
+        for entry in snapshot.entries {
+            let nextRevision = (pluginRevisions[entry.manifest.id] ?? 0) + 1
+            pluginRevisions[entry.manifest.id] = nextRevision
+            let loaded = LoadedPlugin(
+                manifest: entry.manifest,
+                rootURL: entry.rootURL,
+                source: entry.source,
+                isEnabled: currentSettings.isPluginEnabled(entry.manifest.id),
+                loadedAt: snapshot.scannedAt,
+                revision: nextRevision
+            )
+            loadedPlugins.append(loaded)
+            DiagnosticsService.logPluginDebug(
+                "Loaded plugin \(entry.manifest.id)@\(entry.manifest.version) source=\(entry.source.rawValue) enabled=\(loaded.isEnabled) rev=\(nextRevision)",
+                settings: currentSettings
+            )
+        }
+
+        plugins = loadedPlugins.sorted { lhs, rhs in
+            let nameOrder = lhs.localizedName.localizedStandardCompare(rhs.localizedName)
+            if nameOrder != .orderedSame {
+                return nameOrder == .orderedAscending
+            }
+            return lhs.id < rhs.id
+        }
+        diagnostics = snapshot.diagnostics
+
+        syncDevWatchers(enabled: currentSettings.developerModeEnabled, directories: snapshot.watchedDirectories)
+        notifyObservers()
+    }
+
+    private func applyEnabledStateFromSettings() {
+        let currentSettings = settingsProvider()
+        plugins = plugins.map { plugin in
+            let nextEnabled = currentSettings.isPluginEnabled(plugin.id)
+            guard plugin.isEnabled != nextEnabled else { return plugin }
+            return LoadedPlugin(
+                manifest: plugin.manifest,
+                rootURL: plugin.rootURL,
+                source: plugin.source,
+                isEnabled: nextEnabled,
+                loadedAt: plugin.loadedAt,
+                revision: plugin.revision
+            )
+        }
+        notifyObservers()
+    }
+
+    private nonisolated static func scanPluginsSnapshot(
+        settings: PluginSystemSettings,
+        explicitBuiltInDirectory: URL?,
+        installedDirectoryURL: URL,
+        fileManager: FileManager
+    ) -> PluginScanSnapshot {
+        let now = Date()
+        var scannedByID: [String: ScannedPluginEntry] = [:]
         var builtInIDs: Set<String> = []
         var collectedDiagnostics: [PluginLoadDiagnostic] = []
         var watchedDirectories: [URL] = []
@@ -351,27 +479,17 @@ public final class PluginManager {
                     )
                     return
                 }
-                if loadedByID[manifest.id] != nil {
+                if scannedByID[manifest.id] != nil {
                     DiagnosticsService.logPluginDebug(
                         "Skipping lower-priority \(source.rawValue) plugin \(manifest.id) at \(canonicalRoot.path)",
                         settings: settings
                     )
                     return
                 }
-                let nextRevision = (pluginRevisions[manifest.id] ?? 0) + 1
-                pluginRevisions[manifest.id] = nextRevision
-                let loaded = LoadedPlugin(
+                scannedByID[manifest.id] = ScannedPluginEntry(
                     manifest: manifest,
                     rootURL: canonicalRoot,
-                    source: source,
-                    isEnabled: settings.isPluginEnabled(manifest.id),
-                    loadedAt: now,
-                    revision: nextRevision
-                )
-                loadedByID[manifest.id] = loaded
-                DiagnosticsService.logPluginDebug(
-                    "Loaded plugin \(manifest.id)@\(manifest.version) source=\(source.rawValue) enabled=\(loaded.isEnabled) rev=\(nextRevision)",
-                    settings: settings
+                    source: source
                 )
             case .failure(let error):
                 collectedDiagnostics.append(
@@ -419,7 +537,7 @@ public final class PluginManager {
                         watchedDirectories.append(uiDir)
                     }
                 } else {
-                    let subdirs = immediatePluginSubdirectories(in: devURL)
+                    let subdirs = Self.immediatePluginSubdirectories(in: devURL, fileManager: fileManager)
                     if subdirs.isEmpty {
                         ingestPluginRoot(devURL, source: .localDev)
                     } else {
@@ -437,33 +555,29 @@ public final class PluginManager {
         }
 
         // 2. 内置插件目录（优先于已安装插件，防止第三方包劫持内置 ID）
-        if let builtInDir = builtInDirectoryURL, Self.isExistingDirectory(builtInDir, fileManager: fileManager) {
-            for sub in immediatePluginSubdirectories(in: builtInDir) {
+        let resolvedBuiltInDir = explicitBuiltInDirectory ?? Self.resolveDefaultBuiltInDirectory(fileManager: fileManager)
+        if let builtInDir = resolvedBuiltInDir, Self.isExistingDirectory(builtInDir, fileManager: fileManager) {
+            for sub in Self.immediatePluginSubdirectories(in: builtInDir, fileManager: fileManager) {
                 ingestPluginRoot(sub, source: .builtIn)
             }
         }
 
         // 3. 已安装插件目录
         if Self.isExistingDirectory(installedDirectoryURL, fileManager: fileManager) {
-            for sub in immediatePluginSubdirectories(in: installedDirectoryURL) {
+            for sub in Self.immediatePluginSubdirectories(in: installedDirectoryURL, fileManager: fileManager) {
                 ingestPluginRoot(sub, source: .installed)
             }
         }
 
-        plugins = loadedByID.values.sorted { lhs, rhs in
-            let nameOrder = lhs.localizedName.localizedStandardCompare(rhs.localizedName)
-            if nameOrder != .orderedSame {
-                return nameOrder == .orderedAscending
-            }
-            return lhs.id < rhs.id
-        }
-        diagnostics = collectedDiagnostics
-
-        syncDevWatchers(enabled: settings.developerModeEnabled, directories: watchedDirectories)
-        notifyObservers()
+        return PluginScanSnapshot(
+            entries: Array(scannedByID.values),
+            diagnostics: collectedDiagnostics,
+            watchedDirectories: watchedDirectories,
+            scannedAt: now
+        )
     }
 
-    private func immediatePluginSubdirectories(in parentURL: URL) -> [URL] {
+    private nonisolated static func immediatePluginSubdirectories(in parentURL: URL, fileManager: FileManager) -> [URL] {
         guard
             let items = try? fileManager.contentsOfDirectory(
                 at: parentURL,
@@ -521,7 +635,7 @@ public final class PluginManager {
             try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled, let self else { return }
             self.pendingHotReloadTask = nil
-            self.reloadAll()
+            await self.reloadAllAsync()
         }
     }
 
@@ -529,21 +643,28 @@ public final class PluginManager {
         settingsUpdater { settings in
             settings.enabled = isEnabled
         }
-        reloadAll()
+        applyEnabledStateFromSettings()
     }
 
     public func setPluginEnabled(_ pluginID: String, enabled isEnabled: Bool) {
         settingsUpdater { settings in
             settings.setPluginEnabled(pluginID, isEnabled: isEnabled)
         }
-        reloadAll()
+        applyEnabledStateFromSettings()
     }
 
     public func setDeveloperModeEnabled(_ isEnabled: Bool) {
         settingsUpdater { settings in
             settings.developerModeEnabled = isEnabled
         }
-        reloadAll()
+        triggerReloadAllAsync()
+    }
+
+    public func setDeveloperModeEnabledAsync(_ isEnabled: Bool) async {
+        settingsUpdater { settings in
+            settings.developerModeEnabled = isEnabled
+        }
+        await reloadAllAsync()
     }
 
     /// 构造插件持久化数据目录的回退路径（保持内置插件 `PluginData/<plugin-id>/` 不变，已安装与本地开发插件独立命名空间隔离）。
@@ -598,7 +719,7 @@ public final class PluginManager {
         let target = canonicalNamespaceBase.appendingPathComponent(pluginID, isDirectory: true)
         try fileManager.createDirectory(at: target, withIntermediateDirectories: true)
         guard let canonicalTarget = PrivacyGuard.canonicalFileURL(target),
-            PluginManifest.isPath(canonicalTarget, containedWithin: canonicalNamespaceBase)
+            PluginManifest.isCanonicalPath(canonicalTarget, containedWithinCanonicalRoot: canonicalNamespaceBase)
         else {
             throw PluginValidationError.symlinkEscape(target.path)
         }
@@ -609,12 +730,16 @@ public final class PluginManager {
         try pluginDataDirectory(for: plugin.id, source: plugin.source)
     }
 
-    private func discoveredBuiltInPluginIDs() -> Set<String> {
+    private nonisolated static func discoveredBuiltInPluginIDs(
+        explicitBuiltInDirectory: URL?,
+        fileManager: FileManager
+    ) -> Set<String> {
         var ids: Set<String> = []
-        guard let builtInDir = builtInDirectoryURL, Self.isExistingDirectory(builtInDir, fileManager: fileManager) else {
+        let resolvedBuiltInDir = explicitBuiltInDirectory ?? Self.resolveDefaultBuiltInDirectory(fileManager: fileManager)
+        guard let builtInDir = resolvedBuiltInDir, Self.isExistingDirectory(builtInDir, fileManager: fileManager) else {
             return ids
         }
-        for sub in immediatePluginSubdirectories(in: builtInDir) {
+        for sub in Self.immediatePluginSubdirectories(in: builtInDir, fileManager: fileManager) {
             guard let canonicalRoot = PrivacyGuard.canonicalFileURL(sub) else { continue }
             if case .success(let manifest) = PluginManifest.loadAndValidate(from: canonicalRoot, fileManager: fileManager) {
                 ids.insert(manifest.id.lowercased())
@@ -623,28 +748,303 @@ public final class PluginManager {
         return ids
     }
 
-    /// 检查给定插件 ID 是否被内置插件或官方 `com.gotoo.*` 命名空间保留，不允许 `.installed` 安装或覆盖。
-    public func isReservedInstalledPluginID(_ pluginID: String) -> Bool {
+    private nonisolated static func isReservedInstalledPluginID(
+        _ pluginID: String,
+        loadedBuiltInIDs: Set<String>,
+        explicitBuiltInDirectory: URL?,
+        fileManager: FileManager
+    ) -> Bool {
         let lowered = pluginID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if PluginManifest.isReservedNamespacePluginID(lowered) {
             return true
         }
-        if plugins.contains(where: { $0.source == .builtIn && $0.id.lowercased() == lowered }) {
+        if loadedBuiltInIDs.contains(lowered) {
             return true
         }
-        return discoveredBuiltInPluginIDs().contains(lowered)
+        return discoveredBuiltInPluginIDs(explicitBuiltInDirectory: explicitBuiltInDirectory, fileManager: fileManager).contains(lowered)
     }
 
-    private struct StagedPluginPackage {
-        let stagingRoot: URL
-        let pluginRoot: URL
-        let manifest: PluginManifest
-        let sha256: String?
+    /// 检查给定插件 ID 是否被内置插件或官方 `com.gotoo.*` 命名空间保留，不允许 `.installed` 安装或覆盖。
+    public func isReservedInstalledPluginID(_ pluginID: String) -> Bool {
+        let loadedBuiltInIDs = Set(plugins.filter { $0.source == .builtIn }.map { $0.id.lowercased() })
+        return Self.isReservedInstalledPluginID(
+            pluginID,
+            loadedBuiltInIDs: loadedBuiltInIDs,
+            explicitBuiltInDirectory: explicitBuiltInDirectory,
+            fileManager: fileManager
+        )
     }
 
-    private func stageAndValidatePluginPackage(
+    /// 异步预检本地插件目录或归档包，校验安全边界、保留 ID 与是否将覆盖已有插件，供安装前确认弹窗展示。
+    public func inspectPluginPackageAsync(
+        at sourceURL: URL,
+        expectedSHA256: String? = nil
+    ) async -> Result<PluginInstallInspection, PluginValidationError> {
+        let loadedBuiltInIDs = Set(plugins.filter { $0.source == .builtIn }.map { $0.id.lowercased() })
+        let loadedVersionByID = Dictionary(uniqueKeysWithValues: plugins.map { ($0.id, $0.manifest.version) })
+        let explicitBuiltIn = explicitBuiltInDirectory
+        let installedDir = installedDirectoryURL
+
+        switch await Self.stagePluginPackageAsync(
+            from: sourceURL,
+            expectedSHA256: expectedSHA256,
+            installedDirectoryURL: installedDir
+        ) {
+        case .failure(let err):
+            return .failure(err)
+        case .success(let staged):
+            return await BlockingIOExecutor.run {
+                let fm = FileManager()
+                return Self.buildInspection(
+                    for: staged,
+                    loadedBuiltInIDs: loadedBuiltInIDs,
+                    loadedVersionByID: loadedVersionByID,
+                    explicitBuiltInDirectory: explicitBuiltIn,
+                    installedDirectoryURL: installedDir,
+                    fileManager: fm
+                )
+            }
+        }
+    }
+
+    /// 预检本地插件目录或归档包，校验安全边界、保留 ID 与是否将覆盖已有插件，供安装前确认弹窗展示（同步兼容接口）。
+    public func inspectPluginPackage(
+        at sourceURL: URL,
+        expectedSHA256: String? = nil
+    ) -> Result<PluginInstallInspection, PluginValidationError> {
+        let loadedBuiltInIDs = Set(plugins.filter { $0.source == .builtIn }.map { $0.id.lowercased() })
+        let loadedVersionByID = Dictionary(uniqueKeysWithValues: plugins.map { ($0.id, $0.manifest.version) })
+
+        switch Self.stagePluginPackageSync(
+            from: sourceURL,
+            expectedSHA256: expectedSHA256,
+            installedDirectoryURL: installedDirectoryURL,
+            fileManager: fileManager
+        ) {
+        case .failure(let err):
+            return .failure(err)
+        case .success(let staged):
+            return Self.buildInspection(
+                for: staged,
+                loadedBuiltInIDs: loadedBuiltInIDs,
+                loadedVersionByID: loadedVersionByID,
+                explicitBuiltInDirectory: explicitBuiltInDirectory,
+                installedDirectoryURL: installedDirectoryURL,
+                fileManager: fileManager
+            )
+        }
+    }
+
+    /// 异步安全安装本地未打包插件目录（含 `.gotooplugin`）或 `.zip`/`.gotooplugin.zip` 归档。
+    /// 默认拒绝覆盖已安装插件（需显式传入 `allowReplace: true`）并拒绝保留的内置或 `com.gotoo.*` ID。
+    /// 所有哈希计算、目录拷贝、路径越界校验与归档子进程均在后台执行，不阻塞 `@MainActor`。
+    public func installPluginAsync(
         from sourceURL: URL,
-        expectedSHA256: String?
+        expectedSHA256: String? = nil,
+        allowReplace: Bool = false,
+        approvedPermissions: [PluginPermission]? = nil
+    ) async -> Result<PluginInstallResult, PluginValidationError> {
+        let loadedBuiltInIDs = Set(plugins.filter { $0.source == .builtIn }.map { $0.id.lowercased() })
+        let explicitBuiltIn = explicitBuiltInDirectory
+        let installedDir = installedDirectoryURL
+
+        let staged: StagedPluginPackage
+        switch await Self.stagePluginPackageAsync(
+            from: sourceURL,
+            expectedSHA256: expectedSHA256,
+            installedDirectoryURL: installedDir
+        ) {
+        case .success(let pkg):
+            staged = pkg
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        let installResult = await BlockingIOExecutor.run {
+            let fm = FileManager()
+            return Self.commitStagedInstall(
+                staged,
+                loadedBuiltInIDs: loadedBuiltInIDs,
+                explicitBuiltInDirectory: explicitBuiltIn,
+                installedDirectoryURL: installedDir,
+                allowReplace: allowReplace,
+                fileManager: fm
+            )
+        }
+
+        if case .success(let res) = installResult {
+            if let approvedPermissions {
+                settingsUpdater { settings in
+                    settings.setApprovedPermissions(approvedPermissions, for: res.pluginID)
+                }
+            }
+            await reloadAllAsync()
+        }
+        return installResult
+    }
+
+    /// 安全安装本地未打包插件目录（含 `.gotooplugin`）或 `.zip`/`.gotooplugin.zip` 归档（同步兼容接口）。
+    /// 默认拒绝覆盖已安装插件（需显式传入 `allowReplace: true`）并拒绝保留的内置或 `com.gotoo.*` ID。
+    public func installPlugin(
+        from sourceURL: URL,
+        expectedSHA256: String? = nil,
+        allowReplace: Bool = false,
+        approvedPermissions: [PluginPermission]? = nil
+    ) -> Result<PluginInstallResult, PluginValidationError> {
+        let loadedBuiltInIDs = Set(plugins.filter { $0.source == .builtIn }.map { $0.id.lowercased() })
+
+        let staged: StagedPluginPackage
+        switch Self.stagePluginPackageSync(
+            from: sourceURL,
+            expectedSHA256: expectedSHA256,
+            installedDirectoryURL: installedDirectoryURL,
+            fileManager: fileManager
+        ) {
+        case .success(let pkg):
+            staged = pkg
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        let installResult = Self.commitStagedInstall(
+            staged,
+            loadedBuiltInIDs: loadedBuiltInIDs,
+            explicitBuiltInDirectory: explicitBuiltInDirectory,
+            installedDirectoryURL: installedDirectoryURL,
+            allowReplace: allowReplace,
+            fileManager: fileManager
+        )
+
+        if case .success(let res) = installResult {
+            if let approvedPermissions {
+                settingsUpdater { settings in
+                    settings.setApprovedPermissions(approvedPermissions, for: res.pluginID)
+                }
+            }
+            reloadAll()
+        }
+        return installResult
+    }
+
+    /// 异步卸载位于 `installedDirectoryURL` 中的 `.installed` 插件。
+    public func uninstallPluginAsync(id: String) async -> Result<Void, PluginValidationError> {
+        guard PluginManifest.isValidPluginID(id) else {
+            return .failure(.invalidPluginID(id))
+        }
+
+        let existingPlugin = plugin(id: id)
+        let installedDir = installedDirectoryURL
+        let uninstallResult = await BlockingIOExecutor.run {
+            let fm = FileManager()
+            return Self.performUninstall(
+                id: id,
+                installedDirectoryURL: installedDir,
+                existingPlugin: existingPlugin,
+                fileManager: fm
+            )
+        }
+
+        if case .success = uninstallResult {
+            settingsUpdater { settings in
+                settings.revokeApprovedPermissions(for: id)
+            }
+            await reloadAllAsync()
+        }
+        return uninstallResult
+    }
+
+    /// 仅允许卸载位于 `installedDirectoryURL` 中的 `.installed` 插件（同步兼容接口）。
+    public func uninstallPlugin(id: String) -> Result<Void, PluginValidationError> {
+        guard PluginManifest.isValidPluginID(id) else {
+            return .failure(.invalidPluginID(id))
+        }
+
+        let uninstallResult = Self.performUninstall(
+            id: id,
+            installedDirectoryURL: installedDirectoryURL,
+            existingPlugin: plugin(id: id),
+            fileManager: fileManager
+        )
+
+        if case .success = uninstallResult {
+            settingsUpdater { settings in
+                settings.revokeApprovedPermissions(for: id)
+            }
+            reloadAll()
+        }
+        return uninstallResult
+    }
+
+    private nonisolated static func stagePluginPackageAsync(
+        from sourceURL: URL,
+        expectedSHA256: String?,
+        installedDirectoryURL: URL
+    ) async -> Result<StagedPluginPackage, PluginValidationError> {
+        guard sourceURL.isFileURL else {
+            return .failure(
+                .unsupportedPackageFormat(
+                    GotooL10n.text("plugin.manager.error.localOnly", defaultValue: "Only local files or directories are supported")
+                )
+            )
+        }
+
+        let prepared = await BlockingIOExecutor.run {
+            let fm = FileManager()
+            return Self.preparePluginPackageStep(
+                from: sourceURL,
+                expectedSHA256: expectedSHA256,
+                installedDirectoryURL: installedDirectoryURL,
+                fileManager: fm
+            )
+        }
+
+        switch prepared {
+        case .staged(let pkg):
+            return .success(pkg)
+        case .failed(let error):
+            return .failure(error)
+        case .archiveReady(let stagingRoot, let extractDir, let computedSHA256):
+            let safetyResult = await ArchiveBrowseService.validateSafeExtractionAsync(
+                of: sourceURL,
+                to: extractDir,
+                allowSymlinks: false
+            )
+            if case .failure(let safetyErr) = safetyResult {
+                await BlockingIOExecutor.run {
+                    try? FileManager().removeItem(at: stagingRoot)
+                }
+                return .failure(.unsafeArchive(safetyErr.message))
+            }
+
+            let unzipResult = await Self.extractZipArchiveAsync(sourceURL, to: extractDir)
+            if case .failure(let unzipErr) = unzipResult {
+                await BlockingIOExecutor.run {
+                    try? FileManager().removeItem(at: stagingRoot)
+                }
+                return .failure(unzipErr)
+            }
+
+            return await BlockingIOExecutor.run {
+                let fm = FileManager()
+                let result = Self.finalizeExtractedArchiveStage(
+                    stagingRoot: stagingRoot,
+                    extractDir: extractDir,
+                    computedSHA256: computedSHA256,
+                    fileManager: fm
+                )
+                if case .failure = result {
+                    try? fm.removeItem(at: stagingRoot)
+                }
+                return result
+            }
+        }
+    }
+
+    private nonisolated static func stagePluginPackageSync(
+        from sourceURL: URL,
+        expectedSHA256: String?,
+        installedDirectoryURL: URL,
+        fileManager: FileManager
     ) -> Result<StagedPluginPackage, PluginValidationError> {
         guard sourceURL.isFileURL else {
             return .failure(
@@ -653,9 +1053,55 @@ public final class PluginManager {
                 )
             )
         }
+
+        let prepared = Self.preparePluginPackageStep(
+            from: sourceURL,
+            expectedSHA256: expectedSHA256,
+            installedDirectoryURL: installedDirectoryURL,
+            fileManager: fileManager
+        )
+
+        switch prepared {
+        case .staged(let pkg):
+            return .success(pkg)
+        case .failed(let error):
+            return .failure(error)
+        case .archiveReady(let stagingRoot, let extractDir, let computedSHA256):
+            if case .failure(let safetyErr) = ArchiveBrowseService.validateSafeExtraction(
+                of: sourceURL,
+                to: extractDir,
+                allowSymlinks: false
+            ) {
+                try? fileManager.removeItem(at: stagingRoot)
+                return .failure(.unsafeArchive(safetyErr.message))
+            }
+            let unzipResult = Self.extractZipArchiveSynchronouslyForCompatibility(sourceURL, to: extractDir)
+            if case .failure(let unzipErr) = unzipResult {
+                try? fileManager.removeItem(at: stagingRoot)
+                return .failure(unzipErr)
+            }
+            let result = Self.finalizeExtractedArchiveStage(
+                stagingRoot: stagingRoot,
+                extractDir: extractDir,
+                computedSHA256: computedSHA256,
+                fileManager: fileManager
+            )
+            if case .failure = result {
+                try? fileManager.removeItem(at: stagingRoot)
+            }
+            return result
+        }
+    }
+
+    private nonisolated static func preparePluginPackageStep(
+        from sourceURL: URL,
+        expectedSHA256: String?,
+        installedDirectoryURL: URL,
+        fileManager: FileManager
+    ) -> PreparedInstallStep {
         var isDir: ObjCBool = false
         guard fileManager.fileExists(atPath: sourceURL.path, isDirectory: &isDir) else {
-            return .failure(
+            return .failed(
                 .installFailed(
                     String(
                         format: GotooL10n.text("plugin.manager.error.sourceNotFound", defaultValue: "Source path does not exist: %@"),
@@ -671,7 +1117,7 @@ public final class PluginManager {
             DiagnosticsService.pluginLogger.error(
                 "Failed to create installed plugins directory: \(error.localizedDescription, privacy: .public)"
             )
-            return .failure(
+            return .failed(
                 .ioError(
                     UserFacingErrorMapper.map(
                         error,
@@ -688,7 +1134,7 @@ public final class PluginManager {
             DiagnosticsService.pluginLogger.error(
                 "Failed to create plugin staging directory: \(error.localizedDescription, privacy: .public)"
             )
-            return .failure(
+            return .failed(
                 .ioError(
                     UserFacingErrorMapper.map(
                         error,
@@ -698,38 +1144,32 @@ public final class PluginManager {
             )
         }
 
-        var transferOwnership = false
-        defer {
-            if !transferOwnership {
-                try? fileManager.removeItem(at: stagingRoot)
-            }
-        }
-
-        let stagedPluginRoot: URL
-        var computedSHA256: String?
-
         if isDir.boolValue {
             if let expectedSHA256, !expectedSHA256.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .failure(
+                try? fileManager.removeItem(at: stagingRoot)
+                return .failed(
                     .unsupportedPackageFormat(
                         GotooL10n.text("plugin.manager.error.sha256ArchivesOnly", defaultValue: "SHA-256 verification applies only to archive files")
                     )
                 )
             }
             guard let canonicalSource = PrivacyGuard.canonicalFileURL(sourceURL) else {
-                return .failure(.symlinkEscape(sourceURL.path))
+                try? fileManager.removeItem(at: stagingRoot)
+                return .failed(.symlinkEscape(sourceURL.path))
             }
             if case .failure(let containmentError) = Self.verifyDirectoryContainment(rootURL: canonicalSource, fileManager: fileManager) {
-                return .failure(containmentError)
+                try? fileManager.removeItem(at: stagingRoot)
+                return .failed(containmentError)
             }
             let copiedDir = stagingRoot.appendingPathComponent("plugin-copy", isDirectory: true)
             do {
                 try fileManager.copyItem(at: canonicalSource, to: copiedDir)
             } catch {
+                try? fileManager.removeItem(at: stagingRoot)
                 DiagnosticsService.pluginLogger.error(
                     "Failed to copy plugin directory from \(canonicalSource.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
                 )
-                return .failure(
+                return .failed(
                     .installFailed(
                         UserFacingErrorMapper.map(
                             error,
@@ -739,140 +1179,136 @@ public final class PluginManager {
                 )
             }
             if case .failure(let containmentError) = Self.verifyDirectoryContainment(rootURL: copiedDir, fileManager: fileManager) {
-                return .failure(containmentError)
+                try? fileManager.removeItem(at: stagingRoot)
+                return .failed(containmentError)
             }
-            stagedPluginRoot = copiedDir
-        } else {
-            let lowerName = sourceURL.lastPathComponent.lowercased()
-            guard lowerName.hasSuffix(".zip") else {
-                return .failure(
-                    .unsupportedPackageFormat(
-                        GotooL10n.text(
-                            "plugin.manager.error.supportedFormats",
-                            defaultValue: "Only plugin directories, .gotooplugin, or .zip archives are supported"
-                        )
+            switch PluginManifest.loadAndValidate(from: copiedDir, fileManager: fileManager) {
+            case .success(let manifest):
+                return .staged(
+                    StagedPluginPackage(
+                        stagingRoot: stagingRoot,
+                        pluginRoot: copiedDir,
+                        manifest: manifest,
+                        sha256: nil
                     )
                 )
-            }
-
-            let actualSHA: String
-            do {
-                actualSHA = try Self.computeSHA256(of: sourceURL)
-            } catch {
-                DiagnosticsService.pluginLogger.error(
-                    "Failed to compute plugin archive SHA-256: \(error.localizedDescription, privacy: .public)"
-                )
-                return .failure(
-                    .ioError(
-                        UserFacingErrorMapper.map(
-                            error,
-                            action: GotooL10n.text("plugin.manager.action.verifyPackage", defaultValue: "Verify plugin package")
-                        ).inlineSummary
-                    )
-                )
-            }
-            computedSHA256 = actualSHA
-
-            if let expectedRaw = expectedSHA256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !expectedRaw.isEmpty {
-                guard actualSHA == expectedRaw else {
-                    return .failure(.checksumMismatch(expected: expectedRaw, actual: actualSHA))
-                }
-            }
-
-            let extractDir = stagingRoot.appendingPathComponent("extracted", isDirectory: true)
-            do {
-                try fileManager.createDirectory(at: extractDir, withIntermediateDirectories: true)
-            } catch {
-                DiagnosticsService.pluginLogger.error(
-                    "Failed to create plugin extraction directory: \(error.localizedDescription, privacy: .public)"
-                )
-                return .failure(
-                    .ioError(
-                        UserFacingErrorMapper.map(
-                            error,
-                            action: GotooL10n.text("plugin.manager.action.prepareExtractDir", defaultValue: "Prepare extraction folder")
-                        ).inlineSummary
-                    )
-                )
-            }
-
-            if case .failure(let safetyErr) = ArchiveBrowseService.validateSafeExtraction(
-                of: sourceURL,
-                to: extractDir,
-                allowSymlinks: false
-            ) {
-                return .failure(.unsafeArchive(safetyErr.message))
-            }
-
-            if case .failure(let unzipErr) = Self.extractZipArchive(sourceURL, to: extractDir) {
-                return .failure(unzipErr)
-            }
-
-            if case .failure(let containmentErr) = ArchiveBrowseService.verifyExtractedContainment(in: extractDir) {
-                return .failure(.symlinkEscape(containmentErr.message))
-            }
-            if case .failure(let containmentErr) = Self.verifyDirectoryContainment(rootURL: extractDir, fileManager: fileManager) {
-                return .failure(containmentErr)
-            }
-
-            switch resolveExtractedPluginRoot(in: extractDir) {
-            case .success(let foundRoot):
-                stagedPluginRoot = foundRoot
             case .failure(let err):
-                return .failure(err)
+                try? fileManager.removeItem(at: stagingRoot)
+                return .failed(err)
             }
         }
 
-        let manifest: PluginManifest
-        switch PluginManifest.loadAndValidate(from: stagedPluginRoot, fileManager: fileManager) {
-        case .success(let validated):
-            manifest = validated
-        case .failure(let err):
-            return .failure(err)
-        }
-
-        transferOwnership = true
-        return .success(
-            StagedPluginPackage(
-                stagingRoot: stagingRoot,
-                pluginRoot: stagedPluginRoot,
-                manifest: manifest,
-                sha256: computedSHA256
+        let lowerName = sourceURL.lastPathComponent.lowercased()
+        guard lowerName.hasSuffix(".zip") else {
+            try? fileManager.removeItem(at: stagingRoot)
+            return .failed(
+                .unsupportedPackageFormat(
+                    GotooL10n.text(
+                        "plugin.manager.error.supportedFormats",
+                        defaultValue: "Only plugin directories, .gotooplugin, or .zip archives are supported"
+                    )
+                )
             )
-        )
-    }
-
-    /// 以流式分块计算任意本地文件的 SHA-256（小写十六进制）。
-    public nonisolated static func computeSHA256(of fileURL: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: fileURL)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while true {
-            let chunk = try handle.read(upToCount: 65_536) ?? Data()
-            if chunk.isEmpty {
-                break
-            }
-            hasher.update(data: chunk)
         }
-        let digest = hasher.finalize()
-        return digest.map { String(format: "%02x", $0) }.joined()
+
+        let actualSHA: String
+        do {
+            actualSHA = try Self.computeSHA256(of: sourceURL)
+        } catch {
+            try? fileManager.removeItem(at: stagingRoot)
+            DiagnosticsService.pluginLogger.error(
+                "Failed to compute plugin archive SHA-256: \(error.localizedDescription, privacy: .public)"
+            )
+            return .failed(
+                .ioError(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("plugin.manager.action.verifyPackage", defaultValue: "Verify plugin package")
+                    ).inlineSummary
+                )
+            )
+        }
+
+        if let expectedRaw = expectedSHA256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !expectedRaw.isEmpty {
+            guard actualSHA == expectedRaw else {
+                try? fileManager.removeItem(at: stagingRoot)
+                return .failed(.checksumMismatch(expected: expectedRaw, actual: actualSHA))
+            }
+        }
+
+        let extractDir = stagingRoot.appendingPathComponent("extracted", isDirectory: true)
+        do {
+            try fileManager.createDirectory(at: extractDir, withIntermediateDirectories: true)
+        } catch {
+            try? fileManager.removeItem(at: stagingRoot)
+            DiagnosticsService.pluginLogger.error(
+                "Failed to create plugin extraction directory: \(error.localizedDescription, privacy: .public)"
+            )
+            return .failed(
+                .ioError(
+                    UserFacingErrorMapper.map(
+                        error,
+                        action: GotooL10n.text("plugin.manager.action.prepareExtractDir", defaultValue: "Prepare extraction folder")
+                    ).inlineSummary
+                )
+            )
+        }
+
+        return .archiveReady(stagingRoot: stagingRoot, extractDir: extractDir, sha256: actualSHA)
     }
 
-    /// 预检本地插件目录或归档包，校验安全边界、保留 ID 与是否将覆盖已有插件，供安装前确认弹窗展示。
-    public func inspectPluginPackage(
-        at sourceURL: URL,
-        expectedSHA256: String? = nil
-    ) -> Result<PluginInstallInspection, PluginValidationError> {
-        let staged: StagedPluginPackage
-        switch stageAndValidatePluginPackage(from: sourceURL, expectedSHA256: expectedSHA256) {
-        case .success(let pkg):
-            staged = pkg
+    private nonisolated static func finalizeExtractedArchiveStage(
+        stagingRoot: URL,
+        extractDir: URL,
+        computedSHA256: String,
+        fileManager: FileManager
+    ) -> Result<StagedPluginPackage, PluginValidationError> {
+        if case .failure(let containmentErr) = ArchiveBrowseService.verifyExtractedContainment(in: extractDir) {
+            return .failure(.symlinkEscape(containmentErr.message))
+        }
+        if case .failure(let containmentErr) = Self.verifyDirectoryContainment(rootURL: extractDir, fileManager: fileManager) {
+            return .failure(containmentErr)
+        }
+
+        let stagedPluginRoot: URL
+        switch Self.resolveExtractedPluginRoot(in: extractDir, fileManager: fileManager) {
+        case .success(let foundRoot):
+            stagedPluginRoot = foundRoot
         case .failure(let err):
             return .failure(err)
         }
+
+        switch PluginManifest.loadAndValidate(from: stagedPluginRoot, fileManager: fileManager) {
+        case .success(let manifest):
+            return .success(
+                StagedPluginPackage(
+                    stagingRoot: stagingRoot,
+                    pluginRoot: stagedPluginRoot,
+                    manifest: manifest,
+                    sha256: computedSHA256
+                )
+            )
+        case .failure(let err):
+            return .failure(err)
+        }
+    }
+
+    private nonisolated static func buildInspection(
+        for staged: StagedPluginPackage,
+        loadedBuiltInIDs: Set<String>,
+        loadedVersionByID: [String: String],
+        explicitBuiltInDirectory: URL?,
+        installedDirectoryURL: URL,
+        fileManager: FileManager
+    ) -> Result<PluginInstallInspection, PluginValidationError> {
         defer { try? fileManager.removeItem(at: staged.stagingRoot) }
 
-        if isReservedInstalledPluginID(staged.manifest.id) {
+        if Self.isReservedInstalledPluginID(
+            staged.manifest.id,
+            loadedBuiltInIDs: loadedBuiltInIDs,
+            explicitBuiltInDirectory: explicitBuiltInDirectory,
+            fileManager: fileManager
+        ) {
             return .failure(.reservedPluginID(staged.manifest.id))
         }
 
@@ -890,7 +1326,7 @@ public final class PluginManager {
             if case .success(let existingManifest) = PluginManifest.loadAndValidate(from: destinationURL, fileManager: fileManager) {
                 existingVersion = existingManifest.version
             } else {
-                existingVersion = plugin(id: staged.manifest.id)?.manifest.version
+                existingVersion = loadedVersionByID[staged.manifest.id]
             }
         }
 
@@ -904,25 +1340,23 @@ public final class PluginManager {
         )
     }
 
-    /// 安全安装本地未打包插件目录（含 `.gotooplugin`）或 `.zip`/`.gotooplugin.zip` 归档。
-    /// 默认拒绝覆盖已安装插件（需显式传入 `allowReplace: true`）并拒绝保留的内置或 `com.gotoo.*` ID。
-    public func installPlugin(
-        from sourceURL: URL,
-        expectedSHA256: String? = nil,
-        allowReplace: Bool = false,
-        approvedPermissions: [PluginPermission]? = nil
+    private nonisolated static func commitStagedInstall(
+        _ staged: StagedPluginPackage,
+        loadedBuiltInIDs: Set<String>,
+        explicitBuiltInDirectory: URL?,
+        installedDirectoryURL: URL,
+        allowReplace: Bool,
+        fileManager: FileManager
     ) -> Result<PluginInstallResult, PluginValidationError> {
-        let staged: StagedPluginPackage
-        switch stageAndValidatePluginPackage(from: sourceURL, expectedSHA256: expectedSHA256) {
-        case .success(let pkg):
-            staged = pkg
-        case .failure(let err):
-            return .failure(err)
-        }
         defer { try? fileManager.removeItem(at: staged.stagingRoot) }
 
         let manifest = staged.manifest
-        if isReservedInstalledPluginID(manifest.id) {
+        if Self.isReservedInstalledPluginID(
+            manifest.id,
+            loadedBuiltInIDs: loadedBuiltInIDs,
+            explicitBuiltInDirectory: explicitBuiltInDirectory,
+            fileManager: fileManager
+        ) {
             return .failure(.reservedPluginID(manifest.id))
         }
 
@@ -958,14 +1392,6 @@ public final class PluginManager {
             )
         }
 
-        if let approvedPermissions {
-            settingsUpdater { settings in
-                settings.setApprovedPermissions(approvedPermissions, for: manifest.id)
-            }
-        }
-
-        reloadAll()
-
         return .success(
             PluginInstallResult(
                 pluginID: manifest.id,
@@ -977,15 +1403,31 @@ public final class PluginManager {
         )
     }
 
-    /// 仅允许卸载位于 `installedDirectoryURL` 中的 `.installed` 插件。
-    public func uninstallPlugin(id: String) -> Result<Void, PluginValidationError> {
-        guard PluginManifest.isValidPluginID(id) else {
-            return .failure(.invalidPluginID(id))
+    /// 以流式分块计算任意本地文件的 SHA-256（小写十六进制）。
+    public nonisolated static func computeSHA256(of fileURL: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try handle.read(upToCount: 65_536) ?? Data()
+            if chunk.isEmpty {
+                break
+            }
+            hasher.update(data: chunk)
         }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
 
+    private nonisolated static func performUninstall(
+        id: String,
+        installedDirectoryURL: URL,
+        existingPlugin: LoadedPlugin?,
+        fileManager: FileManager
+    ) -> Result<Void, PluginValidationError> {
         guard let canonicalInstalledDir = PrivacyGuard.canonicalFileURL(installedDirectoryURL) else {
-            if let existing = plugin(id: id) {
-                return .failure(uninstallRestrictionError(for: existing))
+            if let existing = existingPlugin {
+                return .failure(Self.uninstallRestrictionError(for: existing))
             }
             return .failure(.pluginNotFound(id))
         }
@@ -996,8 +1438,8 @@ public final class PluginManager {
         }
 
         guard fileManager.fileExists(atPath: targetURL.path) else {
-            if let existing = plugin(id: id) {
-                return .failure(uninstallRestrictionError(for: existing))
+            if let existing = existingPlugin {
+                return .failure(Self.uninstallRestrictionError(for: existing))
             }
             return .failure(.pluginNotFound(id))
         }
@@ -1018,15 +1460,10 @@ public final class PluginManager {
             )
         }
 
-        settingsUpdater { settings in
-            settings.revokeApprovedPermissions(for: id)
-        }
-
-        reloadAll()
         return .success(())
     }
 
-    private func uninstallRestrictionError(for loaded: LoadedPlugin) -> PluginValidationError {
+    private nonisolated static func uninstallRestrictionError(for loaded: LoadedPlugin) -> PluginValidationError {
         switch loaded.source {
         case .builtIn:
             return .uninstallNotAllowed(
@@ -1047,12 +1484,15 @@ public final class PluginManager {
         }
     }
 
-    private func resolveExtractedPluginRoot(in extractDir: URL) -> Result<URL, PluginValidationError> {
+    private nonisolated static func resolveExtractedPluginRoot(
+        in extractDir: URL,
+        fileManager: FileManager
+    ) -> Result<URL, PluginValidationError> {
         let directManifest = extractDir.appendingPathComponent("manifest.json")
         if fileManager.fileExists(atPath: directManifest.path) {
             return .success(extractDir)
         }
-        let candidates = immediatePluginSubdirectories(in: extractDir)
+        let candidates = Self.immediatePluginSubdirectories(in: extractDir, fileManager: fileManager)
         if candidates.count == 1,
             let only = candidates.first,
             fileManager.fileExists(atPath: only.appendingPathComponent("manifest.json").path)
@@ -1067,7 +1507,7 @@ public final class PluginManager {
     }
 
     /// 递归检查目录中全部节点（含隐藏文件与符号链接），防止符号链接越界或断裂链接逃逸。
-    public static func verifyDirectoryContainment(
+    public nonisolated static func verifyDirectoryContainment(
         rootURL: URL,
         fileManager: FileManager = .default
     ) -> Result<Void, PluginValidationError> {
@@ -1093,7 +1533,7 @@ public final class PluginManager {
 
         while let next = enumerator.nextObject() as? URL {
             guard let resolved = PrivacyGuard.canonicalFileURL(next),
-                PluginManifest.isPath(resolved, containedWithin: canonicalRoot)
+                PluginManifest.isCanonicalPath(resolved, containedWithinCanonicalRoot: canonicalRoot)
             else {
                 return .failure(.symlinkEscape(next.path))
             }
@@ -1101,46 +1541,96 @@ public final class PluginManager {
         return .success(())
     }
 
-    private static func extractZipArchive(_ archiveURL: URL, to destination: URL) -> Result<Void, PluginValidationError> {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-        process.arguments = ["-xf", archiveURL.path, "-C", destination.path]
+    private nonisolated static func extractZipArchiveAsync(
+        _ archiveURL: URL,
+        to destination: URL
+    ) async -> Result<Void, PluginValidationError> {
         var env = ProcessInfo.processInfo.environment
         env["LC_ALL"] = "en_US.UTF-8"
-        process.environment = env
 
-        let stderrPipe = Pipe()
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = stderrPipe
+        let result = await AsyncProcessRunner.run(
+            executableURL: URL(fileURLWithPath: "/usr/bin/tar"),
+            arguments: ["-xf", archiveURL.path, "-C", destination.path],
+            environment: env,
+            captureStdout: false,
+            captureStderr: true,
+            useNullStdin: true
+        )
 
-        do {
-            try process.run()
-        } catch {
+        if let launchError = result.launchError {
             DiagnosticsService.pluginLogger.error(
-                "Failed to launch tar for plugin archive: \(error.localizedDescription, privacy: .public)"
+                "Failed to launch tar for plugin archive: \(launchError.localizedDescription, privacy: .public)"
             )
             return .failure(
                 .installFailed(
                     UserFacingErrorMapper.map(
-                        error,
+                        launchError,
                         action: GotooL10n.text("plugin.manager.action.extractArchive", defaultValue: "Extract plugin archive")
                     ).inlineSummary
                 )
             )
         }
 
-        let errData = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
-        process.waitUntilExit()
-
-        guard process.terminationStatus == 0 else {
-            let errMsg = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !result.cancelled, !result.timedOut, result.terminationStatus == 0 else {
+            let errMsg = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             let fallbackMsg = String(
                 format: GotooL10n.text("plugin.manager.error.unzipFailed", defaultValue: "unzip extraction failed (exit code %lld)"),
-                Int64(process.terminationStatus)
+                Int64(result.terminationStatus)
             )
             return .failure(.installFailed(errMsg.isEmpty ? fallbackMsg : errMsg))
         }
         return .success(())
     }
+
+    private nonisolated static func extractZipArchiveSynchronouslyForCompatibility(
+        _ archiveURL: URL,
+        to destination: URL
+    ) -> Result<Void, PluginValidationError> {
+        let box = SyncBridgeBox<Result<Void, PluginValidationError>>()
+        let semaphore = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            box.value = await Self.extractZipArchiveAsync(archiveURL, to: destination)
+            semaphore.signal()
+        }
+        semaphore.wait()
+        return box.value
+            ?? .failure(
+                .installFailed(
+                    String(
+                        format: GotooL10n.text("plugin.manager.error.unzipFailed", defaultValue: "unzip extraction failed (exit code %lld)"),
+                        Int64(-1)
+                    )
+                )
+            )
+    }
+}
+
+private struct ScannedPluginEntry: Sendable {
+    let manifest: PluginManifest
+    let rootURL: URL
+    let source: PluginSource
+}
+
+private struct PluginScanSnapshot: Sendable {
+    let entries: [ScannedPluginEntry]
+    let diagnostics: [PluginLoadDiagnostic]
+    let watchedDirectories: [URL]
+    let scannedAt: Date
+}
+
+private struct StagedPluginPackage: Sendable {
+    let stagingRoot: URL
+    let pluginRoot: URL
+    let manifest: PluginManifest
+    let sha256: String?
+}
+
+private enum PreparedInstallStep: Sendable {
+    case staged(StagedPluginPackage)
+    case archiveReady(stagingRoot: URL, extractDir: URL, sha256: String)
+    case failed(PluginValidationError)
+}
+
+private final class SyncBridgeBox<T: Sendable>: @unchecked Sendable {
+    var value: T?
 }

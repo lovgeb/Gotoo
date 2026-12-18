@@ -624,7 +624,8 @@ public enum ArchiveBrowseService {
         )
     }
 
-    private static func validateSafeExtractionAsync(
+    /// 解压前异步严格（fail-closed）校验归档全部条目，使用 `AsyncProcessRunner` 避免阻塞主线程或协作线程池。
+    public static func validateSafeExtractionAsync(
         of archiveURL: URL,
         to destination: URL,
         password: String? = nil,
@@ -633,15 +634,21 @@ public enum ArchiveBrowseService {
         if Task.isCancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
+        let contextResult = await BlockingIOExecutor.run {
+            prepareArchiveContext(for: archiveURL, password: password)
+        }
         let context: ArchiveInputContext
-        switch prepareArchiveContext(for: archiveURL, password: password) {
+        switch contextResult {
         case .success(let ctx):
             context = ctx
         case .failure(let err):
             return .failure(err)
         }
         if context.kind == .zip {
-            if case .failure(let headerErr) = validateZipHeader(at: archiveURL) {
+            let headerResult = await BlockingIOExecutor.run {
+                validateZipHeader(at: archiveURL)
+            }
+            if case .failure(let headerErr) = headerResult {
                 return .failure(headerErr)
             }
         }
@@ -654,14 +661,27 @@ public enum ArchiveBrowseService {
             )
         }
         let output = await executeAsync(tarListCommandSpec(for: archiveURL))
-        return decodeTarValidationOutput(
+        let decoded = decodeTarValidationOutput(
             output,
             archiveURL: archiveURL,
             destination: destination,
             kind: context.kind,
             password: context.password,
-            allowSymlinks: allowSymlinks
+            allowSymlinks: allowSymlinks,
+            skipEncryptedZipCheck: true
         )
+        if case .failure = decoded {
+            return decoded
+        }
+        if context.kind == .zip && context.password == nil {
+            let hasEncrypted = await BlockingIOExecutor.run {
+                zipContainsEncryptedEntries(at: archiveURL)
+            }
+            if hasEncrypted {
+                return .failure(FileOpError.archivePasswordRequired(archiveName: archiveURL.lastPathComponent))
+            }
+        }
+        return .success(())
     }
 
     private static func decodeTarValidationOutput(
@@ -670,7 +690,8 @@ public enum ArchiveBrowseService {
         destination: URL,
         kind: ArchiveKind?,
         password: String?,
-        allowSymlinks: Bool
+        allowSymlinks: Bool,
+        skipEncryptedZipCheck: Bool = false
     ) -> Result<Void, FileOpError> {
         if output.cancelled {
             return .failure(FileOpError(message: "任务已取消"))
@@ -697,7 +718,7 @@ public enum ArchiveBrowseService {
         if case .failure = validationResult {
             return validationResult
         }
-        if kind == .zip && zipContainsEncryptedEntries(at: archiveURL) && password == nil {
+        if !skipEncryptedZipCheck && kind == .zip && password == nil && zipContainsEncryptedEntries(at: archiveURL) {
             return .failure(FileOpError.archivePasswordRequired(archiveName: archiveURL.lastPathComponent))
         }
         return .success(())

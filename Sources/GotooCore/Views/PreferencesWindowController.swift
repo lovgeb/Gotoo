@@ -281,7 +281,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         buildUI()
         registerForThemeUpdates()
         if PluginManager.shared.reloadGeneration == 0 {
-            PluginManager.shared.reloadAll()
+            Task { @MainActor in
+                await PluginManager.shared.ensureLoadedAsync()
+            }
         }
         refreshServiceStatusCard()
         let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -3413,7 +3415,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private func buildPluginsPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
         if PluginManager.shared.reloadGeneration == 0 {
-            PluginManager.shared.reloadAll()
+            Task { @MainActor in
+                await PluginManager.shared.ensureLoadedAsync()
+            }
         }
         var y = startY
         let cardX: CGFloat = 24
@@ -3909,7 +3913,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private func buildDeveloperPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
         if PluginManager.shared.reloadGeneration == 0 {
-            PluginManager.shared.reloadAll()
+            Task { @MainActor in
+                await PluginManager.shared.ensureLoadedAsync()
+            }
         }
         var y = startY
         let cardX: CGFloat = 24
@@ -5104,13 +5110,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func reloadPluginsClicked() {
-        PluginManager.shared.reloadAll()
-        refreshServiceStatusCard()
-        let count = PluginManager.shared.enabledPlugins.count
-        AppState.shared.setStatus(
-            String(format: GotooL10n.text("prefs.status.pluginsReloaded", defaultValue: "Plugins reloaded (%lld enabled)"), Int64(count)), severity: .info)
-        if selectedPage == .serviceHub || selectedPage == .plugins || selectedPage == .developer {
-            showPage(selectedPage, preserveScroll: true)
+        Task { @MainActor [weak self] in
+            await PluginManager.shared.reloadAllAsync()
+            guard let self else { return }
+            self.refreshServiceStatusCard()
+            let count = PluginManager.shared.enabledPlugins.count
+            AppState.shared.setStatus(
+                String(format: GotooL10n.text("prefs.status.pluginsReloaded", defaultValue: "Plugins reloaded (%lld enabled)"), Int64(count)),
+                severity: .info
+            )
+            if self.selectedPage == .serviceHub || self.selectedPage == .plugins || self.selectedPage == .developer {
+                self.showPage(self.selectedPage, preserveScroll: true)
+            }
         }
     }
 
@@ -5253,9 +5264,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         Task { @MainActor [weak self] in
             guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
             guard let self else { return }
-
             let inspection: PluginInstallInspection
-            switch PluginManager.shared.inspectPluginPackage(at: url) {
+            switch await PluginManager.shared.inspectPluginPackageAsync(at: url) {
             case .success(let result):
                 inspection = result
             case .failure(let err):
@@ -5279,7 +5289,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             )
             guard confirmed else { return }
 
-            switch PluginManager.shared.installPlugin(
+            switch await PluginManager.shared.installPluginAsync(
                 from: url,
                 expectedSHA256: inspection.sha256,
                 allowReplace: inspection.willReplaceExisting,
@@ -5350,19 +5360,25 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     @objc private func uninstallPluginClicked(_ sender: NSButton) {
         guard let raw = sender.identifier?.rawValue, raw.hasPrefix("pluginuninstall:") else { return }
         let pluginID = String(raw.dropFirst("pluginuninstall:".count))
-        switch PluginManager.shared.uninstallPlugin(id: pluginID) {
-        case .success:
-            AppState.shared.notifyPluginSettingsChanged()
-            refreshServiceStatusCard()
-            AppState.shared.setStatus(
-                String(format: GotooL10n.text("prefs.status.pluginUninstalled", defaultValue: "Uninstalled plugin: %@"), pluginID), severity: .info)
-            showPage(.plugins, preserveScroll: true)
-        case .failure(let err):
-            let mapped = UserFacingErrorMapper.map(
-                err,
-                action: GotooL10n.text("prefs.plugins.action.uninstall", defaultValue: "Uninstall plugin")
-            )
-            AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
+        Task { @MainActor [weak self] in
+            let result = await PluginManager.shared.uninstallPluginAsync(id: pluginID)
+            guard let self else { return }
+            switch result {
+            case .success:
+                AppState.shared.notifyPluginSettingsChanged()
+                self.refreshServiceStatusCard()
+                AppState.shared.setStatus(
+                    String(format: GotooL10n.text("prefs.status.pluginUninstalled", defaultValue: "Uninstalled plugin: %@"), pluginID),
+                    severity: .info
+                )
+                self.showPage(.plugins, preserveScroll: true)
+            case .failure(let err):
+                let mapped = UserFacingErrorMapper.map(
+                    err,
+                    action: GotooL10n.text("prefs.plugins.action.uninstall", defaultValue: "Uninstall plugin")
+                )
+                AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
+            }
         }
     }
 
@@ -5407,7 +5423,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let paths = urls.map(\.path)
             guard !paths.isEmpty, let self else { return }
             AppState.shared.updateSettings { $0.pluginSystem.addLocalDevPluginPaths(paths) }
-            PluginManager.shared.reloadAll()
+            await PluginManager.shared.reloadAllAsync()
             AppState.shared.notifyPluginSettingsChanged()
             self.refreshServiceStatusCard()
             self.showPage(.developer, preserveScroll: true)
@@ -5418,10 +5434,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let raw = sender.identifier?.rawValue, raw.hasPrefix("devpluginremove:") else { return }
         let targetPath = String(raw.dropFirst("devpluginremove:".count))
         AppState.shared.updateSettings { $0.pluginSystem.removeLocalDevPluginPath(targetPath) }
-        PluginManager.shared.reloadAll()
-        AppState.shared.notifyPluginSettingsChanged()
-        refreshServiceStatusCard()
-        showPage(.developer, preserveScroll: true)
+        Task { @MainActor [weak self] in
+            await PluginManager.shared.reloadAllAsync()
+            AppState.shared.notifyPluginSettingsChanged()
+            self?.refreshServiceStatusCard()
+            self?.showPage(.developer, preserveScroll: true)
+        }
     }
 
     @objc private func revealLocalDevPluginDirClicked(_ sender: NSButton) {
