@@ -15,12 +15,16 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
     private var activeScanToken: ToolOperationCancelToken?
     private var activeExecuteToken: ToolOperationCancelToken?
+    private var activeDiffToken: ToolOperationCancelToken?
     private var activeScanTask: Task<Void, Never>?
     private var activeExecuteTask: Task<Void, Never>?
+    private var activeDiffTask: Task<Void, Never>?
+    private var diffStagingDirectory: URL?
     private var scanGeneration: UInt64 = 0
     private var executeGeneration: UInt64 = 0
 
     public var onSyncCompleted: ((FolderSyncExecutionResult) -> Void)?
+    public var onOpenDiffToolSettings: (() -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
     public var appState: AppState = .shared
     public var transientServerResolver: ((UUID) -> ServerConnectionConfig?)?
@@ -43,6 +47,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private var mode: FolderSyncMode = .updateRight
     private var includeHidden = false
     private var deleteExtraneous = false
+    private var compareContentByHash = false
     private var excludePatterns: [String] = [".DS_Store", "*.tmp"]
 
     public var lastExecutionSummaryText: String { summaryLabel.stringValue }
@@ -74,6 +79,10 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private let hiddenLabel = NSTextField(labelWithString: "包含隐藏文件")
     private let deleteSwitch = GotooToggleSwitch(isOn: false)
     private let deleteLabel = NSTextField(labelWithString: "清理多余项")
+    private let compareContentSwitch = GotooToggleSwitch(isOn: false)
+    private let compareContentLabel = NSTextField(
+        labelWithString: GotooL10n.text("folderSync.option.compareContent", defaultValue: "Compare Content (SHA-256)")
+    )
     private let excludeLabel = NSTextField(labelWithString: "忽略:")
     private let excludeField = GotooCapsuleTextField(frame: .zero)
     private let rescanBtn = GotooPillButton(title: "重新扫描", symbol: "arrow.clockwise", style: .neutral)
@@ -149,7 +158,8 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             mode: mode,
             includeHidden: includeHidden,
             deleteExtraneous: (mode == .twoWay) ? false : deleteExtraneous,
-            excludePatterns: excludePatterns
+            excludePatterns: excludePatterns,
+            compareContentByHash: compareContentByHash
         )
         let left = leftEndpoint
         let right = rightEndpoint
@@ -252,9 +262,20 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         activeScanTask = nil
         activeExecuteTask?.cancel()
         activeExecuteTask = nil
+        activeDiffToken?.cancel()
+        activeDiffToken = nil
+        activeDiffTask?.cancel()
+        activeDiffTask = nil
+        cleanupDiffStagingDirectory()
         scanGeneration &+= 1
         executeGeneration &+= 1
         operationBar.stop(hide: true)
+    }
+
+    private func cleanupDiffStagingDirectory() {
+        guard let dir = diffStagingDirectory else { return }
+        diffStagingDirectory = nil
+        try? FileManager.default.removeItem(at: dir)
     }
 
     private var presetPopHeightConstraint: NSLayoutConstraint?
@@ -292,6 +313,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         rightPathLabel.textColor = theme.inkPrimary
         hiddenLabel.textColor = theme.inkSecondary
         deleteLabel.textColor = (mode == .twoWay) ? theme.inkTertiary : theme.inkSecondary
+        compareContentLabel.textColor = theme.inkSecondary
         excludeLabel.textColor = theme.inkSecondary
         summaryLabel.textColor = theme.inkTertiary
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
@@ -301,7 +323,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         listCard.needsDisplay = true
         for view: NSView in [
             presetPopUp, savePresetBtn, deletePresetBtn,
-            chooseLeftBtn, swapBtn, chooseRightBtn, modeSeg, hiddenSwitch, deleteSwitch,
+            chooseLeftBtn, swapBtn, chooseRightBtn, modeSeg, hiddenSwitch, deleteSwitch, compareContentSwitch,
             rescanBtn, selectAllBtn, deselectAllBtn, closeBtn, executeBtn,
         ] {
             view.needsDisplay = true
@@ -400,6 +422,18 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             self?.rescan()
         }
 
+        compareContentLabel.font = DesignTokens.fontSmall(11.5)
+        compareContentLabel.textColor = theme.inkSecondary
+        compareContentLabel.setContentHuggingPriority(.required, for: .horizontal)
+        compareContentSwitch.toolTip = GotooL10n.text(
+            "folderSync.option.compareContentTooltip",
+            defaultValue: "Compare equal-size files by SHA-256 digest to detect same-size edits"
+        )
+        compareContentSwitch.onToggle = { [weak self] on in
+            self?.compareContentByHash = on
+            self?.rescan()
+        }
+
         excludeLabel.font = DesignTokens.fontSmall(11.5)
         excludeLabel.textColor = theme.inkSecondary
         excludeLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -423,7 +457,8 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         for v: NSView in [
             presetLabel, presetPopUp, savePresetBtn, deletePresetBtn,
             chooseLeftBtn, leftPathLabel, swapBtn, chooseRightBtn, rightPathLabel,
-            modeSeg, hiddenSwitch, hiddenLabel, deleteSwitch, deleteLabel, excludeLabel, excludeField, rescanBtn,
+            modeSeg, hiddenSwitch, hiddenLabel, deleteSwitch, deleteLabel,
+            compareContentSwitch, compareContentLabel, excludeLabel, excludeField, rescanBtn,
         ] {
             v.translatesAutoresizingMaskIntoConstraints = false
             hc.addSubview(v)
@@ -485,7 +520,6 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
             modeSeg.topAnchor.constraint(equalTo: chooseLeftBtn.bottomAnchor, constant: 10),
             modeSeg.leadingAnchor.constraint(equalTo: hc.leadingAnchor, constant: 14),
-            modeSeg.bottomAnchor.constraint(equalTo: hc.bottomAnchor, constant: -12),
 
             hiddenSwitch.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
             hiddenSwitch.leadingAnchor.constraint(equalTo: modeSeg.trailingAnchor, constant: 12),
@@ -497,17 +531,23 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             deleteLabel.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
             deleteLabel.leadingAnchor.constraint(equalTo: deleteSwitch.trailingAnchor, constant: 5),
 
-            excludeLabel.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
-            excludeLabel.leadingAnchor.constraint(equalTo: deleteLabel.trailingAnchor, constant: 12),
-
-            excludeField.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
-            excludeField.leadingAnchor.constraint(equalTo: excludeLabel.trailingAnchor, constant: 5),
-            excludeField.trailingAnchor.constraint(equalTo: rescanBtn.leadingAnchor, constant: -8),
-            excludeField.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
-            exclH,
-
             rescanBtn.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
             rescanBtn.trailingAnchor.constraint(equalTo: hc.trailingAnchor, constant: -14),
+
+            compareContentSwitch.topAnchor.constraint(equalTo: modeSeg.bottomAnchor, constant: 8),
+            compareContentSwitch.leadingAnchor.constraint(equalTo: hc.leadingAnchor, constant: 14),
+            compareContentSwitch.bottomAnchor.constraint(equalTo: hc.bottomAnchor, constant: -12),
+            compareContentLabel.centerYAnchor.constraint(equalTo: compareContentSwitch.centerYAnchor),
+            compareContentLabel.leadingAnchor.constraint(equalTo: compareContentSwitch.trailingAnchor, constant: 5),
+
+            excludeLabel.centerYAnchor.constraint(equalTo: compareContentSwitch.centerYAnchor),
+            excludeLabel.leadingAnchor.constraint(equalTo: compareContentLabel.trailingAnchor, constant: 14),
+
+            excludeField.centerYAnchor.constraint(equalTo: compareContentSwitch.centerYAnchor),
+            excludeField.leadingAnchor.constraint(equalTo: excludeLabel.trailingAnchor, constant: 5),
+            excludeField.trailingAnchor.constraint(equalTo: hc.trailingAnchor, constant: -14),
+            excludeField.widthAnchor.constraint(greaterThanOrEqualToConstant: 140),
+            exclH,
         ])
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("sync"))
@@ -792,6 +832,8 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         deleteSwitch.isOn = deleteExtraneous
         deleteSwitch.isEnabled = (preset.mode != .twoWay)
         deleteLabel.textColor = (preset.mode == .twoWay) ? AppState.shared.resolvedTheme.inkTertiary : AppState.shared.resolvedTheme.inkSecondary
+        compareContentByHash = preset.compareContentByHash
+        compareContentSwitch.isOn = preset.compareContentByHash
         excludePatterns = preset.excludePatterns
         excludeField.stringValue = preset.excludePatterns.joined(separator: ", ")
         rescan()
@@ -835,6 +877,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 mode: self.mode,
                 includeHidden: self.includeHidden,
                 deleteExtraneous: (self.mode == .twoWay) ? false : self.deleteExtraneous,
+                compareContentByHash: self.compareContentByHash,
                 excludePatterns: patterns
             )
             if SyncPresetStore.save(preset, to: self.presetFileURL) {
@@ -1188,6 +1231,199 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             rescan(preservingSummary: summaryText)
         }
     }
+
+    private func ensureDiffStagingDirectory() throws -> URL {
+        if let existing = diffStagingDirectory, FileManager.default.fileExists(atPath: existing.path) {
+            return existing
+        }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-folder-sync-diff-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        diffStagingDirectory = dir
+        return dir
+    }
+
+    private nonisolated static func stageFileForComparison(
+        endpoint: any SyncEndpoint,
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        sideFolderName: String,
+        stagingRoot: URL,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws -> URL {
+        let segments = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
+        if let localRoot = endpoint.localRootURL {
+            let resolvedRoot = localRoot.resolvingSymlinksInPath().standardizedFileURL
+            return try FolderSyncService.validateContainedPath(
+                segments: segments,
+                under: resolvedRoot,
+                relativePath: relativePath
+            ).get()
+        }
+        let tempSource = try await endpoint.readToLocalTempFile(
+            relativePath: relativePath,
+            snapshot: snapshot,
+            isCancelled: isCancelled
+        )
+        let sideDir = stagingRoot.appendingPathComponent(sideFolderName, isDirectory: true)
+        let destURL = segments.reduce(sideDir) { partial, seg in
+            partial.appendingPathComponent(seg)
+        }
+        try FileManager.default.createDirectory(
+            at: destURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        if FileManager.default.fileExists(atPath: destURL.path) {
+            try FileManager.default.removeItem(at: destURL)
+        }
+        try FileManager.default.moveItem(at: tempSource, to: destURL)
+        let tempParent = tempSource.deletingLastPathComponent()
+        if tempParent.lastPathComponent.hasPrefix("gotoo-") {
+            try? FileManager.default.removeItem(at: tempParent)
+        }
+        return destURL
+    }
+
+    private func compareItemInDiffTool(_ item: FolderSyncItem) {
+        guard item.leftSize != nil, item.rightSize != nil else { return }
+        let settings = appState.settings
+        let probeLeft = URL(fileURLWithPath: "/tmp/left")
+        let probeRight = URL(fileURLWithPath: "/tmp/right")
+        if case .failure(let error) = DiffToolService.resolveInvocation(
+            left: probeLeft,
+            right: probeRight,
+            configuredTool: settings.diffToolPreset,
+            customCommand: settings.customDiffToolCommand
+        ) {
+            if case .notConfiguredOrInstalled = error {
+                DiffToolService.presentMissingToolAlert(window: window) { [weak self] in
+                    self?.onOpenDiffToolSettings?()
+                }
+            } else {
+                summaryLabel.setAccessibleStatus(
+                    error.localizedDescription,
+                    priority: .high,
+                    channel: .folderSync,
+                    service: announcementService,
+                    element: window
+                )
+            }
+            return
+        }
+
+        let stagingRoot: URL
+        do {
+            stagingRoot = try ensureDiffStagingDirectory()
+        } catch {
+            summaryLabel.setAccessibleStatus(
+                error.localizedDescription,
+                priority: .high,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
+            return
+        }
+
+        activeDiffToken?.cancel()
+        activeDiffTask?.cancel()
+        let token = ToolOperationCancelToken()
+        activeDiffToken = token
+
+        let leftEP = leftEndpoint
+        let rightEP = rightEndpoint
+        let leftSnap = item.leftSnapshot ?? lastPlan?.leftSnapshots[item.relativePath]
+        let rightSnap = item.rightSnapshot ?? lastPlan?.rightSnapshots[item.relativePath]
+        let configuredTool = settings.diffToolPreset
+        let customCommand = settings.customDiffToolCommand
+        let relPath = item.relativePath
+
+        if leftEP.localRootURL == nil || rightEP.localRootURL == nil {
+            summaryLabel.setAccessibleStatus(
+                String(
+                    format: GotooL10n.text(
+                        "folderSync.compare.staging",
+                        defaultValue: "Preparing files to compare \"%@\"…"
+                    ),
+                    relPath
+                ),
+                priority: .low,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
+        }
+
+        activeDiffTask = Task { @MainActor [weak self] in
+            do {
+                async let leftURLTask = Self.stageFileForComparison(
+                    endpoint: leftEP,
+                    relativePath: relPath,
+                    snapshot: leftSnap,
+                    sideFolderName: "left",
+                    stagingRoot: stagingRoot,
+                    isCancelled: token.isCancelledClosure
+                )
+                async let rightURLTask = Self.stageFileForComparison(
+                    endpoint: rightEP,
+                    relativePath: relPath,
+                    snapshot: rightSnap,
+                    sideFolderName: "right",
+                    stagingRoot: stagingRoot,
+                    isCancelled: token.isCancelledClosure
+                )
+                let (leftURL, rightURL) = try await (leftURLTask, rightURLTask)
+                guard let self, !token.isCancelled, !Task.isCancelled else { return }
+                self.activeDiffTask = nil
+                self.activeDiffToken = nil
+                switch DiffToolService.launch(
+                    left: leftURL,
+                    right: rightURL,
+                    configuredTool: configuredTool,
+                    customCommand: customCommand
+                ) {
+                case .success(let toolName):
+                    self.summaryLabel.setAccessibleStatus(
+                        String(
+                            format: GotooL10n.text(
+                                "folderSync.compare.launched",
+                                defaultValue: "Opened \"%@\" in %@"
+                            ),
+                            relPath,
+                            toolName
+                        ),
+                        priority: .low,
+                        channel: .folderSync,
+                        service: self.announcementService,
+                        element: self.window
+                    )
+                case .failure(.notConfiguredOrInstalled):
+                    DiffToolService.presentMissingToolAlert(window: self.window) { [weak self] in
+                        self?.onOpenDiffToolSettings?()
+                    }
+                case .failure(let error):
+                    self.summaryLabel.setAccessibleStatus(
+                        error.localizedDescription,
+                        priority: .high,
+                        channel: .folderSync,
+                        service: self.announcementService,
+                        element: self.window
+                    )
+                }
+            } catch {
+                guard let self, !token.isCancelled, !Task.isCancelled else { return }
+                self.activeDiffTask = nil
+                self.activeDiffToken = nil
+                self.summaryLabel.setAccessibleStatus(
+                    error.localizedDescription,
+                    priority: .high,
+                    channel: .folderSync,
+                    service: self.announcementService,
+                    element: self.window
+                )
+            }
+        }
+    }
 }
 
 extension FolderSyncWindowController: NSTableViewDataSource, NSTableViewDelegate {
@@ -1212,6 +1448,10 @@ extension FolderSyncWindowController: NSTableViewDataSource, NSTableViewDelegate
                 self.items[row].isIncluded = (action != .skip)
                 self.tableView.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
                 self.updateSummary()
+            },
+            onCompare: { [weak self] in
+                guard let self, let target = self.items[safe: row] else { return }
+                self.compareItemInDiffTool(target)
             }
         )
         return cell
@@ -1224,11 +1464,13 @@ private final class FolderSyncRowCell: NSTableCellView {
     private let pathLabel = NSTextField(labelWithString: "")
     private let metaLabel = NSTextField(labelWithString: "")
     private let statusBadge = GotooStatusBadge(frame: .zero)
+    private let compareBtn = GotooPillButton(title: "", symbol: "square.split.2x1", style: .ghost)
     private let actionPop = GotooPopUpButton(frame: .zero)
     private let divider = HairlineView(frame: .zero)
 
     private var onToggleChanged: ((Bool) -> Void)?
     private var onActionChanged: ((FolderSyncAction) -> Void)?
+    private var onCompareClicked: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1236,7 +1478,20 @@ private final class FolderSyncRowCell: NSTableCellView {
         pathLabel.lineBreakMode = .byTruncatingMiddle
         metaLabel.font = DesignTokens.fontSmall(10.5)
         metaLabel.lineBreakMode = .byTruncatingTail
-        for v: NSView in [toggle, pathLabel, metaLabel, statusBadge, actionPop, divider] {
+        compareBtn.compactIconOnly = true
+        compareBtn.horizontalPadding = 6
+        compareBtn.verticalPadding = 3
+        compareBtn.symbolPointSize = 12
+        compareBtn.toolTip = GotooL10n.text(
+            "folderSync.row.compareTooltip",
+            defaultValue: "Compare Left and Right Files in External Diff Tool"
+        )
+        compareBtn.setAccessibilityLabel(
+            GotooL10n.text("folderSync.row.compareAccessibility", defaultValue: "Compare files in external diff tool")
+        )
+        compareBtn.target = self
+        compareBtn.action = #selector(compareClicked)
+        for v: NSView in [toggle, pathLabel, metaLabel, statusBadge, compareBtn, actionPop, divider] {
             addSubview(v)
         }
         toggle.onToggle = { [weak self] on in self?.onToggleChanged?(on) }
@@ -1246,6 +1501,10 @@ private final class FolderSyncRowCell: NSTableCellView {
                 self?.onActionChanged?(act)
             }
         }
+    }
+
+    @objc private func compareClicked() {
+        onCompareClicked?()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1260,10 +1519,24 @@ private final class FolderSyncRowCell: NSTableCellView {
         let popW = max(142, ceil(popSize.width))
         let popH = min(h - 4, max(26, ceil(popSize.height)))
         actionPop.frame = NSRect(x: w - 12 - popW, y: floor((h - popH) / 2), width: popW, height: popH)
+        let compareSide: CGFloat = 26
+        let badgeRightEdge: CGFloat
+        if !compareBtn.isHidden {
+            compareBtn.frame = NSRect(
+                x: actionPop.frame.minX - 6 - compareSide,
+                y: floor((h - compareSide) / 2),
+                width: compareSide,
+                height: compareSide
+            )
+            badgeRightEdge = compareBtn.frame.minX - 6
+        } else {
+            compareBtn.frame = .zero
+            badgeRightEdge = actionPop.frame.minX - 8
+        }
         let badgeSize = statusBadge.intrinsicContentSize
         let badgeW = max(60, ceil(badgeSize.width))
         let badgeH = max(18, ceil(badgeSize.height))
-        statusBadge.frame = NSRect(x: actionPop.frame.minX - 8 - badgeW, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
+        statusBadge.frame = NSRect(x: badgeRightEdge - badgeW, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
         let textX: CGFloat = 42
         let textW = max(80, statusBadge.frame.minX - textX - 10)
         let pathH = max(16, ceil(pathLabel.intrinsicContentSize.height))
@@ -1281,10 +1554,12 @@ private final class FolderSyncRowCell: NSTableCellView {
         theme: ResolvedTheme,
         isLastRow: Bool,
         onToggle: @escaping (Bool) -> Void,
-        onSelectAction: @escaping (FolderSyncAction) -> Void
+        onSelectAction: @escaping (FolderSyncAction) -> Void,
+        onCompare: @escaping () -> Void
     ) {
         self.onToggleChanged = onToggle
         self.onActionChanged = onSelectAction
+        self.onCompareClicked = onCompare
         divider.isHidden = isLastRow
         divider.lineColor = theme.hairline.scalingAlpha(by: 0.55)
         toggle.isChecked = item.isIncluded
@@ -1296,12 +1571,16 @@ private final class FolderSyncRowCell: NSTableCellView {
         metaLabel.stringValue = "左：\(lTxt)  ·  右：\(rTxt)"
         metaLabel.textColor = theme.inkTertiary
 
+        let hasBothSides = item.leftSize != nil && item.rightSize != nil
+        compareBtn.isHidden = !hasBothSides
+        compareBtn.needsDisplay = true
+
         let badgeColor: NSColor
         switch item.status {
         case .onlyLeft: badgeColor = theme.accent
         case .onlyRight: badgeColor = .systemTeal
         case .leftNewer, .rightNewer: badgeColor = theme.success
-        case .sizeDiff: badgeColor = theme.warning
+        case .sizeDiff, .contentDiff: badgeColor = theme.warning
         case .conflict: badgeColor = theme.danger
         }
         statusBadge.configure(text: item.status.localizedTitle, tint: badgeColor)

@@ -446,6 +446,8 @@ public struct UserSettings: Codable, Sendable {
 
     public var newFileTemplates: [NewFileTemplate] = NewFileTemplate.builtInDefaults
     public var customEditorApp: String = ""
+    public var diffToolPreset: String = ""
+    public var customDiffToolCommand: String = ""
     public var quickLaunchItems: [QuickLaunchItem] = []
     public var fileColoringEnabled: Bool = false
     public var fileColoringIgnoreSelected: Bool = true
@@ -484,7 +486,7 @@ public struct UserSettings: Codable, Sendable {
         case showCloudLocations, showVolumesSection, showRemoteLocations
         case hiddenSidebarItemIDs, showHiddenSidebarItems
         case visibleListColumns, autoCloseListColumns, calculateAllFolderSizes
-        case newFileTemplates, customEditorApp, quickLaunchItems
+        case newFileTemplates, customEditorApp, diffToolPreset, customDiffToolCommand, quickLaunchItems
         case fileColoringEnabled, fileColoringIgnoreSelected, fileColorRules
         case autoInstallAppPackages, autoEjectAfterAppInstall
         case autoStashNewItems, autoStashDirectories
@@ -633,6 +635,10 @@ public struct UserSettings: Codable, Sendable {
 
         newFileTemplates = try c.decodeIfPresent([NewFileTemplate].self, forKey: .newFileTemplates) ?? NewFileTemplate.builtInDefaults
         customEditorApp = try c.decodeIfPresent(String.self, forKey: .customEditorApp) ?? ""
+        diffToolPreset = (try c.decodeIfPresent(String.self, forKey: .diffToolPreset) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        customDiffToolCommand = (try c.decodeIfPresent(String.self, forKey: .customDiffToolCommand) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         quickLaunchItems = try c.decodeIfPresent([QuickLaunchItem].self, forKey: .quickLaunchItems) ?? []
         fileColoringEnabled = try c.decodeIfPresent(Bool.self, forKey: .fileColoringEnabled) ?? false
         fileColoringIgnoreSelected = try c.decodeIfPresent(Bool.self, forKey: .fileColoringIgnoreSelected) ?? true

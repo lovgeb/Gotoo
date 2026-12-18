@@ -105,6 +105,7 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
     public var mode: FolderSyncMode
     public var includeHidden: Bool
     public var deleteExtraneous: Bool
+    public var compareContentByHash: Bool
     public var excludePatterns: [String]
     public var createdAt: Date
 
@@ -116,6 +117,7 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         mode: FolderSyncMode = .updateRight,
         includeHidden: Bool = false,
         deleteExtraneous: Bool = false,
+        compareContentByHash: Bool = false,
         excludePatterns: [String] = [".DS_Store", "*.tmp"],
         createdAt: Date = Date()
     ) {
@@ -126,6 +128,7 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         self.mode = mode
         self.includeHidden = includeHidden
         self.deleteExtraneous = deleteExtraneous
+        self.compareContentByHash = compareContentByHash
         self.excludePatterns = excludePatterns
         self.createdAt = createdAt
     }
@@ -138,6 +141,7 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         case mode
         case includeHidden
         case deleteExtraneous
+        case compareContentByHash
         case excludePatterns
         case createdAt
     }
@@ -151,6 +155,7 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         mode = try c.decodeIfPresent(FolderSyncMode.self, forKey: .mode) ?? .updateRight
         includeHidden = try c.decodeIfPresent(Bool.self, forKey: .includeHidden) ?? false
         deleteExtraneous = try c.decodeIfPresent(Bool.self, forKey: .deleteExtraneous) ?? false
+        compareContentByHash = try c.decodeIfPresent(Bool.self, forKey: .compareContentByHash) ?? false
         excludePatterns = try c.decodeIfPresent([String].self, forKey: .excludePatterns) ?? [".DS_Store", "*.tmp"]
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
     }

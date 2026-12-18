@@ -1980,6 +1980,38 @@
         }
       }
     },
+    "contextMenu.compare": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compare"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对比文件"
+          }
+        }
+      }
+    },
+    "contextMenu.compareWithOtherPane": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compare with Other Pane"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "与另一窗格对比"
+          }
+        }
+      }
+    },
     "contextMenu.compressOptions": {
       "localizations": {
         "en": {
@@ -3516,6 +3548,214 @@
         }
       }
     },
+    "diffTool.alert.missingMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install a supported diff tool (such as Kaleidoscope, Beyond Compare, FileMerge, Araxis Merge, VS Code, or Cursor) or configure a custom diff command in General Settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请安装支持的对比工具（如 Kaleidoscope、Beyond Compare、FileMerge、Araxis Merge、VS Code 或 Cursor），或在通用设置中配置自定义对比命令。"
+          }
+        }
+      }
+    },
+    "diffTool.alert.missingTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No External Diff Tool Configured"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未配置外部对比工具"
+          }
+        }
+      }
+    },
+    "diffTool.alert.openSettings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open General Settings…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开通用设置…"
+          }
+        }
+      }
+    },
+    "diffTool.error.executableNotFound": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diff tool executable not found: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到对比工具可执行文件：%@"
+          }
+        }
+      }
+    },
+    "diffTool.error.invalidCustomCommand": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid custom diff command: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义对比命令无效：%@"
+          }
+        }
+      }
+    },
+    "diffTool.error.launchFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to launch external diff tool: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动外部对比工具失败：%@"
+          }
+        }
+      }
+    },
+    "diffTool.error.missingPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom command must include both $left and $right placeholders, or neither."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义命令必须同时包含 $left 和 $right 占位符，或均不填写。"
+          }
+        }
+      }
+    },
+    "diffTool.error.notConfiguredOrInstalled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No external diff tool is installed or configured."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未检测到已安装或已配置的外部对比工具。"
+          }
+        }
+      }
+    },
+    "diffTool.error.unsupportedNonLocalFile": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot compare non-local item directly: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法直接对比非本地文件：%@"
+          }
+        }
+      }
+    },
+    "diffTool.error.unterminatedQuote": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unterminated quote or escape sequence"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存在未闭合的引号或转义字符"
+          }
+        }
+      }
+    },
+    "diffTool.status.launched": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opened comparison in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 %@ 中打开对比"
+          }
+        }
+      }
+    },
+    "diffTool.status.noOtherPaneMatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching or selected local file found in the other pane"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一窗格中未找到同名或选中的本地文件"
+          }
+        }
+      }
+    },
+    "diffTool.status.selectTwoFiles": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select two local files to compare"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择两个本地文件进行对比"
+          }
+        }
+      }
+    },
     "dirLoad.error.notADirectory.detail": {
       "localizations": {
         "en": {
@@ -4348,6 +4588,134 @@
         }
       }
     },
+    "enum.diffToolPreset.araxisMerge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Araxis Merge"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Araxis Merge"
+          }
+        }
+      }
+    },
+    "enum.diffToolPreset.auto": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-Detect"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动检测"
+          }
+        }
+      }
+    },
+    "enum.diffToolPreset.beyondCompare": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beyond Compare (bcomp)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beyond Compare (bcomp)"
+          }
+        }
+      }
+    },
+    "enum.diffToolPreset.cursor": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cursor"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cursor"
+          }
+        }
+      }
+    },
+    "enum.diffToolPreset.custom": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义命令"
+          }
+        }
+      }
+    },
+    "enum.diffToolPreset.fileMerge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FileMerge (opendiff)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FileMerge (opendiff)"
+          }
+        }
+      }
+    },
+    "enum.diffToolPreset.kaleidoscope": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kaleidoscope (ksdiff)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kaleidoscope (ksdiff)"
+          }
+        }
+      }
+    },
+    "enum.diffToolPreset.vsCode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visual Studio Code"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visual Studio Code"
+          }
+        }
+      }
+    },
     "enum.fileColorRuleTarget.any": {
       "localizations": {
         "en": {
@@ -4600,6 +4968,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "冲突"
+          }
+        }
+      }
+    },
+    "enum.folderSyncDiffStatus.contentDiff": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Content Differs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容不同"
           }
         }
       }
@@ -5537,13 +5921,29 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Different Content or Size"
+            "value": "Different Size or Date"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "内容或大小不同"
+            "value": "大小或日期不同"
+          }
+        }
+      }
+    },
+    "enum.syncCompareCriterion.differentContent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Different Content (SHA-256)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容不同 (SHA-256)"
           }
         }
       }
@@ -8625,6 +9025,38 @@
         }
       }
     },
+    "fileTools.syncSelect.comparingContent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comparing file contents (SHA-256)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在对比文件内容 (SHA-256)…"
+          }
+        }
+      }
+    },
+    "fileTools.syncSelect.completed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync select complete: Left %lld / Right %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步选择完成：左 %lld 项 / 右 %lld 项"
+          }
+        }
+      }
+    },
     "fileTools.syncSelect.description": {
       "localizations": {
         "en": {
@@ -8657,6 +9089,38 @@
         }
       }
     },
+    "folderSync.compare.launched": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opened \"%@\" in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 %2$@ 中打开「%1$@」对比"
+          }
+        }
+      }
+    },
+    "folderSync.compare.staging": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing files to compare \"%@\"…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在准备对比「%@」所需的文件…"
+          }
+        }
+      }
+    },
     "folderSync.journal.transactionTitle": {
       "localizations": {
         "en": {
@@ -8669,6 +9133,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "文件夹同步：%@ ⇄ %@"
+          }
+        }
+      }
+    },
+    "folderSync.option.compareContent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compare Content (SHA-256)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按内容对比 (SHA-256)"
+          }
+        }
+      }
+    },
+    "folderSync.option.compareContentTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compare equal-size files by SHA-256 digest to detect same-size edits"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对大小相同的文件计算 SHA-256 摘要，以检测同尺寸修改"
+          }
+        }
+      }
+    },
+    "folderSync.row.compareAccessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compare files in external diff tool"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在外部对比工具中对比文件"
+          }
+        }
+      }
+    },
+    "folderSync.row.compareTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compare Left and Right Files in External Diff Tool"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在外部对比工具中对比左右文件"
           }
         }
       }
@@ -15816,6 +16344,150 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在更新系统默认文件管理设置…"
+          }
+        }
+      }
+    },
+    "prefs.general.diffTool.autoDetected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-Detect (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动检测 (%@)"
+          }
+        }
+      }
+    },
+    "prefs.general.diffTool.autoNone": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-Detect (None Found)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动检测（未检测到）"
+          }
+        }
+      }
+    },
+    "prefs.general.diffTool.customCmdPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. /usr/local/bin/ksdiff $left $right"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：/usr/local/bin/ksdiff $left $right"
+          }
+        }
+      }
+    },
+    "prefs.general.diffTool.customCmdSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supports $left and $right placeholders; executed directly without shell interpolation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持 $left 与 $right 占位符；直接以参数数组启动，不经 Shell 拼接"
+          }
+        }
+      }
+    },
+    "prefs.general.diffTool.customCmdTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom Diff Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义对比命令"
+          }
+        }
+      }
+    },
+    "prefs.general.diffTool.customEmptySub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a custom CLI command with $left and $right below"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在下方输入包含 $left 与 $right 的自定义命令"
+          }
+        }
+      }
+    },
+    "prefs.general.diffTool.customOption": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义命令"
+          }
+        }
+      }
+    },
+    "prefs.general.diffTool.noneSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No supported diff tool detected (Kaleidoscope, Beyond Compare, FileMerge, Araxis Merge, VS Code, Cursor)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未检测到支持的对比工具（Kaleidoscope、Beyond Compare、FileMerge、Araxis Merge、VS Code、Cursor）"
+          }
+        }
+      }
+    },
+    "prefs.general.diffTool.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External Diff Tool"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部对比工具"
           }
         }
       }
