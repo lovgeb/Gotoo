@@ -677,9 +677,9 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         let labelFont = DesignTokens.fontSmall(11.5)
         let labelLineH = ceil(labelFont.ascender - labelFont.descender + labelFont.leading)
         let formLabelH = max(DesignTokens.scaledDimension(16), labelLineH + 2)
-        let rowGap: CGFloat = 8
+        let rowGap: CGFloat = scale <= 1.0 ? 6 : 8
         let rowStep = fieldH + rowGap
-        let subRowGap: CGFloat = 4
+        let subRowGap: CGFloat = scale <= 1.0 ? 2 : 4
         let subRowStep = fieldH + subRowGap
 
         let googleOAuthBtnH = max(DesignTokens.scaledDimension(26), ceil(googleOAuthBtn.intrinsicContentSize.height))
@@ -719,18 +719,18 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         let advH: CGFloat = showAdvancedSection ? (fieldH + 12) : 0
 
         let googleFormH: CGFloat =
-            2 + fieldH
+            fieldH
             + rowGap + googleOAuthBtnH
-            + 6 + gCustomToggleH
+            + (scale <= 1.0 ? 4 : 6) + gCustomToggleH
             + (showGoogleGuide ? (compactGap + googleGuideH) : 0)
             + (showGoogleCustomOAuthSection ? (compactGap + googleCustomOAuthH) : 0)
             + compactGap + gManualToggleH
             + (showGoogleManualSection ? (compactGap + googleManualH) : 0)
 
         let panFormH: CGFloat =
-            2 + 3 * fieldH + 2 * rowGap
+            3 * fieldH + 2 * rowGap
             + rowGap + panAuthBtnH
-            + 6 + pGuideBtnH
+            + (scale <= 1.0 ? 4 : 6) + pGuideBtnH
             + compactGap + pManualToggleH
             + (showPanManualSection ? (compactGap + panManualH) : 0)
 
@@ -752,8 +752,8 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         let quotaH = max(DesignTokens.scaledDimension(15), quotaLineH + 2)
         let statusCardH: CGFloat =
             hasQuota
-            ? max(DesignTokens.scaledDimension(48), statusTextH + quotaH + 10)
-            : max(DesignTokens.scaledDimension(32), statusTextH + 8)
+            ? max(DesignTokens.scaledDimension(48), statusTextH + quotaH + 8)
+            : max(DesignTokens.scaledDimension(32), statusTextH + 4)
 
         let footerBtnH = max(
             DesignTokens.scaledDimension(28),
@@ -762,17 +762,22 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                 max(ceil(cancelBtn.intrinsicContentSize.height), ceil(saveBtn.intrinsicContentSize.height))
             )
         )
-        let footerH = footerBtnH + 18
-        let footerAreaH = footerH + 2
+        let footerPad: CGFloat = scale <= 1.0 ? 14 : 18
+        let footerH = footerBtnH + footerPad
+        let footerAreaH = footerH
 
+        let cardPadV: CGFloat = scale <= 1.0 ? 6 : 8
+        let colorGap: CGFloat = scale <= 1.0 ? 4 : 6
+        let statusGap: CGFloat = scale <= 1.0 ? 4 : 6
+        let topPad: CGFloat = scale <= 1.0 ? 8 : 10
         let cardContentH: CGFloat =
-            8 + formH
+            cardPadV + formH
             + compactGap + advToggleH
             + (showAdvancedSection ? (compactGap + advH) : 0)
-            + 6 + colorRowH
-            + 8
-        let topAreaH: CGFloat = 10 + segH + 10
-        let contentH: CGFloat = topAreaH + cardContentH + 6 + statusCardH + footerAreaH
+            + colorGap + colorRowH
+            + cardPadV
+        let topAreaH: CGFloat = topPad + segH + topPad
+        let contentH: CGFloat = topAreaH + cardContentH + statusGap + statusCardH + footerAreaH
         let targetFrameSize = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: W, height: contentH)).size
 
         var frame = win.frame
@@ -800,14 +805,14 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         }
 
         let ch = content.bounds.height
-        var y = ch - 10 - segH
+        var y = ch - topPad - segH
 
         providerSegmented.frame = NSRect(x: 16, y: y, width: W - 32, height: segH)
-        y -= 10
+        y -= topPad
 
         let cardBottom = y - cardContentH
         formCard.frame = NSRect(x: 16, y: cardBottom, width: W - 32, height: cardContentH)
-        y -= 8
+        y -= cardPadV
 
         // 表单区域
         googleFormBox.isHidden = (selectedProvider != .googleDrive)
@@ -829,11 +834,11 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                 rowStep: rowStep,
                 theme: theme
             )
-            var gy = formH - 2 - fieldH - rowGap - googleOAuthBtnH
+            var gy = formH - fieldH - rowGap - googleOAuthBtnH
             let gOAuthW = min(fieldW, max(DesignTokens.scaledDimension(226), ceil(googleOAuthBtn.intrinsicContentSize.width)))
             googleOAuthBtn.frame = NSRect(x: fieldX, y: gy, width: gOAuthW, height: googleOAuthBtnH)
 
-            gy -= (6 + gCustomToggleH)
+            gy -= ((scale <= 1.0 ? 4 : 6) + gCustomToggleH)
             let gCustomW = min(fieldW, max(minTarget, ceil(googleCustomOAuthToggleBtn.intrinsicContentSize.width)))
             googleCustomOAuthToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gCustomW, height: gCustomToggleH)
 
@@ -901,11 +906,11 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                 rowStep: rowStep,
                 theme: theme
             )
-            var py = formH - 2 - 3 * fieldH - 2 * rowGap - rowGap - panAuthBtnH
+            var py = formH - 3 * fieldH - 2 * rowGap - rowGap - panAuthBtnH
             let pAuthW = min(fieldW, max(DesignTokens.scaledDimension(196), ceil(panAuthBtn.intrinsicContentSize.width)))
             panAuthBtn.frame = NSRect(x: fieldX, y: py, width: pAuthW, height: panAuthBtnH)
 
-            py -= (6 + pGuideBtnH)
+            py -= ((scale <= 1.0 ? 4 : 6) + pGuideBtnH)
             let pGuideW = min(fieldW, max(minTarget, ceil(panGuideBtn.intrinsicContentSize.width)))
             panGuideBtn.frame = NSRect(x: fieldX - 4, y: py, width: pGuideW, height: pGuideBtnH)
 
@@ -954,7 +959,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
             )
         }
 
-        y -= (6 + colorRowH)
+        y -= (colorGap + colorRowH)
         colorLabel.frame = NSRect(
             x: labelX,
             y: y + floor((colorRowH - formLabelH) / 2),
@@ -968,7 +973,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
             height: colorStackH
         )
 
-        let statusY = cardBottom - 6 - statusCardH
+        let statusY = cardBottom - statusGap - statusCardH
         statusCard.frame = NSRect(x: 16, y: statusY, width: W - 32, height: statusCardH)
         if hasQuota {
             quotaLabel.isHidden = false
@@ -1010,7 +1015,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         theme: ResolvedTheme
     ) {
         container.subviews.filter { ($0 as? NSTextField)?.isEditable == false }.forEach { $0.removeFromSuperview() }
-        var rowY = container.bounds.height - 2 - fieldH
+        var rowY = container.bounds.height - fieldH
         let labelOffsetY = floor((fieldH - labelH) / 2)
         for (title, field) in rows {
             let lbl = makeFormLabel(title)

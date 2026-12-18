@@ -216,8 +216,17 @@ internal enum ResumablePTYTransferRunner {
         process.terminationHandler = { _ in finishSem.signal() }
 
         do {
-            onProcessCreated?(process)
+            if isCancelled() {
+                errPipe?.fileHandleForReading.readabilityHandler = nil
+                try? errPipe?.fileHandleForReading.close()
+                try? errPipe?.fileHandleForWriting.close()
+                try? inPipe?.fileHandleForReading.close()
+                try? inPipe?.fileHandleForWriting.close()
+                try? fallbackPipe?.fileHandleForWriting.close()
+                return .finished(.failure(FileOpError(message: configuration.cancelledMessage)))
+            }
             try process.run()
+            onProcessCreated?(process)
             if let slaveHandle {
                 try? slaveHandle.close()
             }

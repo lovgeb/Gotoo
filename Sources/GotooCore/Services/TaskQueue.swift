@@ -416,7 +416,9 @@ public final class TaskQueue {
             activeProcess = process
             subprocessPauseMode = pauseMode
             if isCancelled {
-                process.terminate()
+                if process.isRunning {
+                    process.terminate()
+                }
             } else if isPaused && process.isRunning && process.processIdentifier > 0 {
                 switch pauseMode {
                 case .signal:

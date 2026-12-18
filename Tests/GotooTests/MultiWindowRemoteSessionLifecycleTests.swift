@@ -104,6 +104,7 @@ struct MultiWindowRemoteSessionLifecycleTests {
             for task in TaskQueue.shared.tasks where !existingTaskIDs.contains(task.id) {
                 TaskQueue.shared.cancel(task)
             }
+            TaskQueue.shared.clearFinished()
             RemoteEditSessionWatcher.shared.stopAll()
             RemotePreviewCache.shared.clearAll()
             manager.resetForTesting()
@@ -195,6 +196,11 @@ struct MultiWindowRemoteSessionLifecycleTests {
         #expect(enqueuedUpload != nil)
         if let enqueuedUpload {
             TaskQueue.shared.cancel(enqueuedUpload)
+            let deadline = Date().addingTimeInterval(2.0)
+            while enqueuedUpload.state.isActive && Date() < deadline {
+                try await Task.sleep(nanoseconds: 25_000_000)
+            }
+            TaskQueue.shared.clearFinished()
         }
 
         // 4. Closing the final open window leaves zero tracked pane IDs in watcher and preview cache.
@@ -234,6 +240,7 @@ struct MultiWindowRemoteSessionLifecycleTests {
             for task in TaskQueue.shared.tasks where !existingTaskIDs.contains(task.id) {
                 TaskQueue.shared.cancel(task)
             }
+            TaskQueue.shared.clearFinished()
             RemoteEditSessionWatcher.shared.stopAll()
             RemotePreviewCache.shared.clearAll()
             manager.resetForTesting()
@@ -367,6 +374,7 @@ struct MultiWindowRemoteSessionLifecycleTests {
         manager.resetForTesting()
 
         let (state1, dir1) = try makeIsolatedState(name: "mcp-win1")
+        state1.updateSettings { $0.ai.indexedRoots = [dir1.path] }
         let (state2, dir2) = try makeIsolatedState(name: "mcp-win2")
         let controller1 = makeController(state: state1, folderURL: dir1)
         var controller2: MainWindowController? = makeController(state: state2, folderURL: dir2)

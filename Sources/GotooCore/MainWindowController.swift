@@ -216,6 +216,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var activeSaveBackUploadPaths: Set<String> = []
     internal var onRemoteEditSavedObservedForTesting: ((RemoteEditSession) -> Void)?
     private var pendingSaveBackSessionsByPath: [String: RemoteEditSession] = [:]
+    nonisolated(unsafe) private var pruneRemoteSessionsWork: DispatchWorkItem?
 
     internal private(set) var syncWorkspaceCountForTesting: Int = 0
     internal private(set) var reloadAllVisiblePanesCountForTesting: Int = 0
@@ -291,6 +292,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     deinit {
         splitSaveDebounceWork?.cancel()
         workspaceSwitcherSyncDebounceWork?.cancel()
+        pruneRemoteSessionsWork?.cancel()
         sidebarSnapTimer?.cancel()
         sidebarSnapTimer = nil
         bottomAIAnimTimer?.cancel()
@@ -714,6 +716,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         splitSaveDebounceWork = nil
         workspaceSwitcherSyncDebounceWork?.cancel()
         workspaceSwitcherSyncDebounceWork = nil
+        pruneRemoteSessionsWork?.cancel()
+        pruneRemoteSessionsWork = nil
         cancelSidebarSnapAnimation()
         cancelRemoteQuickLookDownload()
         archiveQuickLookTask?.cancel()
@@ -2934,7 +2938,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         updateEmbeddedTerminalDirectoryIfNeeded(pane: tab.activePane)
         refreshFolderBriefForVisiblePanes(tab: tab)
         refreshSpatialClustersIfNeeded(tab: tab)
-        pruneClosedRemoteSessions()
+        schedulePruneClosedRemoteSessions()
         publishExternalContext()
     }
 
@@ -9324,8 +9328,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func pruneClosedRemoteSessions() {
-        GotooWindowManager.shared.pruneClosedRemoteSessions()
+    private func schedulePruneClosedRemoteSessions() {
+        pruneRemoteSessionsWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pruneRemoteSessionsWork = nil
+                GotooWindowManager.shared.pruneClosedRemoteSessions()
+            }
+        }
+        pruneRemoteSessionsWork = work
+        DispatchQueue.main.async(execute: work)
     }
 
     internal func handleIncomingExternalPlan(_ plan: AIActionPlan) {
@@ -13655,6 +13668,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func syncWorkspaceSwitcher() {
         workspaceSwitcherSyncDebounceWork?.cancel()
         workspaceSwitcherSyncDebounceWork = nil
+        pruneRemoteSessionsWork?.cancel()
+        pruneRemoteSessionsWork = nil
         workspaceSwitcherSyncCountForTesting += 1
         let summary = currentWorkspaceChangeSummary()
         if let activeWS = state.activeWorkspace {
