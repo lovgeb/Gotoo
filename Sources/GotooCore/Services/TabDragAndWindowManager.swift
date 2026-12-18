@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GotooAI
 
 public enum TabDragDestination: Equatable, Sendable {
     case none
@@ -579,12 +580,29 @@ public final class GotooWindowManager {
     private var entries: [ObjectIdentifier: WeakEntry] = [:]
     private var managedControllers: [ObjectIdentifier: MainWindowController] = [:]
     private var nextRegistrationOrder = 0
+    private var hasInstalledSharedCallbacks = false
 
     internal var windowControllerFactoryForTesting: ((AppState) -> MainWindowController)?
 
     private init() {}
 
+    public func installSharedCallbacksIfNeeded() {
+        guard !hasInstalledSharedCallbacks else { return }
+        hasInstalledSharedCallbacks = true
+
+        RemoteEditSessionWatcher.shared.onSaveDetected = { [weak self] session in
+            self?.routeRemoteEditSaved(session)
+        }
+        FileDragDrop.transientServerResolver = { [weak self] entry in
+            self?.resolveTransientServerConfig(for: entry)
+        }
+        SystemIntegrationService.shared.onIncomingExternalPlan = { [weak self] plan in
+            self?.routeIncomingExternalPlan(plan)
+        }
+    }
+
     public func register(_ controller: MainWindowController) {
+        installSharedCallbacksIfNeeded()
         compact()
         let id = ObjectIdentifier(controller)
         if entries[id] != nil { return }
@@ -650,6 +668,52 @@ public final class GotooWindowManager {
     public func controller(for state: AppState) -> MainWindowController? {
         compact()
         return entries.values.compactMap(\.controller).first { $0.state === state }
+    }
+
+    public var allOpenPaneIDs: Set<UUID> {
+        Set(allControllers.flatMap { $0.state.tabs.flatMap(\.panes).map(\.id) })
+    }
+
+    public func controller(containingPaneID paneID: UUID) -> MainWindowController? {
+        allControllers.first { controller in
+            controller.state.tabs.contains { tab in
+                tab.panes.contains { $0.id == paneID }
+            }
+        }
+    }
+
+    public func pruneClosedRemoteSessions() {
+        let openPaneIDs = allOpenPaneIDs
+        let watchedPaneIDs = RemoteEditSessionWatcher.shared.trackedPaneIDs
+        for paneID in watchedPaneIDs where !openPaneIDs.contains(paneID) {
+            RemoteEditSessionWatcher.shared.stopSessions(forPane: paneID)
+        }
+        let cachedPaneIDs = RemotePreviewCache.shared.trackedSessionIDs
+        for paneID in cachedPaneIDs where !openPaneIDs.contains(paneID) {
+            RemotePreviewCache.shared.evictSession(paneID)
+        }
+    }
+
+    internal func routeRemoteEditSaved(_ session: RemoteEditSession) {
+        let targetController = controller(containingPaneID: session.paneID) ?? primaryController
+        targetController?.handleRemoteEditSaved(session)
+    }
+
+    internal func resolveTransientServerConfig(for entry: FileEntry) -> ServerConnectionConfig? {
+        let active = activeController
+        if let active, let config = active.resolveTransientServerConfig(for: entry) {
+            return config
+        }
+        for controller in allControllers where controller !== active {
+            if let config = controller.resolveTransientServerConfig(for: entry) {
+                return config
+            }
+        }
+        return nil
+    }
+
+    internal func routeIncomingExternalPlan(_ plan: AIActionPlan) {
+        primaryController?.handleIncomingExternalPlan(plan)
     }
 
     @discardableResult
@@ -768,6 +832,7 @@ public final class GotooWindowManager {
         entries.removeAll()
         managedControllers.removeAll()
         nextRegistrationOrder = 0
+        hasInstalledSharedCallbacks = false
         windowControllerFactoryForTesting = nil
     }
 
