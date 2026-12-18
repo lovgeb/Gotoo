@@ -109,6 +109,7 @@
     toastMessage: document.getElementById("toast-message"),
     toastAction: document.getElementById("toast-action"),
     toastClose: document.getElementById("toast-close"),
+    calcSrStatus: document.getElementById("calc-sr-status"),
     canvasScroll: document.getElementById("canvas-scroll"),
     sheetGrid: document.getElementById("sheet-grid"),
     gutterCol: document.getElementById("gutter-col"),
@@ -173,9 +174,12 @@
     toastTimer: null,
     toastDuration: 4800,
     toastActionHandler: null,
+    toastHovered: false,
+    toastFocused: false,
     draftSaveTimer: null,
     boundDirtySaveTimer: null,
     totalCopyTimer: null,
+    srStatusTimer: null,
     rowCopyTimers: new Map(),
     lastShortcutStamp: { sig: "", time: 0 },
     syncRafId: 0,
@@ -592,7 +596,8 @@
   function updateFolderPillUI() {
     const target = getResolvedTargetDirectory();
     const maxLen = state.widthTier === "compact" ? 10 : state.widthTier === "medium" ? 13 : 18;
-    els.folderName.textContent = middleTruncate(target.displayName, maxLen);
+    const visibleName = middleTruncate(target.displayName, maxLen);
+    els.folderName.textContent = visibleName;
 
     const pathDesc = target.path || t("toolbar.folderPill.defaultPath");
     const modeDesc =
@@ -605,6 +610,13 @@
       path: pathDesc,
       mode: modeDesc,
     });
+    els.folderPill.setAttribute(
+      "aria-label",
+      t("toolbar.folderPill.ariaDynamic", {
+        name: visibleName,
+        mode: modeDesc,
+      })
+    );
 
     const followItem = els.moreMenu.querySelector('[data-action="follow-active-dir"]');
     if (followItem) {
@@ -657,11 +669,16 @@
         path: state.boundFile.path,
         status: statusText,
       });
+      const fileAriaKey = state.boundFile.readOnly
+        ? state.isDirty
+          ? "toolbar.filePill.ariaCurrentReadonlyDirty"
+          : "toolbar.filePill.ariaCurrentReadonly"
+        : state.isDirty
+          ? "toolbar.filePill.ariaCurrentDirty"
+          : "toolbar.filePill.ariaCurrent";
       els.filePill.setAttribute(
         "aria-label",
-        state.isDirty
-          ? t("toolbar.filePill.ariaCurrentDirty", { name: state.boundFile.fileName })
-          : t("toolbar.filePill.ariaCurrent", { name: state.boundFile.fileName })
+        t(fileAriaKey, { name: displayFileName })
       );
 
       els.btnSave.classList.toggle("is-dirty", state.isDirty && !state.boundFile.readOnly);
@@ -888,7 +905,7 @@
       hideToast();
     }
 
-    closePopovers();
+    closePopovers({ restoreFocus: false });
     updateDocumentModeUI();
     renderSheet();
     reportDirtyStateToHost();
@@ -1181,11 +1198,31 @@
 
   // ---- Toast Feedback ----
 
-  function hideToast() {
+  function pauseToastTimer() {
     if (state.toastTimer) {
       clearTimeout(state.toastTimer);
       state.toastTimer = null;
     }
+  }
+
+  function resumeToastTimer() {
+    if (
+      !els.toastBar.hidden &&
+      state.toastDuration > 0 &&
+      !state.toastTimer &&
+      !state.toastHovered &&
+      !state.toastFocused
+    ) {
+      state.toastTimer = setTimeout(() => {
+        hideToast();
+      }, Math.min(2500, state.toastDuration));
+    }
+  }
+
+  function hideToast() {
+    pauseToastTimer();
+    state.toastHovered = false;
+    state.toastFocused = false;
     state.toastActionHandler = null;
     els.toastBar.hidden = true;
     els.toastBar.classList.remove("is-error");
@@ -1193,10 +1230,7 @@
   }
 
   function showToast(message, options = {}) {
-    if (state.toastTimer) {
-      clearTimeout(state.toastTimer);
-      state.toastTimer = null;
-    }
+    pauseToastTimer();
     els.toastMessage.textContent = message;
     els.toastBar.classList.toggle("is-error", Boolean(options.isError));
     if (options.actionLabel && typeof options.onAction === "function") {
@@ -1208,10 +1242,15 @@
       state.toastActionHandler = null;
     }
     els.toastBar.hidden = false;
+    state.toastFocused = Boolean(
+      document.activeElement &&
+        typeof els.toastBar.contains === "function" &&
+        els.toastBar.contains(document.activeElement)
+    );
 
     const duration = typeof options.duration === "number" ? options.duration : 4800;
     state.toastDuration = duration;
-    if (duration > 0) {
+    if (duration > 0 && !state.toastHovered && !state.toastFocused) {
       state.toastTimer = setTimeout(() => {
         hideToast();
       }, duration);
@@ -1323,11 +1362,23 @@
       count: `${summary.count}`,
     };
 
+    const activeModeLabel = labelMap[mode] || t("total.label.sum");
+    const activeValueText = valueMap[mode] || summary.totalFormatted;
+
     if (els.totalModeSymbol) {
       els.totalModeSymbol.textContent = symbolMap[mode] || "Σ";
     }
-    els.totalModeLabel.textContent = labelMap[mode] || t("total.label.sum");
-    els.totalValue.textContent = valueMap[mode] || summary.totalFormatted;
+    els.totalModeLabel.textContent = activeModeLabel;
+    els.totalValue.textContent = activeValueText;
+
+    els.totalModeBtn.setAttribute(
+      "aria-label",
+      t("total.modeBtn.ariaLabel", { mode: activeModeLabel })
+    );
+    els.totalValueBtn.setAttribute(
+      "aria-label",
+      t("total.valueBtn.ariaLabel", { value: activeValueText, mode: activeModeLabel })
+    );
 
     els.menuStatSum.textContent = summary.totalFormatted;
     els.menuStatAvg.textContent = summary.averageFormatted;
@@ -1401,34 +1452,45 @@
       mirrorFrag.appendChild(mirrorDiv);
 
       // 3. Answer cell
-      const answerDiv = document.createElement("div");
-      answerDiv.className = "answer-line";
-      answerDiv.dataset.lineIndex = String(i);
-      if (isActive) answerDiv.classList.add("is-active");
-      if (line.kind === "variable") answerDiv.classList.add("is-variable");
-      if (line.kind === "subtotal") answerDiv.classList.add("is-subtotal");
-      if (line.kind === "divider") answerDiv.classList.add("is-divider");
+      const isClickableAnswer = !line.error && Boolean(line.formatted);
+      const answerEl = document.createElement(isClickableAnswer ? "button" : "div");
+      if (isClickableAnswer) {
+        answerEl.type = "button";
+      }
+      answerEl.className = "answer-line";
+      answerEl.dataset.lineIndex = String(i);
+      if (isActive) answerEl.classList.add("is-active");
+      if (line.kind === "variable") answerEl.classList.add("is-variable");
+      if (line.kind === "subtotal") answerEl.classList.add("is-subtotal");
+      if (line.kind === "divider") answerEl.classList.add("is-divider");
 
       if (line.error) {
-        answerDiv.classList.add("is-error");
-        answerDiv.title = line.error.message;
+        answerEl.classList.add("is-error");
+        answerEl.title = line.error.message;
         const errSpan = document.createElement("span");
         errSpan.className = "answer-value";
         errSpan.textContent = line.error.shortLabel;
-        answerDiv.appendChild(errSpan);
+        answerEl.appendChild(errSpan);
       } else if (line.formatted) {
-        answerDiv.classList.add("is-clickable");
-        answerDiv.title = t("answer.rowTooltip", {
+        answerEl.classList.add("is-clickable");
+        answerEl.title = t("answer.rowTooltip", {
           formatted: line.formatted,
           plain: line.plainFormatted,
           line: line.lineNumber,
         });
+        answerEl.setAttribute(
+          "aria-label",
+          t("answer.rowAriaLabel", {
+            formatted: line.formatted,
+            line: line.lineNumber,
+          })
+        );
         const valSpan = document.createElement("span");
         valSpan.className = "answer-value";
         valSpan.textContent = line.formatted;
-        answerDiv.appendChild(valSpan);
+        answerEl.appendChild(valSpan);
       }
-      answerFrag.appendChild(answerDiv);
+      answerFrag.appendChild(answerEl);
     }
 
     els.gutterCol.replaceChildren(gutterFrag);
@@ -1532,18 +1594,43 @@
 
   // ---- Actions ----
 
-  function flashTotalCopied() {
+  function announceStatus(message) {
+    if (!els.calcSrStatus || !message) return;
+    if (state.srStatusTimer) {
+      clearTimeout(state.srStatusTimer);
+      state.srStatusTimer = null;
+    }
+    const text = String(message);
+    if (els.calcSrStatus.textContent === text) {
+      els.calcSrStatus.textContent = "";
+      state.srStatusTimer = setTimeout(() => {
+        state.srStatusTimer = null;
+        if (els.calcSrStatus) {
+          els.calcSrStatus.textContent = text;
+        }
+      }, 20);
+    } else {
+      els.calcSrStatus.textContent = text;
+    }
+  }
+
+  function flashTotalCopied(copiedValue) {
     if (state.totalCopyTimer) {
       clearTimeout(state.totalCopyTimer);
     }
     els.totalCopiedBadge.hidden = false;
+    announceStatus(
+      copiedValue !== undefined
+        ? t("toast.copiedValue", { value: copiedValue })
+        : t("total.copied")
+    );
     state.totalCopyTimer = setTimeout(() => {
       els.totalCopiedBadge.hidden = true;
       state.totalCopyTimer = null;
     }, 1200);
   }
 
-  function flashRowCopied(lineIndex, originalText) {
+  function flashRowCopied(lineIndex, originalText, copiedValue) {
     const prevTimer = state.rowCopyTimers.get(lineIndex);
     if (prevTimer) clearTimeout(prevTimer);
 
@@ -1551,6 +1638,9 @@
     if (!row) return;
     const valSpan = row.firstElementChild;
     if (!valSpan) return;
+
+    const announcedValue = copiedValue !== undefined ? copiedValue : originalText;
+    announceStatus(t("toast.copiedLineResult", { line: lineIndex + 1, value: announcedValue }));
 
     valSpan.textContent = t("answer.copied");
     valSpan.classList.add("answer-copied");
@@ -1568,6 +1658,28 @@
     state.rowCopyTimers.set(lineIndex, timer);
   }
 
+  async function activateAnswerRow(row, modifiers = {}) {
+    if (!row || !row.classList.contains("is-clickable")) return;
+    const idx = parseInt(row.dataset.lineIndex || "-1", 10);
+    if (idx < 0 || !state.lastDoc || !state.lastDoc.lines[idx]) return;
+    const line = state.lastDoc.lines[idx];
+
+    if (modifiers.altKey) {
+      insertLineReference(line.lineNumber);
+      return;
+    }
+
+    const toCopy = modifiers.shiftKey ? line.plainFormatted : line.formatted;
+    const ok = await copyText(toCopy);
+    if (ok) {
+      flashRowCopied(idx, line.formatted, toCopy);
+      notifyHostStatus(
+        t("toast.copiedLineResult", { line: line.lineNumber, value: toCopy }),
+        "info"
+      );
+    }
+  }
+
   async function copyCurrentStatistic(plainOnly = false) {
     if (!state.lastDoc) return;
     const { summary } = state.lastDoc;
@@ -1582,7 +1694,7 @@
     }
     const ok = await copyText(textToCopy);
     if (ok) {
-      flashTotalCopied();
+      flashTotalCopied(textToCopy);
       notifyHostStatus(t("toast.copiedValue", { value: textToCopy }), "info");
     }
   }
@@ -2213,17 +2325,24 @@
 
   // ---- Popover Menus & Keyboard Navigation ----
 
-  function closePopovers() {
+  function closePopovers({ restoreFocus = true } = {}) {
     if (!state.activePopover) return;
-    if (state.activePopover === "more") {
+    const prevPopover = state.activePopover;
+    let trigger = null;
+    if (prevPopover === "more") {
       els.moreMenu.hidden = true;
       els.btnMore.setAttribute("aria-expanded", "false");
-    } else if (state.activePopover === "total") {
+      trigger = els.btnMore;
+    } else if (prevPopover === "total") {
       els.totalModeMenu.hidden = true;
       els.totalModeBtn.setAttribute("aria-expanded", "false");
+      trigger = els.totalModeBtn;
     }
     clearPopoverFocus();
     state.activePopover = null;
+    if (restoreFocus && trigger && typeof trigger.focus === "function") {
+      trigger.focus();
+    }
   }
 
   function clearPopoverFocus() {
@@ -2245,6 +2364,19 @@
     return Array.from(container.querySelectorAll(".menu-item:not([hidden])"));
   }
 
+  function focusPopoverItem(index) {
+    const items = getActivePopoverItems();
+    if (items.length === 0) {
+      state.popoverFocusIndex = -1;
+      return;
+    }
+    const clamped = Math.max(0, Math.min(items.length - 1, index));
+    clearPopoverFocus();
+    state.popoverFocusIndex = clamped;
+    items[clamped].classList.add("is-focused");
+    items[clamped].focus();
+  }
+
   function movePopoverFocus(delta) {
     const items = getActivePopoverItems();
     if (items.length === 0) return;
@@ -2261,10 +2393,10 @@
 
   function togglePopover(kind) {
     if (state.activePopover === kind) {
-      closePopovers();
+      closePopovers({ restoreFocus: true });
       return;
     }
-    closePopovers();
+    closePopovers({ restoreFocus: false });
     state.activePopover = kind;
     state.popoverFocusIndex = -1;
     if (kind === "more") {
@@ -2274,10 +2406,30 @@
       els.totalModeMenu.hidden = false;
       els.totalModeBtn.setAttribute("aria-expanded", "true");
     }
+    const items = getActivePopoverItems();
+    if (items.length > 0) {
+      let initialIndex = 0;
+      if (kind === "total") {
+        const checkedIndex = items.findIndex(
+          (item) =>
+            item.getAttribute("role") === "menuitemradio" &&
+            item.getAttribute("aria-checked") === "true"
+        );
+        if (checkedIndex >= 0) {
+          initialIndex = checkedIndex;
+        }
+      }
+      focusPopoverItem(initialIndex);
+    }
   }
 
   function handleMoreMenuAction(action) {
-    closePopovers();
+    const focusesEditor =
+      action === "insert-subtotal" ||
+      action === "insert-divider" ||
+      action === "clear-all" ||
+      action === "restore-draft";
+    closePopovers({ restoreFocus: !focusesEditor });
     switch (action) {
       case "follow-active-dir":
         state.followActiveDirectory = !state.followActiveDirectory;
@@ -2352,27 +2504,27 @@
     let matched = false;
     if (key === "s" && !alt && !shift) {
       matched = true;
-      closePopovers();
+      closePopovers({ restoreFocus: false });
       saveCurrentDocument();
     } else if (key === "s" && !alt && shift) {
       matched = true;
-      closePopovers();
+      closePopovers({ restoreFocus: false });
       saveAsNewFile();
     } else if (key === "n" && !alt && !shift) {
       matched = true;
-      closePopovers();
+      closePopovers({ restoreFocus: false });
       clearNotebook();
     } else if (key === "c" && alt && !shift) {
       matched = true;
-      closePopovers();
+      closePopovers({ restoreFocus: false });
       copyCurrentStatistic(false);
     } else if (key === "t" && !alt && !shift) {
       matched = true;
-      closePopovers();
+      closePopovers({ restoreFocus: false });
       insertLineAtCursor(t("insert.subtotalKeyword"));
     } else if (key === "l" && alt && !shift) {
       matched = true;
-      closePopovers();
+      closePopovers({ restoreFocus: false });
       toggleLineNumbers();
     }
 
@@ -2409,47 +2561,47 @@
       }
     });
 
-    // Right column click: Copy / Shift+Click raw / Option+Click insert $N
-    els.answerCol.addEventListener("click", async (e) => {
-      const row = e.target.closest(".answer-line");
+    // Right column click & keyboard activation: Copy / Shift raw / Option insert $N
+    els.answerCol.addEventListener("click", (e) => {
+      const row = e.target && typeof e.target.closest === "function"
+        ? e.target.closest(".answer-line")
+        : null;
+      activateAnswerRow(row, {
+        shiftKey: Boolean(e.shiftKey),
+        altKey: Boolean(e.altKey),
+      });
+    });
+    els.answerCol.addEventListener("keydown", (e) => {
+      if (e.metaKey || e.ctrlKey) return;
+      if (e.key !== "Enter" && e.key !== " " && e.key !== "Spacebar") return;
+      const row = e.target && typeof e.target.closest === "function"
+        ? e.target.closest(".answer-line")
+        : null;
       if (!row || !row.classList.contains("is-clickable")) return;
-      const idx = parseInt(row.dataset.lineIndex || "-1", 10);
-      if (idx < 0 || !state.lastDoc || !state.lastDoc.lines[idx]) return;
-      const line = state.lastDoc.lines[idx];
-
-      if (e.altKey) {
-        insertLineReference(line.lineNumber);
-        return;
-      }
-
-      const toCopy = e.shiftKey ? line.plainFormatted : line.formatted;
-      const ok = await copyText(toCopy);
-      if (ok) {
-        flashRowCopied(idx, line.formatted);
-        notifyHostStatus(
-          t("toast.copiedLineResult", { line: line.lineNumber, value: toCopy }),
-          "info"
-        );
-      }
+      e.preventDefault();
+      activateAnswerRow(row, {
+        shiftKey: Boolean(e.shiftKey),
+        altKey: Boolean(e.altKey),
+      });
     });
 
     // Toolbar buttons
     els.folderPill.addEventListener("click", () => {
-      closePopovers();
+      closePopovers({ restoreFocus: false });
       chooseFolder({ saveAfter: false });
     });
     els.filePill.addEventListener("click", () => {
-      closePopovers();
+      closePopovers({ restoreFocus: false });
       if (state.boundFile && state.boundFile.path) {
         revealFilePath(state.boundFile.path);
       }
     });
     els.btnChooseFolder.addEventListener("click", () => {
-      closePopovers();
+      closePopovers({ restoreFocus: false });
       saveAsNewFile();
     });
     els.btnSave.addEventListener("click", () => {
-      closePopovers();
+      closePopovers({ restoreFocus: false });
       saveCurrentDocument();
     });
     els.btnMore.addEventListener("click", (e) => {
@@ -2457,7 +2609,7 @@
       togglePopover("more");
     });
 
-    // Toast actions (pause auto-dismiss on hover so action links are easy to click)
+    // Toast actions (pause auto-dismiss on pointer hover or keyboard focus)
     if (els.statusBannerClose) {
       els.statusBannerClose.addEventListener("click", hideStatusBanner);
     }
@@ -2468,17 +2620,28 @@
     });
     els.toastClose.addEventListener("click", hideToast);
     els.toastBar.addEventListener("mouseenter", () => {
-      if (state.toastTimer) {
-        clearTimeout(state.toastTimer);
-        state.toastTimer = null;
-      }
+      state.toastHovered = true;
+      pauseToastTimer();
     });
     els.toastBar.addEventListener("mouseleave", () => {
-      if (!els.toastBar.hidden && state.toastDuration > 0 && !state.toastTimer) {
-        state.toastTimer = setTimeout(() => {
-          hideToast();
-        }, Math.min(2500, state.toastDuration));
+      state.toastHovered = false;
+      resumeToastTimer();
+    });
+    els.toastBar.addEventListener("focusin", () => {
+      state.toastFocused = true;
+      pauseToastTimer();
+    });
+    els.toastBar.addEventListener("focusout", (e) => {
+      const nextTarget = e && e.relatedTarget ? e.relatedTarget : null;
+      if (
+        nextTarget &&
+        typeof els.toastBar.contains === "function" &&
+        els.toastBar.contains(nextTarget)
+      ) {
+        return;
       }
+      state.toastFocused = false;
+      resumeToastTimer();
     });
 
     // Floating total capsule
@@ -2487,7 +2650,7 @@
       togglePopover("total");
     });
     els.totalValueBtn.addEventListener("click", (e) => {
-      closePopovers();
+      closePopovers({ restoreFocus: false });
       copyCurrentStatistic(Boolean(e.shiftKey));
     });
 
@@ -2500,7 +2663,7 @@
       if (state.lastDoc) {
         updateSummaryCapsule(state.lastDoc);
       }
-      closePopovers();
+      closePopovers({ restoreFocus: true });
     });
 
     els.moreMenu.addEventListener("click", (e) => {
@@ -2520,7 +2683,7 @@
       ) {
         return;
       }
-      closePopovers();
+      closePopovers({ restoreFocus: false });
     });
 
     // Keyboard shortcuts (local keydown + popover navigation)
@@ -2528,8 +2691,11 @@
       if (state.activePopover) {
         if (e.key === "Escape") {
           e.preventDefault();
-          closePopovers();
-          els.editor.focus();
+          closePopovers({ restoreFocus: true });
+          return;
+        }
+        if (e.key === "Tab") {
+          closePopovers({ restoreFocus: true });
           return;
         }
         if (e.key === "ArrowDown") {
@@ -2542,13 +2708,28 @@
           movePopoverFocus(-1);
           return;
         }
-        if (e.key === "Enter" && state.popoverFocusIndex >= 0) {
+        if (e.key === "Home") {
+          e.preventDefault();
+          focusPopoverItem(0);
+          return;
+        }
+        if (e.key === "End") {
           e.preventDefault();
           const items = getActivePopoverItems();
-          if (items[state.popoverFocusIndex]) {
-            items[state.popoverFocusIndex].click();
-          }
+          focusPopoverItem(items.length - 1);
           return;
+        }
+        if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") {
+          const items = getActivePopoverItems();
+          let targetIdx = state.popoverFocusIndex;
+          if (targetIdx < 0 && document.activeElement) {
+            targetIdx = items.indexOf(document.activeElement);
+          }
+          if (targetIdx >= 0 && items[targetIdx]) {
+            e.preventDefault();
+            items[targetIdx].click();
+            return;
+          }
         }
       }
 
