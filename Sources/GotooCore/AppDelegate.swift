@@ -1392,7 +1392,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
         if action == #selector(smartPaste) {
             if editing { return true }
-            return currentState.clipboardService.hasItems
+            return currentState.clipboardService.hasPasteableContent
         }
 
         if action == #selector(quickLook) || action == #selector(openQuickFilter) {

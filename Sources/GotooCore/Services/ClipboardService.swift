@@ -1,6 +1,21 @@
 import AppKit
 import Foundation
 
+/// 剪贴板强类型载荷：优先文件/虚拟 URL，其次 PNG 图片数据，最后非空纯 UTF-8 文本。
+public enum ClipboardPayload: Equatable, Sendable {
+    case urls([URL])
+    case imagePNG(Data)
+    case plainText(String)
+    case empty
+
+    public var isEmpty: Bool {
+        if case .empty = self {
+            return true
+        }
+        return false
+    }
+}
+
 /// 文件剪贴板服务：同步系统剪贴板（与 Finder 互通），并区分复制与剪切（移动）语义。
 @MainActor
 public final class ClipboardService {
@@ -11,18 +26,20 @@ public final class ClipboardService {
 
     public private(set) var items: [URL] = []
     public private(set) var mode: Mode = .copy
+    private let pasteboard: NSPasteboard
     private var lastWrittenChangeCount: Int = -1
     public var onChange: (() -> Void)?
 
-    public init() {}
+    public init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+    }
 
     public var activeCutPaths: Set<String> {
         guard mode == .cut, !items.isEmpty else { return [] }
-        let pb = NSPasteboard.general
-        if lastWrittenChangeCount >= 0 && pb.changeCount != lastWrittenChangeCount {
+        if lastWrittenChangeCount >= 0 && pasteboard.changeCount != lastWrittenChangeCount {
             return []
         }
-        return Set(items.map { $0.standardizedFileURL.path })
+        return Set(items.map(Self.cutIdentity(for:)))
     }
 
     public func copy(_ urls: [URL]) {
@@ -46,8 +63,8 @@ public final class ClipboardService {
         guard mode == .cut, !items.isEmpty else { return false }
         items.removeAll()
         mode = .copy
-        if NSPasteboard.general.changeCount == lastWrittenChangeCount {
-            NSPasteboard.general.clearContents()
+        if pasteboard.changeCount == lastWrittenChangeCount {
+            pasteboard.clearContents()
         }
         lastWrittenChangeCount = -1
         onChange?()
@@ -58,24 +75,66 @@ public final class ClipboardService {
         !effectiveURLs().isEmpty
     }
 
+    /// 剪贴板中存在可粘贴的文件/远程 URL、图片或非空纯文本时返回 true。
+    public var hasPasteableContent: Bool {
+        if !effectiveURLs().isEmpty {
+            return true
+        }
+        if let png = pasteboard.data(forType: .png), !png.isEmpty {
+            return true
+        }
+        if pasteboard.canReadObject(forClasses: [NSImage.self], options: nil) {
+            return true
+        }
+        if let text = pasteboard.string(forType: .string), !text.isEmpty {
+            return true
+        }
+        return false
+    }
+
+    /// 按「文件/虚拟 URL -> 图片 -> 非空纯文本」优先级解析当前剪贴板载荷。
+    public func readPayload() -> ClipboardPayload {
+        let urls = effectiveURLs()
+        if !urls.isEmpty {
+            return .urls(urls)
+        }
+        if let pngData = Self.readImagePNGData(from: pasteboard) {
+            return .imagePNG(pngData)
+        }
+        if let text = pasteboard.string(forType: .string), !text.isEmpty {
+            return .plainText(text)
+        }
+        return .empty
+    }
+
+    /// 将 NSImage 转换为 PNG 数据（与暂存架剪贴板图片捕获共用）。
+    public static func pngData(from image: NSImage) -> Data? {
+        guard let tiff = image.tiffRepresentation,
+            let rep = NSBitmapImageRep(data: tiff),
+            let png = rep.representation(using: .png, properties: [:]),
+            !png.isEmpty
+        else {
+            return nil
+        }
+        return png
+    }
+
     /// 优先返回系统剪贴板里的最新文件 URL（支持从 Finder 复制过来粘贴到 Gotoo）。
     public func effectiveURLs() -> [URL] {
-        let pb = NSPasteboard.general
-        if pb.changeCount == lastWrittenChangeCount && lastWrittenChangeCount >= 0 {
+        if pasteboard.changeCount == lastWrittenChangeCount && lastWrittenChangeCount >= 0 {
             return items
         }
-        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
             !urls.isEmpty
         {
             return urls
         }
-        return lastWrittenChangeCount >= 0 && pb.changeCount != lastWrittenChangeCount ? [] : items
+        return lastWrittenChangeCount >= 0 && pasteboard.changeCount != lastWrittenChangeCount ? [] : items
     }
 
     public func effectiveModeForPaste(forceMove: Bool = false) -> Mode {
         if forceMove { return .cut }
-        let pb = NSPasteboard.general
-        if pb.changeCount != lastWrittenChangeCount {
+        if pasteboard.changeCount != lastWrittenChangeCount {
             return .copy
         }
         return mode
@@ -85,8 +144,8 @@ public final class ClipboardService {
         if mode == .cut {
             items.removeAll()
             mode = .copy
-            if NSPasteboard.general.changeCount == lastWrittenChangeCount {
-                NSPasteboard.general.clearContents()
+            if pasteboard.changeCount == lastWrittenChangeCount {
+                pasteboard.clearContents()
             }
             lastWrittenChangeCount = -1
             onChange?()
@@ -94,9 +153,22 @@ public final class ClipboardService {
     }
 
     private func writeToSystemPasteboard(_ urls: [URL]) {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.writeObjects(urls as [NSURL])
-        lastWrittenChangeCount = pb.changeCount
+        pasteboard.clearContents()
+        pasteboard.writeObjects(urls as [NSURL])
+        lastWrittenChangeCount = pasteboard.changeCount
+    }
+
+    private static func cutIdentity(for url: URL) -> String {
+        url.isFileURL ? url.standardizedFileURL.path : url.absoluteString
+    }
+
+    private static func readImagePNGData(from pasteboard: NSPasteboard) -> Data? {
+        if let directPNG = pasteboard.data(forType: .png), !directPNG.isEmpty {
+            return directPNG
+        }
+        guard let image = NSImage(pasteboard: pasteboard) else {
+            return nil
+        }
+        return pngData(from: image)
     }
 }

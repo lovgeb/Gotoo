@@ -27988,6 +27988,822 @@
           }
         }
       }
+    },
+    "paste.action.createStagingDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create temporary staging folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建临时中转目录"
+          }
+        }
+      }
+    },
+    "paste.action.prepareClipboardUpload": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prepare clipboard upload"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "准备剪贴板上传"
+          }
+        }
+      }
+    },
+    "paste.action.writeClipboardContent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write clipboard content"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入剪贴板内容"
+          }
+        }
+      }
+    },
+    "paste.error.cloudDownloadFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud download failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云端下载失败"
+          }
+        }
+      }
+    },
+    "paste.error.deleteRemoteSourceFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloaded locally, but failed to delete remote source: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已下载到本地，但删除远程源文件失败：%@"
+          }
+        }
+      }
+    },
+    "paste.error.deleteSourceAfterTransferFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transferred to destination, but failed to delete source: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已传输到目标位置，但删除源文件失败：%@"
+          }
+        }
+      }
+    },
+    "paste.error.missingCloudAccount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target cloud drive account not found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到目标云盘账户"
+          }
+        }
+      }
+    },
+    "paste.error.missingRemoteServer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target remote server configuration not found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到目标远程服务器配置"
+          }
+        }
+      }
+    },
+    "paste.error.missingSourceRemoteServer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source remote server configuration not found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到远程来源服务器配置"
+          }
+        }
+      }
+    },
+    "paste.error.noClipboardMedia": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No image or text on clipboard to save"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剪贴板中没有可写入的图片或文本"
+          }
+        }
+      }
+    },
+    "paste.error.remoteDeleteUnsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote deletion is not supported for this protocol"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前协议不支持删除远程项目"
+          }
+        }
+      }
+    },
+    "paste.error.remoteDirDownloadCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote folder download cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程目录下载已取消"
+          }
+        }
+      }
+    },
+    "paste.error.remoteDirReadFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to read remote folder: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取远程目录：%@"
+          }
+        }
+      }
+    },
+    "paste.error.remoteDownloadFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote download failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程下载失败"
+          }
+        }
+      }
+    },
+    "paste.error.remoteDownloadUnsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download from this protocol via mounted Finder volume"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前协议请通过访达挂载卷下载"
+          }
+        }
+      }
+    },
+    "paste.error.remoteMoveFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote move failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程移动失败"
+          }
+        }
+      }
+    },
+    "paste.error.remoteMoveUnsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote move is not supported for this protocol"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前协议不支持远程移动"
+          }
+        }
+      }
+    },
+    "paste.error.remoteUploadUnsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote upload is not supported for this protocol"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前协议不支持远程上传"
+          }
+        }
+      }
+    },
+    "paste.error.stagedTransferFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Staged transfer failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中转传输失败"
+          }
+        }
+      }
+    },
+    "paste.error.taskCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务已取消"
+          }
+        }
+      }
+    },
+    "paste.error.unsafeRemotePath": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsafe remote path detected: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到不安全的远程路径：%@"
+          }
+        }
+      }
+    },
+    "paste.error.unsafeTargetPath": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: unsafe target path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@：目标路径不安全"
+          }
+        }
+      }
+    },
+    "paste.status.allDownloadsSkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped all conflicting download items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过所有冲突下载项目"
+          }
+        }
+      }
+    },
+    "paste.status.allMovesSkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped all conflicting move items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过所有冲突移动项目"
+          }
+        }
+      }
+    },
+    "paste.status.allTransfersSkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped all conflicting transfer items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过所有冲突传输项目"
+          }
+        }
+      }
+    },
+    "paste.status.checkingRemoteConflicts": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking remote folder conflicts…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查远程目录冲突…"
+          }
+        }
+      }
+    },
+    "paste.status.downloadCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste download cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消粘贴下载"
+          }
+        }
+      }
+    },
+    "paste.status.downloadedRemoteToLocal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloaded %lld remote items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已下载 %lld 个远程项目到 %@"
+          }
+        }
+      }
+    },
+    "paste.status.emptyClipboard": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing on clipboard to paste"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剪贴板中没有可粘贴的内容"
+          }
+        }
+      }
+    },
+    "paste.status.movedCloudToLocal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %lld cloud items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从云端移动 %lld 项到 %@"
+          }
+        }
+      }
+    },
+    "paste.status.movedRemoteToLocal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %lld remote items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从远程移动 %lld 项到 %@"
+          }
+        }
+      }
+    },
+    "paste.status.noSupportedSources": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clipboard items cannot be pasted into this destination"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剪贴板中的项目不支持粘贴到当前位置"
+          }
+        }
+      }
+    },
+    "paste.status.pastedClipboardMedia": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pasted clipboard content: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已粘贴剪贴板内容：%@"
+          }
+        }
+      }
+    },
+    "paste.status.queuedLocalMove": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued move of %lld items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加入任务队列：移动 %lld 项 → %@"
+          }
+        }
+      }
+    },
+    "paste.status.queuedLocalPaste": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued paste of %lld items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加入任务队列：粘贴 %lld 项 → %@"
+          }
+        }
+      }
+    },
+    "paste.status.queuedRemoteDownloadToLocal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued download of %lld remote items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加入任务队列下载 %lld 个远程项目 → %@"
+          }
+        }
+      }
+    },
+    "paste.status.queuedRemoteMoveToLocal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued move of %lld remote items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加入任务队列移动 %lld 个远程项目 → %@"
+          }
+        }
+      }
+    },
+    "paste.status.readOnlyArchive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archives are read-only and cannot accept pasted items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩包为只读虚拟目录，无法粘贴到此位置"
+          }
+        }
+      }
+    },
+    "paste.status.remoteMoveCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote move cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消远程移动"
+          }
+        }
+      }
+    },
+    "paste.status.remoteMoveCompleted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %lld items in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移动 %lld 项（%@）"
+          }
+        }
+      }
+    },
+    "paste.status.stagedTransferCompleted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transferred %lld items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已中转 %lld 项到 %@"
+          }
+        }
+      }
+    },
+    "paste.status.transferCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消传输"
+          }
+        }
+      }
+    },
+    "paste.status.unsupportedDestination": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clipboard paste is not supported in this folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前目录不支持剪贴板粘贴"
+          }
+        }
+      }
+    },
+    "paste.status.unsupportedRemoteProtocol": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clipboard paste is not supported for %@ remote folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前 %@ 远程目录暂不支持剪贴板粘贴"
+          }
+        }
+      }
+    },
+    "paste.status.uploadedClipboardMedia": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uploaded clipboard content: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已上传剪贴板内容：%@"
+          }
+        }
+      }
+    },
+    "paste.status.uploadingClipboardMedia": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uploading clipboard content: %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在上传剪贴板内容：%@…"
+          }
+        }
+      }
+    },
+    "paste.task.moveCloudToLocal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %lld cloud items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从云端移动 %lld 项 → %@"
+          }
+        }
+      }
+    },
+    "paste.task.remoteMove": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %lld remote items in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程移动 %lld 项 → %@"
+          }
+        }
+      }
+    },
+    "paste.task.stagedRemoteTransfer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer %lld items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中转传输 %lld 项 → %@"
+          }
+        }
+      }
+    },
+    "paste.task.uploadClipboardToCloud": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload clipboard content to %@: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传剪贴板内容 → %@：%@"
+          }
+        }
+      }
+    },
+    "paste.undo.clipboardFile": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste clipboard file %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴剪贴板文件 %@"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
