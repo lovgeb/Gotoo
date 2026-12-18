@@ -980,7 +980,8 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
             quotaLabel.frame = .zero
         }
         let indicatorSize: CGFloat = 15
-        let indicatorY = hasQuota
+        let indicatorY =
+            hasQuota
             ? floor(statusLabel.frame.midY - indicatorSize / 2)
             : floor((statusCardH - indicatorSize) / 2)
         authSpinner.frame = NSRect(x: 6, y: indicatorY, width: indicatorSize, height: indicatorSize)

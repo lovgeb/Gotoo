@@ -380,7 +380,8 @@ struct AccessibilityTargetSizeTests {
 
         func assertStackedButtonsNonOverlapping(_ buttons: [NSButton], in content: NSView) {
             #expect(!buttons.isEmpty)
-            let rects = buttons
+            let rects =
+                buttons
                 .map { $0.convert($0.bounds, to: content) }
                 .sorted { $0.maxY > $1.maxY }
             for rect in rects {
