@@ -444,7 +444,7 @@ public final class FileContextMenu: NSObject {
                     menu,
                     GotooL10n.text("contextMenu.batchRename", defaultValue: "Batch Rename…"),
                     #selector(actBatchRename),
-                    enabled: true,
+                    enabled: BatchRenameService.canBatchRename(entries),
                     actionID: .batchRename
                 )
             }

@@ -12090,12 +12090,107 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.setStatus("请先选择要批量重命名的项目", severity: .info)
             return
         }
-        let ctrl = BatchRenameWindowController(entries: targets)
-        ctrl.onComplete = { [weak self] pairs in
+
+        let pane = state.activePane
+        let paneID = pane?.id
+        let activeCloudAccount = pane?.activeCloudAccountID.flatMap { state.cloudAccount(id: $0) }
+        let origin = BatchRenameService.classifySelection(
+            targets,
+            activeRemoteServerID: pane?.activeServerID,
+            activeCloudAccountID: activeCloudAccount?.id,
+            activeCloudProvider: activeCloudAccount?.provider
+        )
+
+        let siblingNames = Set((pane?.entries ?? []).map(\.name))
+        let targetContext: BatchRenameTargetContext
+        switch origin {
+        case .local:
+            targetContext = .local
+        case .remote:
+            let resolvedConfig: ServerConnectionConfig?
+            let parentPath: String
+            if let (remotePane, cfg) = activeRemoteContext() {
+                resolvedConfig = cfg
+                parentPath = remotePane.remotePath ?? "/"
+            } else if let first = targets.first,
+                let parsed = RemoteLocationURL.parse(first.url),
+                let cfg = resolveServerConfig(id: parsed.serverID)
+            {
+                resolvedConfig = cfg
+                let dir = (parsed.remotePath as NSString).deletingLastPathComponent
+                parentPath = dir.isEmpty ? "/" : dir
+            } else {
+                resolvedConfig = nil
+                parentPath = "/"
+            }
+            guard let cfg = resolvedConfig, cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp else {
+                state.setStatus(
+                    GotooL10n.text(
+                        "batchRename.error.unsupportedProtocol",
+                        defaultValue: "Batch Rename is not supported for this server protocol"
+                    ),
+                    severity: .error
+                )
+                return
+            }
+            let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+            let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+            targetContext = .remote(
+                config: cfg,
+                parentPath: parentPath,
+                password: pwd,
+                tailscaleRoute: tailscaleRoute,
+                existingNames: siblingNames
+            )
+        case .cloud(let accountID, _):
+            guard let account = state.cloudAccount(id: accountID) else {
+                state.setStatus(
+                    GotooL10n.text(
+                        "batchRename.error.mixedSelection",
+                        defaultValue: "Batch Rename cannot run on mixed or unsupported selections"
+                    ),
+                    severity: .error
+                )
+                return
+            }
+            targetContext = .cloud(
+                account: account,
+                existingNames: siblingNames,
+                service: state.cloudDriveService
+            )
+        case .mixed, .unsupported:
+            state.setStatus(
+                GotooL10n.text(
+                    "batchRename.error.mixedSelection",
+                    defaultValue: "Batch Rename cannot run on mixed or unsupported selections"
+                ),
+                severity: .error
+            )
+            return
+        }
+
+        let ctrl = BatchRenameWindowController(entries: targets, context: targetContext)
+        ctrl.onBatchComplete = { [weak self] result in
             guard let self else { return }
-            self.state.undoService.record(.renames(pairs, label: "批量重命名 \(pairs.count) 项"))
-            self.state.setStatus("批量重命名完成：\(pairs.count) 项", severity: .success)
-            self.refresh()
+            if result.isUndoable {
+                self.state.undoService.record(.renames(result.urlPairs, label: "批量重命名 \(result.completed.count) 项"))
+                self.state.setStatus("批量重命名完成：\(result.completed.count) 项", severity: .success)
+                self.refresh()
+            } else {
+                let status = String(
+                    format: GotooL10n.text(
+                        "batchRename.status.remoteCompletedNoUndo",
+                        defaultValue: "Batch rename completed (%lld items · remote/cloud renames cannot be undone with ⌘Z)"
+                    ),
+                    Int64(result.completed.count)
+                )
+                self.state.setStatus(status, severity: .success)
+                if let paneID {
+                    self.reloadPane(paneID)
+                } else {
+                    self.refresh()
+                }
+            }
         }
         batchRenameWindow = ctrl
         ctrl.showWindow(nil)
