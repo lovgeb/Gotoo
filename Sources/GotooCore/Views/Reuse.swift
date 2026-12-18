@@ -6130,7 +6130,8 @@ public enum GotooButtonBadgePresenter {
         let maxAllowedHeight = max(1, containerBounds.height - topInset)
         let minHPad: CGFloat = shape == .chamferedHexagon ? 2.5 : 2.0
         let minVPad: CGFloat = 1.0
-        let preferredHPad = max(minHPad, round(baseFont.pointSize * (shape == .chamferedHexagon ? 0.32 : 0.26)))
+        let preferredHPad =
+            max(minHPad, round(baseFont.pointSize * (shape == .chamferedHexagon ? 0.32 : 0.26)))
             + (differentiateWithoutColor ? 1.0 : 0.0)
         let preferredVPad = max(minVPad, round(baseFont.pointSize * 0.14))
 
