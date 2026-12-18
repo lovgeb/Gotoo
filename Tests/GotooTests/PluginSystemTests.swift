@@ -2203,4 +2203,328 @@ struct PluginSystemTests {
         zhBridge.updateLocale("en-US")
         #expect(zhBridge.localeIdentifier == "en")
     }
+
+    // MARK: - 14. Visibility-Gated Selection Broadcast & Reveal Catch-Up Sync
+
+    @MainActor
+    @Test("RightPanelContainerView gates selection broadcast to visible active plugin host and syncs on reveal")
+    func rightPanelGatesSelectionBroadcastByVisibilityAndSyncsOnReveal() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-selection-gate")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let dirA = workspace.appendingPathComponent("folder-a", isDirectory: true)
+        let dirB = workspace.appendingPathComponent("folder-b", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+
+        let safeDoc = dirA.appendingPathComponent("report.txt")
+        let envFile = dirA.appendingPathComponent(".env")
+        let secondDoc = dirB.appendingPathComponent("notes.md")
+        try Data("hello".utf8).write(to: safeDoc)
+        try Data("SECRET=1".utf8).write(to: envFile)
+        try Data("# notes".utf8).write(to: secondDoc)
+
+        let bulkEntries: [FileEntry] = (0..<1_000).map { index in
+            FileEntry(
+                url: dirA.appendingPathComponent("item-\(index).txt"),
+                isDirectory: false
+            )
+        }
+
+        let pluginSpecs: [(id: String, name: String)] = [
+            ("com.gotoo.gate.alpha", "Alpha"),
+            ("com.gotoo.gate.beta", "Beta"),
+            ("com.gotoo.gate.gamma", "Gamma"),
+        ]
+        var loadedPlugins: [LoadedPlugin] = []
+        for spec in pluginSpecs {
+            let pluginDir = workspace.appendingPathComponent(spec.id, isDirectory: true)
+            try Self.writePluginFixture(
+                at: pluginDir,
+                id: spec.id,
+                name: spec.name,
+                permissions: ["theme.read", "workspace.read.metadata"]
+            )
+            let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+            loadedPlugins.append(LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .localDev, isEnabled: true))
+        }
+
+        let hostContext = MockPluginHostContext()
+        hostContext.activeDir = dirA
+        hostContext.selectedEntries = [FileEntry(url: safeDoc, isDirectory: false)]
+
+        let previewPanel = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
+        let terminalPanel = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
+        let container = RightPanelContainerView(
+            previewPanel: previewPanel,
+            terminalPanel: terminalPanel,
+            frame: NSRect(x: 0, y: 0, width: 300, height: 480)
+        )
+        container.pluginHostContext = hostContext
+        defer { container.teardownAllPluginHosts() }
+
+        container.syncPlugins(loadedPlugins, pluginSystemSettings: PluginSystemSettings(), notifyOnFallback: false)
+        for plugin in loadedPlugins {
+            #expect(container.showPlugin(id: plugin.id, notify: false))
+        }
+        #expect(container.cachedPluginHostCountForTesting == 3)
+
+        let hostAlpha = try #require(container.cachedPluginHostForTesting(id: "com.gotoo.gate.alpha"))
+        let hostBeta = try #require(container.cachedPluginHostForTesting(id: "com.gotoo.gate.beta"))
+        let hostGamma = try #require(container.cachedPluginHostForTesting(id: "com.gotoo.gate.gamma"))
+        let allHosts = [hostAlpha, hostBeta, hostGamma]
+
+        var payloadBuildCounts: [String: Int] = [:]
+        var entriesProcessedCounts: [String: Int] = [:]
+        var dispatchedScripts: [String: [String]] = [:]
+
+        for host in allHosts {
+            let pluginID = host.plugin.id
+            host.selectionPayloadBuilderForTesting = { activeDir, selectedEntries in
+                payloadBuildCounts[pluginID, default: 0] += 1
+                entriesProcessedCounts[pluginID, default: 0] += selectedEntries.count
+                return PluginBridgeHandler.makeSelectionPayload(
+                    activeDirectory: activeDir,
+                    selectedEntries: selectedEntries
+                )
+            }
+            host.onSelectionJavaScriptDispatchedForTesting = { js in
+                dispatchedScripts[pluginID, default: []].append(js)
+            }
+            host.markInitialLoadFinishedForTesting()
+        }
+
+        func resetInstrumentation() {
+            payloadBuildCounts.removeAll()
+            entriesProcessedCounts.removeAll()
+            dispatchedScripts.removeAll()
+        }
+
+        func totalPayloadBuilds() -> Int {
+            payloadBuildCounts.values.reduce(0, +)
+        }
+
+        func totalEntriesProcessed() -> Int {
+            entriesProcessedCounts.values.reduce(0, +)
+        }
+
+        func totalJSDispatches() -> Int {
+            dispatchedScripts.values.reduce(0) { $0 + $1.count }
+        }
+
+        // 1) .preview mode: O(0) payload builds, O(0) entries processed, zero JS dispatches
+        container.setMode(.preview, notify: false)
+        resetInstrumentation()
+        container.notifyWorkspaceSelectionChanged(activeDirectory: dirA, selectedEntries: bulkEntries)
+        #expect(totalPayloadBuilds() == 0)
+        #expect(totalEntriesProcessed() == 0)
+        #expect(totalJSDispatches() == 0)
+        for host in allHosts {
+            #expect(!host.isPanelVisibleForTesting)
+            #expect(host.needsSelectionSyncOnRevealForTesting)
+        }
+
+        // 2) .terminal mode: zero payload builds and zero JS dispatches
+        container.setMode(.terminal, notify: false)
+        container.notifyWorkspaceSelectionChanged(activeDirectory: dirA, selectedEntries: bulkEntries)
+        #expect(totalPayloadBuilds() == 0)
+        #expect(totalEntriesProcessed() == 0)
+        #expect(totalJSDispatches() == 0)
+
+        // 3) .plugin mode while container is hidden (setContainerVisible(false) and isHidden = true)
+        container.setContainerVisible(false)
+        #expect(container.showPlugin(id: hostAlpha.plugin.id, notify: false))
+        #expect(!hostAlpha.isPanelVisibleForTesting)
+        container.notifyWorkspaceSelectionChanged(activeDirectory: dirA, selectedEntries: bulkEntries)
+        #expect(totalPayloadBuilds() == 0)
+        #expect(totalEntriesProcessed() == 0)
+        #expect(totalJSDispatches() == 0)
+
+        container.isHidden = true
+        container.setContainerVisible(true)
+        #expect(!hostAlpha.isPanelVisibleForTesting)
+        container.notifyWorkspaceSelectionChanged(activeDirectory: dirA, selectedEntries: bulkEntries)
+        #expect(totalPayloadBuilds() == 0)
+        #expect(totalEntriesProcessed() == 0)
+        #expect(totalJSDispatches() == 0)
+
+        // 4) Reveal container -> active host Alpha pulls latest PluginHostContext and sends one catch-up payload
+        hostContext.activeDir = dirA
+        hostContext.selectedEntries = [
+            FileEntry(url: safeDoc, isDirectory: false),
+            FileEntry(url: envFile, isDirectory: false),
+        ]
+        container.isHidden = false
+        #expect(hostAlpha.isPanelVisibleForTesting)
+        #expect(!hostAlpha.needsSelectionSyncOnRevealForTesting)
+        #expect(payloadBuildCounts[hostAlpha.plugin.id] == 1)
+        #expect(dispatchedScripts[hostAlpha.plugin.id]?.count == 1)
+        #expect(payloadBuildCounts[hostBeta.plugin.id, default: 0] == 0)
+        #expect(payloadBuildCounts[hostGamma.plugin.id, default: 0] == 0)
+        #expect(hostBeta.needsSelectionSyncOnRevealForTesting)
+        #expect(hostGamma.needsSelectionSyncOnRevealForTesting)
+
+        let alphaRevealJS = try #require(dispatchedScripts[hostAlpha.plugin.id]?.first)
+        #expect(alphaRevealJS.contains("window.__gotooHostDispatch.selection("))
+        #expect(alphaRevealJS.contains("report.txt"))
+        #expect(!alphaRevealJS.contains(".env"))
+
+        // 5) Visible .plugin mode with 3 cached hosts and 1,000 selected entries -> O(S) instead of O(P * S)
+        resetInstrumentation()
+        container.notifyWorkspaceSelectionChanged(activeDirectory: dirA, selectedEntries: bulkEntries)
+        #expect(totalPayloadBuilds() == 1)
+        #expect(payloadBuildCounts[hostAlpha.plugin.id] == 1)
+        #expect(payloadBuildCounts[hostBeta.plugin.id, default: 0] == 0)
+        #expect(payloadBuildCounts[hostGamma.plugin.id, default: 0] == 0)
+        #expect(totalEntriesProcessed() == 1_000)
+        #expect(totalJSDispatches() == 1)
+        #expect(hostBeta.needsSelectionSyncOnRevealForTesting)
+        #expect(hostGamma.needsSelectionSyncOnRevealForTesting)
+
+        // 6) Switch from Alpha to cached Beta -> Beta delivers one catch-up payload reflecting latest hostContext
+        hostContext.activeDir = dirB
+        hostContext.selectedEntries = [FileEntry(url: secondDoc, isDirectory: false)]
+        resetInstrumentation()
+        #expect(container.showPlugin(id: hostBeta.plugin.id, notify: false))
+        #expect(payloadBuildCounts[hostBeta.plugin.id] == 1)
+        #expect(dispatchedScripts[hostBeta.plugin.id]?.count == 1)
+        #expect(payloadBuildCounts[hostAlpha.plugin.id, default: 0] == 0)
+        #expect(payloadBuildCounts[hostGamma.plugin.id, default: 0] == 0)
+        #expect(!hostBeta.needsSelectionSyncOnRevealForTesting)
+
+        let betaRevealJS = try #require(dispatchedScripts[hostBeta.plugin.id]?.first)
+        #expect(betaRevealJS.contains("folder-b"))
+        #expect(betaRevealJS.contains("notes.md"))
+
+        // 7) Toggling visibility without intervening selection/directory change emits zero duplicate events
+        resetInstrumentation()
+        container.setMode(.preview, notify: false)
+        #expect(container.showPlugin(id: hostBeta.plugin.id, notify: false))
+        container.setContainerVisible(false)
+        container.setContainerVisible(true)
+        #expect(totalPayloadBuilds() == 0)
+        #expect(totalJSDispatches() == 0)
+
+        // 8) Pull requests (workspace.getActiveDirectory / workspace.getActiveSelection) remain functional while hidden
+        container.setMode(.preview, notify: false)
+        #expect(!hostBeta.isPanelVisibleForTesting)
+        let dirResult = try await hostBeta.bridgeHandler.handleRequest(
+            method: "workspace.getActiveDirectory",
+            params: [:]
+        ).get()
+        let canonicalDirB = try #require(PrivacyGuard.canonicalFileURL(dirB))
+        #expect(dirResult["path"] as? String == canonicalDirB.path)
+
+        let selectionResult = try await hostBeta.bridgeHandler.handleRequest(
+            method: "workspace.getActiveSelection",
+            params: [:]
+        ).get()
+        let selectedFiles = try #require(selectionResult["selectedFiles"] as? [[String: Any]])
+        #expect(selectedFiles.count == 1)
+        #expect(selectedFiles.first?["name"] as? String == "notes.md")
+    }
+
+    @MainActor
+    @Test("PluginWebViewHost gates selection before initial load, when hidden, and without workspaceReadMetadata")
+    func pluginWebViewHostGatesSelectionBeforeInitialLoadAndWithoutPermission() throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-host-selection-gate")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let sampleFile = workspace.appendingPathComponent("draft.md")
+        try Data("draft".utf8).write(to: sampleFile)
+
+        let hostContext = MockPluginHostContext()
+        hostContext.activeDir = workspace
+        hostContext.selectedEntries = [FileEntry(url: sampleFile, isDirectory: false)]
+
+        // 1) Host with workspace.read.metadata: skips before initial load, then catches up once on didFinish
+        let permittedDir = workspace.appendingPathComponent("permitted", isDirectory: true)
+        try Self.writePluginFixture(
+            at: permittedDir,
+            id: "com.gotoo.gate.permitted",
+            name: "Permitted",
+            permissions: ["theme.read", "workspace.read.metadata"]
+        )
+        let permittedManifest = try PluginManifest.loadAndValidate(from: permittedDir).get()
+        let permittedPlugin = LoadedPlugin(manifest: permittedManifest, rootURL: permittedDir, source: .localDev, isEnabled: true)
+        let permittedHost = PluginWebViewHost(
+            plugin: permittedPlugin,
+            hostContext: hostContext,
+            pluginDataDirectory: workspace.appendingPathComponent("data-permitted", isDirectory: true),
+            frame: NSRect(x: 0, y: 0, width: 300, height: 480)
+        )
+        defer { permittedHost.teardown() }
+
+        var permittedBuilds = 0
+        var permittedDispatches: [String] = []
+        permittedHost.selectionPayloadBuilderForTesting = { activeDir, selectedEntries in
+            permittedBuilds += 1
+            return PluginBridgeHandler.makeSelectionPayload(activeDirectory: activeDir, selectedEntries: selectedEntries)
+        }
+        permittedHost.onSelectionJavaScriptDispatchedForTesting = { js in
+            permittedDispatches.append(js)
+        }
+
+        // Before initial load completes: skipped, marked stale
+        permittedHost.notifyWorkspaceSelectionChanged(activeDirectory: workspace, selectedEntries: hostContext.selectedEntries)
+        #expect(permittedBuilds == 0)
+        #expect(permittedDispatches.isEmpty)
+        #expect(permittedHost.needsSelectionSyncOnRevealForTesting)
+
+        // Initial load finishes while visible -> flushes one catch-up payload
+        permittedHost.markInitialLoadFinishedForTesting()
+        #expect(permittedBuilds == 1)
+        #expect(permittedDispatches.count == 1)
+        #expect(!permittedHost.needsSelectionSyncOnRevealForTesting)
+        #expect(permittedDispatches.first?.contains("draft.md") == true)
+
+        // Direct call while hidden -> skipped, then flushed once on reveal
+        permittedHost.setPanelVisible(false)
+        permittedHost.notifyWorkspaceSelectionChanged(activeDirectory: workspace, selectedEntries: hostContext.selectedEntries)
+        #expect(permittedBuilds == 1)
+        #expect(permittedDispatches.count == 1)
+        #expect(permittedHost.needsSelectionSyncOnRevealForTesting)
+
+        permittedHost.setPanelVisible(true)
+        #expect(permittedBuilds == 2)
+        #expect(permittedDispatches.count == 2)
+        #expect(!permittedHost.needsSelectionSyncOnRevealForTesting)
+
+        // 2) Host without workspace.read.metadata: never builds payload or dispatches JS
+        let restrictedDir = workspace.appendingPathComponent("restricted", isDirectory: true)
+        try Self.writePluginFixture(
+            at: restrictedDir,
+            id: "com.gotoo.gate.restricted",
+            name: "Restricted",
+            permissions: ["theme.read"]
+        )
+        let restrictedManifest = try PluginManifest.loadAndValidate(from: restrictedDir).get()
+        let restrictedPlugin = LoadedPlugin(manifest: restrictedManifest, rootURL: restrictedDir, source: .localDev, isEnabled: true)
+        let restrictedHost = PluginWebViewHost(
+            plugin: restrictedPlugin,
+            hostContext: hostContext,
+            pluginDataDirectory: workspace.appendingPathComponent("data-restricted", isDirectory: true),
+            frame: NSRect(x: 0, y: 0, width: 300, height: 480)
+        )
+        defer { restrictedHost.teardown() }
+
+        var restrictedBuilds = 0
+        var restrictedDispatches = 0
+        restrictedHost.selectionPayloadBuilderForTesting = { activeDir, selectedEntries in
+            restrictedBuilds += 1
+            return PluginBridgeHandler.makeSelectionPayload(activeDirectory: activeDir, selectedEntries: selectedEntries)
+        }
+        restrictedHost.onSelectionJavaScriptDispatchedForTesting = { _ in
+            restrictedDispatches += 1
+        }
+
+        restrictedHost.markWorkspaceSelectionNeedsSync()
+        restrictedHost.notifyWorkspaceSelectionChanged(activeDirectory: workspace, selectedEntries: hostContext.selectedEntries)
+        restrictedHost.markInitialLoadFinishedForTesting()
+        restrictedHost.setPanelVisible(false)
+        restrictedHost.setPanelVisible(true)
+        #expect(!restrictedHost.needsSelectionSyncOnRevealForTesting)
+        #expect(restrictedBuilds == 0)
+        #expect(restrictedDispatches == 0)
+    }
 }

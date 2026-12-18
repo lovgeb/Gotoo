@@ -100,14 +100,26 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     private var currentLocale: String
     private var isPanelVisible: Bool = true
     private var hasFinishedInitialLoad: Bool = false
+    private var needsSelectionSyncOnReveal: Bool = false
     private var pendingOpenedFilePayload: [String: Any]?
     private var crashReloadTimestamps: [Date] = []
 
     internal var onDispatchedShortcutForTesting: ((PluginShortcutPayload) -> Void)?
     internal var hasPendingOpenedFileForTesting: Bool { pendingOpenedFilePayload != nil }
+    internal var isPanelVisibleForTesting: Bool { isPanelVisible }
+    internal var needsSelectionSyncOnRevealForTesting: Bool { needsSelectionSyncOnReveal }
+    internal var selectionPayloadBuilderForTesting: ((URL?, [FileEntry]) -> [String: Any])?
+    internal var onSelectionJavaScriptDispatchedForTesting: ((String) -> Void)?
     internal var flushDirtyOverrideForTesting: (() async -> Void)?
     internal var saveDirtyOverrideForTesting: (() async -> PluginDirtySaveResult)?
     internal var discardDirtyOverrideForTesting: (() async -> Void)?
+
+    internal func markInitialLoadFinishedForTesting() {
+        hasFinishedInitialLoad = true
+        if isPanelVisible {
+            flushPendingWorkspaceSelectionIfNeeded()
+        }
+    }
 
     public init(
         plugin: LoadedPlugin,
@@ -391,16 +403,48 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         guard hasFinishedInitialLoad else { return }
         let js = "window.__gotooHostDispatch && window.__gotooHostDispatch.visibility(\(visible ? "true" : "false"));"
         webView.evaluateJavaScript(js, completionHandler: nil)
+        if visible {
+            flushPendingWorkspaceSelectionIfNeeded()
+        }
+    }
+
+    internal func markWorkspaceSelectionNeedsSync() {
+        guard plugin.manifest.hasPermission(.workspaceReadMetadata) else { return }
+        needsSelectionSyncOnReveal = true
     }
 
     public func notifyWorkspaceSelectionChanged(activeDirectory: URL?, selectedEntries: [FileEntry]) {
-        guard hasFinishedInitialLoad, plugin.manifest.hasPermission(.workspaceReadMetadata) else { return }
-        let payload = PluginBridgeHandler.makeSelectionPayload(
-            activeDirectory: activeDirectory,
-            selectedEntries: selectedEntries
-        )
+        guard plugin.manifest.hasPermission(.workspaceReadMetadata) else { return }
+        guard isPanelVisible, hasFinishedInitialLoad else {
+            needsSelectionSyncOnReveal = true
+            return
+        }
+        needsSelectionSyncOnReveal = false
+        dispatchWorkspaceSelection(activeDirectory: activeDirectory, selectedEntries: selectedEntries)
+    }
+
+    private func flushPendingWorkspaceSelectionIfNeeded() {
+        guard needsSelectionSyncOnReveal,
+            isPanelVisible,
+            hasFinishedInitialLoad,
+            plugin.manifest.hasPermission(.workspaceReadMetadata)
+        else { return }
+        needsSelectionSyncOnReveal = false
+        let activeDirectory = bridgeHandler.hostContext?.activeLocalDirectory()
+        let selectedEntries = bridgeHandler.hostContext?.activeSelectedEntries() ?? []
+        dispatchWorkspaceSelection(activeDirectory: activeDirectory, selectedEntries: selectedEntries)
+    }
+
+    private func dispatchWorkspaceSelection(activeDirectory: URL?, selectedEntries: [FileEntry]) {
+        let payload =
+            selectionPayloadBuilderForTesting?(activeDirectory, selectedEntries)
+            ?? PluginBridgeHandler.makeSelectionPayload(
+                activeDirectory: activeDirectory,
+                selectedEntries: selectedEntries
+            )
         guard let json = PluginBridgeHandler.jsonObjectLiteral(payload) else { return }
         let js = "window.__gotooHostDispatch && window.__gotooHostDispatch.selection(\(json));"
+        onSelectionJavaScriptDispatchedForTesting?(js)
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
@@ -573,6 +617,9 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
                 let js = "window.__gotooHostDispatch && window.__gotooHostDispatch.openFile(\(json));"
                 webView.evaluateJavaScript(js, completionHandler: nil)
             }
+        }
+        if isPanelVisible {
+            flushPendingWorkspaceSelectionIfNeeded()
         }
     }
 
