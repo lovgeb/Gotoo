@@ -466,4 +466,106 @@ struct SinglePointerControlsTests {
         #expect(afterMenuNarrow >= DesignTokens.sidebarCompactRailWidth)
         #expect(controller.mainSplitView.subviews.count == 2)
     }
+
+    @MainActor
+    @Test("WorkspaceGridView splitLayoutMenu exposes root and pane-relative move actions and dispatches onMovePane to AppState")
+    func workspaceGridSplitLayoutMenuMoveActionsAndAppStateSync() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-pane-move-menu-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let state = AppState(settingsURL: dir.appendingPathComponent("settings.json"), monitorVolumes: false)
+        let p0 = PaneState(currentURL: URL(fileURLWithPath: "/tmp"))
+        let p1 = PaneState(currentURL: URL(fileURLWithPath: "/Applications"))
+        let p2 = PaneState(currentURL: URL(fileURLWithPath: "/Users"))
+        let multiTab = WindowTab(layout: .leftOneRightTwo, panes: [p0, p1, p2], activePaneID: p0.id)
+        state.setTabsForTesting([multiTab], activeID: multiTab.id)
+
+        let grid = WorkspaceGridView(frame: NSRect(x: 0, y: 0, width: 960, height: 600))
+        let proxy = PaneViewActionProxy()
+        var recordedMoves: [(paneID: UUID, targetPaneID: UUID?, edge: PaneDropEdge, wrapRoot: Bool)] = []
+        proxy.onMovePane = { paneID, targetPaneID, edge, wrapRoot in
+            recordedMoves.append((paneID: paneID, targetPaneID: targetPaneID, edge: edge, wrapRoot: wrapRoot))
+            _ = state.movePane(
+                paneID: paneID,
+                inTab: state.activeTabID,
+                targetPaneID: targetPaneID,
+                edge: edge,
+                wrapRoot: wrapRoot
+            )
+        }
+        grid.paneActionProxy = proxy
+        grid.sync(tab: multiTab, alwaysShowHeaders: true, hasSidebar: false, hasPreview: false)
+        grid.layoutSubtreeIfNeeded()
+
+        let moveMenuTitle = GotooL10n.text("workspace.splitMenu.movePane", defaultValue: "Move Pane")
+        let moveBottomTitle = GotooL10n.text("workspace.splitMenu.moveRoot.bottom", defaultValue: "Move to Bottom Edge")
+        let placeLeftTitle = GotooL10n.text("workspace.splitMenu.moveRelative.left", defaultValue: "Place on Left")
+
+        let menu = grid.splitLayoutMenu(for: p0.id)
+        let moveItem = try #require(menu.items.first { $0.title == moveMenuTitle })
+        let moveSubmenu = try #require(moveItem.submenu)
+
+        // Root-edge actions (4 edges) + separator + relative submenus for the 2 other visible panes
+        let rootEdgeItems = moveSubmenu.items.filter { !$0.isSeparatorItem && $0.submenu == nil }
+        let relativeTargetItems = moveSubmenu.items.filter { $0.submenu != nil }
+        #expect(rootEdgeItems.count == PaneDropEdge.allCases.count)
+        #expect(relativeTargetItems.count == 2)
+        for targetItem in relativeTargetItems {
+            let targetSubmenu = try #require(targetItem.submenu)
+            #expect(targetSubmenu.items.count == PaneDropEdge.allCases.count)
+        }
+
+        // Trigger root-edge move to bottom
+        let moveBottomItem = try #require(rootEdgeItems.first { $0.title == moveBottomTitle })
+        if let action = moveBottomItem.action, let target = moveBottomItem.target as? NSObject {
+            _ = target.perform(action, with: moveBottomItem)
+        }
+        #expect(recordedMoves.count == 1)
+        #expect(recordedMoves[0].paneID == p0.id)
+        #expect(recordedMoves[0].targetPaneID == nil)
+        #expect(recordedMoves[0].edge == .bottom)
+        #expect(recordedMoves[0].wrapRoot == true)
+
+        let afterRootMoveTab = try #require(state.activeTab)
+        if case .split(let axis, _, _, let second) = afterRootMoveTab.effectiveSplitTree {
+            #expect(axis == .vertical)
+            #expect(second == .leaf(p0.id))
+        } else {
+            Issue.record("Expected root vertical split with moved pane at bottom")
+        }
+
+        // Re-sync and trigger a pane-relative move beside another visible pane
+        grid.sync(tab: afterRootMoveTab, alwaysShowHeaders: true, hasSidebar: false, hasPreview: false)
+        grid.layoutSubtreeIfNeeded()
+        let updatedMenu = grid.splitLayoutMenu(for: p0.id)
+        let updatedMoveSubmenu = try #require(updatedMenu.items.first { $0.title == moveMenuTitle }?.submenu)
+        let firstRelativeSubmenu = try #require(updatedMoveSubmenu.items.first { $0.submenu != nil }?.submenu)
+        let placeLeftItem = try #require(firstRelativeSubmenu.items.first { $0.title == placeLeftTitle })
+        if let action = placeLeftItem.action, let target = placeLeftItem.target as? NSObject {
+            _ = target.perform(action, with: placeLeftItem)
+        }
+        #expect(recordedMoves.count == 2)
+        #expect(recordedMoves[1].paneID == p0.id)
+        #expect(recordedMoves[1].targetPaneID != nil)
+        #expect(recordedMoves[1].targetPaneID != p0.id)
+        #expect(recordedMoves[1].edge == .left)
+        #expect(recordedMoves[1].wrapRoot == false)
+        let afterRelativeMoveTab = try #require(state.activeTab)
+        #expect(afterRelativeMoveTab.effectiveSplitTree != afterRootMoveTab.effectiveSplitTree)
+
+        // Maximized pane omits move submenu
+        grid.toggleMaximize(paneID: p0.id)
+        let maximizedMenu = grid.splitLayoutMenu(for: p0.id)
+        #expect(maximizedMenu.items.contains { $0.title == moveMenuTitle } == false)
+        grid.toggleMaximize(paneID: p0.id)
+
+        // Single-pane mode omits move submenu
+        let singlePane = PaneState(currentURL: URL(fileURLWithPath: "/tmp"))
+        let singleTab = WindowTab(layout: .single, panes: [singlePane], activePaneID: singlePane.id)
+        grid.sync(tab: singleTab, alwaysShowHeaders: true, hasSidebar: false, hasPreview: false)
+        grid.layoutSubtreeIfNeeded()
+        let singleMenu = grid.splitLayoutMenu(for: singlePane.id)
+        #expect(singleMenu.items.contains { $0.title == moveMenuTitle } == false)
+    }
 }
