@@ -620,4 +620,104 @@ struct FloatingPanelAndTerminalFocusTests {
             #expect(chip.frame.height == 22)
         }
     }
+
+    // MARK: - 7. FloatingSurfaceView & CommandPaletteView Liquid Glass re-attachment
+
+    @MainActor
+    @Test("FloatingSurfaceView keeps innerContentView attached across repeated glass and fallback transitions")
+    func floatingSurfaceViewRetainsContentAcrossTransitions() {
+        let initialFrame = NSRect(x: 0, y: 0, width: 520, height: 434)
+        let surface = FloatingSurfaceView(frame: initialFrame)
+        let child = NSView(frame: NSRect(x: 16, y: 16, width: 200, height: 32))
+        surface.innerContentView.addSubview(child)
+
+        let window = NSWindow(
+            contentRect: initialFrame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.orderOut(nil) }
+        window.contentView = surface
+        surface.frame = initialFrame
+
+        let theme = AppState.shared.resolvedTheme
+        let glassExpected: Bool = {
+            guard #available(macOS 26.0, *) else { return false }
+            return !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+                && !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+                && !theme.isIncreasedContrast
+                && ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] == nil
+        }()
+
+        // Repeated glass applications (simulating init + reopen / theme refresh)
+        surface.applyAppearance(theme: theme, useLiquidGlass: true)
+        #expect(surface.isUsingLiquidGlass == glassExpected)
+        #expect(surface.innerContentView.isDescendant(of: surface))
+        #expect(child.window === window)
+        #expect(surface.innerContentView.bounds.size == initialFrame.size)
+
+        surface.applyAppearance(theme: theme, useLiquidGlass: true)
+        #expect(surface.isUsingLiquidGlass == glassExpected)
+        #expect(surface.innerContentView.isDescendant(of: surface))
+        #expect(child.window === window)
+        #expect(surface.innerContentView.bounds.size == initialFrame.size)
+
+        // Transition to fallback surface and verify autoresizing after resize
+        surface.applyAppearance(theme: theme, useLiquidGlass: false)
+        #expect(surface.isUsingLiquidGlass == false)
+        #expect(surface.innerContentView.isDescendant(of: surface))
+        #expect(child.window === window)
+        #expect(surface.innerContentView.translatesAutoresizingMaskIntoConstraints == true)
+
+        let resizedSize = NSSize(width: 600, height: 500)
+        surface.frame = NSRect(origin: .zero, size: resizedSize)
+        surface.layoutSubtreeIfNeeded()
+        #expect(surface.innerContentView.bounds.size == resizedSize)
+
+        // Transition back to glass surface
+        surface.applyAppearance(theme: theme, useLiquidGlass: true)
+        #expect(surface.isUsingLiquidGlass == glassExpected)
+        #expect(surface.innerContentView.isDescendant(of: surface))
+        #expect(child.window === window)
+        #expect(surface.innerContentView.bounds.size == resizedSize)
+    }
+
+    @MainActor
+    @Test("CommandPaletteView keeps AI organize controls mounted and focusable across repeated open calls")
+    func commandPaletteAIOrganizeStaysMountedAcrossReopens() {
+        let originalGlass = AppState.shared.settings.ai.enableLiquidGlass
+        defer {
+            AppState.shared.updateSettings { $0.ai.enableLiquidGlass = originalGlass }
+        }
+        AppState.shared.updateSettings { $0.ai.enableLiquidGlass = true }
+
+        let hostWindow = makeHostWindow()
+        defer { hostWindow.orderOut(nil) }
+
+        let palette = CommandPaletteView()
+        defer { palette.dismiss(restoreFocus: false) }
+
+        for _ in 0..<2 {
+            palette.open(
+                relativeTo: hostWindow,
+                activeEntries: [],
+                initialQuery: "> ",
+                activeDirectory: FileManager.default.temporaryDirectory
+            )
+            #expect(palette.isVisible == true)
+            #expect(palette.isAIStatusBannerVisibleForTesting == true)
+            #expect(palette.searchFieldForTesting.window === palette)
+            #expect(palette.tableForTesting.window === palette)
+            #expect(palette.aiStatusConfigureButtonForTesting.window === palette)
+            if let root = palette.contentView {
+                #expect(palette.searchFieldForTesting.isDescendant(of: root))
+                #expect(palette.tableForTesting.isDescendant(of: root))
+            } else {
+                Issue.record("Expected CommandPaletteView.contentView to be non-nil")
+            }
+            #expect(palette.makeFirstResponder(palette.searchFieldForTesting) == true)
+            palette.dismiss(restoreFocus: false)
+        }
+    }
 }

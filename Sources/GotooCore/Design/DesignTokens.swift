@@ -1919,7 +1919,7 @@ public final class FloatingSurfaceView: NSView {
         fallbackSurface.frame = bounds
         if let glassHostView, !glassHostView.isHidden {
             glassHostView.frame = bounds
-            innerContentView.frame = glassHostView.bounds
+            glassHostView.layoutSubtreeIfNeeded()
         } else {
             innerContentView.frame = fallbackSurface.bounds
         }
@@ -1956,21 +1956,34 @@ public final class FloatingSurfaceView: NSView {
             if #available(macOS 27.0, *) {
                 gv.effectIsInteractive = isInteractiveGlass
             }
-            if innerContentView.superview !== gv.contentView {
+            let isHostedInGlass = (gv.contentView === innerContentView) && innerContentView.isDescendant(of: gv)
+            if !isHostedInGlass {
+                if gv.contentView === innerContentView {
+                    gv.contentView = nil
+                }
                 innerContentView.removeFromSuperview()
                 gv.contentView = innerContentView
             }
             fallbackSurface.isHidden = true
             isUsingLiquidGlass = true
             gv.frame = bounds
-            innerContentView.frame = gv.bounds
+            gv.layoutSubtreeIfNeeded()
             return
         }
 
-        glassHostView?.isHidden = true
+        if #available(macOS 26.0, *), let gv = glassHostView as? NSGlassEffectView {
+            gv.isHidden = true
+            if gv.contentView === innerContentView {
+                gv.contentView = nil
+            }
+        } else {
+            glassHostView?.isHidden = true
+        }
         fallbackSurface.isHidden = false
         if innerContentView.superview !== fallbackSurface {
             innerContentView.removeFromSuperview()
+            innerContentView.translatesAutoresizingMaskIntoConstraints = true
+            innerContentView.autoresizingMask = [.width, .height]
             fallbackSurface.addSubview(innerContentView)
         }
         fallbackSurface.layer?.cornerRadius = cornerRadius
