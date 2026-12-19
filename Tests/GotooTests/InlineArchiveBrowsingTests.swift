@@ -554,4 +554,121 @@ struct InlineArchiveBrowsingTests {
         #expect(isolatedState.activePane?.entries.map(\.name) == ["logo.png"])
         #expect(!(isolatedState.activePane?.archiveAllEntries.isEmpty ?? true))
     }
+
+    @Test("ArchiveBrowseService rejects leading-dash 7z member paths across extraction and preview")
+    func rejectsLeadingDashSevenZMemberPaths() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-7z-dash-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let sevenZURL = tempRoot.appendingPathComponent("untrusted.7z")
+        let upperSevenZURL = tempRoot.appendingPathComponent("UNTRUSTED.7Z")
+        let expectedMessage = "不支持以 '-' 开头的 7Z 条目路径"
+
+        let extractCases: [(URL, [String], String?)] = [
+            (sevenZURL, ["-o/tmp/pwn"], "secret"),
+            (sevenZURL, ["./-o/tmp/pwn"], "secret"),
+            (upperSevenZURL, ["docs/readme.txt", "-f"], "secret"),
+            (sevenZURL, ["-flag.txt"], nil),
+        ]
+
+        for (index, testCase) in extractCases.enumerated() {
+            let (archiveURL, paths, password) = testCase
+            let syncDest = tempRoot.appendingPathComponent("sync-\(index)", isDirectory: true)
+            switch ArchiveBrowseService.extractSelected(paths, from: archiveURL, to: syncDest, password: password) {
+            case .success:
+                Issue.record("Expected extractSelected to reject leading '-' 7z paths: \(paths)")
+            case .failure(let error):
+                #expect(error.message == expectedMessage)
+            }
+            #expect(!fm.fileExists(atPath: syncDest.path))
+
+            let asyncDest = tempRoot.appendingPathComponent("async-\(index)", isDirectory: true)
+            switch await ArchiveBrowseService.extractSelectedAsync(paths, from: archiveURL, to: asyncDest, password: password) {
+            case .success:
+                Issue.record("Expected extractSelectedAsync to reject leading '-' 7z paths: \(paths)")
+            case .failure(let error):
+                #expect(error.message == expectedMessage)
+            }
+            #expect(!fm.fileExists(atPath: asyncDest.path))
+        }
+
+        let singlePathCases: [(URL, String, String?)] = [
+            (sevenZURL, "-o/tmp/pwn", "secret"),
+            (sevenZURL, "./-o/tmp/pwn", "secret"),
+            (upperSevenZURL, "-f", "secret"),
+            (sevenZURL, "-flag.txt", nil),
+        ]
+
+        for (index, testCase) in singlePathCases.enumerated() {
+            let (archiveURL, path, password) = testCase
+            let exactDest = tempRoot.appendingPathComponent("member-\(index)/output.txt")
+            switch ArchiveBrowseService.extractMember(path, from: archiveURL, toExactURL: exactDest, password: password) {
+            case .success:
+                Issue.record("Expected extractMember to reject leading '-' 7z path: \(path)")
+            case .failure(let error):
+                #expect(error.message == expectedMessage)
+            }
+            #expect(!fm.fileExists(atPath: exactDest.path))
+
+            switch ArchiveBrowseService.previewDataResult(for: path, in: archiveURL, password: password) {
+            case .success:
+                Issue.record("Expected previewDataResult to reject leading '-' 7z path: \(path)")
+            case .failure(let error):
+                #expect(error.message == expectedMessage)
+            }
+
+            switch await ArchiveBrowseService.previewDataResultAsync(for: path, in: archiveURL, password: password) {
+            case .success:
+                Issue.record("Expected previewDataResultAsync to reject leading '-' 7z path: \(path)")
+            case .failure(let error):
+                #expect(error.message == expectedMessage)
+            }
+        }
+    }
+
+    @Test("ArchiveBrowseService extracts and previews normal 7z paths including nested leading-dash filenames")
+    func normalSevenZPathsExtractAndPreviewCleanly() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-7z-normal-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let srcDir = tempRoot.appendingPathComponent("src", isDirectory: true)
+        let docsDir = srcDir.appendingPathComponent("docs", isDirectory: true)
+        try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        try Data("hello-7z".utf8).write(to: docsDir.appendingPathComponent("readme.txt"))
+        try Data("nested-dash-ok".utf8).write(to: docsDir.appendingPathComponent("-note.txt"))
+
+        let sevenZURL = tempRoot.appendingPathComponent("sample.7z")
+        let tarProc = Process()
+        tarProc.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        tarProc.currentDirectoryURL = srcDir
+        tarProc.arguments = ["--format", "7zip", "-cf", sevenZURL.path, "docs"]
+        try tarProc.run()
+        tarProc.waitUntilExit()
+        #expect(tarProc.terminationStatus == 0)
+
+        let syncPreview = try ArchiveBrowseService.previewDataResult(for: "docs/readme.txt", in: sevenZURL).get()
+        #expect(syncPreview == Data("hello-7z".utf8))
+
+        let asyncPreview = try await ArchiveBrowseService.previewDataResultAsync(for: "docs/-note.txt", in: sevenZURL).get()
+        #expect(asyncPreview == Data("nested-dash-ok".utf8))
+
+        let syncDest = tempRoot.appendingPathComponent("extract-sync", isDirectory: true)
+        let syncCount = try ArchiveBrowseService.extractSelected(["docs/readme.txt"], from: sevenZURL, to: syncDest).get()
+        #expect(syncCount == 1)
+        #expect(try String(contentsOf: syncDest.appendingPathComponent("docs/readme.txt"), encoding: .utf8) == "hello-7z")
+
+        let asyncDest = tempRoot.appendingPathComponent("extract-async", isDirectory: true)
+        let asyncCount = try await ArchiveBrowseService.extractSelectedAsync(["docs/-note.txt"], from: sevenZURL, to: asyncDest).get()
+        #expect(asyncCount == 1)
+        #expect(try String(contentsOf: asyncDest.appendingPathComponent("docs/-note.txt"), encoding: .utf8) == "nested-dash-ok")
+
+        let exactDest = tempRoot.appendingPathComponent("member-exact/readme.txt")
+        let extractedURL = try ArchiveBrowseService.extractMember("docs/readme.txt", from: sevenZURL, toExactURL: exactDest).get()
+        #expect(extractedURL == exactDest)
+        #expect(try String(contentsOf: exactDest, encoding: .utf8) == "hello-7z")
+    }
 }
