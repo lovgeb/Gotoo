@@ -715,7 +715,7 @@ public enum PreferenceSearchIndex {
         ),
         PreferenceSearchEntry(
             pageID: .ai,
-            sectionTitle: GotooL10n.text("prefs.section.ai.localModel", defaultValue: "Local Model Service"),
+            sectionTitle: GotooL10n.text("prefs.section.ai.localRuntime", defaultValue: "Local Runtime"),
             itemTitle: GotooL10n.text("prefs.search.ai.localModel.title", defaultValue: "Local Model Service URL & Model Name"),
             subtitle: GotooL10n.text(
                 "prefs.search.ai.localModel.subtitle",
@@ -724,7 +724,7 @@ public enum PreferenceSearchIndex {
             keywords: splitKeywords(
                 GotooL10n.text(
                     "prefs.search.ai.localModel.keywords",
-                    defaultValue: "ollama,mlx,lm studio,local llm,openai"
+                    defaultValue: "ollama,mlx,lm studio,local llm,openai,local runtime,hardware,vram,metal,recommended models,download model"
                 )
             )
         ),

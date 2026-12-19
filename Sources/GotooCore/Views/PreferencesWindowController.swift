@@ -20,6 +20,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public typealias ModelDiscoveryRunner =
         (_ isCloud: Bool, _ baseURL: String, _ apiKey: String?) async -> OpenAICompatibleProvider.ModelDiscoveryResult
     public var modelDiscoveryRunnerForTesting: ModelDiscoveryRunner?
+    public var hardwareProfileOverrideForTesting: LocalHardwareProfile?
+    public var localRuntimeDetectorForTesting: (() async -> [LocalModelRuntimeKind: LocalRuntimeStatus])?
+    public var localRuntimeLauncherForTesting: ((_ status: LocalRuntimeStatus, _ model: String?) async -> Result<String, Error>)?
+    public typealias OllamaPullRunner =
+        (_ tag: String, _ baseURL: String, _ onProgress: @escaping @Sendable (OllamaPullProgress) -> Void) async throws -> Void
+    public var ollamaPullRunnerForTesting: OllamaPullRunner?
     public var currentDefaultFileManagerSummaryText: String? { defaultFileManagerStatusLabel?.stringValue }
     public var currentBodyScrollY: CGFloat { bodyScroll.contentView.bounds.origin.y }
     public var currentEditorChoiceNamesForTesting: [String] { editorChoices.map(\.name) }
@@ -208,6 +214,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var cloudDiscoveryGeneration: UInt64 = 0
     private var discoveredLocalModels: [String] = []
     private var discoveredCloudModels: [String] = []
+    private var selectedLocalRuntime: LocalModelRuntimeKind?
+    private var localRuntimeStatuses: [LocalModelRuntimeKind: LocalRuntimeStatus] = [:]
+    private var localRuntimeDetectGeneration: UInt64 = 0
+    private var hasCompletedInitialLocalRuntimeDetect = false
+    private var isDetectingLocalRuntimes = false
+    private var pullingModelID: String?
+    private var pullProgressText: String?
+    private var pullProgressFraction: Double?
+    private var lastPullProgressUIUpdate = Date.distantPast
+    private var ollamaPullTask: Task<Void, Never>?
+    private var localRuntimeActionMessage: String?
+    private var localRuntimeActionIsError = false
+    private var isLaunchingLocalRuntime = false
     private var indexStatusLabel: NSTextField?
     private var serviceHubIndexStatusLabel: NSTextField?
     private var mcpStatusLabel: NSTextField?
@@ -382,6 +401,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let obs = [automationObserverID, tailscaleObserverID, sidebarObserverID, pluginSettingsObserverID].compactMap { $0 }
         let aiObs = aiIndexObserverID
         let pmObs = pluginManagerObserverID
+        let pullTask = ollamaPullTask
+        pullTask?.cancel()
         NotificationCenter.default.removeObserver(self)
         Task { @MainActor in
             for id in obs {
@@ -3456,95 +3477,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(pathPermRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         if showsOllamaConfig {
-            y = addSectionHeading(
-                GotooL10n.text("prefs.section.ai.localModelOllamaMlx", defaultValue: "Local Model Service (Ollama / MLX)"), to: doc, x: cardX, y: y,
-                width: cardW, theme: theme)
-            let normalizedLocalURL = settings.ai.ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(
-                in: CharacterSet(charactersIn: "/"))
-            let ollamaPresetBtn = GotooPillButton(
-                title: AIProviderPreset.ollama.displayName,
-                style: normalizedLocalURL == AIProviderPreset.ollama.baseURL ? .accent : .neutral
+            y = buildLocalModelServiceSections(
+                in: doc,
+                cardX: cardX,
+                startY: y,
+                cardW: cardW,
+                settings: settings,
+                theme: theme
             )
-            ollamaPresetBtn.controlSize = .small
-            ollamaPresetBtn.identifier = NSUserInterfaceItemIdentifier("aipreset:\(AIProviderPreset.ollama.rawValue)")
-            ollamaPresetBtn.target = self
-            ollamaPresetBtn.action = #selector(applyAIProviderPresetClicked(_:))
-
-            let mlxPresetBtn = GotooPillButton(
-                title: AIProviderPreset.mlxLMStudio.displayName,
-                style: normalizedLocalURL == AIProviderPreset.mlxLMStudio.baseURL ? .accent : .neutral
-            )
-            mlxPresetBtn.controlSize = .small
-            mlxPresetBtn.identifier = NSUserInterfaceItemIdentifier("aipreset:\(AIProviderPreset.mlxLMStudio.rawValue)")
-            mlxPresetBtn.target = self
-            mlxPresetBtn.action = #selector(applyAIProviderPresetClicked(_:))
-
-            let urlField = GotooCapsuleTextField()
-            urlField.font = DesignTokens.fontMonoDigits(11.5)
-            urlField.stringValue = settings.ai.ollamaBaseURL
-            urlField.placeholderString = "http://127.0.0.1:11434/v1"
-            urlField.onTextChanged = { [weak self] _ in self?.commitAIServerFields(validateOnEndEditing: false) }
-            urlField.onEndEditing = { [weak self] _ in self?.commitAIServerFields(validateOnEndEditing: true) }
-            self.ollamaURLField = urlField
-
-            let discoverLocalBtn = GotooPillButton(
-                title: GotooL10n.text("prefs.ai.discoverModelsBtn", defaultValue: "Discover Models"),
-                symbol: "magnifyingglass",
-                style: .neutral
-            )
-            discoverLocalBtn.controlSize = .small
-            discoverLocalBtn.target = self
-            discoverLocalBtn.action = #selector(discoverLocalModelsClicked)
-            self.discoverLocalModelsBtn = discoverLocalBtn
-
-            let localDiscoveryText: String =
-                discoveredLocalModels.isEmpty
-                ? GotooL10n.text("prefs.ai.discoverLocalIdle", defaultValue: "Query /v1/models or Ollama /api/tags to populate the model picker")
-                : String(
-                    format: GotooL10n.text("prefs.ai.discoveredModelsCount", defaultValue: "Discovered %lld models"),
-                    Int64(discoveredLocalModels.count))
-            let localDiscLbl = NSTextField(labelWithString: localDiscoveryText)
-            localDiscLbl.font = DesignTokens.fontSmall(11)
-            localDiscLbl.textColor = discoveredLocalModels.isEmpty ? theme.inkTertiary : theme.success
-            localDiscLbl.lineBreakMode = .byTruncatingTail
-            self.localDiscoveryStatusLabel = localDiscLbl
-
-            let localPickerItems = Self.modelPickerItems(currentModel: settings.ai.ollamaModel, discovered: discoveredLocalModels)
-            let localSelectedIdx = localPickerItems.firstIndex(where: { $0.caseInsensitiveCompare(settings.ai.ollamaModel) == .orderedSame }) ?? 0
-
-            let modelField = GotooCapsuleTextField()
-            modelField.font = DesignTokens.fontMonoDigits(11.5)
-            modelField.stringValue = settings.ai.ollamaModel
-            modelField.placeholderString = "qwen2.5:7b"
-            modelField.onTextChanged = { [weak self] _ in self?.commitAIServerFields() }
-            modelField.onEndEditing = { [weak self] _ in self?.commitAIServerFields() }
-            self.ollamaModelField = modelField
-
-            y = addSettingGroup(
-                [
-                    .action(
-                        title: GotooL10n.text("prefs.ai.providerPresetTitle", defaultValue: "Provider Preset"),
-                        subtitle: GotooL10n.text("prefs.ai.localPresetSub", defaultValue: "Fill standard loopback endpoint for Ollama or MLX / LM Studio"),
-                        buttons: [mlxPresetBtn, ollamaPresetBtn]
-                    ),
-                    .textField(title: GotooL10n.text("prefs.ai.localUrlTitle", defaultValue: "Local Server URL"), subtitle: nil, field: urlField),
-                    .statusAction(
-                        title: GotooL10n.text("prefs.ai.discoverLocalTitle", defaultValue: "Discover Local Models"),
-                        statusLabel: localDiscLbl,
-                        buttons: [discoverLocalBtn]
-                    ),
-                    .popup(
-                        title: GotooL10n.text("prefs.ai.modelPickerTitle", defaultValue: "Discovered Model"),
-                        subtitle: nil,
-                        items: localPickerItems,
-                        selectedIndex: localSelectedIdx
-                    ) { [weak self] _, title in
-                        guard !title.isEmpty else { return }
-                        self?.ollamaModelField?.stringValue = title
-                        AppState.shared.updateSettings { $0.ai.ollamaModel = title }
-                    },
-                    .textField(title: GotooL10n.text("prefs.ai.localModelTitle", defaultValue: "Local Model Name"), subtitle: nil, field: modelField),
-                ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
         }
 
         if canUseCloudAnywhere {
@@ -3898,6 +3838,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         refreshIndexCountAsync()
         probeEnginesAsync()
         probeMCPAsync()
+        if showsOllamaConfig && !hasCompletedInitialLocalRuntimeDetect && !isDetectingLocalRuntimes {
+            detectLocalRuntimesAsync(force: false)
+        }
         return y
     }
 
@@ -6043,6 +5986,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         fontPickerButtons.forEach { $0.closePopover() }
         stopShortcutRecording()
         pendingConflict = nil
+        ollamaPullTask?.cancel()
+        ollamaPullTask = nil
     }
 
     public override func cancelOperation(_ sender: Any?) {
@@ -7423,9 +7368,1286 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         } else {
             AppState.shared.updateSettings { $0.ai.ollamaBaseURL = preset.baseURL }
             ollamaURLField?.stringValue = preset.baseURL
-            discoveredLocalModels = []
+            selectedLocalRuntime = LocalRuntimeDetector.inferRuntime(fromBaseURL: preset.baseURL)
+            if let runtime = selectedLocalRuntime, let cachedModels = localRuntimeStatuses[runtime]?.discoveredModels {
+                discoveredLocalModels = cachedModels
+            } else {
+                discoveredLocalModels = []
+            }
         }
         showPage(.ai, preserveScroll: true)
+    }
+
+    // MARK: - 本地模型运行时、本机硬件与推荐模型
+
+    private var activeLocalRuntime: LocalModelRuntimeKind {
+        if let selectedLocalRuntime {
+            return selectedLocalRuntime
+        }
+        return LocalRuntimeDetector.inferRuntime(fromBaseURL: AppState.shared.settings.ai.ollamaBaseURL)
+    }
+
+    private func resolvedLocalHardwareProfile() -> LocalHardwareProfile {
+        hardwareProfileOverrideForTesting ?? LocalHardwareProfile.current()
+    }
+
+    private func buildLocalModelServiceSections(
+        in doc: NSView,
+        cardX: CGFloat,
+        startY: CGFloat,
+        cardW: CGFloat,
+        settings: UserSettings,
+        theme: ResolvedTheme
+    ) -> CGFloat {
+        var y = startY
+        let runtime = activeLocalRuntime
+        let status =
+            localRuntimeStatuses[runtime]
+            ?? LocalRuntimeStatus(
+                runtime: runtime,
+                installState: .notInstalled,
+                endpointURL: runtime.defaultBaseURL
+            )
+        let hardware = resolvedLocalHardwareProfile()
+        let recommendedID = LocalModelCatalog.recommendedEntryID(for: hardware)
+
+        // 1. Local Runtime
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.ai.localRuntime", defaultValue: "Local Runtime"),
+            to: doc,
+            x: cardX,
+            y: y,
+            width: cardW,
+            theme: theme
+        )
+        let runtimeCases = LocalModelRuntimeKind.allCases
+        let runtimeTitles = runtimeCases.map(\.displayName)
+        let runtimeSelectedIdx = runtimeCases.firstIndex(of: runtime) ?? 0
+        let runtimeCardRow = buildLocalRuntimeStatusCardRow(
+            runtime: runtime,
+            status: status,
+            cardW: cardW,
+            theme: theme
+        )
+        let runtimeSegmented = SettingRow.segmented(
+            title: GotooL10n.text("prefs.ai.runtime.switcherTitle", defaultValue: "Local Inference Backend"),
+            subtitle: GotooL10n.text(
+                "prefs.ai.runtime.switcherSub",
+                defaultValue: "Switch between Ollama, LM Studio, or Apple Silicon MLX; existing local services are auto-detected"
+            ),
+            titles: runtimeTitles,
+            selectedIndex: runtimeSelectedIdx
+        ) { [weak self] idx in
+            guard let self, let picked = runtimeCases[safe: idx] else { return }
+            self.switchSelectedLocalRuntime(to: picked)
+        }
+        y = addSettingGroup([runtimeSegmented, runtimeCardRow], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        assignDeterministicIdentifierIfSegmented(in: doc, title: GotooL10n.text("prefs.ai.runtime.switcherTitle", defaultValue: "Local Inference Backend"))
+
+        // 2. This Mac Hardware
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.ai.localHardware", defaultValue: "This Mac Hardware"),
+            to: doc,
+            x: cardX,
+            y: y,
+            width: cardW,
+            theme: theme
+        )
+        let hardwareRow = buildLocalHardwareRow(hardware: hardware, cardW: cardW, theme: theme)
+        y = addSettingGroup([hardwareRow], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        // 3. Recommended Models
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.ai.recommendedModels", defaultValue: "Recommended Models"),
+            to: doc,
+            x: cardX,
+            y: y,
+            width: cardW,
+            theme: theme
+        )
+        let modelRows = LocalModelCatalog.entries.map { entry in
+            buildRecommendedModelRow(
+                entry: entry,
+                runtime: runtime,
+                runtimeStatus: status,
+                hardware: hardware,
+                isRecommended: entry.id == recommendedID,
+                activeModelName: settings.ai.ollamaModel,
+                cardW: cardW,
+                theme: theme
+            )
+        }
+        y = addSettingGroup(modelRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        // 4. Connection & Manual Override (preserves all existing controls & test contracts)
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.ai.localModelOllamaMlx", defaultValue: "Local Model Service (Ollama / MLX)"),
+            to: doc,
+            x: cardX,
+            y: y,
+            width: cardW,
+            theme: theme
+        )
+        let normalizedLocalURL = settings.ai.ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(
+            in: CharacterSet(charactersIn: "/"))
+        let ollamaPresetBtn = GotooPillButton(
+            title: AIProviderPreset.ollama.displayName,
+            style: normalizedLocalURL == AIProviderPreset.ollama.baseURL ? .accent : .neutral
+        )
+        ollamaPresetBtn.controlSize = .small
+        ollamaPresetBtn.identifier = NSUserInterfaceItemIdentifier("aipreset:\(AIProviderPreset.ollama.rawValue)")
+        ollamaPresetBtn.target = self
+        ollamaPresetBtn.action = #selector(applyAIProviderPresetClicked(_:))
+
+        let mlxPresetBtn = GotooPillButton(
+            title: AIProviderPreset.mlxLMStudio.displayName,
+            style: normalizedLocalURL == AIProviderPreset.mlxLMStudio.baseURL ? .accent : .neutral
+        )
+        mlxPresetBtn.controlSize = .small
+        mlxPresetBtn.identifier = NSUserInterfaceItemIdentifier("aipreset:\(AIProviderPreset.mlxLMStudio.rawValue)")
+        mlxPresetBtn.target = self
+        mlxPresetBtn.action = #selector(applyAIProviderPresetClicked(_:))
+
+        let urlField = GotooCapsuleTextField()
+        urlField.font = DesignTokens.fontMonoDigits(11.5)
+        urlField.stringValue = settings.ai.ollamaBaseURL
+        urlField.placeholderString = "http://127.0.0.1:11434/v1"
+        urlField.onTextChanged = { [weak self] _ in self?.commitAIServerFields(validateOnEndEditing: false) }
+        urlField.onEndEditing = { [weak self] _ in self?.commitAIServerFields(validateOnEndEditing: true) }
+        self.ollamaURLField = urlField
+
+        let discoverLocalBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.discoverModelsBtn", defaultValue: "Discover Models"),
+            symbol: "magnifyingglass",
+            style: .neutral
+        )
+        discoverLocalBtn.controlSize = .small
+        discoverLocalBtn.target = self
+        discoverLocalBtn.action = #selector(discoverLocalModelsClicked)
+        self.discoverLocalModelsBtn = discoverLocalBtn
+
+        let localDiscoveryText: String =
+            discoveredLocalModels.isEmpty
+            ? GotooL10n.text("prefs.ai.discoverLocalIdle", defaultValue: "Query /v1/models or Ollama /api/tags to populate the model picker")
+            : String(
+                format: GotooL10n.text("prefs.ai.discoveredModelsCount", defaultValue: "Discovered %lld models"),
+                Int64(discoveredLocalModels.count))
+        let localDiscLbl = NSTextField(labelWithString: localDiscoveryText)
+        localDiscLbl.font = DesignTokens.fontSmall(11)
+        localDiscLbl.textColor = discoveredLocalModels.isEmpty ? theme.inkTertiary : theme.success
+        localDiscLbl.lineBreakMode = .byTruncatingTail
+        self.localDiscoveryStatusLabel = localDiscLbl
+
+        let localPickerItems = Self.modelPickerItems(currentModel: settings.ai.ollamaModel, discovered: discoveredLocalModels)
+        let localSelectedIdx = localPickerItems.firstIndex(where: { $0.caseInsensitiveCompare(settings.ai.ollamaModel) == .orderedSame }) ?? 0
+
+        let modelField = GotooCapsuleTextField()
+        modelField.font = DesignTokens.fontMonoDigits(11.5)
+        modelField.stringValue = settings.ai.ollamaModel
+        modelField.placeholderString = "qwen2.5:7b"
+        modelField.onTextChanged = { [weak self] _ in self?.commitAIServerFields() }
+        modelField.onEndEditing = { [weak self] _ in self?.commitAIServerFields() }
+        self.ollamaModelField = modelField
+
+        y = addSettingGroup(
+            [
+                .action(
+                    title: GotooL10n.text("prefs.ai.providerPresetTitle", defaultValue: "Provider Preset"),
+                    subtitle: GotooL10n.text("prefs.ai.localPresetSub", defaultValue: "Fill standard loopback endpoint for Ollama or MLX / LM Studio"),
+                    buttons: [mlxPresetBtn, ollamaPresetBtn]
+                ),
+                .textField(title: GotooL10n.text("prefs.ai.localUrlTitle", defaultValue: "Local Server URL"), subtitle: nil, field: urlField),
+                .statusAction(
+                    title: GotooL10n.text("prefs.ai.discoverLocalTitle", defaultValue: "Discover Local Models"),
+                    statusLabel: localDiscLbl,
+                    buttons: [discoverLocalBtn]
+                ),
+                .popup(
+                    title: GotooL10n.text("prefs.ai.modelPickerTitle", defaultValue: "Discovered Model"),
+                    subtitle: nil,
+                    items: localPickerItems,
+                    selectedIndex: localSelectedIdx
+                ) { [weak self] _, title in
+                    guard !title.isEmpty else { return }
+                    self?.ollamaModelField?.stringValue = title
+                    AppState.shared.updateSettings { $0.ai.ollamaModel = title }
+                },
+                .textField(title: GotooL10n.text("prefs.ai.localModelTitle", defaultValue: "Local Model Name"), subtitle: nil, field: modelField),
+            ],
+            to: doc,
+            x: cardX,
+            y: y,
+            width: cardW,
+            theme: theme
+        )
+        return y
+    }
+
+    private func assignDeterministicIdentifierIfSegmented(in doc: NSView, title: String) {
+        func findSegmented(in view: NSView) -> GotooSegmentedPill? {
+            if let seg = view as? GotooSegmentedPill, seg.accessibilityLabel() == title {
+                return seg
+            }
+            for sub in view.subviews {
+                if let hit = findSegmented(in: sub) { return hit }
+            }
+            return nil
+        }
+        if let seg = findSegmented(in: doc) {
+            seg.identifier = NSUserInterfaceItemIdentifier("prefs.ai.localRuntime.seg")
+        }
+    }
+
+    internal func makeCompactInfoChip(
+        text: String,
+        symbol: String? = nil,
+        backgroundColor: NSColor,
+        foregroundColor: NSColor,
+        borderColor: NSColor? = nil,
+        tooltip: String? = nil
+    ) -> (view: BackgroundView, width: CGFloat, height: CGFloat) {
+        let chipFont = DesignTokens.fontMedium(10.5)
+        let alignment: NSTextAlignment = (symbol == nil) ? .center : .left
+        let label = NSTextField.gotooOpticallyCenteredLabel(text, font: chipFont, alignment: alignment)
+        label.textColor = foregroundColor
+        label.autoresizingMask = [.width]
+        let cellW = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 100)).width ?? 0
+        let intrW = label.intrinsicContentSize.width
+        let strW = (text as NSString).size(withAttributes: [.font: chipFont]).width + 8
+        let measuredLabelW = ceil(max(cellW, intrW, strW)) + 2
+        let chipH = max(DesignTokens.scaledDimension(20), ceil(label.intrinsicContentSize.height) + 4)
+        let padX: CGFloat = 8
+        let chipW: CGFloat
+        if symbol != nil {
+            let iconSize = DesignTokens.scaledDimension(12)
+            let iconGap: CGFloat = 3
+            chipW = padX + iconSize + iconGap + measuredLabelW + (padX - 2)
+        } else {
+            chipW = measuredLabelW + 10
+        }
+
+        let chip = BackgroundView(frame: NSRect(x: 0, y: 0, width: chipW, height: chipH))
+        chip.identifier = NSUserInterfaceItemIdentifier("prefs.ai.infochip")
+        chip.backgroundColor = backgroundColor
+        chip.cornerRadius = DesignTokens.radiusControl
+        if let borderColor {
+            chip.borderColor = borderColor
+            chip.borderWidth = DesignTokens.strokeHairline
+        } else {
+            chip.borderWidth = 0
+        }
+        chip.toolTip = tooltip
+
+        if let symbol {
+            let iconSize = DesignTokens.scaledDimension(12)
+            let iconGap: CGFloat = 3
+            let iconView = GotooCenteredSymbolView(
+                symbol: symbol,
+                pointSize: DesignTokens.scaledDimension(10.5),
+                weight: .medium,
+                accessibilityLabel: text
+            )
+            iconView.tintColor = foregroundColor
+            iconView.frame = NSRect(x: padX, y: 0, width: iconSize, height: chipH)
+            chip.addSubview(iconView)
+            label.frame = NSRect(x: padX + iconSize + iconGap, y: 0, width: measuredLabelW, height: chipH)
+        } else {
+            label.frame = NSRect(x: 0, y: 0, width: chipW, height: chipH)
+        }
+        chip.addSubview(label)
+        return (chip, chipW, chipH)
+    }
+
+    private func layoutWrappingChips(
+        _ chips: [(view: BackgroundView, width: CGFloat, height: CGFloat)],
+        startX: CGFloat,
+        startY: CGFloat,
+        maxWidth: CGFloat,
+        gapX: CGFloat = 6,
+        gapY: CGFloat = 6
+    ) -> (frames: [NSRect], totalHeight: CGFloat) {
+        guard !chips.isEmpty else { return ([], 0) }
+        var frames: [NSRect] = []
+        var curX = startX
+        var curY = startY
+        var rowH: CGFloat = 0
+        let maxRight = startX + max(60, maxWidth)
+
+        for chip in chips {
+            let w = min(max(60, maxWidth), chip.width)
+            if curX > startX && curX + w > maxRight {
+                curX = startX
+                curY += rowH + gapY
+                rowH = 0
+            }
+            frames.append(NSRect(x: curX, y: curY, width: w, height: chip.height))
+            curX += w + gapX
+            rowH = max(rowH, chip.height)
+        }
+        return (frames, (curY - startY) + rowH)
+    }
+
+    private func buildLocalRuntimeStatusCardRow(
+        runtime: LocalModelRuntimeKind,
+        status: LocalRuntimeStatus,
+        cardW: CGFloat,
+        theme: ResolvedTheme
+    ) -> SettingRow {
+        let padX: CGFloat = 14
+        let isDetecting = isDetectingLocalRuntimes && !hasCompletedInitialLocalRuntimeDetect
+        let titleText: String
+        let statusChipText: String
+        let statusChipBg: NSColor
+        let statusChipFg: NSColor
+        let subtitleText: String
+
+        if isDetecting {
+            titleText = String(
+                format: GotooL10n.text("prefs.ai.runtime.detectingTitle", defaultValue: "Detecting %@ Runtime…"),
+                runtime.displayName
+            )
+            statusChipText = GotooL10n.text("prefs.ai.runtime.badge.checking", defaultValue: "Checking")
+            statusChipBg = theme.controlBg
+            statusChipFg = theme.inkSecondary
+            subtitleText = GotooL10n.text("prefs.ai.runtime.detectingSub", defaultValue: "Checking local installation and loopback endpoint")
+        } else {
+            switch status.installState {
+            case .running:
+                titleText = String(
+                    format: GotooL10n.text("prefs.ai.runtime.runningTitle", defaultValue: "%@ Runtime Running"),
+                    runtime.displayName
+                )
+                statusChipText = String(
+                    format: GotooL10n.text("prefs.ai.runtime.badge.running", defaultValue: "Ready · %@"),
+                    runtime.backendBadge
+                )
+                statusChipBg = theme.success.withAlphaComponent(theme.isDark ? 0.18 : 0.12)
+                statusChipFg = theme.success
+                let modelCount = status.discoveredModels.count
+                subtitleText = String(
+                    format: GotooL10n.text("prefs.ai.runtime.runningSub", defaultValue: "Connected to %@ (%lld models discovered)"),
+                    status.endpointURL,
+                    Int64(modelCount)
+                )
+            case .installedStopped:
+                titleText = String(
+                    format: GotooL10n.text("prefs.ai.runtime.installedTitle", defaultValue: "%@ Runtime Installed"),
+                    runtime.displayName
+                )
+                statusChipText = GotooL10n.text("prefs.ai.runtime.badge.stopped", defaultValue: "Installed · Stopped")
+                statusChipBg = theme.warning.withAlphaComponent(theme.isDark ? 0.18 : 0.12)
+                statusChipFg = theme.warning
+                subtitleText = String(
+                    format: GotooL10n.text("prefs.ai.runtime.installedSub", defaultValue: "Detected locally at %@ — start it to serve models"),
+                    status.appBundlePath ?? status.cliExecutablePath ?? status.endpointURL
+                )
+            case .notInstalled:
+                titleText = String(
+                    format: GotooL10n.text("prefs.ai.runtime.missingTitle", defaultValue: "%@ Runtime Not Installed"),
+                    runtime.displayName
+                )
+                statusChipText = GotooL10n.text("prefs.ai.runtime.badge.notInstalled", defaultValue: "Not Installed")
+                statusChipBg = theme.controlBg
+                statusChipFg = theme.inkSecondary
+                subtitleText = String(
+                    format: GotooL10n.text(
+                        "prefs.ai.runtime.missingSub",
+                        defaultValue: "Install %@ locally to run private offline models on this Mac"
+                    ),
+                    runtime.displayName
+                )
+            }
+        }
+
+        let isManagedRunning = LocalRuntimeActionService.shared.isManagedProcessRunning(runtime)
+        var actionButtons: [GotooPillButton] = []
+        switch status.installState {
+        case .notInstalled:
+            let dlBtn = GotooPillButton(
+                title: GotooL10n.text("prefs.ai.runtime.downloadBtn", defaultValue: "Download"),
+                symbol: "arrow.down.circle",
+                style: .accent,
+                tooltip: status.runtime.officialDownloadURL.absoluteString
+            )
+            dlBtn.controlSize = .small
+            dlBtn.identifier = NSUserInterfaceItemIdentifier("localruntime.download")
+            dlBtn.target = self
+            dlBtn.action = #selector(downloadLocalRuntimeClicked)
+            actionButtons.append(dlBtn)
+        case .installedStopped:
+            let startBtn = GotooPillButton(
+                title: isLaunchingLocalRuntime
+                    ? GotooL10n.text("prefs.ai.runtime.startingBtn", defaultValue: "Starting…")
+                    : GotooL10n.text("prefs.ai.runtime.startBtn", defaultValue: "Start"),
+                symbol: "bolt.fill",
+                style: .accent,
+                tooltip: GotooL10n.text("prefs.ai.runtime.startTooltip", defaultValue: "Start the detected local runtime")
+            )
+            startBtn.controlSize = .small
+            startBtn.isEnabled = !isLaunchingLocalRuntime
+            startBtn.identifier = NSUserInterfaceItemIdentifier("localruntime.start")
+            startBtn.target = self
+            startBtn.action = #selector(startLocalRuntimeClicked)
+            actionButtons.append(startBtn)
+        case .running:
+            if isManagedRunning {
+                let stopBtn = GotooPillButton(
+                    title: GotooL10n.text("prefs.ai.runtime.stopBtn", defaultValue: "Stop"),
+                    symbol: "stop.fill",
+                    style: .neutral,
+                    tooltip: GotooL10n.text("prefs.ai.runtime.stopTooltip", defaultValue: "Stop the runtime process started by Gotoo")
+                )
+                stopBtn.controlSize = .small
+                stopBtn.identifier = NSUserInterfaceItemIdentifier("localruntime.stop")
+                stopBtn.target = self
+                stopBtn.action = #selector(stopLocalRuntimeClicked)
+                actionButtons.append(stopBtn)
+            }
+        }
+
+        let recheckBtn = GotooPillButton(
+            title: status.installState == .running
+                ? GotooL10n.text("prefs.ai.runtime.refreshBtn", defaultValue: "Refresh")
+                : GotooL10n.text("prefs.ai.runtime.recheckBtn", defaultValue: "Re-check"),
+            symbol: "arrow.clockwise",
+            style: .neutral,
+            tooltip: GotooL10n.text("prefs.ai.runtime.recheckTooltip", defaultValue: "Re-detect local runtime installation and endpoint status")
+        )
+        recheckBtn.controlSize = .small
+        recheckBtn.isEnabled = !isDetectingLocalRuntimes
+        recheckBtn.identifier = NSUserInterfaceItemIdentifier("localruntime.recheck")
+        recheckBtn.target = self
+        recheckBtn.action = #selector(recheckLocalRuntimesClicked)
+        actionButtons.append(recheckBtn)
+
+        let totalButtonsW: CGFloat =
+            actionButtons.reduce(0) { sum, btn in
+                sum + max(68, ceil(btn.intrinsicContentSize.width) + 4)
+            } + CGFloat(max(0, actionButtons.count - 1)) * 8
+        let fullTextW = max(140, cardW - padX * 2)
+        let inlineTextW = cardW - padX * 2 - totalButtonsW - 12
+        let shouldStackButtons = inlineTextW < 180 || DesignTokens.activeTextScale >= 1.5
+        let headerTextW = shouldStackButtons ? fullTextW : inlineTextW
+
+        let titleFont = DesignTokens.fontMedium(13)
+        let subFont = DesignTokens.fontSmall(11)
+        let titleMeasured = Self.measuredTextHeight(titleText, font: titleFont, width: headerTextW, maxLines: 0, baseLineHeight: 18)
+        let subMeasured = Self.measuredTextHeight(subtitleText, font: subFont, width: headerTextW, maxLines: 0, baseLineHeight: 15)
+
+        let statusChip = makeCompactInfoChip(
+            text: statusChipText,
+            backgroundColor: statusChipBg,
+            foregroundColor: statusChipFg,
+            borderColor: theme.isIncreasedContrast ? statusChipFg.withAlphaComponent(0.6) : nil
+        )
+        let versionChip = status.versionString.map {
+            makeCompactInfoChip(
+                text: $0,
+                backgroundColor: theme.controlBg,
+                foregroundColor: theme.inkSecondary
+            )
+        }
+        var headerChips = [statusChip]
+        if let versionChip {
+            headerChips.append(versionChip)
+        }
+        let chipsLayout = layoutWrappingChips(headerChips, startX: padX, startY: 0, maxWidth: headerTextW)
+
+        let showInstallCmd = !isDetecting && status.installState == .notInstalled
+        let installCmd = runtime.installCommand(hasHomebrew: status.hasHomebrew)
+        let copyBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.runtime.copyBtn", defaultValue: "Copy"),
+            symbol: "doc.on.doc",
+            style: .neutral,
+            tooltip: GotooL10n.text("prefs.ai.runtime.copyInstallTooltip", defaultValue: "Copy install command")
+        )
+        copyBtn.controlSize = .small
+        copyBtn.identifier = NSUserInterfaceItemIdentifier("localruntime.copyinstall")
+        copyBtn.target = self
+        copyBtn.action = #selector(copyLocalRuntimeInstallCommandClicked)
+
+        let cmdCopyW = max(62, ceil(copyBtn.intrinsicContentSize.width) + 4)
+        let cmdBoxW = fullTextW
+        let cmdFont = DesignTokens.fontMonoDigits(11)
+        let cmdTextW = max(80, cmdBoxW - 12 - 8 - cmdCopyW - 8)
+        let cmdMeasured = Self.measuredTextHeight(installCmd, font: cmdFont, width: cmdTextW, maxLines: 0, baseLineHeight: 16)
+        let cmdBoxH = max(DesignTokens.scaledDimension(32), cmdMeasured.height + 12)
+
+        let actionMsg = localRuntimeActionMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let actionMsgMeasured =
+            actionMsg.isEmpty
+            ? (height: CGFloat(0), wraps: false)
+            : Self.measuredTextHeight(actionMsg, font: subFont, width: fullTextW, maxLines: 0, baseLineHeight: 15)
+
+        let topPad: CGFloat = 12
+        var curY = topPad + titleMeasured.height + 5
+        curY += chipsLayout.totalHeight + 6
+        curY += subMeasured.height
+
+        var stackedBtnFrames: [NSRect] = []
+        if shouldStackButtons {
+            let stacked = computeStackedButtonFrames(
+                buttons: actionButtons,
+                minButtonWidth: 68,
+                startX: padX,
+                startY: curY + 8,
+                maxWidth: fullTextW
+            )
+            stackedBtnFrames = stacked.frames
+            curY += 8 + stacked.totalHeight
+        }
+
+        let cmdBoxY = curY + 8
+        if showInstallCmd {
+            curY = cmdBoxY + cmdBoxH
+        }
+        let actionMsgY = curY + 6
+        if !actionMsg.isEmpty {
+            curY = actionMsgY + actionMsgMeasured.height
+        }
+        let rowH = max(DesignTokens.scaledDimension(72), curY + 12)
+
+        return .customView(height: rowH) { rowView, rowW, t in
+            let availableHeaderW = shouldStackButtons ? max(140, rowW - padX * 2) : max(140, rowW - padX * 2 - totalButtonsW - 12)
+
+            let titleLbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: titleText) : NSTextField(labelWithString: titleText)
+            titleLbl.font = titleFont
+            titleLbl.textColor = t.inkPrimary
+            if titleMeasured.wraps {
+                titleLbl.maximumNumberOfLines = 0
+                titleLbl.usesSingleLineMode = false
+                titleLbl.cell?.wraps = true
+                titleLbl.preferredMaxLayoutWidth = availableHeaderW
+            }
+            titleLbl.frame = NSRect(x: padX, y: topPad, width: availableHeaderW, height: titleMeasured.height)
+            rowView.addSubview(titleLbl)
+
+            let chipStartY = titleLbl.frame.maxY + 5
+            let resolvedChipLayout = self.layoutWrappingChips(headerChips, startX: padX, startY: chipStartY, maxWidth: availableHeaderW)
+            for (idx, chip) in headerChips.enumerated() {
+                chip.view.frame = resolvedChipLayout.frames[idx]
+                rowView.addSubview(chip.view)
+            }
+
+            let subY = chipStartY + resolvedChipLayout.totalHeight + 6
+            let subLbl = subMeasured.wraps ? NSTextField(wrappingLabelWithString: subtitleText) : NSTextField(labelWithString: subtitleText)
+            subLbl.font = subFont
+            subLbl.textColor = t.inkSecondary
+            if subMeasured.wraps {
+                subLbl.maximumNumberOfLines = 0
+                subLbl.usesSingleLineMode = false
+                subLbl.cell?.wraps = true
+                subLbl.preferredMaxLayoutWidth = availableHeaderW
+            }
+            subLbl.frame = NSRect(x: padX, y: subY, width: availableHeaderW, height: subMeasured.height)
+            rowView.addSubview(subLbl)
+
+            if shouldStackButtons {
+                for (idx, btn) in actionButtons.enumerated() {
+                    btn.frame = stackedBtnFrames[idx]
+                    rowView.addSubview(btn)
+                }
+            } else {
+                var rightX = rowW - padX
+                for btn in actionButtons.reversed() {
+                    let btnW = max(68, ceil(btn.intrinsicContentSize.width) + 4)
+                    let btnH = max(DesignTokens.scaledDimension(26), ceil(btn.intrinsicContentSize.height))
+                    rightX -= btnW
+                    btn.frame = NSRect(x: rightX, y: topPad + 2, width: btnW, height: btnH)
+                    rowView.addSubview(btn)
+                    rightX -= 8
+                }
+            }
+
+            if showInstallCmd {
+                let boxW = max(140, rowW - padX * 2)
+                let box = BackgroundView(frame: NSRect(x: padX, y: cmdBoxY, width: boxW, height: cmdBoxH))
+                box.backgroundColor = t.controlBg
+                box.borderColor = t.hairline.scalingAlpha(by: t.isDark ? 1.0 : 0.75)
+                box.borderWidth = DesignTokens.strokeHairline
+                box.cornerRadius = DesignTokens.radiusControl
+                rowView.addSubview(box)
+
+                let copyH = max(DesignTokens.scaledDimension(22), min(cmdBoxH - 6, ceil(copyBtn.intrinsicContentSize.height)))
+                copyBtn.frame = NSRect(
+                    x: boxW - 8 - cmdCopyW,
+                    y: max(2, floor((cmdBoxH - copyH) / 2)),
+                    width: cmdCopyW,
+                    height: copyH
+                )
+                box.addSubview(copyBtn)
+
+                let labelW = max(80, copyBtn.frame.minX - 18)
+                let cmdLbl =
+                    cmdMeasured.wraps
+                    ? NSTextField(wrappingLabelWithString: installCmd)
+                    : NSTextField.gotooOpticallyCenteredLabel(installCmd, font: cmdFont, lineBreakMode: .byTruncatingMiddle)
+                cmdLbl.font = cmdFont
+                cmdLbl.textColor = t.inkPrimary
+                cmdLbl.isSelectable = true
+                if cmdMeasured.wraps {
+                    cmdLbl.maximumNumberOfLines = 0
+                    cmdLbl.usesSingleLineMode = false
+                    cmdLbl.cell?.wraps = true
+                    cmdLbl.preferredMaxLayoutWidth = labelW
+                    cmdLbl.frame = NSRect(x: 10, y: max(4, floor((cmdBoxH - cmdMeasured.height) / 2)), width: labelW, height: cmdMeasured.height)
+                } else {
+                    cmdLbl.frame = NSRect(x: 10, y: 0, width: labelW, height: cmdBoxH)
+                }
+                box.addSubview(cmdLbl)
+            }
+
+            if !actionMsg.isEmpty {
+                let msgLbl = actionMsgMeasured.wraps ? NSTextField(wrappingLabelWithString: actionMsg) : NSTextField(labelWithString: actionMsg)
+                msgLbl.font = subFont
+                msgLbl.textColor = self.localRuntimeActionIsError ? t.danger : t.inkSecondary
+                if actionMsgMeasured.wraps {
+                    msgLbl.maximumNumberOfLines = 0
+                    msgLbl.usesSingleLineMode = false
+                    msgLbl.cell?.wraps = true
+                    msgLbl.preferredMaxLayoutWidth = max(140, rowW - padX * 2)
+                }
+                msgLbl.frame = NSRect(x: padX, y: actionMsgY, width: max(140, rowW - padX * 2), height: actionMsgMeasured.height)
+                rowView.addSubview(msgLbl)
+            }
+        }
+    }
+
+    private func buildLocalHardwareRow(
+        hardware: LocalHardwareProfile,
+        cardW: CGFloat,
+        theme: ResolvedTheme
+    ) -> SettingRow {
+        let padX: CGFloat = 14
+        var chips: [(view: BackgroundView, width: CGFloat, height: CGFloat)] = []
+        if hardware.gpuBudgetGB > 0 {
+            chips.append(
+                makeCompactInfoChip(
+                    text: String(
+                        format: GotooL10n.text("prefs.ai.hardware.gpuMemory", defaultValue: "%@ GPU Memory"),
+                        LocalHardwareProfile.formattedGB(hardware.gpuBudgetGB)
+                    ),
+                    symbol: "cpu",
+                    backgroundColor: theme.controlBg,
+                    foregroundColor: theme.inkPrimary,
+                    tooltip: GotooL10n.text(
+                        "prefs.ai.hardware.gpuMemoryTooltip",
+                        defaultValue: "Recommended maximum Metal GPU working set available for local model weights"
+                    )
+                )
+            )
+        }
+        chips.append(
+            makeCompactInfoChip(
+                text: String(
+                    format: GotooL10n.text("prefs.ai.hardware.systemMemory", defaultValue: "%@ Memory"),
+                    LocalHardwareProfile.formattedGB(hardware.physicalMemoryGB)
+                ),
+                symbol: "memorychip",
+                backgroundColor: theme.controlBg,
+                foregroundColor: theme.inkPrimary
+            )
+        )
+        if hardware.hasUnifiedMemory {
+            chips.append(
+                makeCompactInfoChip(
+                    text: GotooL10n.text("prefs.ai.hardware.unifiedMemory", defaultValue: "Unified Memory"),
+                    backgroundColor: theme.accentSoft,
+                    foregroundColor: theme.accent
+                )
+            )
+        }
+        if let gpuName = hardware.gpuName, !gpuName.isEmpty {
+            chips.append(
+                makeCompactInfoChip(
+                    text: gpuName,
+                    backgroundColor: theme.controlBg,
+                    foregroundColor: theme.inkSecondary
+                )
+            )
+        }
+        let maxW = max(140, cardW - padX * 2)
+        let layout = layoutWrappingChips(chips, startX: padX, startY: 12, maxWidth: maxW, gapX: 8, gapY: 8)
+        let rowH = max(DesignTokens.scaledDimension(44), layout.totalHeight + 24)
+        return .customView(height: rowH) { rowView, rowW, _ in
+            let availableW = max(140, rowW - padX * 2)
+            let actual = self.layoutWrappingChips(chips, startX: padX, startY: 12, maxWidth: availableW, gapX: 8, gapY: 8)
+            for (idx, chip) in chips.enumerated() {
+                chip.view.frame = actual.frames[idx]
+                rowView.addSubview(chip.view)
+            }
+        }
+    }
+
+    private func buildRecommendedModelRow(
+        entry: LocalModelCatalogEntry,
+        runtime: LocalModelRuntimeKind,
+        runtimeStatus: LocalRuntimeStatus,
+        hardware: LocalHardwareProfile,
+        isRecommended: Bool,
+        activeModelName: String,
+        cardW: CGFloat,
+        theme: ResolvedTheme
+    ) -> SettingRow {
+        let padX: CGFloat = 14
+        let modelID = entry.modelIdentifier(for: runtime)
+        let isInstalled = OpenAICompatibleProvider.isModelInstalled(modelID, in: discoveredLocalModels)
+        let isActive = OpenAICompatibleProvider.isModelInstalled(activeModelName, in: [modelID])
+        let isPulling = pullingModelID == entry.id
+
+        let buttonTitle: String
+        let buttonSymbol: String?
+        let buttonStyle: GotooPillButton.Style
+        let buttonEnabled: Bool
+        let buttonTooltip: String
+        if isPulling {
+            buttonTitle = GotooL10n.text("prefs.ai.models.cancelBtn", defaultValue: "Cancel")
+            buttonSymbol = "xmark"
+            buttonStyle = .neutral
+            buttonEnabled = true
+            buttonTooltip = GotooL10n.text("prefs.ai.models.cancelTooltip", defaultValue: "Cancel active model download")
+        } else if isInstalled && isActive {
+            buttonTitle = GotooL10n.text("prefs.ai.models.activeBtn", defaultValue: "Active")
+            buttonSymbol = "checkmark"
+            buttonStyle = .ghost
+            buttonEnabled = false
+            buttonTooltip = GotooL10n.text("prefs.ai.models.activeTooltip", defaultValue: "Currently selected local model")
+        } else if isInstalled {
+            buttonTitle = GotooL10n.text("prefs.ai.models.useBtn", defaultValue: "Use Model")
+            buttonSymbol = "checkmark.circle"
+            buttonStyle = .accent
+            buttonEnabled = true
+            buttonTooltip = modelID
+        } else if runtime == .ollama && runtimeStatus.installState == .running {
+            buttonTitle = String(
+                format: GotooL10n.text("prefs.ai.models.downloadSizeBtn", defaultValue: "Download · %.1f GB"),
+                entry.downloadSizeGB
+            )
+            buttonSymbol = "arrow.down.to.line"
+            buttonStyle = .neutral
+            buttonEnabled = pullingModelID == nil
+            buttonTooltip = entry.pullCommand(for: runtime)
+        } else if runtime == .mlx && runtimeStatus.installState != .notInstalled {
+            buttonTitle = GotooL10n.text("prefs.ai.models.startModelBtn", defaultValue: "Start Model")
+            buttonSymbol = "play.fill"
+            buttonStyle = .neutral
+            buttonEnabled = !isLaunchingLocalRuntime
+            buttonTooltip = entry.pullCommand(for: runtime)
+        } else {
+            buttonTitle = String(
+                format: GotooL10n.text("prefs.ai.models.copyCmdSizeBtn", defaultValue: "Copy Command · %.1f GB"),
+                entry.downloadSizeGB
+            )
+            buttonSymbol = "doc.on.doc"
+            buttonStyle = .neutral
+            buttonEnabled = true
+            buttonTooltip = entry.pullCommand(for: runtime)
+        }
+
+        let actionBtn = GotooPillButton(
+            title: buttonTitle,
+            symbol: buttonSymbol,
+            style: buttonStyle,
+            tooltip: buttonTooltip
+        )
+        actionBtn.controlSize = .small
+        actionBtn.isEnabled = buttonEnabled
+        actionBtn.identifier = NSUserInterfaceItemIdentifier("localmodel.action:\(entry.id)")
+        actionBtn.target = self
+        actionBtn.action = #selector(recommendedModelActionClicked(_:))
+
+        let btnW = max(92, ceil(actionBtn.intrinsicContentSize.width) + 6)
+        let btnH = max(DesignTokens.scaledDimension(26), ceil(actionBtn.intrinsicContentSize.height))
+        let fullTextW = max(140, cardW - padX * 2)
+        let inlineTextW = cardW - padX * 2 - btnW - 14
+        let shouldStack = inlineTextW < 200 || DesignTokens.activeTextScale >= 1.5
+        let textW = shouldStack ? fullTextW : inlineTextW
+
+        let titleFont = DesignTokens.fontMedium(13)
+        let subFont = DesignTokens.fontSmall(11)
+        let titleMeasured = Self.measuredTextHeight(entry.displayName, font: titleFont, width: textW, maxLines: 0, baseLineHeight: 18)
+        let summaryMeasured = Self.measuredTextHeight(entry.summary, font: subFont, width: textW, maxLines: 0, baseLineHeight: 15)
+
+        var titleBadges: [(view: BackgroundView, width: CGFloat, height: CGFloat)] = []
+        if isRecommended {
+            titleBadges.append(
+                makeCompactInfoChip(
+                    text: GotooL10n.text("prefs.ai.models.badge.recommended", defaultValue: "Recommended"),
+                    backgroundColor: theme.accentSoft,
+                    foregroundColor: theme.accent
+                )
+            )
+        }
+        if isActive {
+            titleBadges.append(
+                makeCompactInfoChip(
+                    text: GotooL10n.text("prefs.ai.models.badge.active", defaultValue: "Active"),
+                    backgroundColor: theme.success.withAlphaComponent(theme.isDark ? 0.18 : 0.12),
+                    foregroundColor: theme.success
+                )
+            )
+        }
+
+        let fitTier = entry.fitTier(for: hardware)
+        let fitChip: (view: BackgroundView, width: CGFloat, height: CGFloat)
+        switch fitTier {
+        case .fullGPU:
+            fitChip = makeCompactInfoChip(
+                text: GotooL10n.text("prefs.ai.models.fit.fullGPU", defaultValue: "Runs Fully on GPU"),
+                symbol: "cpu",
+                backgroundColor: theme.success.withAlphaComponent(theme.isDark ? 0.16 : 0.11),
+                foregroundColor: theme.success
+            )
+        case .tightGPU:
+            fitChip = makeCompactInfoChip(
+                text: GotooL10n.text("prefs.ai.models.fit.tightGPU", defaultValue: "Tight Memory"),
+                symbol: "exclamationmark.triangle",
+                backgroundColor: theme.warning.withAlphaComponent(theme.isDark ? 0.16 : 0.11),
+                foregroundColor: theme.warning
+            )
+        case .tooLarge:
+            fitChip = makeCompactInfoChip(
+                text: GotooL10n.text("prefs.ai.models.fit.tooLarge", defaultValue: "Exceeds GPU Memory"),
+                symbol: "xmark.circle",
+                backgroundColor: theme.danger.withAlphaComponent(theme.isDark ? 0.16 : 0.10),
+                foregroundColor: theme.danger
+            )
+        }
+
+        var metaChips = [
+            fitChip,
+            makeCompactInfoChip(
+                text: String(
+                    format: GotooL10n.text("prefs.ai.models.contextBadge", defaultValue: "%lldK Context"),
+                    Int64(entry.contextWindowK)
+                ),
+                backgroundColor: theme.controlBg,
+                foregroundColor: theme.inkSecondary
+            ),
+        ]
+        if entry.supportsVision {
+            metaChips.append(
+                makeCompactInfoChip(
+                    text: GotooL10n.text("prefs.ai.models.visionBadge", defaultValue: "Vision"),
+                    backgroundColor: theme.accentSoft,
+                    foregroundColor: theme.accent
+                )
+            )
+        }
+
+        let topPad: CGFloat = 11
+        let singleLineTitleW = ceil((entry.displayName as NSString).size(withAttributes: [.font: titleFont]).width) + 2
+        let badgesInlineW: CGFloat =
+            titleBadges.reduce(0) { $0 + $1.width } + CGFloat(max(0, titleBadges.count - 1)) * 6
+        let placeTitleBadgesInline =
+            !titleBadges.isEmpty && !titleMeasured.wraps && (singleLineTitleW + 8 + badgesInlineW <= textW)
+        let titleBadgesMaxH = titleBadges.map(\.height).max() ?? 0
+        let titleHeaderH =
+            placeTitleBadgesInline ? max(titleMeasured.height, titleBadgesMaxH) : titleMeasured.height
+        let badgeLayout = layoutWrappingChips(titleBadges, startX: padX, startY: 0, maxWidth: textW)
+        let metaLayout = layoutWrappingChips(metaChips, startX: padX, startY: 0, maxWidth: textW)
+        var curY = topPad + titleHeaderH
+        if !titleBadges.isEmpty && !placeTitleBadgesInline {
+            curY += 4 + badgeLayout.totalHeight
+        }
+        curY += 4 + summaryMeasured.height + 6 + metaLayout.totalHeight
+
+        let progressLabelText = isPulling ? (pullProgressText ?? GotooL10n.text("prefs.ai.models.pulling", defaultValue: "Downloading…")) : ""
+        let progressMeasured =
+            isPulling
+            ? Self.measuredTextHeight(progressLabelText, font: DesignTokens.fontSmall(10.5), width: textW, maxLines: 1, baseLineHeight: 14)
+            : (height: CGFloat(0), wraps: false)
+        if isPulling {
+            curY += 8 + 4 + 4 + progressMeasured.height
+        }
+        if shouldStack {
+            curY += 10 + btnH
+        }
+        let rowH = max(DesignTokens.scaledDimension(78), curY + 11)
+
+        return .customView(height: rowH) { rowView, rowW, t in
+            let availTextW = shouldStack ? max(140, rowW - padX * 2) : max(140, rowW - padX * 2 - btnW - 14)
+
+            let titleLbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: entry.displayName) : NSTextField(labelWithString: entry.displayName)
+            titleLbl.font = titleFont
+            titleLbl.textColor = t.inkPrimary
+            if titleMeasured.wraps {
+                titleLbl.maximumNumberOfLines = 0
+                titleLbl.usesSingleLineMode = false
+                titleLbl.cell?.wraps = true
+                titleLbl.preferredMaxLayoutWidth = availTextW
+            }
+            let titleWidth = placeTitleBadgesInline ? min(singleLineTitleW, availTextW) : availTextW
+            let titleY =
+                placeTitleBadgesInline
+                ? topPad + max(0, floor((titleHeaderH - titleMeasured.height) / 2))
+                : topPad
+            titleLbl.frame = NSRect(x: padX, y: titleY, width: titleWidth, height: titleMeasured.height)
+            rowView.addSubview(titleLbl)
+
+            var innerY = topPad + titleHeaderH
+            if placeTitleBadgesInline {
+                var badgeX = titleLbl.frame.maxX + 8
+                for chip in titleBadges {
+                    let badgeY = topPad + max(0, floor((titleHeaderH - chip.height) / 2))
+                    chip.view.frame = NSRect(x: badgeX, y: badgeY, width: chip.width, height: chip.height)
+                    rowView.addSubview(chip.view)
+                    badgeX += chip.width + 6
+                }
+            } else if !titleBadges.isEmpty {
+                innerY += 4
+                let placedBadges = self.layoutWrappingChips(titleBadges, startX: padX, startY: innerY, maxWidth: availTextW)
+                for (idx, chip) in titleBadges.enumerated() {
+                    chip.view.frame = placedBadges.frames[idx]
+                    rowView.addSubview(chip.view)
+                }
+                innerY += placedBadges.totalHeight
+            }
+
+            innerY += 4
+            let subLbl = summaryMeasured.wraps ? NSTextField(wrappingLabelWithString: entry.summary) : NSTextField(labelWithString: entry.summary)
+            subLbl.font = subFont
+            subLbl.textColor = t.inkSecondary
+            if summaryMeasured.wraps {
+                subLbl.maximumNumberOfLines = 0
+                subLbl.usesSingleLineMode = false
+                subLbl.cell?.wraps = true
+                subLbl.preferredMaxLayoutWidth = availTextW
+            }
+            subLbl.frame = NSRect(x: padX, y: innerY, width: availTextW, height: summaryMeasured.height)
+            rowView.addSubview(subLbl)
+
+            innerY += summaryMeasured.height + 6
+            let placedMeta = self.layoutWrappingChips(metaChips, startX: padX, startY: innerY, maxWidth: availTextW)
+            for (idx, chip) in metaChips.enumerated() {
+                chip.view.frame = placedMeta.frames[idx]
+                rowView.addSubview(chip.view)
+            }
+            innerY += placedMeta.totalHeight
+
+            if isPulling {
+                innerY += 8
+                let track = BackgroundView(frame: NSRect(x: padX, y: innerY, width: availTextW, height: 4))
+                track.backgroundColor = t.controlBg
+                track.cornerRadius = 2
+                rowView.addSubview(track)
+
+                let fraction = CGFloat(max(0.05, min(1.0, self.pullProgressFraction ?? 0.12)))
+                let fill = BackgroundView(frame: NSRect(x: 0, y: 0, width: max(8, availTextW * fraction), height: 4))
+                fill.backgroundColor = t.accent
+                fill.cornerRadius = 2
+                track.addSubview(fill)
+
+                innerY += 8
+                let pLbl = NSTextField(labelWithString: progressLabelText)
+                pLbl.font = DesignTokens.fontSmall(10.5)
+                pLbl.textColor = t.inkSecondary
+                pLbl.lineBreakMode = .byTruncatingTail
+                pLbl.frame = NSRect(x: padX, y: innerY, width: availTextW, height: progressMeasured.height)
+                rowView.addSubview(pLbl)
+                innerY += progressMeasured.height
+            }
+
+            if shouldStack {
+                actionBtn.frame = NSRect(x: padX, y: innerY + 10, width: min(max(140, rowW - padX * 2), btnW), height: btnH)
+            } else {
+                actionBtn.frame = NSRect(x: rowW - padX - btnW, y: max(12, floor((rowH - btnH) / 2)), width: btnW, height: btnH)
+            }
+            rowView.addSubview(actionBtn)
+        }
+    }
+
+    private func switchSelectedLocalRuntime(to runtime: LocalModelRuntimeKind) {
+        selectedLocalRuntime = runtime
+        localRuntimeActionMessage = nil
+        localRuntimeActionIsError = false
+        AppState.shared.updateSettings { $0.ai.ollamaBaseURL = runtime.defaultBaseURL }
+        ollamaURLField?.stringValue = runtime.defaultBaseURL
+        discoveredLocalModels = localRuntimeStatuses[runtime]?.discoveredModels ?? []
+        showPage(.ai, preserveScroll: true)
+    }
+
+    private func openExternalURL(_ url: URL) {
+        if let handler = openURLHandlerForTesting {
+            handler(url)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    public func detectLocalRuntimesAsync(force: Bool = false) {
+        if ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil && localRuntimeDetectorForTesting == nil && !force {
+            return
+        }
+        if !force && isDetectingLocalRuntimes {
+            return
+        }
+        localRuntimeDetectGeneration &+= 1
+        let gen = localRuntimeDetectGeneration
+        isDetectingLocalRuntimes = true
+        let activeEndpoint = AppState.shared.settings.ai.ollamaBaseURL
+        let detectorOverride = localRuntimeDetectorForTesting
+
+        Task { @MainActor [weak self] in
+            let detected: [LocalModelRuntimeKind: LocalRuntimeStatus]
+            if let detectorOverride {
+                detected = await detectorOverride()
+            } else {
+                detected = await LocalRuntimeDetector.detectAll(activeEndpointURL: activeEndpoint)
+            }
+            guard let self, self.localRuntimeDetectGeneration == gen else { return }
+            self.isDetectingLocalRuntimes = false
+            let wasInitial = !self.hasCompletedInitialLocalRuntimeDetect
+            let changed = (detected != self.localRuntimeStatuses)
+            self.hasCompletedInitialLocalRuntimeDetect = true
+            self.localRuntimeStatuses = detected
+            if let activeStatus = detected[self.activeLocalRuntime], activeStatus.installState == .running {
+                self.discoveredLocalModels = activeStatus.discoveredModels
+            }
+            if self.selectedPage == .ai && (force || wasInitial || changed) {
+                self.showPage(.ai, preserveScroll: true)
+            }
+        }
+    }
+
+    @objc private func recheckLocalRuntimesClicked() {
+        localRuntimeActionMessage = nil
+        localRuntimeActionIsError = false
+        detectLocalRuntimesAsync(force: true)
+    }
+
+    @objc private func downloadLocalRuntimeClicked() {
+        let runtime = activeLocalRuntime
+        openExternalURL(runtime.officialDownloadURL)
+        localRuntimeActionIsError = false
+        localRuntimeActionMessage = String(
+            format: GotooL10n.text("prefs.ai.runtime.openedDownload", defaultValue: "Opened %@ download page"),
+            runtime.displayName
+        )
+        showPage(.ai, preserveScroll: true)
+    }
+
+    @objc private func copyLocalRuntimeInstallCommandClicked() {
+        let runtime = activeLocalRuntime
+        let hasBrew = localRuntimeStatuses[runtime]?.hasHomebrew ?? false
+        let cmd = runtime.installCommand(hasHomebrew: hasBrew)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        localRuntimeActionIsError = false
+        localRuntimeActionMessage = GotooL10n.text("prefs.ai.runtime.copiedInstall", defaultValue: "Install command copied to clipboard")
+        AppState.shared.setStatus(localRuntimeActionMessage ?? "", severity: .info)
+        showPage(.ai, preserveScroll: true)
+    }
+
+    @objc private func startLocalRuntimeClicked() {
+        let runtime = activeLocalRuntime
+        let status =
+            localRuntimeStatuses[runtime]
+            ?? LocalRuntimeStatus(runtime: runtime, installState: .notInstalled, endpointURL: runtime.defaultBaseURL)
+        launchLocalRuntime(status, preferredModel: AppState.shared.settings.ai.ollamaModel)
+    }
+
+    @objc private func stopLocalRuntimeClicked() {
+        let runtime = activeLocalRuntime
+        LocalRuntimeActionService.shared.stopManagedRuntime(runtime)
+        localRuntimeActionIsError = false
+        localRuntimeActionMessage = String(
+            format: GotooL10n.text("prefs.ai.runtime.stoppedMsg", defaultValue: "Stopped managed %@ runtime"),
+            runtime.displayName
+        )
+        detectLocalRuntimesAsync(force: true)
+    }
+
+    private func launchLocalRuntime(_ status: LocalRuntimeStatus, preferredModel: String?) {
+        guard !isLaunchingLocalRuntime else { return }
+        isLaunchingLocalRuntime = true
+        localRuntimeActionMessage = nil
+        localRuntimeActionIsError = false
+        let launcherOverride = localRuntimeLauncherForTesting
+        showPage(.ai, preserveScroll: true)
+
+        Task { @MainActor [weak self] in
+            let result: Result<String, Error>
+            if let launcherOverride {
+                result = await launcherOverride(status, preferredModel)
+            } else {
+                result = await LocalRuntimeActionService.shared.launchRuntime(status, preferredModel: preferredModel)
+            }
+            guard let self else { return }
+            self.isLaunchingLocalRuntime = false
+            switch result {
+            case .success(let msg):
+                self.localRuntimeActionIsError = false
+                self.localRuntimeActionMessage = msg
+                AppState.shared.setStatus(msg, severity: .success)
+            case .failure(let err):
+                self.localRuntimeActionIsError = true
+                self.localRuntimeActionMessage = err.localizedDescription
+                AppState.shared.setStatus(err.localizedDescription, severity: .error)
+            }
+            self.detectLocalRuntimesAsync(force: true)
+        }
+    }
+
+    @objc private func recommendedModelActionClicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue,
+            raw.hasPrefix("localmodel.action:")
+        else { return }
+        let entryID = String(raw.dropFirst("localmodel.action:".count))
+        guard let entry = LocalModelCatalog.entries.first(where: { $0.id == entryID }) else { return }
+        performRecommendedModelAction(for: entry)
+    }
+
+    public func performRecommendedModelAction(for entry: LocalModelCatalogEntry) {
+        let runtime = activeLocalRuntime
+        let status =
+            localRuntimeStatuses[runtime]
+            ?? LocalRuntimeStatus(runtime: runtime, installState: .notInstalled, endpointURL: runtime.defaultBaseURL)
+        let modelID = entry.modelIdentifier(for: runtime)
+
+        if pullingModelID == entry.id {
+            ollamaPullTask?.cancel()
+            ollamaPullTask = nil
+            pullingModelID = nil
+            pullProgressText = nil
+            pullProgressFraction = nil
+            localRuntimeActionIsError = false
+            localRuntimeActionMessage = GotooL10n.text("prefs.ai.models.pullCancelled", defaultValue: "Model download cancelled")
+            showPage(.ai, preserveScroll: true)
+            return
+        }
+
+        let isInstalled = OpenAICompatibleProvider.isModelInstalled(modelID, in: discoveredLocalModels)
+        if isInstalled {
+            AppState.shared.updateSettings { s in
+                s.ai.ollamaBaseURL = status.endpointURL
+                s.ai.ollamaModel = modelID
+            }
+            localRuntimeActionIsError = false
+            localRuntimeActionMessage = String(
+                format: GotooL10n.text("prefs.ai.models.selectedMsg", defaultValue: "Active local model set to %@"),
+                modelID
+            )
+            probeEnginesAsync()
+            showPage(.ai, preserveScroll: true)
+            return
+        }
+
+        if runtime == .ollama && status.installState == .running {
+            startOllamaPull(entry: entry, baseURL: status.endpointURL)
+            return
+        }
+
+        if runtime == .mlx && status.installState != .notInstalled {
+            AppState.shared.updateSettings { s in
+                s.ai.ollamaBaseURL = status.endpointURL
+                s.ai.ollamaModel = modelID
+            }
+            launchLocalRuntime(status, preferredModel: modelID)
+            return
+        }
+
+        let cmd = entry.pullCommand(for: runtime)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        localRuntimeActionIsError = false
+        localRuntimeActionMessage = String(
+            format: GotooL10n.text("prefs.ai.models.copiedPullCmd", defaultValue: "Copied command: %@"),
+            cmd
+        )
+        AppState.shared.setStatus(localRuntimeActionMessage ?? "", severity: .info)
+        showPage(.ai, preserveScroll: true)
+    }
+
+    private func startOllamaPull(entry: LocalModelCatalogEntry, baseURL: String) {
+        ollamaPullTask?.cancel()
+        pullingModelID = entry.id
+        pullProgressText = GotooL10n.text("prefs.ai.models.pulling", defaultValue: "Downloading…")
+        pullProgressFraction = 0.05
+        localRuntimeActionMessage = nil
+        localRuntimeActionIsError = false
+        showPage(.ai, preserveScroll: true)
+
+        let tag = entry.ollamaTag
+        let pullRunner = ollamaPullRunnerForTesting
+        lastPullProgressUIUpdate = Date.distantPast
+        ollamaPullTask = Task { @MainActor [weak self] in
+            let progressHandler: @Sendable (OllamaPullProgress) -> Void = { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    guard let self, self.pullingModelID == entry.id else { return }
+                    let now = Date()
+                    if !progress.isComplete && now.timeIntervalSince(self.lastPullProgressUIUpdate) < 0.12 {
+                        return
+                    }
+                    self.lastPullProgressUIUpdate = now
+                    if let frac = progress.fraction {
+                        let pct = Int(round(frac * 100))
+                        self.pullProgressFraction = frac
+                        let baseStatus =
+                            progress.status.isEmpty
+                            ? GotooL10n.text("prefs.ai.models.pulling", defaultValue: "Downloading…")
+                            : progress.status
+                        self.pullProgressText = "\(baseStatus) · \(pct)%"
+                    } else {
+                        self.pullProgressText =
+                            progress.status.isEmpty
+                            ? GotooL10n.text("prefs.ai.models.pulling", defaultValue: "Downloading…")
+                            : progress.status
+                    }
+                    if self.selectedPage == .ai {
+                        self.showPage(.ai, preserveScroll: true)
+                    }
+                }
+            }
+
+            do {
+                if let pullRunner {
+                    try await pullRunner(tag, baseURL, progressHandler)
+                } else {
+                    try await OllamaModelPullService.pullModel(tag: tag, baseURL: baseURL, onProgress: progressHandler)
+                }
+                guard let self, self.pullingModelID == entry.id else { return }
+                self.ollamaPullTask = nil
+                self.pullingModelID = nil
+                self.pullProgressText = nil
+                self.pullProgressFraction = nil
+                if !OpenAICompatibleProvider.isModelInstalled(tag, in: self.discoveredLocalModels) {
+                    self.discoveredLocalModels.append(tag)
+                }
+                AppState.shared.updateSettings { s in
+                    s.ai.ollamaBaseURL = baseURL
+                    s.ai.ollamaModel = tag
+                }
+                self.localRuntimeActionIsError = false
+                self.localRuntimeActionMessage = String(
+                    format: GotooL10n.text("prefs.ai.models.pullSucceeded", defaultValue: "Downloaded and activated %@"),
+                    tag
+                )
+                AppState.shared.setStatus(self.localRuntimeActionMessage ?? "", severity: .success)
+                self.probeEnginesAsync()
+                self.detectLocalRuntimesAsync(force: true)
+                if self.selectedPage == .ai {
+                    self.showPage(.ai, preserveScroll: true)
+                }
+            } catch {
+                guard let self, self.pullingModelID == entry.id else { return }
+                self.ollamaPullTask = nil
+                self.pullingModelID = nil
+                self.pullProgressText = nil
+                self.pullProgressFraction = nil
+                if case OllamaPullError.cancelled = error {
+                    self.localRuntimeActionIsError = false
+                    self.localRuntimeActionMessage = error.localizedDescription
+                } else {
+                    self.localRuntimeActionIsError = true
+                    self.localRuntimeActionMessage = error.localizedDescription
+                    AppState.shared.setStatus(error.localizedDescription, severity: .error)
+                }
+                if self.selectedPage == .ai {
+                    self.showPage(.ai, preserveScroll: true)
+                }
+            }
+        }
     }
 
     @objc private func discoverLocalModelsClicked() {

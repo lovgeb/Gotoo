@@ -218,6 +218,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         RemotePreviewCache.shared.clearAll()
         ArchivePreviewCache.shared.clearAll()
         NetworkService.disconnectAllSFTP()
+        LocalRuntimeActionService.shared.stopAllManagedRuntimes()
         TailscaleEmbeddedManager.shared.shutdownSync()
     }
 

@@ -1152,6 +1152,198 @@
           }
         }
       }
+    },
+    "localModel.catalog.gemma3_12b.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multimodal 128K context model for long documents, PDFs, and image understanding"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "128K 长上下文多模态模型，适合长文档、PDF 与图像理解"
+          }
+        }
+      }
+    },
+    "localModel.catalog.qwen25vl_7b.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compact vision-language model for screenshots, invoices, and visual file sorting"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "轻量多模态识图模型，适合截图、发票识别与视觉分类"
+          }
+        }
+      }
+    },
+    "localModel.catalog.qwen3_14b.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Strong structured planning and Chinese/English instruction following for 16–24 GB Macs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结构化规划与中英指令遵循出色，适合 16–24 GB 内存 Mac"
+          }
+        }
+      }
+    },
+    "localModel.catalog.qwen3_30b_a3b.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mixture-of-experts model with high quality and fast token generation on 32 GB+ Macs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "混合专家架构，兼顾高质量规划与高速输出，适合 32 GB+ Mac"
+          }
+        }
+      }
+    },
+    "localModel.catalog.qwen3_32b.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "High-accuracy dense model for complex multi-step file organization on 36 GB+ Macs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高精度稠密模型，适合复杂多步文件整理，推荐 36 GB+ Mac"
+          }
+        }
+      }
+    },
+    "localModel.catalog.qwen3_4b.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fast, lightweight model ideal for 8 GB Macs and quick file organization"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "轻量高速模型，适合 8 GB 内存 Mac 与日常快速文件整理"
+          }
+        }
+      }
+    },
+    "localModel.catalog.qwen3_8b.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Balanced speed and reasoning quality for everyday renaming and folder planning"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "速度与推理均衡，适合日常语义重命名与目录规划"
+          }
+        }
+      }
+    },
+    "localRuntime.error.loopbackOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local runtime probing allows loopback addresses only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地运行时探测仅允许本机回环地址"
+          }
+        }
+      }
+    },
+    "localRuntime.pull.error.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model download cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消模型下载"
+          }
+        }
+      }
+    },
+    "localRuntime.pull.error.httpStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ollama returned HTTP %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ollama 返回 HTTP %lld"
+          }
+        }
+      }
+    },
+    "localRuntime.pull.error.invalidEndpoint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model downloads are allowed only from a local loopback Ollama endpoint"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅允许从本机回环 Ollama 端点下载模型"
+          }
+        }
+      }
+    },
+    "localRuntime.pull.error.invalidModelTag": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid Ollama model tag"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 Ollama 模型标签"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
