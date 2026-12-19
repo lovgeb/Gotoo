@@ -1099,7 +1099,7 @@ public enum ArchiveBrowseService {
         }
 
         let safePaths: [String]
-        switch prepareExtractionPaths(paths, for: archiveURL, passwordProvided: validPassword != nil) {
+        switch prepareExtractionPaths(paths, for: archiveURL) {
         case .success(let prepared):
             safePaths = prepared
         case .failure(let err):
@@ -1166,7 +1166,7 @@ public enum ArchiveBrowseService {
         }
 
         let safePaths: [String]
-        switch prepareExtractionPaths(paths, for: archiveURL, passwordProvided: validPassword != nil) {
+        switch prepareExtractionPaths(paths, for: archiveURL) {
         case .success(let prepared):
             safePaths = prepared
         case .failure(let err):
@@ -1225,10 +1225,34 @@ public enum ArchiveBrowseService {
         }
     }
 
+    private static func leadingDashPathError(for kind: ArchiveKind?) -> FileOpError {
+        switch kind {
+        case .zip:
+            return FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径")
+        case .rar:
+            return FileOpError(message: "不支持以 '-' 开头的 RAR 条目路径")
+        case .sevenZ:
+            return FileOpError(message: "不支持以 '-' 开头的 7Z 条目路径")
+        default:
+            return FileOpError(message: "不支持以 '-' 开头的归档条目路径")
+        }
+    }
+
+    private static func validateLeadingDashPaths(_ safePaths: [String], kind: ArchiveKind?) -> OpResult {
+        guard safePaths.contains(where: { $0.hasPrefix("-") }) else {
+            return .success(())
+        }
+        switch kind {
+        case .zip, .rar, .sevenZ:
+            return .failure(leadingDashPathError(for: kind))
+        default:
+            return .success(())
+        }
+    }
+
     private static func prepareExtractionPaths(
         _ paths: [String],
-        for archiveURL: URL,
-        passwordProvided: Bool
+        for archiveURL: URL
     ) -> Result<[String], FileOpError> {
         let safePaths = paths.compactMap(sanitizeRelativePath)
         guard !safePaths.isEmpty else {
@@ -1236,11 +1260,8 @@ public enum ArchiveBrowseService {
         }
 
         let kind = archiveKind(for: archiveURL)
-        if kind == .zip && passwordProvided && safePaths.contains(where: { $0.hasPrefix("-") }) {
-            return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
-        }
-        if kind == .rar && safePaths.contains(where: { $0.hasPrefix("-") }) {
-            return .failure(FileOpError(message: "不支持以 '-' 开头的 RAR 条目路径"))
+        if case .failure(let err) = validateLeadingDashPaths(safePaths, kind: kind) {
+            return .failure(err)
         }
         return .success(safePaths)
     }
@@ -1466,6 +1487,9 @@ public enum ArchiveBrowseService {
                 args.append(contentsOf: safePaths)
                 return .success(ArchiveCommandSpec(executableURL: URL(fileURLWithPath: path), arguments: args))
             case .unar(_, let unarPath):
+                if safePaths.contains(where: { $0.hasPrefix("-") }) {
+                    return .failure(leadingDashPathError(for: kind))
+                }
                 var args = ["-f", "-D"]
                 args.append(contentsOf: ["-p", password ?? ""])
                 args.append(contentsOf: ["-o", stagingDir.path, archiveURL.standardizedFileURL.path])
@@ -1499,6 +1523,9 @@ public enum ArchiveBrowseService {
                     )
                 )
             case .unar(_, let unarPath):
+                if safePaths.contains(where: { $0.hasPrefix("-") }) {
+                    return .failure(leadingDashPathError(for: kind))
+                }
                 return .success(
                     ArchiveCommandSpec(
                         executableURL: URL(fileURLWithPath: unarPath),
@@ -1525,6 +1552,9 @@ public enum ArchiveBrowseService {
     ) -> Result<URL, FileOpError> {
         guard let safePath = sanitizeRelativePath(entryPath) else {
             return .failure(FileOpError(message: "拒绝提取：无效的归档条目路径"))
+        }
+        if case .failure(let err) = validateLeadingDashPaths([safePath], kind: archiveKind(for: archiveURL)) {
+            return .failure(err)
         }
         let fm = FileManager.default
         let parentDir = destinationURL.deletingLastPathComponent()
@@ -1620,11 +1650,11 @@ public enum ArchiveBrowseService {
         case .failure(let err): return .failure(err)
         }
         let kind = archiveKind(for: archiveURL)
+        if case .failure(let err) = validateLeadingDashPaths([safe], kind: kind) {
+            return .failure(err)
+        }
 
         if kind == .rar {
-            guard !safe.hasPrefix("-") else {
-                return .failure(FileOpError(message: "不支持以 '-' 开头的 RAR 条目路径"))
-            }
             guard let rarTool = availableRarTool() else {
                 return .failure(FileOpError(message: missingRarToolMessage))
             }
@@ -1645,9 +1675,6 @@ public enum ArchiveBrowseService {
         }
 
         if kind == .zip {
-            guard !safe.hasPrefix("-") else {
-                return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
-            }
             if case .failure(let headerErr) = validateZipHeader(at: archiveURL) {
                 return .failure(headerErr)
             }
@@ -1755,6 +1782,9 @@ public enum ArchiveBrowseService {
         password: String?,
         kind: ArchiveKind?
     ) -> Result<Data, FileOpError> {
+        if safePath.hasPrefix("-") {
+            return .failure(leadingDashPathError(for: kind))
+        }
         let fm = FileManager.default
         let stagingDir: URL
         do {
