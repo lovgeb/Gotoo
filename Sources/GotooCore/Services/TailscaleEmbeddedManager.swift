@@ -6,6 +6,21 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
 
     public static let shared = TailscaleEmbeddedManager()
 
+    private static let helperBinaryName = "gotoo-tsnet"
+    private static let installedAppHelpersDirectoryURL = URL(
+        fileURLWithPath: "/Applications/Gotoo.app/Contents/Helpers",
+        isDirectory: true
+    )
+    private static let missingHelperErrorMessage = "未找到内置 gotoo-tsnet 服务程序，请重新构建并安装应用"
+
+    static var defaultAllowDebugCurrentDirectoryFallback: Bool {
+        #if DEBUG
+            return true
+        #else
+            return false
+        #endif
+    }
+
     private let lock = NSLock()
     private var daemonProcess: Process?
     private var daemonStdinPipe: Pipe?
@@ -30,30 +45,114 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
     }
 
     public static func discoverHelperBinaryPath() -> String? {
-        let fm = FileManager.default
-        var candidates: [String] = []
-
-        candidates.append(
-            Bundle.main.bundleURL
-                .appendingPathComponent("Contents/Helpers/gotoo-tsnet")
-                .path
+        discoverHelperBinaryPath(
+            bundleURL: Bundle.main.bundleURL,
+            executableURL: Bundle.main.executableURL,
+            installedAppHelpersDirectoryURL: installedAppHelpersDirectoryURL,
+            currentDirectoryURL: URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true),
+            allowDebugCurrentDirectoryFallback: defaultAllowDebugCurrentDirectoryFallback
         )
-        if let execURL = Bundle.main.executableURL {
-            candidates.append(
-                execURL.deletingLastPathComponent()
-                    .deletingLastPathComponent()
-                    .appendingPathComponent("Helpers/gotoo-tsnet")
-                    .path
-            )
-        }
-        let cwd = URL(fileURLWithPath: fm.currentDirectoryPath, isDirectory: true)
-        candidates.append(cwd.appendingPathComponent(".build/gotoo-tsnet").path)
-        candidates.append("/Applications/Gotoo.app/Contents/Helpers/gotoo-tsnet")
+    }
 
-        for path in candidates where fm.isExecutableFile(atPath: path) {
-            return path
+    static func discoverHelperBinaryPath(
+        bundleURL: URL,
+        executableURL: URL?,
+        installedAppHelpersDirectoryURL: URL = TailscaleEmbeddedManager.installedAppHelpersDirectoryURL,
+        currentDirectoryURL: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true),
+        allowDebugCurrentDirectoryFallback: Bool = defaultAllowDebugCurrentDirectoryFallback
+    ) -> String? {
+        let trustedDirectories = trustedHelperDirectories(
+            bundleURL: bundleURL,
+            executableURL: executableURL,
+            installedAppHelpersDirectoryURL: installedAppHelpersDirectoryURL,
+            currentDirectoryURL: currentDirectoryURL,
+            allowDebugCurrentDirectoryFallback: allowDebugCurrentDirectoryFallback
+        )
+
+        for directoryURL in trustedDirectories {
+            let candidateURL = directoryURL.appendingPathComponent(helperBinaryName)
+            if let validatedPath = validateHelperBinaryPath(candidateURL.path, trustedDirectoryURL: directoryURL) {
+                return validatedPath
+            }
         }
         return nil
+    }
+
+    static func trustedHelperDirectories(
+        bundleURL: URL = Bundle.main.bundleURL,
+        executableURL: URL? = Bundle.main.executableURL,
+        installedAppHelpersDirectoryURL: URL = TailscaleEmbeddedManager.installedAppHelpersDirectoryURL,
+        currentDirectoryURL: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true),
+        allowDebugCurrentDirectoryFallback: Bool = defaultAllowDebugCurrentDirectoryFallback
+    ) -> [URL] {
+        var directories: [URL] = [
+            bundleURL.appendingPathComponent("Contents/Helpers", isDirectory: true)
+        ]
+        if let executableURL {
+            directories.append(
+                executableURL.deletingLastPathComponent()
+                    .deletingLastPathComponent()
+                    .appendingPathComponent("Helpers", isDirectory: true)
+            )
+        }
+        directories.append(installedAppHelpersDirectoryURL)
+        if allowDebugCurrentDirectoryFallback {
+            directories.append(currentDirectoryURL.appendingPathComponent(".build", isDirectory: true))
+        }
+        return directories
+    }
+
+    static func validateHelperBinaryPath(
+        _ rawPath: String,
+        trustedDirectories: [URL]? = nil
+    ) -> String? {
+        let directories = trustedDirectories ?? Self.trustedHelperDirectories()
+        for directoryURL in directories {
+            if let validatedPath = validateHelperBinaryPath(rawPath, trustedDirectoryURL: directoryURL) {
+                return validatedPath
+            }
+        }
+        return nil
+    }
+
+    static func validateHelperBinaryPath(_ rawPath: String, trustedDirectoryURL: URL) -> String? {
+        guard !rawPath.isEmpty, !rawPath.contains("\0"), rawPath.hasPrefix("/") else {
+            return nil
+        }
+        let candidateURL = URL(fileURLWithPath: rawPath).standardizedFileURL
+        guard candidateURL.lastPathComponent == helperBinaryName else {
+            return nil
+        }
+
+        let fm = FileManager.default
+        let trustedDirPath = trustedDirectoryURL.standardizedFileURL.path
+        guard let dirAttrs = try? fm.attributesOfItem(atPath: trustedDirPath),
+            (dirAttrs[.type] as? FileAttributeType) == .typeDirectory
+        else {
+            return nil
+        }
+
+        let resolvedTrustedDir = trustedDirectoryURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let trustedPrefix = resolvedTrustedDir.hasSuffix("/") ? resolvedTrustedDir : resolvedTrustedDir + "/"
+        let resolvedCandidate = candidateURL.resolvingSymlinksInPath().standardizedFileURL.path
+        guard resolvedCandidate.hasPrefix(trustedPrefix) else {
+            return nil
+        }
+        guard isExecutableRegularFile(atPath: resolvedCandidate) else {
+            return nil
+        }
+        return resolvedCandidate
+    }
+
+    private static func isExecutableRegularFile(atPath path: String) -> Bool {
+        let fm = FileManager.default
+        let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        guard let attrs = try? fm.attributesOfItem(atPath: resolvedPath),
+            (attrs[.type] as? FileAttributeType) == .typeRegular
+        else {
+            return false
+        }
+        return fm.isExecutableFile(atPath: resolvedPath)
     }
 
     public var isDaemonRunning: Bool {
@@ -104,7 +203,7 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
     ) async -> TailscaleStatusSnapshot {
         guard let helper = Self.discoverHelperBinaryPath() else {
             return TailscaleStatusSnapshot(
-                state: .error("未找到内置 gotoo-tsnet 服务程序，请重新构建并安装应用"),
+                state: .error(Self.missingHelperErrorMessage),
                 source: .embedded,
                 cliPath: nil,
                 tailnetName: nil,
@@ -285,7 +384,7 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
 
     // MARK: - Daemon & Unix Socket Transport
 
-    private func ensureDaemonStarted(helperPath: String) async -> String? {
+    func ensureDaemonStarted(helperPath: String) async -> String? {
         let sockPath = defaultSocketURL.path
         let needLaunch: Bool = lock.withLock {
             if let proc = daemonProcess, proc.isRunning, activeSocketPath == sockPath {
@@ -297,6 +396,10 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
             return nil
         }
 
+        guard let validatedHelperPath = Self.validateHelperBinaryPath(helperPath) else {
+            return Self.missingHelperErrorMessage
+        }
+
         do {
             try FileManager.default.createDirectory(at: stateRootURL, withIntermediateDirectories: true)
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stateRootURL.path)
@@ -305,7 +408,7 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
         }
 
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: helperPath)
+        proc.executableURL = URL(fileURLWithPath: validatedHelperPath)
         proc.arguments = ["daemon", "--socket", sockPath, "--state-root", stateRootURL.path]
 
         let inPipe = Pipe()
@@ -338,7 +441,7 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
             self.daemonProcess = proc
             self.daemonStdinPipe = inPipe
             self.activeSocketPath = sockPath
-            self.activeHelperPath = helperPath
+            self.activeHelperPath = validatedHelperPath
         }
 
         let deadline = Date().addingTimeInterval(3.0)
