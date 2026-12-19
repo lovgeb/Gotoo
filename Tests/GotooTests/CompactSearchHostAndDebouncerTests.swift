@@ -21,12 +21,21 @@ struct CompactSearchHostAndDebouncerTests {
 
     @MainActor
     private func waitUntil(timeout: TimeInterval, condition: @MainActor () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() {
-                return true
-            }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .milliseconds(Int(timeout * 1000)))
+        while !condition() {
+            let isPastDeadline = clock.now >= deadline
             try? await Task.sleep(for: .milliseconds(10))
+            // Drain already-due DispatchQueue.main work (such as debouncer asyncAfter callbacks)
+            // before declaring timeout, so heavy parallel MainActor contention cannot starve the timer.
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                DispatchQueue.main.async {
+                    continuation.resume()
+                }
+            }
+            if isPastDeadline {
+                break
+            }
         }
         return condition()
     }
@@ -70,7 +79,7 @@ struct CompactSearchHostAndDebouncerTests {
 
     @MainActor
     @Test("SearchQueryDebouncer coalesces rapid queries when interval is positive")
-    func debouncerCoalescesRapidQueries() async {
+    func debouncerCoalescesRapidQueries() async throws {
         var dispatched: [(query: String, scope: SearchScope)] = []
         let debouncer = SearchQueryDebouncer(interval: 0.04) { query, scope in
             dispatched.append((query, scope))
@@ -87,13 +96,14 @@ struct CompactSearchHostAndDebouncerTests {
         #expect(debouncer.pending?.query == "report")
         #expect(debouncer.pending?.scope == .spotlight)
 
-        let fired = await waitUntil(timeout: 0.5) {
+        let fired = await waitUntil(timeout: 5.0) {
             dispatched.count == 1
         }
         #expect(fired == true)
         #expect(dispatched.count == 1)
-        #expect(dispatched[0].query == "report")
-        #expect(dispatched[0].scope == .spotlight)
+        let first = try #require(dispatched.first)
+        #expect(first.query == "report")
+        #expect(first.scope == .spotlight)
         #expect(debouncer.pending == nil)
     }
 

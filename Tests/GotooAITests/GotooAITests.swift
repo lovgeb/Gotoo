@@ -1209,11 +1209,11 @@ struct GotooAITests {
         #expect(!OpenAICompatibleProvider.isModelInstalled("qwen2.5:7b", in: ["qwen2.5:14b"]))
 
         // 2. Local loopback availability verifies installed vs missing model
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockAIProbeURLProtocol.self]
-        let mockSession = URLSession(configuration: config)
+        let mock = MockAIProbeURLProtocol.makeSession()
+        defer { mock.invalidate() }
+        let mockSession = mock.session
 
-        MockAIProbeURLProtocol.setHandler { req in
+        mock.setHandler { req in
             let url = req.url!
             if url.path.hasSuffix("/models") {
                 let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
@@ -1222,7 +1222,6 @@ struct GotooAITests {
             let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
             return (resp, Data())
         }
-        defer { MockAIProbeURLProtocol.setHandler(nil) }
 
         let installedLocal = OpenAICompatibleProvider(
             providerID: "local-openai",
@@ -1250,7 +1249,7 @@ struct GotooAITests {
         #expect(missingAvail.reason.contains("qwen2.5:7b"))
 
         // 3. On-demand remote BYOK probe validates Bearer auth, missing model, and HTTPS
-        MockAIProbeURLProtocol.setHandler { req in
+        mock.setHandler { req in
             let url = req.url!
             let auth = req.value(forHTTPHeaderField: "Authorization")
             if auth != "Bearer sk-valid-test" {
@@ -1383,13 +1382,41 @@ private struct MockFailingAIProvider: AIPlanningProvider {
 private final class MockAIProbeURLProtocol: URLProtocol, @unchecked Sendable {
     typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
 
+    private static let sessionHeader = "X-Gotoo-MockAIProbe-SessionID"
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var handler: Handler?
+    nonisolated(unsafe) private static var handlers: [String: Handler] = [:]
 
-    static func setHandler(_ newHandler: Handler?) {
-        lock.lock()
-        handler = newHandler
-        lock.unlock()
+    final class ScopedSession: Sendable {
+        let session: URLSession
+        private let id: String
+
+        fileprivate init(id: String, session: URLSession) {
+            self.id = id
+            self.session = session
+        }
+
+        func setHandler(_ newHandler: Handler?) {
+            MockAIProbeURLProtocol.setHandler(newHandler, forSessionID: id)
+        }
+
+        func invalidate() {
+            MockAIProbeURLProtocol.setHandler(nil, forSessionID: id)
+            session.invalidateAndCancel()
+        }
+    }
+
+    static func makeSession() -> ScopedSession {
+        let id = UUID().uuidString
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockAIProbeURLProtocol.self]
+        config.httpAdditionalHeaders = [sessionHeader: id]
+        return ScopedSession(id: id, session: URLSession(configuration: config))
+    }
+
+    private static func setHandler(_ newHandler: Handler?, forSessionID id: String) {
+        lock.withLock {
+            handlers[id] = newHandler
+        }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -1397,9 +1424,10 @@ private final class MockAIProbeURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        Self.lock.lock()
-        let current = Self.handler
-        Self.lock.unlock()
+        let sessionID = request.value(forHTTPHeaderField: Self.sessionHeader)
+        let current = Self.lock.withLock {
+            sessionID.flatMap { Self.handlers[$0] }
+        }
         guard let current else {
             client?.urlProtocol(self, didFailWithError: URLError(.unknown))
             return
@@ -2082,13 +2110,12 @@ extension GotooAITests {
 
     @Test("OpenAICompatibleProvider.discoverModels queries /models, falls back to /api/tags, and enforces privacy rules")
     func openAICompatibleDiscoverModels() async throws {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockAIProbeURLProtocol.self]
-        let mockSession = URLSession(configuration: config)
-        defer { MockAIProbeURLProtocol.setHandler(nil) }
+        let mock = MockAIProbeURLProtocol.makeSession()
+        defer { mock.invalidate() }
+        let mockSession = mock.session
 
         // 1. Local /models returns models directly
-        MockAIProbeURLProtocol.setHandler { req in
+        mock.setHandler { req in
             let url = req.url!
             if url.path.hasSuffix("/models") {
                 let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
@@ -2112,7 +2139,7 @@ extension GotooAITests {
         #expect(localRes.models == ["qwen2.5:7b", "llama3.2:latest"])
 
         // 2. Local /models fails -> falls back to Ollama /api/tags
-        MockAIProbeURLProtocol.setHandler { req in
+        mock.setHandler { req in
             let url = req.url!
             if url.path.hasSuffix("/api/tags") {
                 let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
@@ -2150,7 +2177,7 @@ extension GotooAITests {
         #expect(blockedLocalRes.models.isEmpty)
 
         // 4. Cloud enforces HTTPS and sends Bearer token
-        MockAIProbeURLProtocol.setHandler { req in
+        mock.setHandler { req in
             let url = req.url!
             if req.value(forHTTPHeaderField: "Authorization") != "Bearer sk-discover-key" {
                 let resp = HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: nil)!
