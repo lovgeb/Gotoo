@@ -379,6 +379,7 @@ public struct UserSettings: Codable, Sendable {
         set { folderPlacement = newValue ? .top : .mixed }
     }
     public var confirmDelete: Bool = false
+    public var promptAppUninstallCleanup: Bool = true
     public var sameVolumeMove: Bool = true
     public var openArchivesInline: Bool = true
 
@@ -470,7 +471,7 @@ public struct UserSettings: Codable, Sendable {
         case themePreset, appearanceMode, density, textScale, motionSpeed, uiFontFamily, terminalFontFamily
         case showHiddenFiles
         case defaultSortKey, defaultSortAscending, defaultGroupBy, folderPlacement, sortDefaultsVersion, rememberFolderSort, folderSortPreferences
-        case showFileExtensions, confirmDelete, sameVolumeMove, openArchivesInline
+        case showFileExtensions, confirmDelete, promptAppUninstallCleanup, sameVolumeMove, openArchivesInline
         case defaultConflictPolicy, maxConcurrentTasks, customHiddenPatterns, customTerminalApp
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
         case embeddedTerminalAutocompleteEnabled, embeddedTerminalShowSuggestionPopup, embeddedTerminalImportShellHistory, embeddedTerminalCursorBlink
@@ -561,6 +562,7 @@ public struct UserSettings: Codable, Sendable {
         folderSortPreferences = try c.decodeIfPresent([String: FolderSortPreference].self, forKey: .folderSortPreferences) ?? [:]
         showFileExtensions = try c.decodeIfPresent(Bool.self, forKey: .showFileExtensions) ?? true
         confirmDelete = try c.decodeIfPresent(Bool.self, forKey: .confirmDelete) ?? false
+        promptAppUninstallCleanup = try c.decodeIfPresent(Bool.self, forKey: .promptAppUninstallCleanup) ?? true
         sameVolumeMove = try c.decodeIfPresent(Bool.self, forKey: .sameVolumeMove) ?? true
         openArchivesInline = try c.decodeIfPresent(Bool.self, forKey: .openArchivesInline) ?? true
 

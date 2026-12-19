@@ -423,10 +423,15 @@ public enum FileService {
     }
 
     public static let fullDiskAccessSettingsURLString = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+    public static let appManagementSettingsURLString = "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles"
     public static let privacySettingsFallbackURLString = "x-apple.systempreferences:com.apple.preference.security?Privacy"
 
     public static var fullDiskAccessSettingsURL: URL? {
         URL(string: fullDiskAccessSettingsURLString)
+    }
+
+    public static var appManagementSettingsURL: URL? {
+        URL(string: appManagementSettingsURLString)
     }
 
     public static var privacySettingsFallbackURL: URL? {
@@ -437,6 +442,18 @@ public enum FileService {
     @discardableResult
     public static func openFullDiskAccessSettings() -> Bool {
         if let url = fullDiskAccessSettingsURL, NSWorkspace.shared.open(url) {
+            return true
+        }
+        if let fallbackURL = privacySettingsFallbackURL {
+            return NSWorkspace.shared.open(fallbackURL)
+        }
+        return false
+    }
+
+    @MainActor
+    @discardableResult
+    public static func openAppManagementSettings() -> Bool {
+        if let url = appManagementSettingsURL, NSWorkspace.shared.open(url) {
             return true
         }
         if let fallbackURL = privacySettingsFallbackURL {

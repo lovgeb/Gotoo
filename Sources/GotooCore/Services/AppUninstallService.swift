@@ -1,0 +1,1683 @@
+import AppKit
+import Darwin
+import Foundation
+import Security
+
+/// Category of an associated application leftover located under user or system `Library`.
+public enum AppTraceCategory: String, CaseIterable, Sendable {
+    case applicationSupport
+    case preferences
+    case caches
+    case containers
+    case groupContainers
+    case savedState
+    case httpStorages
+    case webKit
+    case cookies
+    case logs
+    case launchAgents
+    case launchDaemons
+    case privilegedHelpers
+    case applicationScripts
+    case syncedPreferences
+
+    public var localizedTitle: String {
+        switch self {
+        case .applicationSupport:
+            return GotooL10n.text("appUninstall.category.applicationSupport", defaultValue: "Application Support")
+        case .preferences:
+            return GotooL10n.text("appUninstall.category.preferences", defaultValue: "Preferences")
+        case .caches:
+            return GotooL10n.text("appUninstall.category.caches", defaultValue: "Caches")
+        case .containers:
+            return GotooL10n.text("appUninstall.category.containers", defaultValue: "Sandbox Containers")
+        case .groupContainers:
+            return GotooL10n.text("appUninstall.category.groupContainers", defaultValue: "Group Containers")
+        case .savedState:
+            return GotooL10n.text("appUninstall.category.savedState", defaultValue: "Saved State")
+        case .httpStorages:
+            return GotooL10n.text("appUninstall.category.httpStorages", defaultValue: "HTTP Storages")
+        case .webKit:
+            return GotooL10n.text("appUninstall.category.webKit", defaultValue: "WebKit Data")
+        case .cookies:
+            return GotooL10n.text("appUninstall.category.cookies", defaultValue: "Cookies")
+        case .logs:
+            return GotooL10n.text("appUninstall.category.logs", defaultValue: "Logs")
+        case .launchAgents:
+            return GotooL10n.text("appUninstall.category.launchAgents", defaultValue: "Launch Agents")
+        case .launchDaemons:
+            return GotooL10n.text("appUninstall.category.launchDaemons", defaultValue: "Launch Daemons")
+        case .privilegedHelpers:
+            return GotooL10n.text("appUninstall.category.privilegedHelpers", defaultValue: "Privileged Helper Tools")
+        case .applicationScripts:
+            return GotooL10n.text("appUninstall.category.applicationScripts", defaultValue: "Application Scripts")
+        case .syncedPreferences:
+            return GotooL10n.text("appUninstall.category.syncedPreferences", defaultValue: "Synced Preferences")
+        }
+    }
+}
+
+/// Ownership scope of a discovered application trace item.
+public enum AppTraceScope: String, Sendable {
+    case user
+    case system
+}
+
+/// A single leftover file or directory associated with an `.app` bundle.
+public struct AppTraceItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let url: URL
+    public let category: AppTraceCategory
+    public let scope: AppTraceScope
+    public let sizeBytes: Int64
+    public let isSharedWithOtherApps: Bool
+    public let sharedAppNames: [String]
+    public let requiresAdmin: Bool
+
+    public var isSelectedByDefault: Bool {
+        scope == .user && !isSharedWithOtherApps
+    }
+
+    public init(
+        url: URL,
+        category: AppTraceCategory,
+        scope: AppTraceScope,
+        sizeBytes: Int64,
+        isSharedWithOtherApps: Bool = false,
+        sharedAppNames: [String] = [],
+        requiresAdmin: Bool? = nil
+    ) {
+        self.id = AppUninstallService.normalizedPathKey(for: url)
+        self.url = url.standardizedFileURL
+        self.category = category
+        self.scope = scope
+        self.sizeBytes = max(0, sizeBytes)
+        self.isSharedWithOtherApps = isSharedWithOtherApps
+        self.sharedAppNames = sharedAppNames
+        self.requiresAdmin = requiresAdmin ?? (scope == .system)
+    }
+}
+
+/// Protection status preventing accidental or impossible app removal.
+public enum AppBundleProtection: Equatable, Sendable {
+    case none
+    case systemIntegrityProtected
+    case runningSelf
+}
+
+/// Extracted metadata and runtime state for a candidate `.app` bundle.
+public struct AppBundleIdentity: Equatable, Sendable {
+    public let appURL: URL
+    public let displayName: String
+    public let bundleName: String
+    public let bundleIdentifier: String?
+    public let version: String?
+    public let executableName: String?
+    public let appSizeBytes: Int64
+    public let applicationGroupIDs: [String]
+    public let embeddedHelperBundleIDs: [String]
+    public let protection: AppBundleProtection
+    public let isRunning: Bool
+    public let runningProcessIDs: [pid_t]
+    public let likelyRequiresPrivilegedRemoval: Bool
+
+    public init(
+        appURL: URL,
+        displayName: String,
+        bundleName: String,
+        bundleIdentifier: String?,
+        version: String?,
+        executableName: String?,
+        appSizeBytes: Int64,
+        applicationGroupIDs: [String] = [],
+        embeddedHelperBundleIDs: [String] = [],
+        protection: AppBundleProtection = .none,
+        isRunning: Bool = false,
+        runningProcessIDs: [pid_t] = [],
+        likelyRequiresPrivilegedRemoval: Bool = false
+    ) {
+        self.appURL = appURL.standardizedFileURL
+        self.displayName = displayName
+        self.bundleName = bundleName
+        self.bundleIdentifier = bundleIdentifier
+        self.version = version
+        self.executableName = executableName
+        self.appSizeBytes = max(0, appSizeBytes)
+        self.applicationGroupIDs = applicationGroupIDs
+        self.embeddedHelperBundleIDs = embeddedHelperBundleIDs
+        self.protection = protection
+        self.isRunning = isRunning
+        self.runningProcessIDs = runningProcessIDs
+        self.likelyRequiresPrivilegedRemoval = likelyRequiresPrivilegedRemoval
+    }
+}
+
+/// Full uninstall plan presented to the user before removal begins.
+public struct AppUninstallPlan: Equatable, Sendable {
+    public let app: AppBundleIdentity
+    public let traces: [AppTraceItem]
+    public let hasFullDiskAccess: Bool
+
+    public init(app: AppBundleIdentity, traces: [AppTraceItem], hasFullDiskAccess: Bool) {
+        self.app = app
+        self.traces = traces
+        self.hasFullDiskAccess = hasFullDiskAccess
+    }
+}
+
+/// Whether uninstall moves items to Trash or deletes them immediately.
+public enum AppUninstallMode: String, Equatable, Sendable {
+    case moveToTrash
+    case deleteImmediately
+}
+
+/// Mechanism that successfully removed an item.
+public enum AppUninstallRemovalMethod: String, Equatable, Sendable {
+    case fileManager
+    case finderAppleEvent
+    case administratorPrivileges
+}
+
+/// Original-to-Trash mapping recorded when `FileManager.trashItem` succeeds (supports Undo).
+public struct AppUninstallTrashedPair: Equatable, Sendable {
+    public let original: URL
+    public let trashed: URL
+
+    public init(original: URL, trashed: URL) {
+        self.original = original
+        self.trashed = trashed
+    }
+}
+
+/// Outcome of attempting to remove an individual target URL.
+public struct AppUninstallItemOutcome: Equatable, Sendable {
+    public let url: URL
+    public let succeeded: Bool
+    public let trashedURL: URL?
+    public let method: AppUninstallRemovalMethod?
+    public let errorMessage: String?
+    public let needsAppManagementPermission: Bool
+    public let needsAutomationPermission: Bool
+    public let userCancelledAuth: Bool
+
+    public init(
+        url: URL,
+        succeeded: Bool,
+        trashedURL: URL? = nil,
+        method: AppUninstallRemovalMethod? = nil,
+        errorMessage: String? = nil,
+        needsAppManagementPermission: Bool = false,
+        needsAutomationPermission: Bool = false,
+        userCancelledAuth: Bool = false
+    ) {
+        self.url = url
+        self.succeeded = succeeded
+        self.trashedURL = trashedURL
+        self.method = method
+        self.errorMessage = errorMessage
+        self.needsAppManagementPermission = needsAppManagementPermission
+        self.needsAutomationPermission = needsAutomationPermission
+        self.userCancelledAuth = userCancelledAuth
+    }
+}
+
+/// Aggregated result of uninstalling one app bundle and its selected leftover traces.
+public struct AppUninstallResult: Equatable, Sendable {
+    public let appURL: URL
+    public let appDisplayName: String
+    public let appRemoved: Bool
+    public let appTrashedURL: URL?
+    public let appRemovalMethod: AppUninstallRemovalMethod?
+    public let removedTraceURLs: [URL]
+    public let trashedPairs: [AppUninstallTrashedPair]
+    public let failedItems: [AppUninstallItemOutcome]
+    public let needsAppManagementPermission: Bool
+    public let needsAutomationPermission: Bool
+    public let userCancelled: Bool
+
+    public var succeeded: Bool {
+        appRemoved && failedItems.isEmpty && !userCancelled
+    }
+
+    public init(
+        appURL: URL,
+        appDisplayName: String,
+        appRemoved: Bool,
+        appTrashedURL: URL? = nil,
+        appRemovalMethod: AppUninstallRemovalMethod? = nil,
+        removedTraceURLs: [URL] = [],
+        trashedPairs: [AppUninstallTrashedPair] = [],
+        failedItems: [AppUninstallItemOutcome] = [],
+        needsAppManagementPermission: Bool = false,
+        needsAutomationPermission: Bool = false,
+        userCancelled: Bool = false
+    ) {
+        self.appURL = appURL
+        self.appDisplayName = appDisplayName
+        self.appRemoved = appRemoved
+        self.appTrashedURL = appTrashedURL
+        self.appRemovalMethod = appRemovalMethod
+        self.removedTraceURLs = removedTraceURLs
+        self.trashedPairs = trashedPairs
+        self.failedItems = failedItems
+        self.needsAppManagementPermission = needsAppManagementPermission
+        self.needsAutomationPermission = needsAutomationPermission
+        self.userCancelled = userCancelled
+    }
+}
+
+/// Outcome returned by Finder AppleEvent or Administrator Privileges execution.
+public enum AppUninstallPrivilegedOutcome: Equatable, Sendable {
+    case succeeded
+    case userCancelled
+    case automationDenied
+    case permissionDenied
+    case failed(String)
+}
+
+/// Injectable filesystem/runtime environment so unit tests never touch real `/Applications` or `~/Library`.
+public struct AppUninstallEnvironment: Sendable {
+    public let userHomeDirectory: URL
+    public let systemLibraryDirectory: URL
+    public let managedApplicationsDirectories: [URL]
+    public let selfBundleURL: URL?
+    public let userTrashDirectory: URL
+    public let ownerUID: uid_t
+    public let ownerGID: gid_t
+    public let hasFullDiskAccessProvider: @Sendable () -> Bool
+
+    public static var live: AppUninstallEnvironment {
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+        return AppUninstallEnvironment(
+            userHomeDirectory: home,
+            systemLibraryDirectory: URL(fileURLWithPath: "/Library", isDirectory: true),
+            managedApplicationsDirectories: [
+                URL(fileURLWithPath: "/Applications", isDirectory: true),
+                home.appendingPathComponent("Applications", isDirectory: true),
+                URL(fileURLWithPath: "/System/Applications", isDirectory: true),
+            ],
+            selfBundleURL: Bundle.main.bundleURL.standardizedFileURL,
+            userTrashDirectory: FileService.defaultTrashURL().standardizedFileURL,
+            ownerUID: getuid(),
+            ownerGID: getgid(),
+            hasFullDiskAccessProvider: { FileService.hasFullDiskAccess() }
+        )
+    }
+
+    public init(
+        userHomeDirectory: URL,
+        systemLibraryDirectory: URL = URL(fileURLWithPath: "/Library", isDirectory: true),
+        managedApplicationsDirectories: [URL],
+        selfBundleURL: URL? = nil,
+        userTrashDirectory: URL? = nil,
+        ownerUID: uid_t = getuid(),
+        ownerGID: gid_t = getgid(),
+        hasFullDiskAccessProvider: @escaping @Sendable () -> Bool = { FileService.hasFullDiskAccess() }
+    ) {
+        let standardizedHome = userHomeDirectory.standardizedFileURL
+        self.userHomeDirectory = standardizedHome
+        self.systemLibraryDirectory = systemLibraryDirectory.standardizedFileURL
+        self.managedApplicationsDirectories = managedApplicationsDirectories.map(\.standardizedFileURL)
+        self.selfBundleURL = selfBundleURL?.standardizedFileURL
+        self.userTrashDirectory = (userTrashDirectory ?? standardizedHome.appendingPathComponent(".Trash", isDirectory: true)).standardizedFileURL
+        self.ownerUID = ownerUID
+        self.ownerGID = ownerGID
+        self.hasFullDiskAccessProvider = hasFullDiskAccessProvider
+    }
+}
+
+/// Injectable backend isolating process, AppleEvent, and FileManager calls for unit testing.
+public protocol AppUninstallBackend: Sendable {
+    func trashItemWithFileManager(at url: URL) throws -> URL?
+    func removeItemWithFileManager(at url: URL) throws
+    func trashItemsViaFinderAppleEvent(_ urls: [URL]) -> AppUninstallPrivilegedOutcome
+    func removeItemsWithAdminPrivileges(
+        _ urls: [URL],
+        bootoutLaunchDaemonPaths: [URL],
+        mode: AppUninstallMode,
+        userTrashDirectory: URL,
+        ownerUID: uid_t,
+        ownerGID: gid_t
+    ) -> AppUninstallPrivilegedOutcome
+    func bootoutUserLaunchAgent(at plistURL: URL, uid: uid_t)
+    func runningProcessIDs(forBundleIdentifier bundleID: String?, appURL: URL) -> [pid_t]
+    func terminateRunningApps(bundleIdentifier: String?, appURL: URL, force: Bool) -> Bool
+}
+
+/// Production backend backed by `FileManager`, `/usr/bin/osascript`, `/bin/launchctl`, and `NSRunningApplication`.
+public struct SystemAppUninstallBackend: AppUninstallBackend, Sendable {
+    public init() {}
+
+    public func trashItemWithFileManager(at url: URL) throws -> URL? {
+        var resulting: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &resulting)
+        return resulting as URL?
+    }
+
+    public func removeItemWithFileManager(at url: URL) throws {
+        try FileManager.default.removeItem(at: url)
+    }
+
+    public func trashItemsViaFinderAppleEvent(_ urls: [URL]) -> AppUninstallPrivilegedOutcome {
+        guard !urls.isEmpty else { return .succeeded }
+        guard let scriptSource = AppUninstallService.buildFinderTrashAppleScript(for: urls) else {
+            return .failed(
+                GotooL10n.text(
+                    "appUninstall.error.invalidPathCharacters",
+                    defaultValue: "One or more paths contain unsupported control characters and cannot be passed to Finder"
+                )
+            )
+        }
+        return Self.runOsascript(source: scriptSource, treatNotAuthorizedAsAutomationDenied: true)
+    }
+
+    public func removeItemsWithAdminPrivileges(
+        _ urls: [URL],
+        bootoutLaunchDaemonPaths: [URL],
+        mode: AppUninstallMode,
+        userTrashDirectory: URL,
+        ownerUID: uid_t,
+        ownerGID: gid_t
+    ) -> AppUninstallPrivilegedOutcome {
+        guard !urls.isEmpty else { return .succeeded }
+        guard
+            let shellCommand = AppUninstallService.buildPrivilegedRemovalShellCommand(
+                urls: urls,
+                bootoutLaunchDaemonPaths: bootoutLaunchDaemonPaths,
+                mode: mode,
+                userTrashDirectory: userTrashDirectory,
+                ownerUID: ownerUID,
+                ownerGID: ownerGID
+            )
+        else {
+            return .failed(
+                GotooL10n.text(
+                    "appUninstall.error.invalidPathCharacters",
+                    defaultValue: "One or more paths contain unsupported control characters and cannot be passed to Finder"
+                )
+            )
+        }
+        let escapedShellCommand = AppUninstallService.escapeAppleScriptString(shellCommand)
+        let appleScript = "do shell script \"\(escapedShellCommand)\" with administrator privileges"
+        return Self.runOsascript(source: appleScript, treatNotAuthorizedAsAutomationDenied: false)
+    }
+
+    public func bootoutUserLaunchAgent(at plistURL: URL, uid: uid_t) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = ["bootout", "gui/\(uid)", plistURL.path]
+        _ = try? SubprocessRunner.run(
+            process,
+            options: SubprocessRunner.Options(
+                standardInput: .nullDevice,
+                timeout: SubprocessRunner.Timeout(duration: 5)
+            )
+        )
+    }
+
+    public func runningProcessIDs(forBundleIdentifier bundleID: String?, appURL: URL) -> [pid_t] {
+        let targetCanonicalPath = AppUninstallService.canonicalPath(for: appURL)
+        var pids: Set<pid_t> = []
+
+        if let bundleID = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines), !bundleID.isEmpty {
+            for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) where !app.isTerminated {
+                pids.insert(app.processIdentifier)
+            }
+        }
+        for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
+            guard let runningURL = app.bundleURL else { continue }
+            if AppUninstallService.canonicalPath(for: runningURL) == targetCanonicalPath {
+                pids.insert(app.processIdentifier)
+            }
+        }
+        return pids.sorted()
+    }
+
+    public func terminateRunningApps(bundleIdentifier: String?, appURL: URL, force: Bool) -> Bool {
+        let targetCanonicalPath = AppUninstallService.canonicalPath(for: appURL)
+        var matchedApps: [NSRunningApplication] = []
+        var seenPIDs: Set<pid_t> = []
+
+        if let bundleID = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines), !bundleID.isEmpty {
+            for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) where !app.isTerminated {
+                if seenPIDs.insert(app.processIdentifier).inserted {
+                    matchedApps.append(app)
+                }
+            }
+        }
+        for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
+            guard let runningURL = app.bundleURL else { continue }
+            if AppUninstallService.canonicalPath(for: runningURL) == targetCanonicalPath,
+                seenPIDs.insert(app.processIdentifier).inserted
+            {
+                matchedApps.append(app)
+            }
+        }
+        guard !matchedApps.isEmpty else { return true }
+        var allRequested = true
+        for app in matchedApps {
+            let ok = force ? app.forceTerminate() : app.terminate()
+            if !ok {
+                allRequested = false
+            }
+        }
+        return allRequested
+    }
+
+    private static func runOsascript(
+        source: String,
+        treatNotAuthorizedAsAutomationDenied: Bool
+    ) -> AppUninstallPrivilegedOutcome {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = []
+
+        do {
+            let result = try SubprocessRunner.run(
+                process,
+                options: SubprocessRunner.Options(
+                    standardInput: .data(Data(source.utf8)),
+                    timeout: SubprocessRunner.Timeout(duration: 180)
+                )
+            )
+            if result.timedOut {
+                return .failed(
+                    GotooL10n.text(
+                        "appUninstall.error.authTimedOut",
+                        defaultValue: "The system authorization or Finder request timed out"
+                    )
+                )
+            }
+            if result.terminationStatus == 0 {
+                return .succeeded
+            }
+            let detail = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return classifyOsascriptError(
+                stderr: detail,
+                status: result.terminationStatus,
+                treatNotAuthorizedAsAutomationDenied: treatNotAuthorizedAsAutomationDenied
+            )
+        } catch {
+            return .failed(UserFacingErrorMapper.map(error).message)
+        }
+    }
+
+    internal static func classifyOsascriptError(
+        stderr: String,
+        status: Int32,
+        treatNotAuthorizedAsAutomationDenied: Bool
+    ) -> AppUninstallPrivilegedOutcome {
+        let lower = stderr.lowercased()
+        if stderr.contains("(-128)") || lower.contains("user canceled") || lower.contains("user cancelled") {
+            return .userCancelled
+        }
+        if treatNotAuthorizedAsAutomationDenied,
+            stderr.contains("(-1743)") || stderr.contains("(-1744)")
+                || lower.contains("not authorized to send apple events")
+        {
+            return .automationDenied
+        }
+        if lower.contains("operation not permitted") || lower.contains("permission denied") || lower.contains("eperm") {
+            return .permissionDenied
+        }
+        if !stderr.isEmpty {
+            return .failed(stderr)
+        }
+        return .failed(
+            String(
+                format: GotooL10n.text("appUninstall.error.osascriptFailed", defaultValue: "System operation failed (exit code %lld)"),
+                Int64(status)
+            )
+        )
+    }
+}
+
+/// Service that inspects installed `.app` bundles, scans associated `Library` leftovers safely,
+/// and removes apps using a 3-tier permission strategy:
+/// 1) `FileManager.trashItem` / `removeItem`
+/// 2) Finder AppleEvent (`tell application "Finder" to delete ...`)
+/// 3) Administrator privileges (`osascript` `do shell script ... with administrator privileges`)
+public final class AppUninstallService: Sendable {
+    public static let shared = AppUninstallService()
+
+    private static let sfRestrictedFlag: UInt32 = 0x0008_0000
+    private static let maxSizeScanEntries = 25_000
+
+    private static let genericNameStopwords: Set<String> = [
+        "app", "application", "helper", "agent", "daemon", "service", "client",
+        "manager", "launcher", "updater", "installer", "uninstaller", "plugin",
+        "extension", "settings", "preferences", "utilities", "system", "apple",
+        "macos", "default", "common", "shared", "data", "files", "tools",
+        "pro", "lite", "free", "beta", "mac", "gotoo",
+    ]
+
+    private static let privilegedShellScript = """
+        mode="$1"
+        trash="$2"
+        owner="$3"
+        bcount="$4"
+        shift 4
+        i=0
+        while [ "$i" -lt "$bcount" ]; do
+            /bin/launchctl bootout system "$1" 2>/dev/null || true
+            shift
+            i=$((i + 1))
+        done
+        if [ "$mode" = "trash" ] && [ ! -d "$trash" ]; then
+            /bin/mkdir -p -- "$trash" && /usr/sbin/chown "$owner" "$trash" 2>/dev/null || true
+        fi
+        for p in "$@"; do
+            [ -e "$p" ] || [ -L "$p" ] || continue
+            if [ "$mode" = "trash" ]; then
+                base="$(/usr/bin/basename -- "$p")"
+                dest="$trash/$base"
+                if [ -e "$dest" ] || [ -L "$dest" ]; then
+                    n=2
+                    while [ -e "$trash/$base $n" ] || [ -L "$trash/$base $n" ]; do
+                        n=$((n + 1))
+                    done
+                    dest="$trash/$base $n"
+                fi
+                /bin/mv -- "$p" "$dest" || exit 1
+                /usr/sbin/chown -hR "$owner" "$dest" 2>/dev/null || true
+            else
+                /bin/rm -rf -- "$p" || exit 1
+            fi
+        done
+        """
+
+    public let backend: any AppUninstallBackend
+    public let environment: AppUninstallEnvironment
+
+    public init(
+        backend: any AppUninstallBackend = SystemAppUninstallBackend(),
+        environment: AppUninstallEnvironment = .live
+    ) {
+        self.backend = backend
+        self.environment = environment
+    }
+
+    // MARK: - Detection
+
+    /// Returns `true` for a real `.app` bundle directory (not a symlink/alias or nested helper inside another `.app`).
+    public static func isUninstallableAppBundle(_ url: URL) -> Bool {
+        guard url.isFileURL, url.pathExtension.lowercased() == "app" else { return false }
+        let standardized = url.standardizedFileURL
+        guard !isNestedInsideAnotherAppBundle(standardized) else { return false }
+        guard let rv = try? standardized.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isAliasFileKey]) else {
+            return false
+        }
+        return rv.isDirectory == true && rv.isSymbolicLink != true && rv.isAliasFile != true
+    }
+
+    /// Returns `true` when `url` is a real `.app` bundle located inside a managed Applications directory
+    /// (`/Applications`, `~/Applications`, or `/System/Applications`), excluding nested helper `.app`s.
+    public static func isInstalledAppBundle(_ url: URL, environment: AppUninstallEnvironment = .live) -> Bool {
+        guard isUninstallableAppBundle(url) else { return false }
+        let targetCanonical = canonicalPath(for: url)
+        return environment.managedApplicationsDirectories.contains { dir in
+            let dirCanonical = canonicalPath(for: dir)
+            guard targetCanonical != dirCanonical else { return false }
+            let prefix = dirCanonical.hasSuffix("/") ? dirCanonical : dirCanonical + "/"
+            return targetCanonical.hasPrefix(prefix)
+        }
+    }
+
+    /// Splits entries into installed `.app` bundles and all other entries while preserving relative order.
+    public func partitionInstalledApps(from entries: [FileEntry]) -> (apps: [FileEntry], others: [FileEntry]) {
+        var apps: [FileEntry] = []
+        var others: [FileEntry] = []
+        for entry in entries {
+            if !entry.isRemote, !entry.isArchiveMember,
+                Self.isInstalledAppBundle(entry.url, environment: environment)
+            {
+                apps.append(entry)
+            } else {
+                others.append(entry)
+            }
+        }
+        return (apps, others)
+    }
+
+    // MARK: - Inspection & Scanning
+
+    /// Builds an uninstall plan including app metadata, protection status, running state, and scanned leftovers.
+    public func scanPlan(for appURL: URL) -> AppUninstallPlan {
+        let identity = inspectAppBundle(at: appURL)
+        let traces = identity.protection == .none ? scanTraces(for: identity) : []
+        return AppUninstallPlan(
+            app: identity,
+            traces: traces,
+            hasFullDiskAccess: environment.hasFullDiskAccessProvider()
+        )
+    }
+
+    public func scanPlans(for appURLs: [URL]) -> [AppUninstallPlan] {
+        let hasFDA = environment.hasFullDiskAccessProvider()
+        var seen: Set<String> = []
+        var plans: [AppUninstallPlan] = []
+        for url in appURLs {
+            let key = Self.normalizedPathKey(for: url)
+            guard seen.insert(key).inserted else { continue }
+            let identity = inspectAppBundle(at: url)
+            let traces = identity.protection == .none ? scanTraces(for: identity) : []
+            plans.append(AppUninstallPlan(app: identity, traces: traces, hasFullDiskAccess: hasFDA))
+        }
+        return plans
+    }
+
+    public func inspectAppBundle(at appURL: URL) -> AppBundleIdentity {
+        let standardized = appURL.standardizedFileURL
+        let infoPlist = readInfoPlist(forAppAt: standardized)
+        let fallbackName = standardized.deletingPathExtension().lastPathComponent
+
+        let rawDisplayName = (infoPlist?["CFBundleDisplayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawBundleName = (infoPlist?["CFBundleName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bundleName = (rawBundleName?.isEmpty == false ? rawBundleName! : fallbackName)
+        let displayName = (rawDisplayName?.isEmpty == false ? rawDisplayName! : bundleName)
+
+        let rawBundleID = (infoPlist?["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bundleIdentifier = (rawBundleID?.isEmpty == false) ? rawBundleID : nil
+
+        let shortVersion = (infoPlist?["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let buildVersion = (infoPlist?["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let version: String?
+        if let shortVersion, !shortVersion.isEmpty {
+            version = shortVersion
+        } else if let buildVersion, !buildVersion.isEmpty {
+            version = buildVersion
+        } else {
+            version = nil
+        }
+
+        let rawExec = (infoPlist?["CFBundleExecutable"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let executableName = (rawExec?.isEmpty == false) ? rawExec : nil
+
+        let groupIDs = Self.extractApplicationGroupIDs(at: standardized)
+        let helperIDs = Self.extractEmbeddedHelperBundleIDs(at: standardized, infoPlist: infoPlist)
+        let protection = detectProtection(for: standardized)
+        let runningPIDs =
+            protection == .runningSelf
+            ? [ProcessInfo.processInfo.processIdentifier]
+            : backend.runningProcessIDs(forBundleIdentifier: bundleIdentifier, appURL: standardized)
+
+        let likelyPrivileged = Self.isLikelyPrivilegedRemoval(at: standardized)
+        let appSize = Self.calculateDirectorySize(at: standardized)
+
+        return AppBundleIdentity(
+            appURL: standardized,
+            displayName: displayName,
+            bundleName: bundleName,
+            bundleIdentifier: bundleIdentifier,
+            version: version,
+            executableName: executableName,
+            appSizeBytes: appSize,
+            applicationGroupIDs: groupIDs,
+            embeddedHelperBundleIDs: helperIDs,
+            protection: protection,
+            isRunning: !runningPIDs.isEmpty,
+            runningProcessIDs: runningPIDs,
+            likelyRequiresPrivilegedRemoval: likelyPrivileged
+        )
+    }
+
+    public func scanTraces(for identity: AppBundleIdentity) -> [AppTraceItem] {
+        let fm = FileManager.default
+        let userLibrary = environment.userHomeDirectory.appendingPathComponent("Library", isDirectory: true)
+        let systemLibrary = environment.systemLibraryDirectory
+
+        let primaryBundleID = Self.validBundleIDAnchor(identity.bundleIdentifier)
+        let helperIDs = Set(identity.embeddedHelperBundleIDs.compactMap { Self.validBundleIDAnchor($0) })
+        var allBundleIDs = helperIDs
+        if let primaryBundleID {
+            allBundleIDs.insert(primaryBundleID)
+        }
+        let lowerBundleIDs = Set(allBundleIDs.map { $0.lowercased() })
+
+        let exactNameAnchors = Self.buildNameAnchors(from: [identity.displayName, identity.bundleName], minimumLength: 4)
+        let systemNameAnchors = Self.buildNameAnchors(from: [identity.displayName, identity.bundleName], minimumLength: 5)
+        let declaredGroupIDsLower = Set(
+            identity.applicationGroupIDs
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { $0.count >= 5 }
+        )
+
+        var discovered: [AppTraceItem] = []
+        var seenCanonicalPaths: Set<String> = []
+        var cachedOtherAppGroups: [String: [String]]?
+
+        func record(url: URL, category: AppTraceCategory, scope: AppTraceScope, sharedAppNames: [String] = []) {
+            let standardized = url.standardizedFileURL
+            guard Self.validateSafeRemovalTarget(standardized, isPrimaryApp: false, environment: environment) else { return }
+            let key = Self.normalizedPathKey(for: standardized)
+            guard seenCanonicalPaths.insert(key).inserted else { return }
+            let size = Self.calculateEntrySize(at: standardized)
+            discovered.append(
+                AppTraceItem(
+                    url: standardized,
+                    category: category,
+                    scope: scope,
+                    sizeBytes: size,
+                    isSharedWithOtherApps: !sharedAppNames.isEmpty,
+                    sharedAppNames: sharedAppNames,
+                    requiresAdmin: scope == .system
+                )
+            )
+        }
+
+        func entries(in dir: URL) -> [URL] {
+            (try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+        }
+
+        func matchesIDOrName(_ name: String, idSet: Set<String>, nameSet: Set<String>) -> Bool {
+            let lower = name.lowercased()
+            if idSet.contains(lower) { return true }
+            if nameSet.contains(lower) { return true }
+            return false
+        }
+
+        func matchesPlistPrefix(_ name: String, idSet: Set<String>) -> Bool {
+            let lower = name.lowercased()
+            guard lower.hasSuffix(".plist") else { return false }
+            let stem = String(lower.dropLast(".plist".count))
+            for id in idSet {
+                if stem == id || stem.hasPrefix(id + ".") {
+                    return true
+                }
+            }
+            return false
+        }
+
+        // User ~/Library scans
+        for (subpath, category) in [
+            ("Application Support", AppTraceCategory.applicationSupport),
+            ("Caches", AppTraceCategory.caches),
+            ("Logs", AppTraceCategory.logs),
+        ] {
+            let dir = userLibrary.appendingPathComponent(subpath, isDirectory: true)
+            for item in entries(in: dir) {
+                if matchesIDOrName(item.lastPathComponent, idSet: lowerBundleIDs, nameSet: exactNameAnchors) {
+                    record(url: item, category: category, scope: .user)
+                }
+            }
+        }
+
+        let userPrefsDir = userLibrary.appendingPathComponent("Preferences", isDirectory: true)
+        for item in entries(in: userPrefsDir) {
+            if matchesPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
+                record(url: item, category: .preferences, scope: .user)
+            }
+        }
+        let byHostDir = userPrefsDir.appendingPathComponent("ByHost", isDirectory: true)
+        for item in entries(in: byHostDir) {
+            if matchesPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
+                record(url: item, category: .preferences, scope: .user)
+            }
+        }
+
+        for (subpath, category) in [
+            ("Containers", AppTraceCategory.containers),
+            ("Application Scripts", AppTraceCategory.applicationScripts),
+        ] {
+            let dir = userLibrary.appendingPathComponent(subpath, isDirectory: true)
+            for item in entries(in: dir) {
+                if lowerBundleIDs.contains(item.lastPathComponent.lowercased()) {
+                    record(url: item, category: category, scope: .user)
+                }
+            }
+        }
+
+        let groupContainersDir = userLibrary.appendingPathComponent("Group Containers", isDirectory: true)
+        for item in entries(in: groupContainersDir) {
+            let lowerName = item.lastPathComponent.lowercased()
+            let matchedByEntitlement = declaredGroupIDsLower.contains(lowerName)
+            let matchedByBundleID = lowerBundleIDs.contains { id in
+                lowerName == id || lowerName.hasSuffix("." + id)
+            }
+            guard matchedByEntitlement || matchedByBundleID else { continue }
+            if cachedOtherAppGroups == nil {
+                cachedOtherAppGroups = buildOtherAppsGroupMap(excludingAppURL: identity.appURL)
+            }
+            let sharedNames = cachedOtherAppGroups?[lowerName] ?? []
+            record(url: item, category: .groupContainers, scope: .user, sharedAppNames: sharedNames)
+        }
+
+        let savedStateDir = userLibrary.appendingPathComponent("Saved Application State", isDirectory: true)
+        for item in entries(in: savedStateDir) {
+            let lower = item.lastPathComponent.lowercased()
+            if lower.hasSuffix(".savedstate") {
+                let stem = String(lower.dropLast(".savedstate".count))
+                if let primaryBundleID, stem == primaryBundleID.lowercased() {
+                    record(url: item, category: .savedState, scope: .user)
+                }
+            }
+        }
+
+        let httpStoragesDir = userLibrary.appendingPathComponent("HTTPStorages", isDirectory: true)
+        for item in entries(in: httpStoragesDir) {
+            let lower = item.lastPathComponent.lowercased()
+            let matched = lowerBundleIDs.contains { id in
+                lower == id || lower == id + ".binarycookies"
+            }
+            if matched {
+                record(url: item, category: .httpStorages, scope: .user)
+            }
+        }
+
+        let webKitDir = userLibrary.appendingPathComponent("WebKit", isDirectory: true)
+        for item in entries(in: webKitDir) {
+            if lowerBundleIDs.contains(item.lastPathComponent.lowercased()) {
+                record(url: item, category: .webKit, scope: .user)
+            }
+        }
+
+        let cookiesDir = userLibrary.appendingPathComponent("Cookies", isDirectory: true)
+        for item in entries(in: cookiesDir) {
+            let lower = item.lastPathComponent.lowercased()
+            let matched = lowerBundleIDs.contains { id in
+                lower == id + ".binarycookies"
+            }
+            if matched {
+                record(url: item, category: .cookies, scope: .user)
+            }
+        }
+
+        let userLaunchAgentsDir = userLibrary.appendingPathComponent("LaunchAgents", isDirectory: true)
+        for item in entries(in: userLaunchAgentsDir) {
+            if matchesPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
+                record(url: item, category: .launchAgents, scope: .user)
+            }
+        }
+
+        let syncedPrefsDir = userLibrary.appendingPathComponent("SyncedPreferences", isDirectory: true)
+        for item in entries(in: syncedPrefsDir) {
+            if matchesPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
+                record(url: item, category: .syncedPreferences, scope: .user)
+            }
+        }
+
+        // System /Library scans (read-only discovery; always marked requiresAdmin)
+        for (subpath, category) in [
+            ("Application Support", AppTraceCategory.applicationSupport),
+            ("Caches", AppTraceCategory.caches),
+            ("Logs", AppTraceCategory.logs),
+        ] {
+            let dir = systemLibrary.appendingPathComponent(subpath, isDirectory: true)
+            for item in entries(in: dir) {
+                if matchesIDOrName(item.lastPathComponent, idSet: lowerBundleIDs, nameSet: systemNameAnchors) {
+                    record(url: item, category: category, scope: .system)
+                }
+            }
+        }
+
+        let systemPrefsDir = systemLibrary.appendingPathComponent("Preferences", isDirectory: true)
+        for item in entries(in: systemPrefsDir) {
+            if matchesPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
+                record(url: item, category: .preferences, scope: .system)
+            }
+        }
+
+        for (subpath, category) in [
+            ("LaunchAgents", AppTraceCategory.launchAgents),
+            ("LaunchDaemons", AppTraceCategory.launchDaemons),
+        ] {
+            let dir = systemLibrary.appendingPathComponent(subpath, isDirectory: true)
+            for item in entries(in: dir) {
+                if matchesPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
+                    record(url: item, category: category, scope: .system)
+                }
+            }
+        }
+
+        let privilegedHelpersDir = systemLibrary.appendingPathComponent("PrivilegedHelperTools", isDirectory: true)
+        for item in entries(in: privilegedHelpersDir) {
+            if lowerBundleIDs.contains(item.lastPathComponent.lowercased()) {
+                record(url: item, category: .privilegedHelpers, scope: .system)
+            }
+        }
+
+        return discovered.sorted { lhs, rhs in
+            if lhs.scope != rhs.scope {
+                return lhs.scope == .user
+            }
+            if lhs.sizeBytes != rhs.sizeBytes {
+                return lhs.sizeBytes > rhs.sizeBytes
+            }
+            return lhs.url.lastPathComponent.localizedStandardCompare(rhs.url.lastPathComponent) == .orderedAscending
+        }
+    }
+
+    // MARK: - Tiered Removal Execution
+
+    /// Executes 3-tier removal for the primary app bundle and user-selected leftover traces.
+    public func uninstall(
+        plan: AppUninstallPlan,
+        selectedTraceURLs: [URL],
+        mode: AppUninstallMode
+    ) -> AppUninstallResult {
+        let appURL = plan.app.appURL.standardizedFileURL
+        let appName = plan.app.displayName
+
+        switch plan.app.protection {
+        case .systemIntegrityProtected:
+            let message = GotooL10n.text(
+                "appUninstall.error.sipProtected",
+                defaultValue: "This app is protected by macOS System Integrity Protection and cannot be removed."
+            )
+            return AppUninstallResult(
+                appURL: appURL,
+                appDisplayName: appName,
+                appRemoved: false,
+                failedItems: [AppUninstallItemOutcome(url: appURL, succeeded: false, errorMessage: message)]
+            )
+        case .runningSelf:
+            let message = GotooL10n.text(
+                "appUninstall.error.cannotRemoveSelf",
+                defaultValue: "Gotoo cannot uninstall itself while running."
+            )
+            return AppUninstallResult(
+                appURL: appURL,
+                appDisplayName: appName,
+                appRemoved: false,
+                failedItems: [AppUninstallItemOutcome(url: appURL, succeeded: false, errorMessage: message)]
+            )
+        case .none:
+            break
+        }
+
+        guard Self.validateSafeRemovalTarget(appURL, isPrimaryApp: true, environment: environment) else {
+            let message = GotooL10n.text(
+                "appUninstall.error.unsafeTarget",
+                defaultValue: "The target path did not pass safety validation and was blocked."
+            )
+            return AppUninstallResult(
+                appURL: appURL,
+                appDisplayName: appName,
+                appRemoved: false,
+                failedItems: [AppUninstallItemOutcome(url: appURL, succeeded: false, errorMessage: message)]
+            )
+        }
+
+        let traceByKey = Dictionary(uniqueKeysWithValues: plan.traces.map { ($0.id, $0) })
+        var validTraces: [AppTraceItem] = []
+        var seenTraceKeys: Set<String> = []
+        for rawURL in selectedTraceURLs {
+            let standardized = rawURL.standardizedFileURL
+            let key = Self.normalizedPathKey(for: standardized)
+            guard let item = traceByKey[key] else { continue }
+            guard seenTraceKeys.insert(key).inserted else { continue }
+            guard Self.validateSafeRemovalTarget(standardized, isPrimaryApp: false, environment: environment) else { continue }
+            validTraces.append(item)
+        }
+
+        // Best-effort unload of user LaunchAgents prior to removal
+        for trace in validTraces where trace.scope == .user && trace.category == .launchAgents {
+            backend.bootoutUserLaunchAgent(at: trace.url, uid: environment.ownerUID)
+        }
+
+        let fm = FileManager.default
+        let primaryKey = Self.normalizedPathKey(for: appURL)
+        var directCandidates: [URL] = [appURL]
+        var privilegedBatch: [URL] = []
+        var bootoutDaemonPaths: [URL] = []
+
+        for trace in validTraces {
+            if trace.requiresAdmin || trace.scope == .system {
+                privilegedBatch.append(trace.url)
+                if trace.category == .launchDaemons {
+                    bootoutDaemonPaths.append(trace.url)
+                }
+            } else {
+                directCandidates.append(trace.url)
+            }
+        }
+
+        var outcomesByKey: [String: AppUninstallItemOutcome] = [:]
+        var trashedPairs: [AppUninstallTrashedPair] = []
+        var permissionDeniedURLs: [URL] = []
+        var needsAppManagement = false
+        var needsAutomation = false
+
+        // Tier 1: FileManager
+        for url in directCandidates {
+            let key = Self.normalizedPathKey(for: url)
+            if !FileService.itemExistsAtPath(url.path, fm: fm) {
+                outcomesByKey[key] = AppUninstallItemOutcome(url: url, succeeded: true, method: .fileManager)
+                continue
+            }
+            do {
+                switch mode {
+                case .moveToTrash:
+                    let trashedURL = try backend.trashItemWithFileManager(at: url)
+                    if let trashedURL {
+                        trashedPairs.append(AppUninstallTrashedPair(original: url, trashed: trashedURL))
+                    }
+                    outcomesByKey[key] = AppUninstallItemOutcome(
+                        url: url,
+                        succeeded: true,
+                        trashedURL: trashedURL,
+                        method: .fileManager
+                    )
+                case .deleteImmediately:
+                    try backend.removeItemWithFileManager(at: url)
+                    outcomesByKey[key] = AppUninstallItemOutcome(
+                        url: url,
+                        succeeded: true,
+                        method: .fileManager
+                    )
+                }
+            } catch {
+                if Self.isPermissionError(error) {
+                    permissionDeniedURLs.append(url)
+                } else {
+                    outcomesByKey[key] = AppUninstallItemOutcome(
+                        url: url,
+                        succeeded: false,
+                        method: .fileManager,
+                        errorMessage: UserFacingErrorMapper.map(error).message
+                    )
+                }
+            }
+        }
+
+        // Tier 2: Finder AppleEvent (move to Trash only; preserves native auth & Put Back metadata)
+        if mode == .moveToTrash, !permissionDeniedURLs.isEmpty {
+            let finderOutcome = backend.trashItemsViaFinderAppleEvent(permissionDeniedURLs)
+            switch finderOutcome {
+            case .userCancelled:
+                return buildResult(
+                    appURL: appURL,
+                    appName: appName,
+                    primaryKey: primaryKey,
+                    traceURLs: validTraces.map(\.url),
+                    outcomesByKey: outcomesByKey,
+                    trashedPairs: trashedPairs,
+                    needsAppManagement: needsAppManagement,
+                    needsAutomation: needsAutomation,
+                    userCancelled: true
+                )
+            case .automationDenied:
+                needsAutomation = true
+                for url in permissionDeniedURLs {
+                    if !FileService.itemExistsAtPath(url.path, fm: fm) {
+                        outcomesByKey[Self.normalizedPathKey(for: url)] = AppUninstallItemOutcome(
+                            url: url,
+                            succeeded: true,
+                            method: .finderAppleEvent
+                        )
+                    } else {
+                        privilegedBatch.append(url)
+                    }
+                }
+            case .succeeded, .permissionDenied, .failed:
+                for url in permissionDeniedURLs {
+                    if !FileService.itemExistsAtPath(url.path, fm: fm) {
+                        outcomesByKey[Self.normalizedPathKey(for: url)] = AppUninstallItemOutcome(
+                            url: url,
+                            succeeded: true,
+                            method: .finderAppleEvent
+                        )
+                    } else {
+                        privilegedBatch.append(url)
+                    }
+                }
+            }
+        } else if mode == .deleteImmediately, !permissionDeniedURLs.isEmpty {
+            privilegedBatch.append(contentsOf: permissionDeniedURLs)
+        }
+
+        // Deduplicate privileged batch while preserving order
+        var uniquePrivileged: [URL] = []
+        var seenPrivKeys: Set<String> = []
+        for url in privilegedBatch {
+            let key = Self.normalizedPathKey(for: url)
+            if seenPrivKeys.insert(key).inserted {
+                uniquePrivileged.append(url)
+            }
+        }
+
+        // Tier 3: Single batched Administrator Privileges prompt
+        if !uniquePrivileged.isEmpty {
+            let adminOutcome = backend.removeItemsWithAdminPrivileges(
+                uniquePrivileged,
+                bootoutLaunchDaemonPaths: bootoutDaemonPaths,
+                mode: mode,
+                userTrashDirectory: environment.userTrashDirectory,
+                ownerUID: environment.ownerUID,
+                ownerGID: environment.ownerGID
+            )
+
+            if case .userCancelled = adminOutcome {
+                return buildResult(
+                    appURL: appURL,
+                    appName: appName,
+                    primaryKey: primaryKey,
+                    traceURLs: validTraces.map(\.url),
+                    outcomesByKey: outcomesByKey,
+                    trashedPairs: trashedPairs,
+                    needsAppManagement: needsAppManagement,
+                    needsAutomation: needsAutomation,
+                    userCancelled: true
+                )
+            }
+
+            let fallbackMessage: String
+            switch adminOutcome {
+            case .succeeded:
+                fallbackMessage = GotooL10n.text(
+                    "appUninstall.error.itemStillExists",
+                    defaultValue: "The item could not be removed and still exists on disk."
+                )
+            case .permissionDenied:
+                fallbackMessage = GotooL10n.text(
+                    "appUninstall.error.appManagementNeeded",
+                    defaultValue: "macOS App Management permission is required to modify or remove this application."
+                )
+            case .automationDenied:
+                fallbackMessage = GotooL10n.text(
+                    "appUninstall.error.automationDenied",
+                    defaultValue: "Finder Automation permission was denied."
+                )
+            case .failed(let detail):
+                fallbackMessage = detail
+            case .userCancelled:
+                fallbackMessage = ""
+            }
+
+            for url in uniquePrivileged {
+                let key = Self.normalizedPathKey(for: url)
+                if !FileService.itemExistsAtPath(url.path, fm: fm) {
+                    outcomesByKey[key] = AppUninstallItemOutcome(
+                        url: url,
+                        succeeded: true,
+                        method: .administratorPrivileges
+                    )
+                } else {
+                    let isAppPermBlocked =
+                        (key == primaryKey)
+                        && (adminOutcome == .permissionDenied
+                            || (needsAutomation && adminOutcome != .succeeded))
+                    if isAppPermBlocked || (key == primaryKey && adminOutcome == .permissionDenied) {
+                        needsAppManagement = true
+                    }
+                    outcomesByKey[key] = AppUninstallItemOutcome(
+                        url: url,
+                        succeeded: false,
+                        method: .administratorPrivileges,
+                        errorMessage: fallbackMessage,
+                        needsAppManagementPermission: isAppPermBlocked,
+                        needsAutomationPermission: needsAutomation
+                    )
+                }
+            }
+        }
+
+        return buildResult(
+            appURL: appURL,
+            appName: appName,
+            primaryKey: primaryKey,
+            traceURLs: validTraces.map(\.url),
+            outcomesByKey: outcomesByKey,
+            trashedPairs: trashedPairs,
+            needsAppManagement: needsAppManagement,
+            needsAutomation: needsAutomation,
+            userCancelled: false
+        )
+    }
+
+    // MARK: - Path Validation & Escaping (Public for Testing)
+
+    public static func validateSafeRemovalTarget(
+        _ url: URL,
+        isPrimaryApp: Bool,
+        environment: AppUninstallEnvironment = .live
+    ) -> Bool {
+        guard url.isFileURL else { return false }
+        let path = url.path
+        guard !path.isEmpty, path.hasPrefix("/") else { return false }
+        guard !containsControlCharacters(path),
+            !url.absoluteString.localizedCaseInsensitiveContains("%00")
+        else { return false }
+        guard !url.pathComponents.contains("..") else { return false }
+
+        let standardized = url.standardizedFileURL
+        let canonical = canonicalPath(for: standardized)
+        let homeCanonical = canonicalPath(for: environment.userHomeDirectory)
+        let userLibraryCanonical = canonicalPath(for: environment.userHomeDirectory.appendingPathComponent("Library", isDirectory: true))
+        let systemLibraryCanonical = canonicalPath(for: environment.systemLibraryDirectory)
+
+        var forbiddenExact: Set<String> = [
+            "/",
+            "/Applications",
+            "/System",
+            "/System/Applications",
+            "/Library",
+            "/Users",
+            homeCanonical,
+            canonicalPath(for: environment.userHomeDirectory.appendingPathComponent("Applications", isDirectory: true)),
+            userLibraryCanonical,
+            systemLibraryCanonical,
+        ]
+        let userCategories = [
+            "Application Support", "Preferences", "Preferences/ByHost", "Caches",
+            "Containers", "Group Containers", "Saved Application State",
+            "HTTPStorages", "WebKit", "Cookies", "Logs", "LaunchAgents",
+            "Application Scripts", "SyncedPreferences",
+        ]
+        for sub in userCategories {
+            forbiddenExact.insert(canonicalPath(for: environment.userHomeDirectory.appendingPathComponent("Library/\(sub)", isDirectory: true)))
+        }
+        let systemCategories = [
+            "Application Support", "Preferences", "Caches", "Logs",
+            "LaunchAgents", "LaunchDaemons", "PrivilegedHelperTools",
+        ]
+        for sub in systemCategories {
+            forbiddenExact.insert(canonicalPath(for: environment.systemLibraryDirectory.appendingPathComponent(sub, isDirectory: true)))
+        }
+        if forbiddenExact.contains(canonical) || forbiddenExact.contains(standardized.path) {
+            return false
+        }
+
+        if isPrimaryApp {
+            guard standardized.pathExtension.lowercased() == "app" else { return false }
+            guard !isNestedInsideAnotherAppBundle(standardized) else { return false }
+            guard !isSymlinkAtPath(standardized.path) else { return false }
+            if isSystemIntegrityProtected(at: standardized) { return false }
+            if let selfURL = environment.selfBundleURL, canonical == canonicalPath(for: selfURL) {
+                return false
+            }
+            return true
+        }
+
+        // For trace items, resolve the parent directory only so leaf symlinks inside Library
+        // can be removed without following them, while symlinked parent escapes are blocked.
+        let parentURL = standardized.deletingLastPathComponent()
+        let parentCanonical = canonicalPath(for: parentURL)
+        let userPrefix = userLibraryCanonical.hasSuffix("/") ? userLibraryCanonical : userLibraryCanonical + "/"
+        let sysPrefix = systemLibraryCanonical.hasSuffix("/") ? systemLibraryCanonical : systemLibraryCanonical + "/"
+        return parentCanonical.hasPrefix(userPrefix) || parentCanonical.hasPrefix(sysPrefix)
+    }
+
+    public static func buildFinderTrashAppleScript(for urls: [URL]) -> String? {
+        guard !urls.isEmpty else { return nil }
+        var lines = ["set targetItems to {}"]
+        for url in urls {
+            guard url.isFileURL else { return nil }
+            let path = url.path
+            guard !path.isEmpty,
+                !containsControlCharacters(path),
+                !url.absoluteString.localizedCaseInsensitiveContains("%00")
+            else { return nil }
+            let escaped = escapeAppleScriptString(path)
+            lines.append("set end of targetItems to (POSIX file \"\(escaped)\" as alias)")
+        }
+        lines.append("tell application \"Finder\"")
+        lines.append("    delete targetItems")
+        lines.append("end tell")
+        return lines.joined(separator: "\n")
+    }
+
+    public static func buildPrivilegedRemovalShellCommand(
+        urls: [URL],
+        bootoutLaunchDaemonPaths: [URL],
+        mode: AppUninstallMode,
+        userTrashDirectory: URL,
+        ownerUID: uid_t,
+        ownerGID: gid_t
+    ) -> String? {
+        guard !urls.isEmpty else { return nil }
+        let allPaths = [userTrashDirectory.path] + bootoutLaunchDaemonPaths.map(\.path) + urls.map(\.path)
+        for path in allPaths {
+            guard !path.isEmpty, path.hasPrefix("/"), !containsControlCharacters(path) else {
+                return nil
+            }
+        }
+        let modeToken = mode == .moveToTrash ? "trash" : "delete"
+        let ownerToken = "\(ownerUID):\(ownerGID)"
+        var args: [String] = [
+            "/bin/sh",
+            "-c",
+            posixSingleQuote(privilegedShellScript),
+            "_",
+            posixSingleQuote(modeToken),
+            posixSingleQuote(userTrashDirectory.path),
+            posixSingleQuote(ownerToken),
+            posixSingleQuote(String(bootoutLaunchDaemonPaths.count)),
+        ]
+        for daemonURL in bootoutLaunchDaemonPaths {
+            args.append(posixSingleQuote(daemonURL.path))
+        }
+        for targetURL in urls {
+            args.append(posixSingleQuote(targetURL.path))
+        }
+        return args.joined(separator: " ")
+    }
+
+    public static func posixSingleQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    public static func escapeAppleScriptString(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+    }
+
+    public static func isPermissionError(_ error: Error) -> Bool {
+        var current: Error? = error
+        var depth = 0
+        while let err = current, depth < 6 {
+            depth += 1
+            let ns = err as NSError
+            if ns.domain == NSCocoaErrorDomain {
+                let code = CocoaError.Code(rawValue: ns.code)
+                if code == .fileWriteNoPermission || code == .fileReadNoPermission {
+                    return true
+                }
+            }
+            if ns.domain == NSPOSIXErrorDomain {
+                let code = POSIXErrorCode(rawValue: Int32(ns.code))
+                if code == .EPERM || code == .EACCES {
+                    return true
+                }
+            }
+            current = ns.userInfo[NSUnderlyingErrorKey] as? Error
+        }
+        return false
+    }
+
+    public static func normalizedPathKey(for url: URL) -> String {
+        let standardized = url.standardizedFileURL
+        let parent = canonicalPath(for: standardized.deletingLastPathComponent())
+        let leaf = standardized.lastPathComponent
+        if parent == "/" {
+            return "/" + leaf
+        }
+        return parent + "/" + leaf
+    }
+
+    public static func canonicalPath(for url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    // MARK: - Private Helpers
+
+    private func buildResult(
+        appURL: URL,
+        appName: String,
+        primaryKey: String,
+        traceURLs: [URL],
+        outcomesByKey: [String: AppUninstallItemOutcome],
+        trashedPairs: [AppUninstallTrashedPair],
+        needsAppManagement: Bool,
+        needsAutomation: Bool,
+        userCancelled: Bool
+    ) -> AppUninstallResult {
+        let appOutcome = outcomesByKey[primaryKey]
+        let appRemoved = appOutcome?.succeeded == true
+        var removedTraces: [URL] = []
+        var failedItems: [AppUninstallItemOutcome] = []
+
+        if let appOutcome, !appOutcome.succeeded, !userCancelled {
+            failedItems.append(appOutcome)
+        }
+        for traceURL in traceURLs {
+            let key = Self.normalizedPathKey(for: traceURL)
+            if let outcome = outcomesByKey[key] {
+                if outcome.succeeded {
+                    removedTraces.append(traceURL)
+                } else if !userCancelled {
+                    failedItems.append(outcome)
+                }
+            }
+        }
+
+        return AppUninstallResult(
+            appURL: appURL,
+            appDisplayName: appName,
+            appRemoved: appRemoved,
+            appTrashedURL: appOutcome?.trashedURL,
+            appRemovalMethod: appOutcome?.method,
+            removedTraceURLs: removedTraces,
+            trashedPairs: trashedPairs,
+            failedItems: failedItems,
+            needsAppManagementPermission: needsAppManagement,
+            needsAutomationPermission: needsAutomation,
+            userCancelled: userCancelled
+        )
+    }
+
+    private func detectProtection(for url: URL) -> AppBundleProtection {
+        if let selfURL = environment.selfBundleURL,
+            Self.canonicalPath(for: url) == Self.canonicalPath(for: selfURL)
+        {
+            return .runningSelf
+        }
+        if Self.isSystemIntegrityProtected(at: url) {
+            return .systemIntegrityProtected
+        }
+        return .none
+    }
+
+    private static func isSystemIntegrityProtected(at url: URL) -> Bool {
+        let canonical = canonicalPath(for: url)
+        if canonical == "/System" || canonical.hasPrefix("/System/") {
+            return true
+        }
+        var statBuf = stat()
+        if lstat(url.path, &statBuf) == 0, (statBuf.st_flags & sfRestrictedFlag) != 0 {
+            return true
+        }
+        if getxattr(url.path, "com.apple.rootless", nil, 0, 0, XATTR_NOFOLLOW) >= 0 {
+            return true
+        }
+        return false
+    }
+
+    private static func isLikelyPrivilegedRemoval(at url: URL) -> Bool {
+        var statBuf = stat()
+        if lstat(url.path, &statBuf) == 0, statBuf.st_uid == 0 {
+            return true
+        }
+        return !FileManager.default.isDeletableFile(atPath: url.path)
+    }
+
+    private static func isSymlinkAtPath(_ path: String) -> Bool {
+        var statBuf = stat()
+        guard lstat(path, &statBuf) == 0 else { return false }
+        return (statBuf.st_mode & S_IFMT) == S_IFLNK
+    }
+
+    private static func isNestedInsideAnotherAppBundle(_ url: URL) -> Bool {
+        let parentComponents = url.deletingLastPathComponent().pathComponents
+        return parentComponents.contains { $0.lowercased().hasSuffix(".app") }
+    }
+
+    private static func containsControlCharacters(_ string: String) -> Bool {
+        string.unicodeScalars.contains { scalar in
+            scalar.value < 0x20 || scalar.value == 0x7F || scalar.value == 0x2028 || scalar.value == 0x2029
+        }
+    }
+
+    private func readInfoPlist(forAppAt url: URL) -> [String: Any]? {
+        let plistURL = url.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+            let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+        else {
+            return nil
+        }
+        return obj
+    }
+
+    private static func extractApplicationGroupIDs(at appURL: URL) -> [String] {
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(appURL as CFURL, [], &staticCode) == errSecSuccess,
+            let code = staticCode
+        else {
+            return []
+        }
+        var infoCF: CFDictionary?
+        let status = SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &infoCF)
+        guard status == errSecSuccess,
+            let info = infoCF as? [String: Any],
+            let entitlements = info[kSecCodeInfoEntitlementsDict as String] as? [String: Any],
+            let groups = entitlements["com.apple.security.application-groups"] as? [String]
+        else {
+            return []
+        }
+        return groups.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    private static func extractEmbeddedHelperBundleIDs(at appURL: URL, infoPlist: [String: Any]?) -> [String] {
+        var ids: Set<String> = []
+        let fm = FileManager.default
+        let searchSubdirs = [
+            "Contents/Library/LoginItems",
+            "Contents/XPCServices",
+            "Contents/Helpers",
+            "Contents/Library/LaunchServices",
+        ]
+        for subdir in searchSubdirs {
+            let dirURL = appURL.appendingPathComponent(subdir, isDirectory: true)
+            guard
+                let items = try? fm.contentsOfDirectory(
+                    at: dirURL,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                    options: [.skipsHiddenFiles]
+                )
+            else {
+                continue
+            }
+            for item in items {
+                let ext = item.pathExtension.lowercased()
+                guard ext == "app" || ext == "xpc" else { continue }
+                let rv = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard rv?.isSymbolicLink != true, rv?.isDirectory == true else { continue }
+                let helperPlistURL = item.appendingPathComponent("Contents/Info.plist")
+                if let data = try? Data(contentsOf: helperPlistURL),
+                    let dict = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+                    let id = (dict["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    !id.isEmpty
+                {
+                    ids.insert(id)
+                }
+            }
+        }
+        if let privilegedExecs = infoPlist?["SMPrivilegedExecutables"] as? [String: Any] {
+            for key in privilegedExecs.keys {
+                let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    ids.insert(trimmed)
+                }
+            }
+        }
+        return ids.sorted()
+    }
+
+    private func buildOtherAppsGroupMap(excludingAppURL: URL) -> [String: [String]] {
+        let fm = FileManager.default
+        let excludedKey = Self.canonicalPath(for: excludingAppURL)
+        var map: [String: Set<String>] = [:]
+
+        for dir in environment.managedApplicationsDirectories {
+            let dirCanonical = Self.canonicalPath(for: dir)
+            if dirCanonical == "/System" || dirCanonical.hasPrefix("/System/") {
+                continue
+            }
+            guard
+                let items = try? fm.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                    options: [.skipsHiddenFiles]
+                )
+            else {
+                continue
+            }
+            for item in items where item.pathExtension.lowercased() == "app" {
+                let rv = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard rv?.isDirectory == true, rv?.isSymbolicLink != true else { continue }
+                let canonical = Self.canonicalPath(for: item)
+                if canonical == excludedKey || canonical.hasPrefix("/System/") { continue }
+                let groups = Self.extractApplicationGroupIDs(at: item)
+                guard !groups.isEmpty else { continue }
+                let appLabel =
+                    (readInfoPlist(forAppAt: item)?["CFBundleDisplayName"] as? String)
+                    ?? (readInfoPlist(forAppAt: item)?["CFBundleName"] as? String)
+                    ?? item.deletingPathExtension().lastPathComponent
+                for groupID in groups {
+                    map[groupID.lowercased(), default: []].insert(appLabel)
+                }
+            }
+        }
+        return map.mapValues { $0.sorted() }
+    }
+
+    private static func validBundleIDAnchor(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+            trimmed.count >= 5,
+            trimmed.contains(".")
+        else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func buildNameAnchors(from rawNames: [String], minimumLength: Int) -> Set<String> {
+        var result: Set<String> = []
+        for raw in rawNames {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = trimmed.lowercased()
+            guard lower.count >= minimumLength, !genericNameStopwords.contains(lower) else { continue }
+            result.insert(lower)
+        }
+        return result
+    }
+
+    private static func calculateEntrySize(at url: URL) -> Int64 {
+        var statBuf = stat()
+        guard lstat(url.path, &statBuf) == 0 else { return 0 }
+        let fileType = statBuf.st_mode & S_IFMT
+        if fileType == S_IFDIR {
+            return calculateDirectorySize(at: url)
+        }
+        return max(0, Int64(statBuf.st_size))
+    }
+
+    private static func calculateDirectorySize(at url: URL) -> Int64 {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileSizeKey]
+        guard
+            let enumerator = fm.enumerator(
+                at: url,
+                includingPropertiesForKeys: keys,
+                options: [],
+                errorHandler: { _, _ in true }
+            )
+        else {
+            return 0
+        }
+        var total: Int64 = 0
+        var scanned = 0
+        while let child = enumerator.nextObject() as? URL {
+            scanned += 1
+            if scanned > maxSizeScanEntries { break }
+            guard let rv = try? child.resourceValues(forKeys: Set(keys)) else { continue }
+            if rv.isSymbolicLink == true {
+                enumerator.skipDescendants()
+                continue
+            }
+            if rv.isRegularFile == true {
+                if let alloc = rv.totalFileAllocatedSize {
+                    total += Int64(alloc)
+                } else if let fileSize = rv.fileSize {
+                    total += Int64(fileSize)
+                }
+            }
+        }
+        return total
+    }
+}

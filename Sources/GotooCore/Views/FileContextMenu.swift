@@ -12,6 +12,7 @@ public final class FileContextMenu: NSObject {
         case showPackageContents
         case showOriginal
         case installToApplications
+        case uninstallApp
         case openWithApp(URL)
         case openWithOther
         case openInTerminal
@@ -401,6 +402,18 @@ public final class FileContextMenu: NSObject {
                     menu,
                     GotooL10n.text("contextMenu.installToApplications", defaultValue: "Auto-Install to Applications"),
                     #selector(actInstallToApplications),
+                    enabled: true
+                )
+            }
+            let hasUninstallableApp = entries.contains { entry in
+                guard !entry.isRemote, !entry.isArchiveMember, entry.url.isFileURL else { return false }
+                return AppUninstallService.isInstalledAppBundle(entry.url)
+            }
+            if hasUninstallableApp {
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.uninstallApp", defaultValue: "Uninstall & Clean Leftovers…"),
+                    #selector(actUninstallApp),
                     enabled: true
                 )
             }
@@ -1382,6 +1395,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actShowPackageContents() { onAction?(.showPackageContents) }
     @objc private func actShowOriginal() { onAction?(.showOriginal) }
     @objc private func actInstallToApplications() { onAction?(.installToApplications) }
+    @objc private func actUninstallApp() { onAction?(.uninstallApp) }
     @objc private func actOpenWithOther() { onAction?(.openWithOther) }
     @objc private func actOpenTerminal() { onAction?(.openInTerminal) }
     @objc private func actOpenEmbeddedTerminal() { onAction?(.openInEmbeddedTerminal) }

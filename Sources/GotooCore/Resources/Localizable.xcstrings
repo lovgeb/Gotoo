@@ -258,6 +258,1174 @@
         }
       }
     },
+    "appUninstall.alert.failedTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstall Failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卸载失败"
+          }
+        }
+      }
+    },
+    "appUninstall.blocked.selfMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo cannot uninstall itself while running. Quit Gotoo first and remove it from Finder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 运行期间无法卸载自身。请先退出 Gotoo，再通过访达移除。"
+          }
+        }
+      }
+    },
+    "appUninstall.blocked.selfTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot Uninstall Gotoo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法卸载 Gotoo"
+          }
+        }
+      }
+    },
+    "appUninstall.blocked.sipMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ is protected by macOS System Integrity Protection and cannot be removed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 受 macOS 系统完整性保护，无法卸载。"
+          }
+        }
+      }
+    },
+    "appUninstall.blocked.sipTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protected by macOS"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "受 macOS 系统保护"
+          }
+        }
+      }
+    },
+    "appUninstall.category.applicationScripts": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Application Scripts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用脚本"
+          }
+        }
+      }
+    },
+    "appUninstall.category.applicationSupport": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Application Support"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用支持数据"
+          }
+        }
+      }
+    },
+    "appUninstall.category.caches": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Caches"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存"
+          }
+        }
+      }
+    },
+    "appUninstall.category.containers": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sandbox Containers"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沙盒容器"
+          }
+        }
+      }
+    },
+    "appUninstall.category.cookies": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cookies"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cookies"
+          }
+        }
+      }
+    },
+    "appUninstall.category.groupContainers": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Group Containers"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享组容器"
+          }
+        }
+      }
+    },
+    "appUninstall.category.httpStorages": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP Storages"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP 存储"
+          }
+        }
+      }
+    },
+    "appUninstall.category.launchAgents": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launch Agents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录启动代理"
+          }
+        }
+      }
+    },
+    "appUninstall.category.launchDaemons": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launch Daemons"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统守护进程"
+          }
+        }
+      }
+    },
+    "appUninstall.category.logs": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Logs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日志"
+          }
+        }
+      }
+    },
+    "appUninstall.category.preferences": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preferences"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "偏好设置"
+          }
+        }
+      }
+    },
+    "appUninstall.category.privilegedHelpers": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privileged Helper Tools"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "特权辅助工具"
+          }
+        }
+      }
+    },
+    "appUninstall.category.savedState": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved State"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存的状态"
+          }
+        }
+      }
+    },
+    "appUninstall.category.syncedPreferences": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synced Preferences"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步偏好设置"
+          }
+        }
+      }
+    },
+    "appUninstall.category.webKit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebKit Data"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebKit 数据"
+          }
+        }
+      }
+    },
+    "appUninstall.confirmDelete.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This cannot be undone. Items will be erased directly from disk."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此操作不可恢复，将直接从磁盘抹除。"
+          }
+        }
+      }
+    },
+    "appUninstall.confirmDelete.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete %lld item(s) permanently?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永久删除 %lld 个项目？"
+          }
+        }
+      }
+    },
+    "appUninstall.confirmTrash.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %lld item(s) to Trash: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将把 %lld 个项目移到废纸篓：%@"
+          }
+        }
+      }
+    },
+    "appUninstall.confirmTrash.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move to Trash?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移到废纸篓？"
+          }
+        }
+      }
+    },
+    "appUninstall.error.appManagementNeeded": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS App Management permission is required to modify or remove this application."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要授予 macOS「App 管理」权限才能修改或删除此应用程序。"
+          }
+        }
+      }
+    },
+    "appUninstall.error.authTimedOut": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The system authorization or Finder request timed out"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统授权或访达请求已超时"
+          }
+        }
+      }
+    },
+    "appUninstall.error.automationDenied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finder Automation permission was denied."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访问访达的自动化权限已被拒绝。"
+          }
+        }
+      }
+    },
+    "appUninstall.error.cannotRemoveSelf": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo cannot uninstall itself while running."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 运行期间无法卸载自身。"
+          }
+        }
+      }
+    },
+    "appUninstall.error.invalidPathCharacters": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One or more paths contain unsupported control characters and cannot be passed to Finder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "路径包含不支持的控制字符，无法安全交给访达处理"
+          }
+        }
+      }
+    },
+    "appUninstall.error.itemStillExists": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The item could not be removed and still exists on disk."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目未能成功移除，仍保留在磁盘上。"
+          }
+        }
+      }
+    },
+    "appUninstall.error.osascriptFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System operation failed (exit code %lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统操作失败（退出码 %lld）"
+          }
+        }
+      }
+    },
+    "appUninstall.error.sipProtected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This app is protected by macOS System Integrity Protection and cannot be removed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此应用受 macOS 系统完整性保护，无法卸载。"
+          }
+        }
+      }
+    },
+    "appUninstall.error.unsafeTarget": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The target path did not pass safety validation and was blocked."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标路径未通过安全校验，操作已拦截。"
+          }
+        }
+      }
+    },
+    "appUninstall.forceQuit.confirm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Force Quit & Continue"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "强制退出并继续"
+          }
+        }
+      }
+    },
+    "appUninstall.forceQuit.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Force quit the app to continue uninstalling? Unsaved changes in that app may be lost."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "是否强制退出该应用以继续卸载？该应用内未保存的更改可能会丢失。"
+          }
+        }
+      }
+    },
+    "appUninstall.forceQuit.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "\"%@\" is still running"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”仍在运行"
+          }
+        }
+      }
+    },
+    "appUninstall.permission.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS blocked removal of %@. Enable Gotoo in System Settings > Privacy & Security > App Management, then try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS 阻止了移除 %@。请在“系统设置 › 隐私与安全性 › App 管理”中开启 Gotoo 后重试。"
+          }
+        }
+      }
+    },
+    "appUninstall.permission.openSettings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open App Management Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开“App 管理”设置"
+          }
+        }
+      }
+    },
+    "appUninstall.permission.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App Management Permission Required"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要“App 管理”权限"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.badgeShared": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shared"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.badgeSharedTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Also used by: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下应用也共享此容器：%@"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.badgeSystemAdmin": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System · Admin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统 · 需管理员"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.cancelTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel (Esc)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消 (Esc)"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.deleteAndCleanFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete & Clean (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除并清理 (%lld)"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.deleteAppOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete App Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅删除应用"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.deleteImmediately": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Immediately"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即删除"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.deselectAll": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deselect All"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消全选"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.deselectAllTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear all selected trace items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消勾选所有残留项目"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.fdaHint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grant Full Disk Access to scan more protected sandbox leftovers."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授予完全磁盘访问权限可扫描更多受保护的沙盒残留。"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.mayRequestAuth": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Admin auth may be requested"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可能需要管理员认证"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.moveAppOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move App Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅移到废纸篓"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.moveToTrash": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移到废纸篓"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.noTracesSummary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No associated Library traces were found for this app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在资源库中扫描到与此应用关联的使用痕迹。"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.openSettings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开设置"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.openSettingsTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open System Settings > Privacy & Security > Full Disk Access"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开“系统设置 › 隐私与安全性 › 完全磁盘访问权限”"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.runningAppNotice": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This app is currently running and will be asked to quit before removal."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此应用正在运行，卸载前将先请求退出。"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.selectUserTraces": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select User Traces"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅选用户残留"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.selectUserTracesTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select non-shared user Library items only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅勾选当前用户资源库中的非共享项目"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.subtitleMultiple": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · Total app size %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · 应用总大小 %@"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.titleDeleteMultiple": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete %lld Apps Immediately?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即删除 %lld 个应用？"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.titleDeleteSingle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete \"%@\" Immediately?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即删除“%@”？"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.titleTrashMultiple": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %lld Apps to Trash?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 %lld 个应用移到废纸篓？"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.titleTrashSingle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move \"%@\" to Trash?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将“%@”移到废纸篓？"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.tracesSummaryFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld associated traces found · %lld selected (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发现 %lld 项关联痕迹 · 已选 %lld 项（%@）"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.uninstallAndCleanFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstall & Clean (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卸载并清理 (%lld)"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.windowTitleDelete": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Application Immediately"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即删除应用程序"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.windowTitleTrash": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstall Application"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卸载应用程序"
+          }
+        }
+      }
+    },
+    "appUninstall.status.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstall cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消卸载"
+          }
+        }
+      }
+    },
+    "appUninstall.status.scanning": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanning application leftovers…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在扫描应用使用痕迹…"
+          }
+        }
+      }
+    },
+    "appUninstall.status.skippedProtectedSuffix": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (skipped %lld protected app(s))"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（已跳过 %lld 个受保护应用）"
+          }
+        }
+      }
+    },
+    "appUninstall.status.succeededAppOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed %lld app(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除 %lld 个应用"
+          }
+        }
+      }
+    },
+    "appUninstall.status.succeededWithTraces": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed %lld app(s) and %lld leftover item(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除 %lld 个应用及 %lld 项使用痕迹"
+          }
+        }
+      }
+    },
+    "appUninstall.undo.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %lld item(s) to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移到废纸篓 %lld 项"
+          }
+        }
+      }
+    },
     "archive.browse.status.selectLocalArchive": {
       "localizations": {
         "en": {
@@ -1432,6 +2600,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "保存"
+          }
+        }
+      }
+    },
+    "common.undo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销"
+          }
+        }
+      }
+    },
+    "common.unknownError": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unknown error"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未知错误"
           }
         }
       }
@@ -3480,6 +4680,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "更新修改时间为当前"
+          }
+        }
+      }
+    },
+    "contextMenu.uninstallApp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstall & Clean Leftovers…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卸载并清理残留…"
           }
         }
       }
@@ -16940,6 +18156,38 @@
         }
       }
     },
+    "prefs.general.ops.promptAppUninstallSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically scan associated Library traces and ask whether to remove them together when deleting apps in Applications"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在“应用程序”文件夹中删除 App 时，自动扫描关联资源库痕迹并询问是否一并清理"
+          }
+        }
+      }
+    },
+    "prefs.general.ops.promptAppUninstallTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompt to Clean Leftovers When Deleting Apps"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除应用时询问清理使用痕迹"
+          }
+        }
+      }
+    },
     "prefs.general.ops.sameVolumeMoveSub": {
       "localizations": {
         "en": {
@@ -21321,6 +22569,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "播报非必要后台状态更新（VoiceOver）"
+          }
+        }
+      }
+    },
+    "prefs.search.general.appUninstall.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "uninstall,app,cleanup,traces,leftovers,applications,trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "uninstall,卸载,app,应用,清理,残留,痕迹,应用程序,废纸篓"
+          }
+        }
+      }
+    },
+    "prefs.search.general.appUninstall.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically scan associated Library traces and ask whether to remove them together when deleting apps in Applications"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在“应用程序”文件夹中删除 App 时，自动扫描关联资源库痕迹并询问是否一并清理"
+          }
+        }
+      }
+    },
+    "prefs.search.general.appUninstall.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompt to Clean Leftovers When Deleting Apps"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除应用时询问清理使用痕迹"
           }
         }
       }
@@ -29773,1190 +31069,1190 @@
         }
       }
     },
-  "fileService.volume.readOnly": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Read-only"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "只读"
+    "fileService.volume.readOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读"
+          }
+        }
+      }
+    },
+    "enum.batchRename.dateSource.exifCapture": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "EXIF Capture Date"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "EXIF 拍摄日期"
+          }
+        }
+      }
+    },
+    "batchRename.button.addRule": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加规则"
+          }
+        }
+      }
+    },
+    "batchRename.placeholder.templateWithExif": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Variables: $name $ext $date $exifDate $camera $width $height $n/$nnn"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "变量：$name $ext $date $exifDate $camera $width $height $n/$nnn"
+          }
+        }
+      }
+    },
+    "batchRename.status.noUndoSuffix": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " · Not undoable with ⌘Z"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " · 不支持 ⌘Z 撤销"
+          }
+        }
+      }
+    },
+    "batchRename.status.loadingExifSuffix": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " · Loading EXIF…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " · 正在读取 EXIF…"
+          }
+        }
+      }
+    },
+    "batchRename.status.invalidNames": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid target names: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的目标文件名：%@"
+          }
+        }
+      }
+    },
+    "batchRename.status.existingCollisions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conflicts with existing items: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "与目录中已有项目重名：%@"
+          }
+        }
+      }
+    },
+    "batchRename.status.cancelling": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelling batch rename…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在取消批量重命名…"
+          }
+        }
+      }
+    },
+    "batchRename.status.renamingRemote": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Renaming remote items…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重命名远程项目…"
+          }
+        }
+      }
+    },
+    "batchRename.status.renamingProgress": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Renaming items (%lld/%lld)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重命名项目（%lld/%lld）…"
+          }
+        }
+      }
+    },
+    "batchRename.status.remoteCompletedNoUndo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Batch rename completed (%lld items · remote/cloud renames cannot be undone with ⌘Z)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "批量重命名完成（%lld 项 · 远程/云端重命名不支持 ⌘Z 撤销）"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.moveStepUp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Rule Up"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上移规则"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.moveStepDown": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Rule Down"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下移规则"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.removeStep": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除规则"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.toggleStep": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Rule %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用规则 %lld"
+          }
+        }
+      }
+    },
+    "batchRename.error.mismatchedMappingCount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target filename count does not match selected items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标文件名数量与选中项目不一致"
+          }
+        }
+      }
+    },
+    "batchRename.error.missingCloudID": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing cloud file ID for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法识别云端项目 ID：%@"
+          }
+        }
+      }
+    },
+    "batchRename.error.mixedSelection": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Batch Rename cannot run on mixed or unsupported selections"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持跨来源混合选择或当前位置的批量重命名"
+          }
+        }
+      }
+    },
+    "batchRename.error.invalidSFTPPath": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFTP path contains unsupported control characters or line breaks"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFTP 路径包含非法控制字符或换行符"
+          }
+        }
+      }
+    },
+    "batchRename.error.unsupportedProtocol": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Batch Rename is not supported for this server protocol"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前服务器协议暂不支持批量重命名"
+          }
+        }
+      }
+    },
+    "batchRename.error.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Batch rename was cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "批量重命名已取消"
+          }
+        }
+      }
+    },
+    "batchRename.error.remotePartialFailure": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (rolled back %lld of %lld staged items)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（已回滚 %lld/%lld 个暂存项目）"
+          }
+        }
+      }
+    },
+    "paste.action.createStagingDir": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create temporary staging folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建临时中转目录"
+          }
+        }
+      }
+    },
+    "paste.action.prepareClipboardUpload": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prepare clipboard upload"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "准备剪贴板上传"
+          }
+        }
+      }
+    },
+    "paste.action.writeClipboardContent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write clipboard content"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入剪贴板内容"
+          }
+        }
+      }
+    },
+    "paste.error.cloudDownloadFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud download failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云端下载失败"
+          }
+        }
+      }
+    },
+    "paste.error.deleteRemoteSourceFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloaded locally, but failed to delete remote source: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已下载到本地，但删除远程源文件失败：%@"
+          }
+        }
+      }
+    },
+    "paste.error.deleteSourceAfterTransferFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transferred to destination, but failed to delete source: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已传输到目标位置，但删除源文件失败：%@"
+          }
+        }
+      }
+    },
+    "paste.error.missingCloudAccount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target cloud drive account not found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到目标云盘账户"
+          }
+        }
+      }
+    },
+    "paste.error.missingRemoteServer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target remote server configuration not found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到目标远程服务器配置"
+          }
+        }
+      }
+    },
+    "paste.error.missingSourceRemoteServer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source remote server configuration not found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到远程来源服务器配置"
+          }
+        }
+      }
+    },
+    "paste.error.noClipboardMedia": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No image or text on clipboard to save"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剪贴板中没有可写入的图片或文本"
+          }
+        }
+      }
+    },
+    "paste.error.remoteDeleteUnsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote deletion is not supported for this protocol"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前协议不支持删除远程项目"
+          }
+        }
+      }
+    },
+    "paste.error.remoteDirDownloadCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote folder download cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程目录下载已取消"
+          }
+        }
+      }
+    },
+    "paste.error.remoteDirReadFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to read remote folder: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取远程目录：%@"
+          }
+        }
+      }
+    },
+    "paste.error.remoteDownloadFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote download failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程下载失败"
+          }
+        }
+      }
+    },
+    "paste.error.remoteDownloadUnsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download from this protocol via mounted Finder volume"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前协议请通过访达挂载卷下载"
+          }
+        }
+      }
+    },
+    "paste.error.remoteMoveFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote move failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程移动失败"
+          }
+        }
+      }
+    },
+    "paste.error.remoteMoveUnsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote move is not supported for this protocol"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前协议不支持远程移动"
+          }
+        }
+      }
+    },
+    "paste.error.remoteUploadUnsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote upload is not supported for this protocol"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前协议不支持远程上传"
+          }
+        }
+      }
+    },
+    "paste.error.stagedTransferFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Staged transfer failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中转传输失败"
+          }
+        }
+      }
+    },
+    "paste.error.taskCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务已取消"
+          }
+        }
+      }
+    },
+    "paste.error.unsafeRemotePath": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsafe remote path detected: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到不安全的远程路径：%@"
+          }
+        }
+      }
+    },
+    "paste.error.unsafeTargetPath": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: unsafe target path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@：目标路径不安全"
+          }
+        }
+      }
+    },
+    "paste.status.allDownloadsSkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped all conflicting download items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过所有冲突下载项目"
+          }
+        }
+      }
+    },
+    "paste.status.allMovesSkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped all conflicting move items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过所有冲突移动项目"
+          }
+        }
+      }
+    },
+    "paste.status.allTransfersSkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped all conflicting transfer items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过所有冲突传输项目"
+          }
+        }
+      }
+    },
+    "paste.status.checkingRemoteConflicts": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking remote folder conflicts…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查远程目录冲突…"
+          }
+        }
+      }
+    },
+    "paste.status.downloadCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste download cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消粘贴下载"
+          }
+        }
+      }
+    },
+    "paste.status.downloadedRemoteToLocal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloaded %lld remote items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已下载 %lld 个远程项目到 %@"
+          }
+        }
+      }
+    },
+    "paste.status.emptyClipboard": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing on clipboard to paste"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剪贴板中没有可粘贴的内容"
+          }
+        }
+      }
+    },
+    "paste.status.movedCloudToLocal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %lld cloud items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从云端移动 %lld 项到 %@"
+          }
+        }
+      }
+    },
+    "paste.status.movedRemoteToLocal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %lld remote items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从远程移动 %lld 项到 %@"
+          }
+        }
+      }
+    },
+    "paste.status.noSupportedSources": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clipboard items cannot be pasted into this destination"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剪贴板中的项目不支持粘贴到当前位置"
+          }
+        }
+      }
+    },
+    "paste.status.pastedClipboardMedia": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pasted clipboard content: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已粘贴剪贴板内容：%@"
+          }
+        }
+      }
+    },
+    "paste.status.queuedLocalMove": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued move of %lld items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加入任务队列：移动 %lld 项 → %@"
+          }
+        }
+      }
+    },
+    "paste.status.queuedLocalPaste": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued paste of %lld items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加入任务队列：粘贴 %lld 项 → %@"
+          }
+        }
+      }
+    },
+    "paste.status.queuedRemoteDownloadToLocal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued download of %lld remote items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加入任务队列下载 %lld 个远程项目 → %@"
+          }
+        }
+      }
+    },
+    "paste.status.queuedRemoteMoveToLocal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued move of %lld remote items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加入任务队列移动 %lld 个远程项目 → %@"
+          }
+        }
+      }
+    },
+    "paste.status.readOnlyArchive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archives are read-only and cannot accept pasted items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩包为只读虚拟目录，无法粘贴到此位置"
+          }
+        }
+      }
+    },
+    "paste.status.remoteMoveCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote move cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消远程移动"
+          }
+        }
+      }
+    },
+    "paste.status.remoteMoveCompleted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %lld items in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移动 %lld 项（%@）"
+          }
+        }
+      }
+    },
+    "paste.status.stagedTransferCompleted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transferred %lld items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已中转 %lld 项到 %@"
+          }
+        }
+      }
+    },
+    "paste.status.transferCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消传输"
+          }
+        }
+      }
+    },
+    "paste.status.unsupportedDestination": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clipboard paste is not supported in this folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前目录不支持剪贴板粘贴"
+          }
+        }
+      }
+    },
+    "paste.status.unsupportedRemoteProtocol": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clipboard paste is not supported for %@ remote folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前 %@ 远程目录暂不支持剪贴板粘贴"
+          }
+        }
+      }
+    },
+    "paste.status.uploadedClipboardMedia": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uploaded clipboard content: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已上传剪贴板内容：%@"
+          }
+        }
+      }
+    },
+    "paste.status.uploadingClipboardMedia": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uploading clipboard content: %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在上传剪贴板内容：%@…"
+          }
+        }
+      }
+    },
+    "paste.task.moveCloudToLocal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %lld cloud items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从云端移动 %lld 项 → %@"
+          }
+        }
+      }
+    },
+    "paste.task.remoteMove": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %lld remote items in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程移动 %lld 项 → %@"
+          }
+        }
+      }
+    },
+    "paste.task.stagedRemoteTransfer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer %lld items to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中转传输 %lld 项 → %@"
+          }
+        }
+      }
+    },
+    "paste.task.uploadClipboardToCloud": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload clipboard content to %@: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传剪贴板内容 → %@：%@"
+          }
+        }
+      }
+    },
+    "paste.undo.clipboardFile": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste clipboard file %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴剪贴板文件 %@"
+          }
         }
       }
     }
-  },
-  "enum.batchRename.dateSource.exifCapture": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "EXIF Capture Date"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "EXIF 拍摄日期"
-        }
-      }
-    }
-  },
-  "batchRename.button.addRule": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Add Rule"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "添加规则"
-        }
-      }
-    }
-  },
-  "batchRename.placeholder.templateWithExif": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Variables: $name $ext $date $exifDate $camera $width $height $n/$nnn"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "变量：$name $ext $date $exifDate $camera $width $height $n/$nnn"
-        }
-      }
-    }
-  },
-  "batchRename.status.noUndoSuffix": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": " · Not undoable with ⌘Z"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": " · 不支持 ⌘Z 撤销"
-        }
-      }
-    }
-  },
-  "batchRename.status.loadingExifSuffix": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": " · Loading EXIF…"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": " · 正在读取 EXIF…"
-        }
-      }
-    }
-  },
-  "batchRename.status.invalidNames": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Invalid target names: %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "无效的目标文件名：%@"
-        }
-      }
-    }
-  },
-  "batchRename.status.existingCollisions": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Conflicts with existing items: %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "与目录中已有项目重名：%@"
-        }
-      }
-    }
-  },
-  "batchRename.status.cancelling": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Cancelling batch rename…"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "正在取消批量重命名…"
-        }
-      }
-    }
-  },
-  "batchRename.status.renamingRemote": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Renaming remote items…"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "正在重命名远程项目…"
-        }
-      }
-    }
-  },
-  "batchRename.status.renamingProgress": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Renaming items (%lld/%lld)…"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "正在重命名项目（%lld/%lld）…"
-        }
-      }
-    }
-  },
-  "batchRename.status.remoteCompletedNoUndo": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Batch rename completed (%lld items · remote/cloud renames cannot be undone with ⌘Z)"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "批量重命名完成（%lld 项 · 远程/云端重命名不支持 ⌘Z 撤销）"
-        }
-      }
-    }
-  },
-  "batchRename.accessibility.moveStepUp": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Move Rule Up"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "上移规则"
-        }
-      }
-    }
-  },
-  "batchRename.accessibility.moveStepDown": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Move Rule Down"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "下移规则"
-        }
-      }
-    }
-  },
-  "batchRename.accessibility.removeStep": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Remove Rule"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "移除规则"
-        }
-      }
-    }
-  },
-  "batchRename.accessibility.toggleStep": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Enable Rule %lld"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "启用规则 %lld"
-        }
-      }
-    }
-  },
-  "batchRename.error.mismatchedMappingCount": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Target filename count does not match selected items"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "目标文件名数量与选中项目不一致"
-        }
-      }
-    }
-  },
-  "batchRename.error.missingCloudID": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Missing cloud file ID for %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "无法识别云端项目 ID：%@"
-        }
-      }
-    }
-  },
-  "batchRename.error.mixedSelection": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Batch Rename cannot run on mixed or unsupported selections"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "不支持跨来源混合选择或当前位置的批量重命名"
-        }
-      }
-    }
-  },
-  "batchRename.error.invalidSFTPPath": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "SFTP path contains unsupported control characters or line breaks"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "SFTP 路径包含非法控制字符或换行符"
-        }
-      }
-    }
-  },
-  "batchRename.error.unsupportedProtocol": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Batch Rename is not supported for this server protocol"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "当前服务器协议暂不支持批量重命名"
-        }
-      }
-    }
-  },
-  "batchRename.error.cancelled": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Batch rename was cancelled"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "批量重命名已取消"
-        }
-      }
-    }
-  },
-  "batchRename.error.remotePartialFailure": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "%@ (rolled back %lld of %lld staged items)"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "%@（已回滚 %lld/%lld 个暂存项目）"
-        }
-      }
-    }
-  },
-  "paste.action.createStagingDir": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Create temporary staging folder"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "创建临时中转目录"
-        }
-      }
-    }
-  },
-  "paste.action.prepareClipboardUpload": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Prepare clipboard upload"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "准备剪贴板上传"
-        }
-      }
-    }
-  },
-  "paste.action.writeClipboardContent": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Write clipboard content"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "写入剪贴板内容"
-        }
-      }
-    }
-  },
-  "paste.error.cloudDownloadFailed": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Cloud download failed"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "云端下载失败"
-        }
-      }
-    }
-  },
-  "paste.error.deleteRemoteSourceFailed": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Downloaded locally, but failed to delete remote source: %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已下载到本地，但删除远程源文件失败：%@"
-        }
-      }
-    }
-  },
-  "paste.error.deleteSourceAfterTransferFailed": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Transferred to destination, but failed to delete source: %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已传输到目标位置，但删除源文件失败：%@"
-        }
-      }
-    }
-  },
-  "paste.error.missingCloudAccount": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Target cloud drive account not found"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "未找到目标云盘账户"
-        }
-      }
-    }
-  },
-  "paste.error.missingRemoteServer": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Target remote server configuration not found"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "未找到目标远程服务器配置"
-        }
-      }
-    }
-  },
-  "paste.error.missingSourceRemoteServer": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Source remote server configuration not found"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "未找到远程来源服务器配置"
-        }
-      }
-    }
-  },
-  "paste.error.noClipboardMedia": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "No image or text on clipboard to save"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "剪贴板中没有可写入的图片或文本"
-        }
-      }
-    }
-  },
-  "paste.error.remoteDeleteUnsupported": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Remote deletion is not supported for this protocol"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "当前协议不支持删除远程项目"
-        }
-      }
-    }
-  },
-  "paste.error.remoteDirDownloadCancelled": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Remote folder download cancelled"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "远程目录下载已取消"
-        }
-      }
-    }
-  },
-  "paste.error.remoteDirReadFailed": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Unable to read remote folder: %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "无法读取远程目录：%@"
-        }
-      }
-    }
-  },
-  "paste.error.remoteDownloadFailed": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Remote download failed"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "远程下载失败"
-        }
-      }
-    }
-  },
-  "paste.error.remoteDownloadUnsupported": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Download from this protocol via mounted Finder volume"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "当前协议请通过访达挂载卷下载"
-        }
-      }
-    }
-  },
-  "paste.error.remoteMoveFailed": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Remote move failed"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "远程移动失败"
-        }
-      }
-    }
-  },
-  "paste.error.remoteMoveUnsupported": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Remote move is not supported for this protocol"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "当前协议不支持远程移动"
-        }
-      }
-    }
-  },
-  "paste.error.remoteUploadUnsupported": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Remote upload is not supported for this protocol"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "当前协议不支持远程上传"
-        }
-      }
-    }
-  },
-  "paste.error.stagedTransferFailed": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Staged transfer failed"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "中转传输失败"
-        }
-      }
-    }
-  },
-  "paste.error.taskCancelled": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Task cancelled"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "任务已取消"
-        }
-      }
-    }
-  },
-  "paste.error.unsafeRemotePath": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Unsafe remote path detected: %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "检测到不安全的远程路径：%@"
-        }
-      }
-    }
-  },
-  "paste.error.unsafeTargetPath": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "%@: unsafe target path"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "%@：目标路径不安全"
-        }
-      }
-    }
-  },
-  "paste.status.allDownloadsSkipped": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Skipped all conflicting download items"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已跳过所有冲突下载项目"
-        }
-      }
-    }
-  },
-  "paste.status.allMovesSkipped": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Skipped all conflicting move items"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已跳过所有冲突移动项目"
-        }
-      }
-    }
-  },
-  "paste.status.allTransfersSkipped": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Skipped all conflicting transfer items"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已跳过所有冲突传输项目"
-        }
-      }
-    }
-  },
-  "paste.status.checkingRemoteConflicts": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Checking remote folder conflicts…"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "正在检查远程目录冲突…"
-        }
-      }
-    }
-  },
-  "paste.status.downloadCancelled": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Paste download cancelled"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已取消粘贴下载"
-        }
-      }
-    }
-  },
-  "paste.status.downloadedRemoteToLocal": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Downloaded %lld remote items to %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已下载 %lld 个远程项目到 %@"
-        }
-      }
-    }
-  },
-  "paste.status.emptyClipboard": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Nothing on clipboard to paste"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "剪贴板中没有可粘贴的内容"
-        }
-      }
-    }
-  },
-  "paste.status.movedCloudToLocal": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Moved %lld cloud items to %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已从云端移动 %lld 项到 %@"
-        }
-      }
-    }
-  },
-  "paste.status.movedRemoteToLocal": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Moved %lld remote items to %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已从远程移动 %lld 项到 %@"
-        }
-      }
-    }
-  },
-  "paste.status.noSupportedSources": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Clipboard items cannot be pasted into this destination"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "剪贴板中的项目不支持粘贴到当前位置"
-        }
-      }
-    }
-  },
-  "paste.status.pastedClipboardMedia": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Pasted clipboard content: %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已粘贴剪贴板内容：%@"
-        }
-      }
-    }
-  },
-  "paste.status.queuedLocalMove": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Queued move of %lld items to %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已加入任务队列：移动 %lld 项 → %@"
-        }
-      }
-    }
-  },
-  "paste.status.queuedLocalPaste": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Queued paste of %lld items to %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已加入任务队列：粘贴 %lld 项 → %@"
-        }
-      }
-    }
-  },
-  "paste.status.queuedRemoteDownloadToLocal": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Queued download of %lld remote items to %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已加入任务队列下载 %lld 个远程项目 → %@"
-        }
-      }
-    }
-  },
-  "paste.status.queuedRemoteMoveToLocal": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Queued move of %lld remote items to %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已加入任务队列移动 %lld 个远程项目 → %@"
-        }
-      }
-    }
-  },
-  "paste.status.readOnlyArchive": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Archives are read-only and cannot accept pasted items"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "压缩包为只读虚拟目录，无法粘贴到此位置"
-        }
-      }
-    }
-  },
-  "paste.status.remoteMoveCancelled": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Remote move cancelled"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已取消远程移动"
-        }
-      }
-    }
-  },
-  "paste.status.remoteMoveCompleted": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Moved %lld items in %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已移动 %lld 项（%@）"
-        }
-      }
-    }
-  },
-  "paste.status.stagedTransferCompleted": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Transferred %lld items to %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已中转 %lld 项到 %@"
-        }
-      }
-    }
-  },
-  "paste.status.transferCancelled": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Transfer cancelled"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已取消传输"
-        }
-      }
-    }
-  },
-  "paste.status.unsupportedDestination": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Clipboard paste is not supported in this folder"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "当前目录不支持剪贴板粘贴"
-        }
-      }
-    }
-  },
-  "paste.status.unsupportedRemoteProtocol": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Clipboard paste is not supported for %@ remote folders"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "当前 %@ 远程目录暂不支持剪贴板粘贴"
-        }
-      }
-    }
-  },
-  "paste.status.uploadedClipboardMedia": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Uploaded clipboard content: %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已上传剪贴板内容：%@"
-        }
-      }
-    }
-  },
-  "paste.status.uploadingClipboardMedia": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Uploading clipboard content: %@…"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "正在上传剪贴板内容：%@…"
-        }
-      }
-    }
-  },
-  "paste.task.moveCloudToLocal": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Move %lld cloud items to %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "从云端移动 %lld 项 → %@"
-        }
-      }
-    }
-  },
-  "paste.task.remoteMove": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Move %lld remote items in %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "远程移动 %lld 项 → %@"
-        }
-      }
-    }
-  },
-  "paste.task.stagedRemoteTransfer": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Transfer %lld items to %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "中转传输 %lld 项 → %@"
-        }
-      }
-    }
-  },
-  "paste.task.uploadClipboardToCloud": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Upload clipboard content to %@: %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "上传剪贴板内容 → %@：%@"
-        }
-      }
-    }
-  },
-  "paste.undo.clipboardFile": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Paste clipboard file %@"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "粘贴剪贴板文件 %@"
-        }
-      }
-    }
-  }
   },
   "version": "1.0"
 }

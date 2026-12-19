@@ -1751,6 +1751,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.confirmDelete.toggle() }
                 },
                 .toggle(
+                    title: GotooL10n.text("prefs.general.ops.promptAppUninstallTitle", defaultValue: "Prompt to Clean Leftovers When Deleting Apps"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.ops.promptAppUninstallSub",
+                        defaultValue:
+                            "Automatically scan associated Library traces and ask whether to remove them together when deleting apps in Applications"
+                    ),
+                    isOn: settings.promptAppUninstallCleanup
+                ) { _ in
+                    AppState.shared.updateSettings { $0.promptAppUninstallCleanup.toggle() }
+                },
+                .toggle(
                     title: GotooL10n.text("prefs.general.ops.sameVolumeMoveTitle", defaultValue: "Move on Same Volume, Copy Across Volumes"),
                     subtitle: GotooL10n.text("prefs.general.ops.sameVolumeMoveSub", defaultValue: "Hold ⌥ while dragging to force copy"),
                     isOn: settings.sameVolumeMove

@@ -247,6 +247,22 @@ public enum PreferenceSearchIndex {
         PreferenceSearchEntry(
             pageID: .general,
             sectionTitle: GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"),
+            itemTitle: GotooL10n.text("prefs.search.general.appUninstall.title", defaultValue: "Prompt to Clean Leftovers When Deleting Apps"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.appUninstall.subtitle",
+                defaultValue:
+                    "Automatically scan associated Library traces and ask whether to remove them together when deleting apps in Applications"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.appUninstall.keywords",
+                    defaultValue: "uninstall,app,cleanup,traces,leftovers,applications,trash"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"),
             itemTitle: GotooL10n.text("prefs.search.general.inlineArchive.title", defaultValue: "Browse Archives Inline on Double-Click"),
             subtitle: GotooL10n.text(
                 "prefs.search.general.inlineArchive.subtitle",

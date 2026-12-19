@@ -200,7 +200,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>NSDocumentsFolderUsageDescription</key><string>Gotoo needs access to your Documents folder to browse and manage files.</string>
     <key>NSDownloadsFolderUsageDescription</key><string>Gotoo needs access to your Downloads folder to browse and manage files.</string>
     <key>NSRemovableVolumesUsageDescription</key><string>Gotoo needs access to removable volumes to browse and manage files.</string>
-    <key>NSAppleEventsUsageDescription</key><string>Gotoo needs Apple Events access to put externally trashed items back via Finder.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Gotoo needs Apple Events access to put externally trashed items back and move protected apps to Trash via Finder.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

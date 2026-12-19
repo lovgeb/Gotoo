@@ -26,6 +26,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public let palette = CommandPaletteView()
 
     public var appInstallerService: AppInstallerService = .shared
+    public var appUninstallService: AppUninstallService = .shared
     public var autoStashService: AutoStashService = .shared
     public var diskImageEjectService: DiskImageEjectService = .shared
     public var stashSmartClassifier = StashSmartClassifierService()
@@ -9044,6 +9045,51 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let sel = overrideEntries ?? activeSelection
         guard !sel.isEmpty else { return nil }
         let targetPaneID = state.activePane?.id
+        let partitioned = appUninstallService.partitionInstalledApps(from: sel)
+        if !partitioned.apps.isEmpty {
+            if state.settings.promptAppUninstallCleanup {
+                return uninstallApps(
+                    entries: partitioned.apps,
+                    accompanyingNonAppEntries: partitioned.others,
+                    mode: .moveToTrash,
+                    targetPaneID: targetPaneID
+                )
+            }
+            if state.settings.confirmDelete {
+                return Task { @MainActor [weak self] in
+                    guard self != nil else { return }
+                    let confirmed = await WindowSheetCoordinator.confirm(
+                        in: self?.window,
+                        title: GotooL10n.text("appUninstall.confirmTrash.title", defaultValue: "Move to Trash?"),
+                        message: String(
+                            format: GotooL10n.text(
+                                "appUninstall.confirmTrash.message",
+                                defaultValue: "Move %lld item(s) to Trash: %@"
+                            ),
+                            Int64(sel.count),
+                            sel.prefix(5).map(\.name).joined(separator: ", ")
+                        ),
+                        confirmTitle: GotooL10n.text("appUninstall.sheet.moveToTrash", defaultValue: "Move to Trash"),
+                        cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+                        style: .warning
+                    )
+                    guard confirmed else { return }
+                    let task = self?.performAppOnlyUninstall(
+                        partitioned.apps,
+                        accompanyingNonAppEntries: partitioned.others,
+                        mode: .moveToTrash,
+                        targetPaneID: targetPaneID
+                    )
+                    await task?.value
+                }
+            }
+            return performAppOnlyUninstall(
+                partitioned.apps,
+                accompanyingNonAppEntries: partitioned.others,
+                mode: .moveToTrash,
+                targetPaneID: targetPaneID
+            )
+        }
         if state.settings.confirmDelete {
             return Task { @MainActor [weak self] in
                 guard self != nil else { return }
@@ -9363,6 +9409,43 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let sel = overrideEntries ?? activeSelection
         guard !sel.isEmpty else { return nil }
         let targetPaneID = state.activePane?.id
+        let partitioned = appUninstallService.partitionInstalledApps(from: sel)
+        if !partitioned.apps.isEmpty {
+            if state.settings.promptAppUninstallCleanup {
+                return uninstallApps(
+                    entries: partitioned.apps,
+                    accompanyingNonAppEntries: partitioned.others,
+                    mode: .deleteImmediately,
+                    targetPaneID: targetPaneID
+                )
+            }
+            return Task { @MainActor [weak self] in
+                guard self != nil else { return }
+                let confirmed = await WindowSheetCoordinator.confirm(
+                    in: self?.window,
+                    title: String(
+                        format: GotooL10n.text("appUninstall.confirmDelete.title", defaultValue: "Delete %lld item(s) permanently?"),
+                        Int64(sel.count)
+                    ),
+                    message: GotooL10n.text(
+                        "appUninstall.confirmDelete.message",
+                        defaultValue: "This cannot be undone. Items will be erased directly from disk."
+                    ),
+                    confirmTitle: GotooL10n.text("appUninstall.sheet.deleteImmediately", defaultValue: "Delete Immediately"),
+                    cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+                    style: .critical,
+                    isDestructive: true
+                )
+                guard confirmed else { return }
+                let task = self?.performAppOnlyUninstall(
+                    partitioned.apps,
+                    accompanyingNonAppEntries: partitioned.others,
+                    mode: .deleteImmediately,
+                    targetPaneID: targetPaneID
+                )
+                await task?.value
+            }
+        }
         return Task { @MainActor [weak self] in
             guard self != nil else { return }
             let confirmed = await WindowSheetCoordinator.confirm(
@@ -9723,6 +9806,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard !fileURLs.isEmpty else {
                 state.setStatus("云端项目请使用右键「移到云端废纸篓」", severity: .info)
                 return nil
+            }
+            let dropEntries = fileURLs.map { FileService.makeEntry(for: $0) }
+            let partitioned = appUninstallService.partitionInstalledApps(from: dropEntries)
+            if !partitioned.apps.isEmpty {
+                let targetPaneID = state.activePane?.id
+                if state.settings.promptAppUninstallCleanup {
+                    return uninstallApps(
+                        entries: partitioned.apps,
+                        accompanyingNonAppEntries: partitioned.others,
+                        mode: .moveToTrash,
+                        targetPaneID: targetPaneID
+                    )
+                }
+                return performAppOnlyUninstall(
+                    partitioned.apps,
+                    accompanyingNonAppEntries: partitioned.others,
+                    mode: .moveToTrash,
+                    targetPaneID: targetPaneID
+                )
             }
             return Task.detached(priority: .userInitiated) { [weak self] in
                 let result = FileService.trashURLsReturningTrashed(fileURLs)
@@ -13167,6 +13269,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             showOriginal(for: sel.first)
         case .installToApplications:
             installPackages(at: sel.map(\.url))
+        case .uninstallApp:
+            uninstallApps(entries: sel, mode: .moveToTrash, targetPaneID: pid)
         case .openWithApp(let appURL):
             openEntries(sel, inPane: pid, withApplicationAt: appURL)
         case .openWithOther:
@@ -17498,6 +17602,408 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func toggleAutoStashNewItems() {
         setAutoStashNewItems(!state.settings.autoStashNewItems)
+    }
+
+    // MARK: - App Uninstall & Leftover Cleanup
+
+    @discardableResult
+    public func uninstallApps(
+        entries: [FileEntry],
+        accompanyingNonAppEntries: [FileEntry] = [],
+        mode: AppUninstallMode = .moveToTrash,
+        targetPaneID: UUID? = nil
+    ) -> Task<Void, Never> {
+        let resolvedPaneID = targetPaneID ?? state.activePane?.id
+        let service = appUninstallService
+        let appURLs = entries.map(\.url)
+        state.setStatus(
+            GotooL10n.text("appUninstall.status.scanning", defaultValue: "Scanning application leftovers…"),
+            severity: .info
+        )
+        return Task { @MainActor [weak self] in
+            let plans = await Task.detached(priority: .userInitiated) {
+                service.scanPlans(for: appURLs)
+            }.value
+            guard let self else { return }
+
+            let blockedPlans = plans.filter { $0.app.protection != .none }
+            let removablePlans = plans.filter { $0.app.protection == .none }
+
+            if removablePlans.isEmpty {
+                if !blockedPlans.isEmpty {
+                    self.presentBlockedAppsNotice(blockedPlans)
+                }
+                if !accompanyingNonAppEntries.isEmpty {
+                    await self.removeNonAppEntries(accompanyingNonAppEntries, mode: mode, targetPaneID: resolvedPaneID)
+                }
+                return
+            }
+
+            let decision = await AppUninstallSheetController.present(
+                plans: removablePlans,
+                mode: mode,
+                in: self.window
+            )
+
+            let selectedTraceURLsByPlanID: [String: [URL]]
+            switch decision {
+            case .cancel:
+                self.state.setStatus(
+                    GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"),
+                    severity: .info
+                )
+                return
+            case .appOnly:
+                selectedTraceURLsByPlanID = [:]
+            case .appAndTraces(let pickedURLs):
+                let pickedKeys = Set(pickedURLs.map { AppUninstallService.normalizedPathKey(for: $0) })
+                var mapping: [String: [URL]] = [:]
+                for plan in removablePlans {
+                    let planKey = AppUninstallService.normalizedPathKey(for: plan.app.appURL)
+                    mapping[planKey] = plan.traces.filter { pickedKeys.contains($0.id) }.map(\.url)
+                }
+                selectedTraceURLsByPlanID = mapping
+            }
+
+            await self.executeUninstallPlans(
+                removablePlans: removablePlans,
+                blockedPlans: blockedPlans,
+                selectedTraceURLsByPlanID: selectedTraceURLsByPlanID,
+                accompanyingNonAppEntries: accompanyingNonAppEntries,
+                mode: mode,
+                targetPaneID: resolvedPaneID
+            )
+        }
+    }
+
+    @discardableResult
+    public func performAppOnlyUninstall(
+        _ appEntries: [FileEntry],
+        accompanyingNonAppEntries: [FileEntry] = [],
+        mode: AppUninstallMode = .moveToTrash,
+        targetPaneID: UUID? = nil
+    ) -> Task<Void, Never> {
+        let resolvedPaneID = targetPaneID ?? state.activePane?.id
+        let service = appUninstallService
+        let appURLs = appEntries.map(\.url)
+        return Task { @MainActor [weak self] in
+            let plans = await Task.detached(priority: .userInitiated) {
+                service.scanPlans(for: appURLs)
+            }.value
+            guard let self else { return }
+
+            let blockedPlans = plans.filter { $0.app.protection != .none }
+            let removablePlans = plans.filter { $0.app.protection == .none }
+
+            if removablePlans.isEmpty {
+                if !blockedPlans.isEmpty {
+                    self.presentBlockedAppsNotice(blockedPlans)
+                }
+                if !accompanyingNonAppEntries.isEmpty {
+                    await self.removeNonAppEntries(accompanyingNonAppEntries, mode: mode, targetPaneID: resolvedPaneID)
+                }
+                return
+            }
+
+            await self.executeUninstallPlans(
+                removablePlans: removablePlans,
+                blockedPlans: blockedPlans,
+                selectedTraceURLsByPlanID: [:],
+                accompanyingNonAppEntries: accompanyingNonAppEntries,
+                mode: mode,
+                targetPaneID: resolvedPaneID
+            )
+        }
+    }
+
+    private func executeUninstallPlans(
+        removablePlans: [AppUninstallPlan],
+        blockedPlans: [AppUninstallPlan],
+        selectedTraceURLsByPlanID: [String: [URL]],
+        accompanyingNonAppEntries: [FileEntry],
+        mode: AppUninstallMode,
+        targetPaneID: UUID?
+    ) async {
+        let service = appUninstallService
+        var plansToRun: [AppUninstallPlan] = []
+        for plan in removablePlans {
+            let ready = await ensureAppNotRunning(plan.app, service: service)
+            if ready {
+                plansToRun.append(plan)
+            }
+        }
+        guard !plansToRun.isEmpty || !accompanyingNonAppEntries.isEmpty else {
+            state.setStatus(
+                GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"),
+                severity: .info
+            )
+            return
+        }
+
+        let parentDirs = Set(
+            plansToRun.map { $0.app.appURL.deletingLastPathComponent() }
+                + accompanyingNonAppEntries.map { $0.url.deletingLastPathComponent() }
+        )
+
+        var results: [AppUninstallResult] = []
+        var anyCancelled = false
+        for plan in plansToRun {
+            let planKey = AppUninstallService.normalizedPathKey(for: plan.app.appURL)
+            let picked = selectedTraceURLsByPlanID[planKey] ?? []
+            let result = await Task.detached(priority: .userInitiated) {
+                service.uninstall(plan: plan, selectedTraceURLs: picked, mode: mode)
+            }.value
+            results.append(result)
+            if result.userCancelled {
+                anyCancelled = true
+                break
+            }
+        }
+
+        var allTrashedPairs: [(original: URL, trashed: URL)] = results.flatMap { res in
+            res.trashedPairs.map { ($0.original, $0.trashed) }
+        }
+        var nonAppFailure: FileOpError?
+        if !anyCancelled && !accompanyingNonAppEntries.isEmpty {
+            let nonAppURLs = accompanyingNonAppEntries.map(\.url)
+            if mode == .moveToTrash {
+                let res = await Task.detached(priority: .userInitiated) {
+                    FileService.trashURLsReturningTrashed(nonAppURLs)
+                }.value
+                switch res {
+                case .success(let pairs):
+                    allTrashedPairs.append(contentsOf: pairs)
+                case .failure(let err):
+                    nonAppFailure = err
+                }
+            } else {
+                let res = await Task.detached(priority: .userInitiated) {
+                    FileService.deleteURLs(nonAppURLs, directly: true)
+                }.value
+                if case .failure(let err) = res {
+                    nonAppFailure = err
+                }
+            }
+        }
+
+        if !allTrashedPairs.isEmpty {
+            let undoLabel = String(
+                format: GotooL10n.text("appUninstall.undo.label", defaultValue: "Move %lld item(s) to Trash"),
+                Int64(allTrashedPairs.count)
+            )
+            state.undoService.record(.trashed(allTrashedPairs, label: undoLabel))
+        }
+
+        if let pid = targetPaneID, paneExists(id: pid) {
+            state.updatePane(id: pid) {
+                $0.selection = []
+                $0.resolvedSelectedEntries = []
+            }
+        }
+        for dir in parentDirs {
+            reloadVisiblePanesMatching(url: dir)
+        }
+        if let pid = targetPaneID, paneExists(id: pid) {
+            reloadPane(pid)
+        }
+        resyncVisibleLocalPanes()
+
+        if anyCancelled {
+            state.setStatus(
+                GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"),
+                severity: .info
+            )
+            return
+        }
+
+        let needsAppManagement = results.contains { $0.needsAppManagementPermission }
+        if needsAppManagement {
+            presentAppManagementPermissionAlert(for: results)
+            return
+        }
+
+        let failedDetails = results.flatMap { res in
+            res.failedItems.map { "\($0.url.lastPathComponent): \($0.errorMessage ?? GotooL10n.text("common.unknownError", defaultValue: "Unknown error"))" }
+        }
+        if !failedDetails.isEmpty || nonAppFailure != nil {
+            var lines = failedDetails
+            if let nonAppFailure {
+                lines.append(nonAppFailure.message)
+            }
+            let message = lines.joined(separator: "\n")
+            let err = FileOpError(message: message)
+            state.setStatus(err.inlineSummary, severity: .error)
+            UserFacingErrorMapper.presentAlert(
+                title: GotooL10n.text("appUninstall.alert.failedTitle", defaultValue: "Uninstall Failed"),
+                error: err,
+                for: window
+            )
+            return
+        }
+
+        let removedAppCount = results.filter(\.appRemoved).count
+        let removedTraceCount = results.reduce(0) { $0 + $1.removedTraceURLs.count }
+        let summary: String
+        if removedTraceCount > 0 {
+            summary = String(
+                format: GotooL10n.text(
+                    "appUninstall.status.succeededWithTraces",
+                    defaultValue: "Removed %lld app(s) and %lld leftover item(s)"
+                ),
+                Int64(removedAppCount),
+                Int64(removedTraceCount)
+            )
+        } else {
+            summary = String(
+                format: GotooL10n.text(
+                    "appUninstall.status.succeededAppOnly",
+                    defaultValue: "Removed %lld app(s)"
+                ),
+                Int64(removedAppCount)
+            )
+        }
+        let finalStatus =
+            blockedPlans.isEmpty
+            ? summary
+            : String(
+                format: GotooL10n.text(
+                    "appUninstall.status.skippedProtectedSuffix",
+                    defaultValue: "%@ (skipped %lld protected app(s))"
+                ),
+                summary,
+                Int64(blockedPlans.count)
+            )
+        let undoAction: StatusAction? =
+            allTrashedPairs.isEmpty
+            ? nil
+            : StatusAction(title: GotooL10n.text("common.undo", defaultValue: "Undo")) { [weak self] in
+                self?.undoLastFileOp()
+            }
+        state.setStatus(finalStatus, severity: .success, action: undoAction)
+    }
+
+    private func ensureAppNotRunning(_ app: AppBundleIdentity, service: AppUninstallService) async -> Bool {
+        let initialPIDs = service.backend.runningProcessIDs(forBundleIdentifier: app.bundleIdentifier, appURL: app.appURL)
+        guard !initialPIDs.isEmpty else { return true }
+
+        _ = service.backend.terminateRunningApps(bundleIdentifier: app.bundleIdentifier, appURL: app.appURL, force: false)
+        for _ in 0..<14 {
+            try? await Task.sleep(for: .milliseconds(150))
+            if service.backend.runningProcessIDs(forBundleIdentifier: app.bundleIdentifier, appURL: app.appURL).isEmpty {
+                return true
+            }
+        }
+
+        let confirmedForce = await WindowSheetCoordinator.confirm(
+            in: window,
+            title: String(
+                format: GotooL10n.text("appUninstall.forceQuit.title", defaultValue: "\"%@\" is still running"),
+                app.displayName
+            ),
+            message: GotooL10n.text(
+                "appUninstall.forceQuit.message",
+                defaultValue: "Force quit the app to continue uninstalling? Unsaved changes in that app may be lost."
+            ),
+            confirmTitle: GotooL10n.text("appUninstall.forceQuit.confirm", defaultValue: "Force Quit & Continue"),
+            cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            style: .warning,
+            isDestructive: true
+        )
+        guard confirmedForce else { return false }
+
+        _ = service.backend.terminateRunningApps(bundleIdentifier: app.bundleIdentifier, appURL: app.appURL, force: true)
+        for _ in 0..<8 {
+            try? await Task.sleep(for: .milliseconds(125))
+            if service.backend.runningProcessIDs(forBundleIdentifier: app.bundleIdentifier, appURL: app.appURL).isEmpty {
+                return true
+            }
+        }
+        return true
+    }
+
+    private func removeNonAppEntries(_ entries: [FileEntry], mode: AppUninstallMode, targetPaneID: UUID?) async {
+        switch mode {
+        case .moveToTrash:
+            let task = performLocalMoveToTrash(entries, targetPaneID: targetPaneID)
+            await task.value
+        case .deleteImmediately:
+            let task = performDirectDelete(entries, targetPaneID: targetPaneID)
+            await task.value
+        }
+    }
+
+    private func presentBlockedAppsNotice(_ blockedPlans: [AppUninstallPlan]) {
+        let hasSelf = blockedPlans.contains { $0.app.protection == .runningSelf }
+        let title =
+            hasSelf
+            ? GotooL10n.text("appUninstall.blocked.selfTitle", defaultValue: "Cannot Uninstall Gotoo")
+            : GotooL10n.text("appUninstall.blocked.sipTitle", defaultValue: "Protected by macOS")
+        let names = blockedPlans.map(\.app.displayName).joined(separator: ", ")
+        let message =
+            hasSelf
+            ? GotooL10n.text(
+                "appUninstall.blocked.selfMessage",
+                defaultValue: "Gotoo cannot uninstall itself while running. Quit Gotoo first and remove it from Finder."
+            )
+            : String(
+                format: GotooL10n.text(
+                    "appUninstall.blocked.sipMessage",
+                    defaultValue: "%@ is protected by macOS System Integrity Protection and cannot be removed."
+                ),
+                names
+            )
+        state.setStatus(message, severity: .info)
+        WindowSheetCoordinator.inform(
+            in: window,
+            title: title,
+            message: message,
+            okTitle: GotooL10n.text("common.ok", defaultValue: "OK"),
+            style: .informational
+        )
+    }
+
+    private func presentAppManagementPermissionAlert(for results: [AppUninstallResult]) {
+        let blockedNames = results.filter(\.needsAppManagementPermission).map(\.appDisplayName).joined(separator: ", ")
+        let title = GotooL10n.text("appUninstall.permission.title", defaultValue: "App Management Permission Required")
+        let message = String(
+            format: GotooL10n.text(
+                "appUninstall.permission.message",
+                defaultValue:
+                    "macOS blocked removal of %@. Enable Gotoo in System Settings > Privacy & Security > App Management, then try again."
+            ),
+            blockedNames.isEmpty ? "the app" : blockedNames
+        )
+        let settingsAction = StatusAction(
+            title: GotooL10n.text("appUninstall.permission.openSettings", defaultValue: "Open App Management Settings")
+        ) {
+            FileService.openAppManagementSettings()
+        }
+        state.setStatus(message, severity: .error, action: settingsAction)
+
+        guard
+            let hostWindow = window
+                ?? NSApp?.keyWindow
+                ?? NSApp?.mainWindow
+                ?? NSApp?.windows.first(where: { $0.isVisible && !$0.isSheet && $0.attachedSheet == nil })
+        else {
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        let openBtn = alert.addButton(
+            withTitle: GotooL10n.text("appUninstall.permission.openSettings", defaultValue: "Open App Management Settings")
+        )
+        openBtn.keyEquivalent = "\r"
+        let okBtn = alert.addButton(withTitle: GotooL10n.text("common.ok", defaultValue: "OK"))
+        okBtn.keyEquivalent = "\u{1b}"
+        alert.window.appearance = AppState.shared.resolvedTheme.appearance
+        alert.beginSheetModal(for: hostWindow) { response in
+            if response == .alertFirstButtonReturn {
+                FileService.openAppManagementSettings()
+            }
+        }
     }
 
     public func installSelectedPackages() {
