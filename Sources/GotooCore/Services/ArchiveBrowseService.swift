@@ -1364,37 +1364,58 @@ public enum ArchiveBrowseService {
         return .success(())
     }
 
-    private static func buildFullExtractCommand(
+    internal static func buildFullExtractCommand(
         archiveURL: URL,
         stagingDir: URL,
-        password: String?
+        password: String?,
+        rarToolOverride: ArchiveRarTool? = nil
     ) -> Result<ArchiveCommandSpec, FileOpError> {
         let kind = archiveKind(for: archiveURL)
+        let nonEmptyPassword = password?.isEmpty == false ? password : nil
         switch kind {
         case .rar:
-            guard let rarTool = availableRarTool() else {
+            guard let rarTool = rarToolOverride ?? availableRarTool() else {
                 return .failure(FileOpError(message: missingRarToolMessage))
             }
             switch rarTool {
             case .sevenZZ(let path):
                 var args = ["x", "-y"]
-                args.append(password.map { "-p\($0)" } ?? "-p-")
+                if nonEmptyPassword == nil {
+                    args.append("-p-")
+                }
                 args.append(contentsOf: ["-o\(stagingDir.path)", archiveURL.path])
-                return .success(ArchiveCommandSpec(executableURL: URL(fileURLWithPath: path), arguments: args, captureStdout: false))
+                return .success(
+                    ArchiveCommandSpec(
+                        executableURL: URL(fileURLWithPath: path),
+                        arguments: args,
+                        captureStdout: false,
+                        ptyPassword: nonEmptyPassword.map(ArchivePTYPassword.singlePrompt)
+                    )
+                )
             case .unar(_, let unarPath):
                 var args = ["-f", "-D"]
-                args.append(contentsOf: ["-p", password ?? ""])
+                if nonEmptyPassword == nil {
+                    args.append(contentsOf: ["-p", ""])
+                }
                 args.append(contentsOf: ["-o", stagingDir.path, archiveURL.standardizedFileURL.path])
-                return .success(ArchiveCommandSpec(executableURL: URL(fileURLWithPath: unarPath), arguments: args, captureStdout: false))
+                return .success(
+                    ArchiveCommandSpec(
+                        executableURL: URL(fileURLWithPath: unarPath),
+                        arguments: args,
+                        captureStdout: false,
+                        ptyPassword: nonEmptyPassword.map(ArchivePTYPassword.singlePrompt)
+                    )
+                )
             }
 
         case .zip:
-            if let password, !password.isEmpty {
+            if let nonEmptyPassword {
                 return .success(
                     ArchiveCommandSpec(
                         executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
-                        arguments: ["-o", "-q", "-P", password, "-d", stagingDir.path, archiveURL.path],
-                        captureStdout: false
+                        arguments: ["-o", "-q", "-d", stagingDir.path, archiveURL.path],
+                        captureStdout: false,
+                        ptyPassword: .singlePrompt(nonEmptyPassword)
                     )
                 )
             }
@@ -1407,22 +1428,24 @@ public enum ArchiveBrowseService {
             )
 
         case .sevenZ:
-            if let password, !password.isEmpty, let tool = availableRarTool() {
+            if let nonEmptyPassword, let tool = rarToolOverride ?? availableRarTool() {
                 switch tool {
                 case .sevenZZ(let path):
                     return .success(
                         ArchiveCommandSpec(
                             executableURL: URL(fileURLWithPath: path),
-                            arguments: ["x", "-y", "-p\(password)", "-o\(stagingDir.path)", archiveURL.path],
-                            captureStdout: false
+                            arguments: ["x", "-y", "-o\(stagingDir.path)", archiveURL.path],
+                            captureStdout: false,
+                            ptyPassword: .singlePrompt(nonEmptyPassword)
                         )
                     )
                 case .unar(_, let unarPath):
                     return .success(
                         ArchiveCommandSpec(
                             executableURL: URL(fileURLWithPath: unarPath),
-                            arguments: ["-f", "-D", "-p", password, "-o", stagingDir.path, archiveURL.standardizedFileURL.path],
-                            captureStdout: false
+                            arguments: ["-f", "-D", "-o", stagingDir.path, archiveURL.standardizedFileURL.path],
+                            captureStdout: false,
+                            ptyPassword: .singlePrompt(nonEmptyPassword)
                         )
                     )
                 }
@@ -1446,40 +1469,62 @@ public enum ArchiveBrowseService {
         }
     }
 
-    private static func buildExtractCommand(
+    internal static func buildExtractCommand(
         safePaths: [String],
         archiveURL: URL,
         stagingDir: URL,
-        password: String?
+        password: String?,
+        rarToolOverride: ArchiveRarTool? = nil
     ) -> Result<ArchiveCommandSpec, FileOpError> {
         let kind = archiveKind(for: archiveURL)
+        let nonEmptyPassword = password?.isEmpty == false ? password : nil
         let escapedPaths = safePaths.map(escapeArchiveMemberPattern)
         if kind == .rar {
-            guard let rarTool = availableRarTool() else {
+            guard let rarTool = rarToolOverride ?? availableRarTool() else {
                 return .failure(FileOpError(message: missingRarToolMessage))
             }
             switch rarTool {
             case .sevenZZ(let path):
                 var args = ["x", "-y"]
-                args.append(password.map { "-p\($0)" } ?? "-p-")
+                if nonEmptyPassword == nil {
+                    args.append("-p-")
+                }
                 args.append(contentsOf: ["-o\(stagingDir.path)", archiveURL.path, "--"])
                 args.append(contentsOf: safePaths)
-                return .success(ArchiveCommandSpec(executableURL: URL(fileURLWithPath: path), arguments: args))
+                return .success(
+                    ArchiveCommandSpec(
+                        executableURL: URL(fileURLWithPath: path),
+                        arguments: args,
+                        captureStdout: nonEmptyPassword == nil,
+                        ptyPassword: nonEmptyPassword.map(ArchivePTYPassword.singlePrompt)
+                    )
+                )
             case .unar(_, let unarPath):
                 var args = ["-f", "-D"]
-                args.append(contentsOf: ["-p", password ?? ""])
+                if nonEmptyPassword == nil {
+                    args.append(contentsOf: ["-p", ""])
+                }
                 args.append(contentsOf: ["-o", stagingDir.path, archiveURL.standardizedFileURL.path])
                 args.append(contentsOf: safePaths)
-                return .success(ArchiveCommandSpec(executableURL: URL(fileURLWithPath: unarPath), arguments: args))
+                return .success(
+                    ArchiveCommandSpec(
+                        executableURL: URL(fileURLWithPath: unarPath),
+                        arguments: args,
+                        captureStdout: nonEmptyPassword == nil,
+                        ptyPassword: nonEmptyPassword.map(ArchivePTYPassword.singlePrompt)
+                    )
+                )
             }
         } else if kind == .zip {
-            if let password, !password.isEmpty {
-                var args = ["-o", "-q", "-P", password, "-d", stagingDir.path, archiveURL.path]
+            if let nonEmptyPassword {
+                var args = ["-o", "-q", "-d", stagingDir.path, archiveURL.path]
                 args.append(contentsOf: escapedPaths)
                 return .success(
                     ArchiveCommandSpec(
                         executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
-                        arguments: args
+                        arguments: args,
+                        captureStdout: false,
+                        ptyPassword: .singlePrompt(nonEmptyPassword)
                     )
                 )
             }
@@ -1489,20 +1534,24 @@ public enum ArchiveBrowseService {
                     arguments: ["-xf", archiveURL.path, "-C", stagingDir.path, "--"] + escapedPaths
                 )
             )
-        } else if kind == .sevenZ, let password, !password.isEmpty, let tool = availableRarTool() {
+        } else if kind == .sevenZ, let nonEmptyPassword, let tool = rarToolOverride ?? availableRarTool() {
             switch tool {
             case .sevenZZ(let path):
                 return .success(
                     ArchiveCommandSpec(
                         executableURL: URL(fileURLWithPath: path),
-                        arguments: ["x", "-y", "-p\(password)", "-o\(stagingDir.path)", archiveURL.path, "--"] + safePaths
+                        arguments: ["x", "-y", "-o\(stagingDir.path)", archiveURL.path, "--"] + safePaths,
+                        captureStdout: false,
+                        ptyPassword: .singlePrompt(nonEmptyPassword)
                     )
                 )
             case .unar(_, let unarPath):
                 return .success(
                     ArchiveCommandSpec(
                         executableURL: URL(fileURLWithPath: unarPath),
-                        arguments: ["-f", "-D", "-p", password, "-o", stagingDir.path, archiveURL.standardizedFileURL.path] + safePaths
+                        arguments: ["-f", "-D", "-o", stagingDir.path, archiveURL.standardizedFileURL.path] + safePaths,
+                        captureStdout: false,
+                        ptyPassword: .singlePrompt(nonEmptyPassword)
                     )
                 )
             }
@@ -1600,16 +1649,17 @@ public enum ArchiveBrowseService {
         }
     }
 
-    private enum PreviewPlan: Sendable {
+    internal enum PreviewPlan: Sendable {
         case stream(ArchiveCommandSpec, kind: ArchiveKind?, passwordProvided: Bool)
         case unarStaging(unarPath: String, safePath: String, kind: ArchiveKind?, password: String?)
     }
 
-    private static func preparePreviewPlan(
+    internal static func preparePreviewPlan(
         for entryPath: String,
         in archiveURL: URL,
         maxBytes: Int,
-        password: String?
+        password: String?,
+        rarToolOverride: ArchiveRarTool? = nil
     ) -> Result<PreviewPlan, FileOpError> {
         guard let safe = sanitizeRelativePath(entryPath), maxBytes > 0 else {
             return .failure(FileOpError(message: "无效的归档预览路径"))
@@ -1625,18 +1675,21 @@ public enum ArchiveBrowseService {
             guard !safe.hasPrefix("-") else {
                 return .failure(FileOpError(message: "不支持以 '-' 开头的 RAR 条目路径"))
             }
-            guard let rarTool = availableRarTool() else {
+            guard let rarTool = rarToolOverride ?? availableRarTool() else {
                 return .failure(FileOpError(message: missingRarToolMessage))
             }
             switch rarTool {
             case .sevenZZ(let path):
                 var args = ["x", "-so", "-y"]
-                args.append(validPassword.map { "-p\($0)" } ?? "-p-")
+                if validPassword == nil {
+                    args.append("-p-")
+                }
                 args.append(contentsOf: [archiveURL.path, "--", safe])
                 let spec = ArchiveCommandSpec(
                     executableURL: URL(fileURLWithPath: path),
                     arguments: args,
-                    maxStdoutBytes: maxBytes
+                    maxStdoutBytes: maxBytes,
+                    ptyPassword: validPassword.map(ArchivePTYPassword.singlePrompt)
                 )
                 return .success(.stream(spec, kind: kind, passwordProvided: validPassword != nil))
             case .unar(_, let unarPath):
@@ -1654,26 +1707,24 @@ public enum ArchiveBrowseService {
             if zipContainsEncryptedEntries(at: archiveURL) && validPassword == nil {
                 return .failure(FileOpError.archivePasswordRequired(archiveName: archiveURL.lastPathComponent))
             }
-            var args = ["-p"]
-            if let validPassword {
-                args.append(contentsOf: ["-P", validPassword])
-            }
-            args.append(contentsOf: [archiveURL.path, escapeArchiveMemberPattern(safe)])
+            let args = ["-p", archiveURL.path, escapeArchiveMemberPattern(safe)]
             let spec = ArchiveCommandSpec(
                 executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
                 arguments: args,
-                maxStdoutBytes: maxBytes
+                maxStdoutBytes: maxBytes,
+                ptyPassword: validPassword.map(ArchivePTYPassword.singlePrompt)
             )
             return .success(.stream(spec, kind: kind, passwordProvided: validPassword != nil))
         }
 
-        if kind == .sevenZ, let validPassword, let tool = availableRarTool() {
+        if kind == .sevenZ, let validPassword, let tool = rarToolOverride ?? availableRarTool() {
             switch tool {
             case .sevenZZ(let path):
                 let spec = ArchiveCommandSpec(
                     executableURL: URL(fileURLWithPath: path),
-                    arguments: ["x", "-so", "-y", "-p\(validPassword)", archiveURL.path, "--", safe],
-                    maxStdoutBytes: maxBytes
+                    arguments: ["x", "-so", "-y", archiveURL.path, "--", safe],
+                    maxStdoutBytes: maxBytes,
+                    ptyPassword: .singlePrompt(validPassword)
                 )
                 return .success(.stream(spec, kind: kind, passwordProvided: true))
             case .unar(_, let unarPath):
@@ -1747,6 +1798,27 @@ public enum ArchiveBrowseService {
         }
     }
 
+    internal static func buildUnarPreviewStagingCommand(
+        unarPath: String,
+        safePath: String,
+        archiveURL: URL,
+        stagingDir: URL,
+        password: String?
+    ) -> ArchiveCommandSpec {
+        let nonEmptyPassword = password?.isEmpty == false ? password : nil
+        var args = ["-f", "-D"]
+        if nonEmptyPassword == nil {
+            args.append(contentsOf: ["-p", ""])
+        }
+        args.append(contentsOf: ["-o", stagingDir.path, archiveURL.standardizedFileURL.path, safePath])
+        return ArchiveCommandSpec(
+            executableURL: URL(fileURLWithPath: unarPath),
+            arguments: args,
+            captureStdout: nonEmptyPassword == nil,
+            ptyPassword: nonEmptyPassword.map(ArchivePTYPassword.singlePrompt)
+        )
+    }
+
     private static func previewViaUnarStaging(
         unarPath: String,
         safePath: String,
@@ -1764,9 +1836,12 @@ public enum ArchiveBrowseService {
         }
         defer { try? fm.removeItem(at: stagingDir) }
 
-        let spec = ArchiveCommandSpec(
-            executableURL: URL(fileURLWithPath: unarPath),
-            arguments: ["-f", "-D", "-p", password ?? "", "-o", stagingDir.path, archiveURL.standardizedFileURL.path, safePath]
+        let spec = buildUnarPreviewStagingCommand(
+            unarPath: unarPath,
+            safePath: safePath,
+            archiveURL: archiveURL,
+            stagingDir: stagingDir,
+            password: password
         )
         let output = executeSync(spec)
         if output.terminationStatus != 0 {
@@ -1929,22 +2004,16 @@ public enum ArchiveBrowseService {
             return .failure(FileOpError.from(error, action: "准备 ZIP 临时更新副本"))
         }
 
-        var args = ["-r", "-y", "-q"]
-        if let validPassword {
-            args.append(contentsOf: ["-P", validPassword])
-        }
-        args.append(tempZipURL.path)
-        args.append("--")
-        args.append(contentsOf: relativeTargets)
-
-        let spec = ArchiveCommandSpec(
-            executableURL: URL(fileURLWithPath: "/usr/bin/zip"),
-            arguments: args,
-            currentDirectoryURL: payloadRoot
+        let spec = buildAddEntriesCommandSpec(
+            tempZipURL: tempZipURL,
+            payloadRoot: payloadRoot,
+            relativeTargets: relativeTargets,
+            password: validPassword
         )
         let output = executeSync(spec)
         if output.terminationStatus != 0 {
-            let errText = trimmedUTF8(output.stderr)
+            let rawErr = trimmedUTF8(output.stderr)
+            let errText = validPassword != nil ? FileService.sanitizeZipPTYErrorOutput(rawErr) : rawErr
             return .failure(FileOpError(message: errText.isEmpty ? "向 ZIP 归档添加条目失败（退出码 \(output.terminationStatus)）" : errText))
         }
 
@@ -2109,12 +2178,35 @@ public enum ArchiveBrowseService {
         return escaped
     }
 
-    private static func verifyZipPasswordCommandSpec(
+    internal static func buildAddEntriesCommandSpec(
+        tempZipURL: URL,
+        payloadRoot: URL,
+        relativeTargets: [String],
+        password: String?
+    ) -> ArchiveCommandSpec {
+        let nonEmptyPassword = password?.isEmpty == false ? password : nil
+        var args = ["-r", "-y", "-q"]
+        if nonEmptyPassword != nil {
+            args.append("-e")
+        }
+        args.append(tempZipURL.path)
+        args.append("--")
+        args.append(contentsOf: relativeTargets)
+        return ArchiveCommandSpec(
+            executableURL: URL(fileURLWithPath: "/usr/bin/zip"),
+            arguments: args,
+            currentDirectoryURL: payloadRoot,
+            captureStdout: nonEmptyPassword == nil,
+            ptyPassword: nonEmptyPassword.map(ArchivePTYPassword.confirmPrompt)
+        )
+    }
+
+    internal static func verifyZipPasswordCommandSpec(
         _ password: String,
         for url: URL,
         sampleMember: String?
     ) -> ArchiveCommandSpec {
-        var args = ["-t", "-q", "-P", password, url.path]
+        var args = ["-t", "-q", url.path]
         if let sampleMember, !sampleMember.isEmpty, !sampleMember.hasPrefix("-") {
             args.append(escapeArchiveMemberPattern(sampleMember))
         }
@@ -2122,7 +2214,8 @@ public enum ArchiveBrowseService {
             executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
             arguments: args,
             environment: nil,
-            captureStdout: false
+            captureStdout: false,
+            ptyPassword: .singlePrompt(password)
         )
     }
 
@@ -2359,31 +2452,49 @@ public enum ArchiveBrowseService {
         let linkTarget: String?
     }
 
-    private enum RarListBackend: Sendable {
+    internal enum RarListBackend: Sendable, Equatable {
         case lsar
         case sevenZZ
     }
 
-    private static func buildRarListCommand(
+    internal static func buildRarListCommand(
         for url: URL,
-        password: String?
+        password: String?,
+        rarToolOverride: ArchiveRarTool? = nil
     ) -> Result<(spec: ArchiveCommandSpec, backend: RarListBackend), FileOpError> {
-        guard let rarTool = availableRarTool() else {
+        guard let rarTool = rarToolOverride ?? availableRarTool() else {
             return .failure(FileOpError(message: missingRarToolMessage))
         }
+        let nonEmptyPassword = password?.isEmpty == false ? password : nil
         switch rarTool {
         case .unar(let lsarPath, _):
-            var args = ["-j"]
-            if let password, !password.isEmpty {
-                args.append(contentsOf: ["-p", password])
-            }
-            args.append(url.standardizedFileURL.path)
-            return .success((ArchiveCommandSpec(executableURL: URL(fileURLWithPath: lsarPath), arguments: args), .lsar))
+            let args = ["-j", url.standardizedFileURL.path]
+            return .success(
+                (
+                    ArchiveCommandSpec(
+                        executableURL: URL(fileURLWithPath: lsarPath),
+                        arguments: args,
+                        ptyPassword: nonEmptyPassword.map(ArchivePTYPassword.singlePrompt)
+                    ),
+                    .lsar
+                )
+            )
         case .sevenZZ(let path):
             var args = ["l", "-slt", "-ba"]
-            args.append(password.map { "-p\($0)" } ?? "-p-")
+            if nonEmptyPassword == nil {
+                args.append("-p-")
+            }
             args.append(url.path)
-            return .success((ArchiveCommandSpec(executableURL: URL(fileURLWithPath: path), arguments: args), .sevenZZ))
+            return .success(
+                (
+                    ArchiveCommandSpec(
+                        executableURL: URL(fileURLWithPath: path),
+                        arguments: args,
+                        ptyPassword: nonEmptyPassword.map(ArchivePTYPassword.singlePrompt)
+                    ),
+                    .sevenZZ
+                )
+            )
         }
     }
 
@@ -2705,7 +2816,20 @@ public enum ArchiveBrowseService {
         }
     }
 
-    private struct ArchiveCommandSpec: Sendable {
+    internal struct ArchivePTYPassword: Sendable, Equatable {
+        let password: String
+        let mode: SubprocessRunner.PTYPasswordMode
+
+        static func singlePrompt(_ password: String) -> ArchivePTYPassword {
+            ArchivePTYPassword(password: password, mode: .singlePrompt)
+        }
+
+        static func confirmPrompt(_ password: String) -> ArchivePTYPassword {
+            ArchivePTYPassword(password: password, mode: .confirmPrompt)
+        }
+    }
+
+    internal struct ArchiveCommandSpec: Sendable {
         let executableURL: URL
         let arguments: [String]
         let environment: [String: String]?
@@ -2714,6 +2838,7 @@ public enum ArchiveBrowseService {
         let captureStderr: Bool
         let useNullStdin: Bool
         let maxStdoutBytes: Int?
+        let ptyPassword: ArchivePTYPassword?
 
         init(
             executableURL: URL,
@@ -2723,7 +2848,8 @@ public enum ArchiveBrowseService {
             captureStdout: Bool = true,
             captureStderr: Bool = true,
             useNullStdin: Bool = true,
-            maxStdoutBytes: Int? = nil
+            maxStdoutBytes: Int? = nil,
+            ptyPassword: ArchivePTYPassword? = nil
         ) {
             self.executableURL = executableURL
             self.arguments = arguments
@@ -2733,6 +2859,7 @@ public enum ArchiveBrowseService {
             self.captureStderr = captureStderr
             self.useNullStdin = useNullStdin
             self.maxStdoutBytes = maxStdoutBytes
+            self.ptyPassword = ptyPassword
         }
     }
 
@@ -2800,6 +2927,41 @@ public enum ArchiveBrowseService {
         _ spec: ArchiveCommandSpec,
         beforeRun: (@Sendable (Process) -> Void)? = nil
     ) -> ArchiveProcessOutput {
+        if let ptyPassword = spec.ptyPassword {
+            do {
+                let request = SubprocessRunner.PTYPasswordRequest(
+                    executableURL: spec.executableURL,
+                    arguments: spec.arguments,
+                    password: ptyPassword.password,
+                    mode: ptyPassword.mode,
+                    environment: spec.environment,
+                    currentDirectoryURL: spec.currentDirectoryURL,
+                    captureStdout: spec.captureStdout,
+                    maxStdoutBytes: spec.maxStdoutBytes,
+                    beforeRun: beforeRun
+                )
+                let result = try SubprocessRunner.runWithPTYPassword(request)
+                if result.timedOutWaitingForPrompt {
+                    return ArchiveProcessOutput(
+                        terminationStatus: -1,
+                        terminationReason: .uncaughtSignal,
+                        stdout: result.stdout,
+                        stderr: Data("Timed out waiting for archive password prompt".utf8)
+                    )
+                }
+                return ArchiveProcessOutput(
+                    terminationStatus: result.terminationStatus,
+                    terminationReason: result.terminationReason,
+                    stdout: result.stdout,
+                    stderr: result.stderr,
+                    cancelled: result.cancelled,
+                    truncatedStdout: result.truncatedStdout
+                )
+            } catch {
+                return ArchiveProcessOutput(terminationStatus: -1, launchError: error)
+            }
+        }
+
         if let maxBytes = spec.maxStdoutBytes {
             return runCappedSyncProcess(spec, maxBytes: maxBytes)
         }
@@ -2846,6 +3008,27 @@ public enum ArchiveBrowseService {
     private static func executeAsync(_ spec: ArchiveCommandSpec) async -> ArchiveProcessOutput {
         if Task.isCancelled {
             return ArchiveProcessOutput(terminationStatus: -1, cancelled: true)
+        }
+        if let ptyPassword = spec.ptyPassword {
+            let res = await AsyncProcessRunner.runWithPTYPassword(
+                executableURL: spec.executableURL,
+                arguments: spec.arguments,
+                password: ptyPassword.password,
+                mode: ptyPassword.mode,
+                environment: spec.environment,
+                currentDirectoryURL: spec.currentDirectoryURL,
+                captureStdout: spec.captureStdout,
+                maxStdoutBytes: spec.maxStdoutBytes
+            )
+            let stderrData = res.timedOut ? Data("Timed out waiting for archive password prompt".utf8) : res.stderr
+            return ArchiveProcessOutput(
+                terminationStatus: res.timedOut ? -1 : res.terminationStatus,
+                stdout: res.stdout,
+                stderr: stderrData,
+                cancelled: res.cancelled || Task.isCancelled,
+                truncatedStdout: res.truncatedStdout,
+                launchError: res.launchError
+            )
         }
         let res = await AsyncProcessRunner.run(
             executableURL: spec.executableURL,
