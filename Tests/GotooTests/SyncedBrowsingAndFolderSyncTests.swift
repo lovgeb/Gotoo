@@ -10,8 +10,10 @@ private final class SnapshotCountingEndpoint: SyncEndpoint, @unchecked Sendable 
     let displayName: String
     let displayPath: String
     var localRootURL: URL? { nil }
+    let deletionBehavior: SyncEndpointDeletionBehavior
     let requiresSnapshotForReadOrDelete: Bool
     let maxConcurrentOperations: Int
+    private let listSnapshotsError: (any Error)?
     private var files: [String: (data: Data, modified: Date, remoteID: String?)]
     private var _listSnapshotsCalls = 0
     private var _readCalls = 0
@@ -26,14 +28,18 @@ private final class SnapshotCountingEndpoint: SyncEndpoint, @unchecked Sendable 
     init(
         name: String,
         path: String,
+        deletionBehavior: SyncEndpointDeletionBehavior = .permanentDelete,
         requiresSnapshotForReadOrDelete: Bool = true,
         maxConcurrentOperations: Int = 2,
+        listSnapshotsError: (any Error)? = nil,
         initialFiles: [String: (Data, Date, String?)] = [:]
     ) {
         self.displayName = name
         self.displayPath = path
+        self.deletionBehavior = deletionBehavior
         self.requiresSnapshotForReadOrDelete = requiresSnapshotForReadOrDelete
         self.maxConcurrentOperations = maxConcurrentOperations
+        self.listSnapshotsError = listSnapshotsError
         self.files = initialFiles
     }
 
@@ -47,6 +53,10 @@ private final class SnapshotCountingEndpoint: SyncEndpoint, @unchecked Sendable 
     ) async throws -> [String: SyncFileSnapshot] {
         if isCancelled() || Task.isCancelled {
             throw FileOpError(message: "Cancelled")
+        }
+        if let listSnapshotsError {
+            lock.withLock { _listSnapshotsCalls += 1 }
+            throw listSnapshotsError
         }
         return lock.withLock {
             _listSnapshotsCalls += 1
@@ -839,5 +849,413 @@ struct SyncedBrowsingAndFolderSyncTests {
         }
 
         #expect(prunedDuration < unprunedDuration)
+    }
+
+    // MARK: - 6. Endpoint-Aware Deletion Semantics, Confirmation Sheet, Cancellation Rescan & Error Mapping
+
+    @MainActor
+    @Test("SyncEndpoint deletionBehavior and row action dropdown labels match local, cloud, SFTP, and WebDAV semantics")
+    func endpointAwareDeletionBehaviorsAndRowActionLabels() {
+        let localDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-del-label-local-\(UUID().uuidString)", isDirectory: true)
+        let localEndpoint = LocalSyncEndpoint(rootURL: localDir)
+        let cloudAccount = CloudDriveAccount(provider: .googleDrive, displayName: "Cloud Drive")
+        let cloudEndpoint = CloudSyncEndpoint(
+            account: cloudAccount,
+            rootFolderID: "root",
+            service: CloudDriveService()
+        )
+        let sftpConfig = ServerConnectionConfig(
+            name: "Prod SFTP",
+            kind: .sftp,
+            host: "sftp.example.com",
+            basePath: "/srv/site"
+        )
+        let sftpEndpoint = SFTPSyncEndpoint(config: sftpConfig, basePath: "/srv/site", password: nil)
+        let webdavConfig = ServerConnectionConfig(
+            name: "Docs WebDAV",
+            kind: .webdav,
+            host: "dav.example.com",
+            basePath: "/docs"
+        )
+        let webdavEndpoint = WebDAVSyncEndpoint(config: webdavConfig, basePath: "/docs", password: nil)
+
+        #expect(localEndpoint.deletionBehavior == .localTrash)
+        #expect(cloudEndpoint.deletionBehavior == .cloudTrash)
+        #expect(sftpEndpoint.deletionBehavior == .permanentDelete)
+        #expect(webdavEndpoint.deletionBehavior == .permanentDelete)
+
+        #expect(
+            FolderSyncAction.trashRight.localizedTitle(
+                leftDeletionBehavior: .localTrash,
+                rightDeletionBehavior: .localTrash
+            ) == GotooL10n.text("enum.folderSyncAction.trashRight", defaultValue: "Move Right to Trash")
+        )
+        #expect(
+            FolderSyncAction.trashLeft.localizedTitle(
+                leftDeletionBehavior: .cloudTrash,
+                rightDeletionBehavior: .localTrash
+            ) == GotooL10n.text("enum.folderSyncAction.cloudTrashLeft", defaultValue: "Move Left to Cloud Trash")
+        )
+        #expect(
+            FolderSyncAction.trashRight.localizedTitle(
+                leftDeletionBehavior: .localTrash,
+                rightDeletionBehavior: .cloudTrash
+            ) == GotooL10n.text("enum.folderSyncAction.cloudTrashRight", defaultValue: "Move Right to Cloud Trash")
+        )
+        #expect(
+            FolderSyncAction.trashRight.localizedTitle(
+                leftDeletionBehavior: .localTrash,
+                rightDeletionBehavior: .permanentDelete
+            ) == GotooL10n.text("enum.folderSyncAction.permanentDeleteRight", defaultValue: "Permanently Delete Right")
+        )
+        #expect(
+            FolderSyncAction.trashLeft.localizedTitle(
+                leftDeletionBehavior: .permanentDelete,
+                rightDeletionBehavior: .localTrash
+            ) == GotooL10n.text("enum.folderSyncAction.permanentDeleteLeft", defaultValue: "Permanently Delete Left")
+        )
+
+        let sampleItem = FolderSyncItem(
+            id: "stale.txt",
+            relativePath: "stale.txt",
+            status: .onlyRight,
+            action: .trashRight,
+            isIncluded: true,
+            leftSize: nil,
+            rightSize: 16,
+            leftModified: nil,
+            rightModified: Date()
+        )
+
+        let cloudController = FolderSyncWindowController(
+            leftEndpoint: localEndpoint,
+            rightEndpoint: cloudEndpoint
+        )
+        defer { cloudController.window?.close() }
+        cloudController.cancelActiveOperation()
+        cloudController.setItemsForTesting([sampleItem])
+        let cloudTitles = cloudController.rowActionTitlesForTesting(at: 0)
+        #expect(cloudTitles.contains(GotooL10n.text("enum.folderSyncAction.trashLeft", defaultValue: "Move Left to Trash")))
+        #expect(cloudTitles.contains(GotooL10n.text("enum.folderSyncAction.cloudTrashRight", defaultValue: "Move Right to Cloud Trash")))
+
+        let remoteController = FolderSyncWindowController(
+            leftEndpoint: webdavEndpoint,
+            rightEndpoint: sftpEndpoint
+        )
+        defer { remoteController.window?.close() }
+        remoteController.cancelActiveOperation()
+        remoteController.setItemsForTesting([sampleItem])
+        let remoteTitles = remoteController.rowActionTitlesForTesting(at: 0)
+        #expect(remoteTitles.contains(GotooL10n.text("enum.folderSyncAction.permanentDeleteLeft", defaultValue: "Permanently Delete Left")))
+        #expect(remoteTitles.contains(GotooL10n.text("enum.folderSyncAction.permanentDeleteRight", defaultValue: "Permanently Delete Right")))
+    }
+
+    @MainActor
+    @Test("FolderSyncWindowController confirms permanent remote deletions on Execute and Retry Failed, and skips confirmation for safe syncs")
+    func folderSyncPermanentDeletionConfirmationSheet() async {
+        let origConfirmHook = WindowSheetCoordinator.confirmHandlerForTesting
+        defer { WindowSheetCoordinator.confirmHandlerForTesting = origConfirmHook }
+
+        let now = Date()
+        let remotePaths = [
+            "a.txt",
+            "b.txt",
+            "c.txt",
+            "d.txt",
+            "e.txt",
+            "f.txt",
+        ]
+        var remoteFiles: [String: (Data, Date, String?)] = [:]
+        for path in remotePaths {
+            remoteFiles[path] = (Data("payload".utf8), now, "id-\(path)")
+        }
+        let left = SnapshotCountingEndpoint(
+            name: "LocalSource",
+            path: "local://source",
+            deletionBehavior: .localTrash,
+            requiresSnapshotForReadOrDelete: false,
+            initialFiles: ["keep.txt": (Data("hello".utf8), now, nil)]
+        )
+        let right = SnapshotCountingEndpoint(
+            name: "Prod SFTP:/srv/app",
+            path: "sftp://prod.example.com/srv/app",
+            deletionBehavior: .permanentDelete,
+            requiresSnapshotForReadOrDelete: false,
+            initialFiles: remoteFiles
+        )
+
+        let controller = FolderSyncWindowController(leftEndpoint: left, rightEndpoint: right)
+        defer { controller.window?.close() }
+        controller.cancelActiveOperation()
+
+        let deleteItems = remotePaths.map { path in
+            FolderSyncItem(
+                id: path,
+                relativePath: path,
+                status: .onlyRight,
+                action: .trashRight,
+                isIncluded: true,
+                leftSize: nil,
+                rightSize: 7,
+                leftModified: nil,
+                rightModified: now
+            )
+        }
+        controller.setItemsForTesting(deleteItems)
+
+        final class ConfirmCallRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _calls: [(title: String, message: String, style: NSAlert.Style, isDestructive: Bool)] = []
+            var calls: [(title: String, message: String, style: NSAlert.Style, isDestructive: Bool)] {
+                lock.withLock { _calls }
+            }
+            func record(title: String, message: String, style: NSAlert.Style, isDestructive: Bool) {
+                lock.withLock {
+                    _calls.append((title, message, style, isDestructive))
+                }
+            }
+            func reset() {
+                lock.withLock { _calls.removeAll() }
+            }
+        }
+
+        let recorder = ConfirmCallRecorder()
+
+        // 1. Cancel aborts permanent remote deletion
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, message, _, _, style, isDestructive in
+            recorder.record(title: title, message: message, style: style, isDestructive: isDestructive)
+            return false
+        }
+        let cancelledRun = await controller.triggerExecuteForTesting()
+        #expect(!cancelledRun)
+        #expect(recorder.calls.count == 1)
+        #expect(recorder.calls[0].style == .warning)
+        #expect(recorder.calls[0].isDestructive)
+        #expect(recorder.calls[0].message.contains("Prod SFTP:/srv/app"))
+        #expect(recorder.calls[0].message.contains("6"))
+        #expect(recorder.calls[0].message.contains("a.txt"))
+        #expect(recorder.calls[0].message.contains("e.txt"))
+        #expect(!recorder.calls[0].message.contains("f.txt"))
+        #expect(right.deleteCalls == 0)
+
+        // 2. Confirm executes permanent remote deletions
+        recorder.reset()
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, message, _, _, style, isDestructive in
+            recorder.record(title: title, message: message, style: style, isDestructive: isDestructive)
+            return true
+        }
+        let confirmedRun = await controller.triggerExecuteForTesting()
+        #expect(confirmedRun)
+        #expect(recorder.calls.count == 1)
+        #expect(right.deleteCalls == 6)
+        controller.cancelActiveOperation()
+
+        // 3. Copy-only and unchecked permanent deletions skip confirmation sheet
+        recorder.reset()
+        let safeItems = [
+            FolderSyncItem(
+                id: "keep.txt",
+                relativePath: "keep.txt",
+                status: .onlyLeft,
+                action: .copyToRight,
+                isIncluded: true,
+                leftSize: 5,
+                rightSize: nil,
+                leftModified: now,
+                rightModified: nil
+            ),
+            FolderSyncItem(
+                id: "ignored.txt",
+                relativePath: "ignored.txt",
+                status: .onlyRight,
+                action: .trashRight,
+                isIncluded: false,
+                leftSize: nil,
+                rightSize: 5,
+                leftModified: nil,
+                rightModified: now
+            ),
+        ]
+        controller.setItemsForTesting(safeItems)
+        let copyOnlyRun = await controller.triggerExecuteForTesting()
+        #expect(copyOnlyRun)
+        #expect(recorder.calls.isEmpty)
+        #expect(right.writeCalls == 1)
+        controller.cancelActiveOperation()
+
+        // 4. Retry Failed with permanent remote deletion also presents destructive confirmation
+        recorder.reset()
+        let retryItem = FolderSyncItem(
+            id: "retry-del.txt",
+            relativePath: "retry-del.txt",
+            status: .onlyRight,
+            action: .trashRight,
+            isIncluded: true,
+            leftSize: nil,
+            rightSize: 4,
+            leftModified: nil,
+            rightModified: now
+        )
+        controller.applyExecutionResultForTesting(
+            FolderSyncExecutionResult(
+                succeeded: 0,
+                failed: 1,
+                cancelled: false,
+                errors: ["retry-del.txt: timeout"],
+                transactionID: nil,
+                failedPaths: ["retry-del.txt"]
+            ),
+            executedItems: [retryItem]
+        )
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, message, _, _, style, isDestructive in
+            recorder.record(title: title, message: message, style: style, isDestructive: isDestructive)
+            return false
+        }
+        let retryCancelled = await controller.triggerRetryFailedForTesting()
+        #expect(!retryCancelled)
+        #expect(recorder.calls.count == 1)
+        #expect(recorder.calls[0].style == .warning)
+        #expect(recorder.calls[0].isDestructive)
+        #expect(recorder.calls[0].message.contains("retry-del.txt"))
+        #expect(right.deleteCalls == 6)
+
+        recorder.reset()
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, message, _, _, style, isDestructive in
+            recorder.record(title: title, message: message, style: style, isDestructive: isDestructive)
+            return true
+        }
+        let retryConfirmed = await controller.triggerRetryFailedForTesting()
+        #expect(retryConfirmed)
+        #expect(recorder.calls.count == 1)
+        #expect(right.deleteCalls == 7)
+        controller.cancelActiveOperation()
+    }
+
+    @MainActor
+    @Test("FolderSyncWindowController cancellation clears retry state and error drawer, preserves summary, and rescans")
+    func folderSyncCancellationClearsRetryStateAndRescans() async {
+        let now = Date()
+        let left = SnapshotCountingEndpoint(
+            name: "Left",
+            path: "local://left",
+            deletionBehavior: .localTrash,
+            requiresSnapshotForReadOrDelete: false,
+            initialFiles: ["a.txt": (Data("1".utf8), now, nil)]
+        )
+        let right = SnapshotCountingEndpoint(
+            name: "Right",
+            path: "local://right",
+            deletionBehavior: .localTrash,
+            requiresSnapshotForReadOrDelete: false,
+            initialFiles: [:]
+        )
+
+        let controller = FolderSyncWindowController(leftEndpoint: left, rightEndpoint: right)
+        defer { controller.window?.close() }
+        for _ in 0..<100 where controller.isSyncOperationActive {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let staleFailedItem = FolderSyncItem(
+            id: "old.txt",
+            relativePath: "old.txt",
+            status: .onlyLeft,
+            action: .copyToRight,
+            isIncluded: true,
+            leftSize: 1,
+            rightSize: nil,
+            leftModified: now,
+            rightModified: nil
+        )
+        controller.applyExecutionResultForTesting(
+            FolderSyncExecutionResult(
+                succeeded: 0,
+                failed: 1,
+                cancelled: false,
+                errors: ["old.txt: previous failure"],
+                transactionID: nil,
+                failedPaths: ["old.txt"]
+            ),
+            executedItems: [staleFailedItem]
+        )
+        #expect(controller.isErrorDrawerExpanded)
+        #expect(controller.retryFailedItemPathsForTesting == ["old.txt"])
+
+        let leftScansBefore = left.listSnapshotsCalls
+        let rightScansBefore = right.listSnapshotsCalls
+
+        controller.applyExecutionResultForTesting(
+            FolderSyncExecutionResult(
+                succeeded: 2,
+                failed: 0,
+                cancelled: true,
+                errors: [],
+                transactionID: nil,
+                failedPaths: []
+            ),
+            executedItems: [staleFailedItem],
+            triggerRescan: true
+        )
+
+        for _ in 0..<100 where controller.isSyncOperationActive {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        #expect(controller.retryFailedItemPathsForTesting.isEmpty)
+        #expect(controller.lastExecutionErrors.isEmpty)
+        #expect(!controller.isErrorDrawerExpanded)
+        #expect(controller.lastExecutionSummaryText == "同步已取消（已完成 2 项）")
+        #expect(left.listSnapshotsCalls == leftScansBefore + 1)
+        #expect(right.listSnapshotsCalls == rightScansBefore + 1)
+    }
+
+    @Test("FolderSyncService maps non-FileOpError fallback snapshot listing errors via UserFacingErrorMapper")
+    func fallbackSnapshotListingErrorsUseUserFacingErrorMapper() async {
+        let now = Date()
+        let rawError = URLError(.timedOut)
+        let expectedMapped = UserFacingErrorMapper.map(rawError).inlineSummary
+
+        let left = SnapshotCountingEndpoint(
+            name: "Local",
+            path: "local://src",
+            deletionBehavior: .localTrash,
+            requiresSnapshotForReadOrDelete: false,
+            initialFiles: [:]
+        )
+        let failingCloud = SnapshotCountingEndpoint(
+            name: "WorkDrive",
+            path: "cloud://work",
+            deletionBehavior: .cloudTrash,
+            requiresSnapshotForReadOrDelete: true,
+            listSnapshotsError: rawError
+        )
+
+        let items = [
+            FolderSyncItem(
+                id: "report.pdf",
+                relativePath: "report.pdf",
+                status: .onlyRight,
+                action: .trashRight,
+                isIncluded: true,
+                leftSize: nil,
+                rightSize: 42,
+                leftModified: nil,
+                rightModified: now
+            )
+        ]
+
+        let result = await FolderSyncService.execute(
+            items: items,
+            left: left,
+            right: failingCloud
+        )
+
+        #expect(!result.cancelled)
+        #expect(result.succeeded == 0)
+        #expect(result.failed == 1)
+        #expect(result.failedPaths == ["report.pdf"])
+        #expect(result.errors == ["WorkDrive: \(expectedMapped)"])
+        #expect(result.errors.first != "WorkDrive: \(rawError.localizedDescription)")
     }
 }

@@ -79,6 +79,34 @@ public enum FolderSyncAction: String, CaseIterable, LegacyRawValueDecodable {
         case .skip: return GotooL10n.text("enum.folderSyncAction.skip", defaultValue: "Skip")
         }
     }
+
+    public func localizedTitle(
+        leftDeletionBehavior: SyncEndpointDeletionBehavior,
+        rightDeletionBehavior: SyncEndpointDeletionBehavior
+    ) -> String {
+        switch self {
+        case .copyToRight, .copyToLeft, .skip:
+            return localizedTitle
+        case .trashRight:
+            switch rightDeletionBehavior {
+            case .localTrash:
+                return GotooL10n.text("enum.folderSyncAction.trashRight", defaultValue: "Move Right to Trash")
+            case .cloudTrash:
+                return GotooL10n.text("enum.folderSyncAction.cloudTrashRight", defaultValue: "Move Right to Cloud Trash")
+            case .permanentDelete:
+                return GotooL10n.text("enum.folderSyncAction.permanentDeleteRight", defaultValue: "Permanently Delete Right")
+            }
+        case .trashLeft:
+            switch leftDeletionBehavior {
+            case .localTrash:
+                return GotooL10n.text("enum.folderSyncAction.trashLeft", defaultValue: "Move Left to Trash")
+            case .cloudTrash:
+                return GotooL10n.text("enum.folderSyncAction.cloudTrashLeft", defaultValue: "Move Left to Cloud Trash")
+            case .permanentDelete:
+                return GotooL10n.text("enum.folderSyncAction.permanentDeleteLeft", defaultValue: "Permanently Delete Left")
+            }
+        }
+    }
 }
 
 public struct FolderSyncOptions: Sendable {
@@ -312,10 +340,17 @@ public actor SyncDirectoryCache {
     }
 }
 
+public enum SyncEndpointDeletionBehavior: Sendable, Equatable {
+    case localTrash
+    case cloudTrash
+    case permanentDelete
+}
+
 public protocol SyncEndpoint: Sendable {
     var displayName: String { get }
     var displayPath: String { get }
     var localRootURL: URL? { get }
+    var deletionBehavior: SyncEndpointDeletionBehavior { get }
     var requiresSnapshotForReadOrDelete: Bool { get }
     var maxConcurrentOperations: Int { get }
     func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot]
@@ -338,6 +373,9 @@ public protocol SyncEndpoint: Sendable {
 }
 
 public extension SyncEndpoint {
+    var deletionBehavior: SyncEndpointDeletionBehavior {
+        localRootURL != nil ? .localTrash : .permanentDelete
+    }
     var requiresSnapshotForReadOrDelete: Bool { false }
     var maxConcurrentOperations: Int { 4 }
 
@@ -427,6 +465,7 @@ public struct LocalSyncEndpoint: SyncEndpoint {
     public var displayName: String { rootURL.lastPathComponent }
     public var displayPath: String { rootURL.path }
     public var localRootURL: URL? { rootURL }
+    public var deletionBehavior: SyncEndpointDeletionBehavior { .localTrash }
     public var maxConcurrentOperations: Int { 6 }
 
     public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
@@ -641,6 +680,7 @@ extension PathBasedRemoteSyncEndpoint {
     public var displayName: String { "\(config.name):\(basePath)" }
     public var displayPath: String { "\(urlScheme)://\(config.host)\(basePath)" }
     public var localRootURL: URL? { nil }
+    public var deletionBehavior: SyncEndpointDeletionBehavior { .permanentDelete }
 
     func remotePath(for relativePath: String) -> String {
         let root = basePath == "/" ? "" : (basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath)
@@ -932,6 +972,7 @@ public struct CloudSyncEndpoint: SyncEndpoint {
     }
 
     public var localRootURL: URL? { nil }
+    public var deletionBehavior: SyncEndpointDeletionBehavior { .cloudTrash }
     public var requiresSnapshotForReadOrDelete: Bool { true }
     public var maxConcurrentOperations: Int { 6 }
 
@@ -1146,7 +1187,8 @@ public enum FolderSyncService {
         } catch let err as FileOpError {
             throw SnapshotListingError(endpointName: endpoint.displayName, message: err.message)
         } catch {
-            throw SnapshotListingError(endpointName: endpoint.displayName, message: error.localizedDescription)
+            let mapped = UserFacingErrorMapper.map(error)
+            throw SnapshotListingError(endpointName: endpoint.displayName, message: mapped.inlineSummary)
         }
     }
 
@@ -1441,7 +1483,7 @@ public enum FolderSyncService {
                         failedPaths: []
                     )
                 }
-                let detail = (error as? FileOpError)?.message ?? error.localizedDescription
+                let detail = (error as? FileOpError)?.message ?? UserFacingErrorMapper.map(error).inlineSummary
                 return FolderSyncExecutionResult(
                     succeeded: 0,
                     failed: active.count,
