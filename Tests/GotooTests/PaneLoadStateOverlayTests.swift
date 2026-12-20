@@ -92,6 +92,24 @@ struct PaneLoadStateOverlayTests {
         #expect(failed.errorMessage == "无法连接到服务器")
         #expect(failed.sanitizedForCopy == failed)
 
+        let archiveURL = URL(fileURLWithPath: "/tmp/sample.zip")
+        let archiveFailed = PaneLoadState.failed(
+            source: .archiveDirectory(archiveURL: archiveURL, internalPath: "docs"),
+            title: "打开压缩包失败",
+            message: "压缩包已损坏",
+            actions: [.retry, .goUp]
+        )
+        #expect(archiveFailed.isFailed)
+        #expect(archiveFailed.errorMessage == "压缩包已损坏")
+        #expect(archiveFailed.sanitizedForCopy == archiveFailed)
+
+        let archiveSearchLoading = PaneLoadState.loading(
+            source: .archiveSearch(archiveURL: archiveURL, internalPath: "", query: "pdf"),
+            message: "正在读取并搜索压缩包…"
+        )
+        #expect(archiveSearchLoading.isLoading)
+        #expect(archiveSearchLoading.sanitizedForCopy == .idle)
+
         #expect(!PaneLoadAction.retry.defaultTitle.isEmpty)
         #expect(!PaneLoadAction.clearSearch.defaultTitle.isEmpty)
         #expect(!PaneLoadAction.reconnectCloud(accountID: accountID).defaultTitle.isEmpty)

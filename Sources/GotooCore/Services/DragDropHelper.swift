@@ -520,19 +520,113 @@ public enum FileDragDrop {
         ) as? [NSFilePromiseReceiver]) ?? []
     }
 
+    internal enum ArchivePromiseWriteOutcome: Equatable, Sendable {
+        case added
+        case cancelled
+        case failed(String)
+    }
+
+    @MainActor
+    private static func resolveArchiveSessionID(for archiveURL: URL) -> UUID? {
+        let stdPath = archiveURL.standardizedFileURL.path
+        if let matchingPane = AppState.activeWindowState.activeTab?.panes.first(where: {
+            $0.activeArchiveURL?.standardizedFileURL.path == stdPath
+        }) {
+            return matchingPane.id
+        }
+        if let matchingSharedPane = AppState.shared.activeTab?.panes.first(where: {
+            $0.activeArchiveURL?.standardizedFileURL.path == stdPath
+        }) {
+            return matchingSharedPane.id
+        }
+        return AppState.activeWindowState.activePane?.id ?? AppState.shared.activePane?.id
+    }
+
+    @MainActor
+    internal static func makeArchiveWritePasswordTaskIfNeeded(
+        for archiveURL: URL,
+        sessionID: UUID?,
+        parentWindow: NSWindow? = nil,
+        passwordStore: ArchiveSessionPasswordStore = .shared
+    ) -> (cachedPassword: String?, promptTask: Task<String?, Never>?) {
+        let stdArchive = archiveURL.standardizedFileURL
+        let resolvedSessionID = sessionID ?? resolveArchiveSessionID(for: stdArchive)
+        let cachedPassword = resolvedSessionID.flatMap {
+            passwordStore.password(for: stdArchive, sessionID: $0)
+        }
+        if cachedPassword == nil && ArchiveBrowseService.zipContainsEncryptedEntries(at: stdArchive) {
+            let hostWindow = parentWindow ?? NSApp?.keyWindow ?? NSApp?.mainWindow
+            let archiveName = stdArchive.lastPathComponent
+            let promptTask = Task { @MainActor in
+                let entered = await ArchivePasswordPromptSheetController.presentSheet(
+                    in: hostWindow,
+                    archiveName: archiveName,
+                    isRetry: false
+                )
+                if let entered, let resolvedSessionID {
+                    passwordStore.setPassword(entered, for: stdArchive, sessionID: resolvedSessionID)
+                }
+                return entered
+            }
+            return (nil, promptTask)
+        }
+        return (cachedPassword, nil)
+    }
+
+    internal static func addStagedFileToArchive(
+        _ fileURL: URL,
+        toZipArchive archiveURL: URL,
+        inInternalDirectory internalDir: String,
+        cachedPassword: String?,
+        promptTask: Task<String?, Never>?
+    ) async -> ArchivePromiseWriteOutcome {
+        let effectivePassword: String?
+        if let promptTask {
+            guard let entered = await promptTask.value else {
+                return .cancelled
+            }
+            effectivePassword = entered
+        } else {
+            effectivePassword = cachedPassword
+        }
+        let addResult = await ArchiveBrowseService.addEntriesAsync(
+            [fileURL],
+            toZipArchive: archiveURL,
+            inInternalDirectory: internalDir,
+            password: effectivePassword
+        )
+        switch addResult {
+        case .success:
+            return .added
+        case .failure(let err):
+            return .failed(err.message)
+        }
+    }
+
     /// 接收拖拽的 FilePromise 并解压至本地目标目录（或写入可写 `.zip` 归档），完成后发送刷新通知。
     @MainActor
     public static func receiveFilePromises(
         _ receivers: [NSFilePromiseReceiver],
-        to destination: URL
+        to destination: URL,
+        sessionID: UUID? = nil,
+        parentWindow: NSWindow? = nil,
+        passwordStore: ArchiveSessionPasswordStore = .shared
     ) -> Bool {
         guard !receivers.isEmpty else { return false }
         if let parsedArchive = ArchiveLocationURL.parse(destination) {
             guard ArchiveBrowseService.isWritableArchive(parsedArchive.archiveURL) else {
                 return false
             }
-            let archiveURL = parsedArchive.archiveURL
+            let archiveURL = parsedArchive.archiveURL.standardizedFileURL
             let internalDir = parsedArchive.internalPath
+            let passwordResolution = makeArchiveWritePasswordTaskIfNeeded(
+                for: archiveURL,
+                sessionID: sessionID,
+                parentWindow: parentWindow,
+                passwordStore: passwordStore
+            )
+            let cachedPassword = passwordResolution.cachedPassword
+            let promptTask = passwordResolution.promptTask
             for receiver in receivers {
                 let stageDir: URL
                 do {
@@ -548,19 +642,29 @@ public enum FileDragDrop {
                     Task {
                         defer { try? FileManager.default.removeItem(at: stageDir) }
                         var errorMessage = error?.localizedDescription
+                        var wasCancelled = false
                         if errorMessage == nil {
-                            let addResult = await ArchiveBrowseService.addEntriesAsync(
-                                [fileURL],
+                            let outcome = await addStagedFileToArchive(
+                                fileURL,
                                 toZipArchive: archiveURL,
-                                inInternalDirectory: internalDir
+                                inInternalDirectory: internalDir,
+                                cachedPassword: cachedPassword,
+                                promptTask: promptTask
                             )
-                            if case .failure(let err) = addResult {
-                                errorMessage = err.message
+                            switch outcome {
+                            case .added:
+                                break
+                            case .cancelled:
+                                wasCancelled = true
+                            case .failed(let message):
+                                errorMessage = message
                             }
                         }
                         await MainActor.run {
                             var userInfo: [String: Any] = ["destination": destination]
-                            if let errorMessage {
+                            if wasCancelled {
+                                userInfo["cancelled"] = true
+                            } else if let errorMessage {
                                 userInfo["error"] = errorMessage
                             }
                             NotificationCenter.default.post(

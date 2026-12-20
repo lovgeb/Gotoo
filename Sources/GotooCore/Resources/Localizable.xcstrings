@@ -1426,6 +1426,54 @@
         }
       }
     },
+    "archive.add.status.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelled adding files to archive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消向压缩包添加文件"
+          }
+        }
+      }
+    },
+    "archive.badge.writableZip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Writable ZIP"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可写 ZIP"
+          }
+        }
+      }
+    },
+    "archive.badge.writableZip.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Writable ZIP archive: drop files to add or press ⌘⌫ to delete entries"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可写 ZIP 归档：支持拖入添加或按 ⌘⌫ 删除条目"
+          }
+        }
+      }
+    },
     "archive.browse.status.selectLocalArchive": {
       "localizations": {
         "en": {
@@ -1454,6 +1502,86 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂不支持浏览该压缩格式，可使用「解压到此处」解包"
+          }
+        }
+      }
+    },
+    "archive.delete.status.readOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This archive format is read-only and entries cannot be deleted"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此归档格式为只读，无法删除条目"
+          }
+        }
+      }
+    },
+    "archive.header.moveDisabledWritableTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direct move from a ZIP archive is not supported; extract or delete entries instead"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂不支持从 ZIP 归档直接移动，请使用解压或删除"
+          }
+        }
+      }
+    },
+    "archive.load.error.notFoundFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive not found: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩包不存在：%@"
+          }
+        }
+      }
+    },
+    "archive.load.error.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to open archive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开压缩包失败"
+          }
+        }
+      }
+    },
+    "archive.load.status.loadingFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading archive: %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取压缩包：%@…"
           }
         }
       }
@@ -1573,6 +1701,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "解锁"
+          }
+        }
+      }
+    },
+    "archive.search.error.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive search failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩包搜索失败"
           }
         }
       }

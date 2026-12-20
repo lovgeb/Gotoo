@@ -36,10 +36,16 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     private let textField = NSTextField(frame: .zero)
     private let ellipsisButton = EllipsisSegmentButton()
     private let readOnlyArchiveBadge = NSTextField.gotooOpticallyCenteredLabel("只读归档", font: DesignTokens.fontMicro(10), alignment: .center)
+    private let writableArchiveBadge = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("archive.badge.writableZip", defaultValue: "Writable ZIP"),
+        font: DesignTokens.fontMicro(10),
+        alignment: .center
+    )
     private var segmentViews: [NSView] = []
     private var truncatedAncestors: [AncestorItem] = []
     private var overflowAncestors: [AncestorItem] = []
     public var isShowingReadOnlyArchiveBadge: Bool { !readOnlyArchiveBadge.isHidden }
+    public var isShowingWritableArchiveBadge: Bool { !writableArchiveBadge.isHidden }
     private var siblingMenuToken: UInt64 = 0
     private var siblingMenuTask: Task<Void, Never>?
     public var onPresentSiblingMenuForTesting: ((NSMenu, NSView) -> Void)?
@@ -62,6 +68,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         ellipsisButton.invalidateIntrinsicContentSize()
         ellipsisButton.needsDisplay = true
         readOnlyArchiveBadge.font = DesignTokens.typography(for: tier).microFont
+        writableArchiveBadge.font = DesignTokens.typography(for: tier).microFont
         for v in segmentViews {
             if let btn = v as? SegmentButton {
                 btn.typographyTier = tier
@@ -150,6 +157,19 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         readOnlyArchiveBadge.setAccessibilityLabel("只读归档")
         readOnlyArchiveBadge.toolTip = "当前正在只读浏览压缩包内容"
         addSubview(readOnlyArchiveBadge)
+
+        writableArchiveBadge.wantsLayer = true
+        writableArchiveBadge.layer?.cornerRadius = 5
+        writableArchiveBadge.layer?.borderWidth = DesignTokens.strokeHairline
+        writableArchiveBadge.isHidden = true
+        writableArchiveBadge.setAccessibilityLabel(
+            GotooL10n.text("archive.badge.writableZip", defaultValue: "Writable ZIP")
+        )
+        writableArchiveBadge.toolTip = GotooL10n.text(
+            "archive.badge.writableZip.tooltip",
+            defaultValue: "Writable ZIP archive: drop files to add or press ⌘⌫ to delete entries"
+        )
+        addSubview(writableArchiveBadge)
     }
 
     public override func layout() {
@@ -181,6 +201,13 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             readOnlyArchiveBadge.textColor = theme.inkSecondary
             readOnlyArchiveBadge.layer?.backgroundColor = theme.warning.withAlphaComponent(theme.isDark ? 0.18 : 0.12).cgColor
             readOnlyArchiveBadge.layer?.borderColor = theme.warning.withAlphaComponent(theme.isDark ? 0.38 : 0.28).cgColor
+            readOnlyArchiveBadge.layer?.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        }
+        if !writableArchiveBadge.isHidden {
+            writableArchiveBadge.textColor = theme.inkSecondary
+            writableArchiveBadge.layer?.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.16 : 0.10).cgColor
+            writableArchiveBadge.layer?.borderColor = theme.accent.withAlphaComponent(theme.isDark ? 0.34 : 0.24).cgColor
+            writableArchiveBadge.layer?.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         }
     }
 
@@ -219,6 +246,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         isEditing = true
         scrollContainer.isHidden = true
         readOnlyArchiveBadge.isHidden = true
+        writableArchiveBadge.isHidden = true
         textField.isHidden = false
         if let url = currentURL, !url.isFileURL {
             textField.stringValue = url.absoluteString
@@ -418,6 +446,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         ellipsisButton.cancelPendingDragHover()
         ellipsisButton.removeFromSuperview()
         readOnlyArchiveBadge.isHidden = true
+        writableArchiveBadge.isHidden = true
 
         guard let url = currentURL else { return }
 
@@ -584,7 +613,9 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
             let archiveRootURL = ArchiveLocationURL.make(archiveURL: parsedArchive.archiveURL, internalPath: "")
             let archiveTitle = parsedArchive.archiveURL.lastPathComponent
-            let archiveTint = AppState.shared.resolvedTheme.warning
+            let isWritableArchive = ArchiveBrowseService.isWritableArchive(parsedArchive.archiveURL)
+            let theme = AppState.shared.resolvedTheme
+            let archiveTint = isWritableArchive ? theme.accent : theme.warning
 
             for item in hostChain {
                 let btn = SegmentButton(title: item.title, url: item.url, isLast: false, hasSiblingMenu: false)
@@ -616,7 +647,8 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
                 segmentViews.append(btn)
             }
 
-            readOnlyArchiveBadge.isHidden = isEditing
+            readOnlyArchiveBadge.isHidden = isEditing || isWritableArchive
+            writableArchiveBadge.isHidden = isEditing || !isWritableArchive
             layoutSegments()
             needsDisplay = true
             return
@@ -686,20 +718,28 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     private func layoutSegments() {
         let rightMargin: CGFloat = 8
         var maxX = max(56, bounds.width - rightMargin)
-        if !readOnlyArchiveBadge.isHidden {
+        let activeBadge: NSTextField? =
+            !readOnlyArchiveBadge.isHidden
+            ? readOnlyArchiveBadge
+            : (!writableArchiveBadge.isHidden ? writableArchiveBadge : nil)
+        if activeBadge !== readOnlyArchiveBadge {
+            readOnlyArchiveBadge.frame = .zero
+        }
+        if activeBadge !== writableArchiveBadge {
+            writableArchiveBadge.frame = .zero
+        }
+        if let badge = activeBadge {
             if bounds.width >= 200 {
-                let badgeFont = readOnlyArchiveBadge.font ?? DesignTokens.fontMicro(10)
-                let textW = ceil((readOnlyArchiveBadge.stringValue as NSString).size(withAttributes: [.font: badgeFont]).width)
+                let badgeFont = badge.font ?? DesignTokens.fontMicro(10)
+                let textW = ceil((badge.stringValue as NSString).size(withAttributes: [.font: badgeFont]).width)
                 let badgeW = max(52, textW + 14)
                 let badgeH = min(20, max(16, bounds.height - 6))
                 let badgeX = max(56, bounds.width - rightMargin - badgeW)
-                readOnlyArchiveBadge.frame = NSRect(x: badgeX, y: floor((bounds.height - badgeH) / 2), width: badgeW, height: badgeH)
+                badge.frame = NSRect(x: badgeX, y: floor((bounds.height - badgeH) / 2), width: badgeW, height: badgeH)
                 maxX = max(56, badgeX - 6)
             } else {
-                readOnlyArchiveBadge.frame = .zero
+                badge.frame = .zero
             }
-        } else {
-            readOnlyArchiveBadge.frame = .zero
         }
         let leftPad: CGFloat = 4
         overflowAncestors.removeAll()
