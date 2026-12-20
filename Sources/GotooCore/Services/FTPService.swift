@@ -790,6 +790,165 @@ public enum FTPService {
         return res
     }
 
+    public static func downloadFTPDirectory(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        to destinationDir: URL,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        inactivityTimeout: TimeInterval = 60,
+        isCancelled: @Sendable () -> Bool = { false },
+        isPaused: @Sendable () -> Bool = { false },
+        waitIfPaused: @Sendable () -> Bool = { true },
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        downloadFTPDirectory(
+            config: config,
+            remotePath: remotePath,
+            to: destinationDir,
+            isCancelled: isCancelled,
+            listDirectory: { dirPath in
+                listFTP(
+                    config: config,
+                    remotePath: dirPath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+            },
+            downloadFile: { fileRemotePath, localURL in
+                downloadFTP(
+                    config: config,
+                    remotePath: fileRemotePath,
+                    to: localURL,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    inactivityTimeout: inactivityTimeout,
+                    isCancelled: isCancelled,
+                    isPaused: isPaused,
+                    waitIfPaused: waitIfPaused,
+                    onProgress: onProgress,
+                    onProcessCreated: onProcessCreated
+                )
+            }
+        )
+    }
+
+    internal static func downloadFTPDirectory(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        to destinationDir: URL,
+        isCancelled: @Sendable () -> Bool = { false },
+        listDirectory: (String) -> Result<[FileEntry], FileOpError>,
+        downloadFile: (String, URL) -> OpResult
+    ) -> OpResult {
+        let normalizedRoot: String
+        switch validateFTPRemotePath(remotePath) {
+        case .success(let valid):
+            normalizedRoot = valid.hasSuffix("/") && valid != "/" ? String(valid.dropLast()) : valid
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: destinationDir, withIntermediateDirectories: true)
+        } catch {
+            return .failure(
+                UserFacingErrorMapper.fileOpError(
+                    from: error,
+                    action: GotooL10n.text("transfer.action.createDownloadDir", defaultValue: "Create download folder")
+                )
+            )
+        }
+
+        var visitedDirectories: Set<String> = []
+        var pendingDirectories: [(remoteDir: String, relativeSegments: [String])] = [(normalizedRoot, [])]
+        var cursor = 0
+
+        while cursor < pendingDirectories.count {
+            if isCancelled() {
+                return .failure(FileOpError(message: GotooL10n.text("ftp.error.directoryDownloadCancelled", defaultValue: "FTP folder download cancelled")))
+            }
+
+            let current = pendingDirectories[cursor]
+            cursor += 1
+
+            let normalizedDir =
+                current.remoteDir.hasSuffix("/") && current.remoteDir != "/"
+                ? String(current.remoteDir.dropLast())
+                : current.remoteDir
+            guard visitedDirectories.insert(normalizedDir).inserted else {
+                continue
+            }
+
+            let listResult = listDirectory(normalizedDir)
+            let items: [FileEntry]
+            switch listResult {
+            case .success(let listed):
+                items = listed
+            case .failure(let err):
+                return .failure(err)
+            }
+
+            for item in items {
+                if isCancelled() {
+                    return .failure(
+                        FileOpError(message: GotooL10n.text("ftp.error.directoryDownloadCancelled", defaultValue: "FTP folder download cancelled"))
+                    )
+                }
+
+                let nextSegments = current.relativeSegments + [item.name]
+                guard
+                    let localTarget = CloudDriveService.sanitizedRelativeURL(
+                        under: destinationDir,
+                        relativeSegments: nextSegments
+                    )
+                else {
+                    continue
+                }
+
+                let rawChildPath: String
+                if !item.url.path.isEmpty {
+                    rawChildPath = item.url.path
+                } else {
+                    rawChildPath = normalizedDir == "/" ? "/\(item.name)" : "\(normalizedDir)/\(item.name)"
+                }
+                guard case .success(let childRemotePath) = validateFTPRemotePath(rawChildPath) else {
+                    continue
+                }
+
+                if item.isDirectory {
+                    if item.isSymlink {
+                        continue
+                    }
+                    do {
+                        try fm.createDirectory(at: localTarget, withIntermediateDirectories: true)
+                    } catch {
+                        return .failure(
+                            UserFacingErrorMapper.fileOpError(
+                                from: error,
+                                action: GotooL10n.text("transfer.action.createLocalDir", defaultValue: "Create local folder")
+                            )
+                        )
+                    }
+                    pendingDirectories.append((childRemotePath, nextSegments))
+                } else {
+                    let fileRes = downloadFile(childRemotePath, localTarget)
+                    if case .failure(let err) = fileRes {
+                        return .failure(err)
+                    }
+                    let sourceURL = buildFTPURL(config: config, remotePath: childRemotePath)
+                    if case .failure(let quarantineError) = FileQuarantine.ensureQuarantined(at: localTarget, sourceURL: sourceURL) {
+                        return .failure(quarantineError)
+                    }
+                }
+            }
+        }
+
+        return .success(())
+    }
+
     public static func uploadFTP(
         localURL: URL,
         config: ServerConnectionConfig,
@@ -1896,17 +2055,56 @@ public enum FTPService {
             .last ?? rawError.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return fallback }
         let lower = cleaned.lowercased()
-        if lower.contains("67") || lower.contains("access denied") || lower.contains("login denied") {
+        if isFTPConnectionLimitError(cleaned) {
+            return GotooL10n.text("ftp.error.connectionLimitRejected", defaultValue: "FTP server rejected concurrent connections")
+        }
+        if lower.contains("(67)") || lower.contains("curl: (67)") || lower.contains("login denied")
+            || (lower.contains("530") && !lower.contains("550"))
+            || (lower.contains("access denied") && !lower.contains("(9)") && !lower.contains("550") && !lower.contains("permission"))
+        {
             return "FTP 登录认证失败：请检查用户名或密码"
         }
-        if lower.contains("could not resolve host") {
+        if lower.contains("(6)") || lower.contains("could not resolve host") {
             return "无法解析 FTP 主机地址"
         }
-        if lower.contains("failed to connect") || lower.contains("connection refused") {
+        if lower.contains("(7)") || lower.contains("failed to connect") || lower.contains("connection refused")
+            || lower.contains("network is unreachable")
+        {
             return "无法连接到 FTP 服务器（端口未开放或服务未启动）"
         }
-        if lower.contains("ssl") || lower.contains("certificate") {
+        if lower.contains("(35)") || lower.contains("(51)") || lower.contains("(60)")
+            || lower.contains("ssl") || lower.contains("certificate") || lower.contains("tls")
+        {
             return "FTPS TLS 证书校验失败（如使用自签名证书请勾选允许不安全 TLS）"
+        }
+        if lower.contains("(28)") || lower.contains("operation timed out") || lower.contains("timed out")
+            || lower.contains("timeout")
+        {
+            return GotooL10n.text("ftp.error.operationTimedOut", defaultValue: "FTP connection or transfer timed out")
+        }
+        if lower.contains("is a directory") || lower.contains("not a regular file") || lower.contains("not a plain file")
+            || lower.contains("cannot retr a directory")
+            || (lower.contains("550") && lower.contains("directory") && !lower.contains("no such file"))
+        {
+            return GotooL10n.text(
+                "ftp.error.directoryTransferUnsupported",
+                defaultValue: "Target is a directory and cannot be transferred as a single file"
+            )
+        }
+        if lower.contains("(9)") || lower.contains("server denied you to change") || lower.contains("permission denied")
+            || lower.contains("550 permission") || lower.contains("553") || lower.contains("not permitted")
+            || lower.contains("read-only")
+        {
+            return GotooL10n.text("ftp.error.permissionDenied", defaultValue: "FTP permission denied for this path or operation")
+        }
+        if lower.contains("(78)") || lower.contains("(19)") || lower.contains("remote file not found")
+            || lower.contains("no such file") || lower.contains("does not exist") || lower.contains("not found")
+            || lower.contains("550 failed to open") || lower.contains("550 can't open") || lower.contains("failed to retrieve")
+        {
+            return GotooL10n.text("ftp.error.pathNotFound", defaultValue: "Remote FTP file or folder does not exist")
+        }
+        if lower.contains("curl:") {
+            return fallback
         }
         return cleaned
     }

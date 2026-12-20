@@ -6089,7 +6089,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if effectiveScope == .remote,
             let serverID = pane.activeServerID,
             let cfg = resolveServerConfig(id: serverID),
-            cfg.kind == .sftp || cfg.kind == .webdav
+            cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp
         {
             let parsed = SearchQuery(rawQuery: trimmed)
             let activeLimit = min(
@@ -11492,7 +11492,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 uncachedTargets.append(.cloud(entry: entry, account: account))
             } else if entry.isRemote, let cfg = resolveRemoteServerConfig(for: entry, pane: pane),
-                cfg.kind == .sftp || cfg.kind == .webdav
+                cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp
             {
                 let key = Self.makeRemotePreviewCacheKey(for: entry, serverID: cfg.id)
                 if RemotePreviewCache.shared.cachedFileURL(key: key) != nil {
@@ -11685,6 +11685,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                     item.bindSubprocess(proc)
                                 }
                             )
+                        case .ftp:
+                            let downloadRes = NetworkService.downloadFTP(
+                                config: config,
+                                remotePath: remotePath,
+                                to: destURL,
+                                password: password,
+                                tailscaleRoute: tailscaleRoute,
+                                isCancelled: { item.isCancelled },
+                                isPaused: { item.isPaused },
+                                waitIfPaused: { item.pauseGate.waitIfPaused() },
+                                onProgress: onProgress,
+                                onProcessCreated: { proc in
+                                    item.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                                }
+                            )
+                            if case .success = downloadRes {
+                                let sourceURL = NetworkService.buildFTPURL(config: config, remotePath: remotePath)
+                                if case .failure(let quarantineError) = FileQuarantine.ensureQuarantined(at: destURL, sourceURL: sourceURL) {
+                                    transferResult = .failure(quarantineError)
+                                } else {
+                                    transferResult = downloadRes
+                                }
+                            } else {
+                                transferResult = downloadRes
+                            }
                         default:
                             transferResult = .failure(FileOpError(message: "当前协议暂不支持快速查看"))
                         }
@@ -13080,6 +13105,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         destinationDir: localTarget,
                         title: "下载目录 \(entry.name)"
                     )
+                } else if entry.isDirectory && cfg.kind == .ftp {
+                    let dirTitle = String(
+                        format: GotooL10n.text("transfer.downloadFolderTitle", defaultValue: "Download folder %@"),
+                        entry.name
+                    )
+                    self.enqueueFTPDirectoryDownload(
+                        config: cfg,
+                        remotePath: remotePath,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute,
+                        destinationDir: localTarget,
+                        title: dirTitle
+                    )
                 } else {
                     self.enqueueRemoteDownload(
                         config: cfg,
@@ -13205,6 +13243,55 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private func enqueueFTPDirectoryDownload(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        destinationDir: URL,
+        title: String
+    ) {
+        _ = TaskQueue.shared.enqueueRemoteTransfer(
+            kind: .download,
+            title: title,
+            destination: destinationDir
+        ) { [weak self] taskItem, onProgress in
+            let res = NetworkService.downloadFTPDirectory(
+                config: config,
+                remotePath: remotePath,
+                to: destinationDir,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                isCancelled: { taskItem.isCancelled },
+                isPaused: { taskItem.isPaused },
+                waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                onProgress: onProgress,
+                onProcessCreated: { proc in
+                    taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                }
+            )
+            let wasCancelled = taskItem.isCancelled
+            Task { @MainActor [weak self] in
+                guard let self, !wasCancelled else { return }
+                switch res {
+                case .success:
+                    let msg = String(
+                        format: GotooL10n.text("transfer.downloadedRemoteFolder", defaultValue: "Downloaded remote folder: %@"),
+                        destinationDir.lastPathComponent
+                    )
+                    self.state.setStatus(msg, severity: .success)
+                case .failure(let err):
+                    let msg = String(
+                        format: GotooL10n.text("transfer.downloadRemoteFolderFailed", defaultValue: "Failed to download remote folder: %@"),
+                        err.message
+                    )
+                    self.state.setStatus(msg, severity: .error)
+                }
+            }
+            return res
+        }
+    }
+
     private func enqueueRemoteDownload(
         config: ServerConnectionConfig,
         remotePath: String,
@@ -13253,21 +13340,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     }
                 )
             case .ftp:
-                res = NetworkService.downloadFTP(
-                    config: config,
-                    remotePath: remotePath,
-                    to: destination,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute,
-                    resumeExisting: resumeExisting,
-                    isCancelled: { taskItem.isCancelled },
-                    isPaused: { taskItem.isPaused },
-                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                    onProgress: onProgress,
-                    onProcessCreated: { proc in
-                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                    }
-                )
+                if isDirectory {
+                    res = NetworkService.downloadFTPDirectory(
+                        config: config,
+                        remotePath: remotePath,
+                        to: destination,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        isCancelled: { taskItem.isCancelled },
+                        isPaused: { taskItem.isPaused },
+                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                        onProgress: onProgress,
+                        onProcessCreated: { proc in
+                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        }
+                    )
+                } else {
+                    res = NetworkService.downloadFTP(
+                        config: config,
+                        remotePath: remotePath,
+                        to: destination,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        resumeExisting: resumeExisting,
+                        isCancelled: { taskItem.isCancelled },
+                        isPaused: { taskItem.isPaused },
+                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                        onProgress: onProgress,
+                        onProcessCreated: { proc in
+                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        }
+                    )
+                }
             default:
                 res = .failure(FileOpError(message: "当前协议请通过访达挂载卷下载"))
             }
@@ -15366,6 +15470,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return WebDAVSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
             case .sftp:
                 return SFTPSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
+            case .ftp:
+                return FTPSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
             default:
                 break
             }
