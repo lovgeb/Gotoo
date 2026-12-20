@@ -24,6 +24,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public let statusBar = StatusBarView(frame: .zero)
     public let bottomAIPanel = BottomAIPanelView(frame: .zero)
     public let palette = CommandPaletteView()
+    public let goToFolderPanel = GoToFolderPanel()
 
     public var appInstallerService: AppInstallerService = .shared
     public var appUninstallService: AppUninstallService = .shared
@@ -2468,6 +2469,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             )
         }
 
+        goToFolderPanel.onNavigate = { [weak self] url in
+            self?.navigate(to: url)
+        }
+        goToFolderPanel.onOpenInNewTab = { [weak self] url in
+            self?.openFolderInNewTab(url)
+        }
+        goToFolderPanel.onConnectServer = { [weak self] serverID in
+            self?.connectSavedServer(id: serverID)
+        }
+        goToFolderPanel.onFallbackFocusRestore = { [weak self] _ in
+            self?.focusActiveFileBrowserPane() ?? false
+        }
+
         indexActivityObserverID = state.aiCoordinator.addIndexActivityObserver { [weak self] active in
             self?.toolbarView.setAIActivity(active)
         }
@@ -2882,6 +2896,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let isMulti = state.activeTab?.isMultiPane == true
         workspaceGrid.applyTheme(isMultiPane: isMulti)
         palette.applyTheme()
+        goToFolderPanel.applyTheme()
         mainSplitView.needsDisplay = true
         contentSplitView.needsDisplay = true
         executionErrorSheet?.applyTheme()
@@ -2896,6 +2911,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             DesignTokens.refreshFonts(in: paletteContent)
         }
         palette.applyTextScale()
+        if let goToFolderContent = goToFolderPanel.contentView {
+            DesignTokens.refreshFonts(in: goToFolderContent)
+        }
+        goToFolderPanel.applyTextScale()
         if includeRegisteredWindows {
             GotooThemeRegistry.shared.applyThemeToAll(refreshFonts: true)
         }
@@ -2905,6 +2924,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         if let paletteRoot = palette.contentView {
             refreshedRoots.insert(ObjectIdentifier(paletteRoot))
+        }
+        if let goToFolderRoot = goToFolderPanel.contentView {
+            refreshedRoots.insert(ObjectIdentifier(goToFolderRoot))
         }
         if let win = executionErrorSheet?.window {
             if let root = win.contentView, refreshedRoots.insert(ObjectIdentifier(root)).inserted {
@@ -2916,7 +2938,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if let root = win.contentView, refreshedRoots.insert(ObjectIdentifier(root)).inserted {
                     DesignTokens.refreshFonts(in: root)
                 }
-                if let responsiveWindow = win as? any TextScaleResponsive, win !== palette {
+                if let responsiveWindow = win as? any TextScaleResponsive, win !== palette, win !== goToFolderPanel {
                     responsiveWindow.applyTextScale()
                 }
                 if let responsiveVC = win.contentViewController as? any TextScaleResponsive {
@@ -14648,6 +14670,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
     }
 
+    public func openGoToFolder(initialInput: String = "") {
+        goToFolderPanel.open(
+            relativeTo: window,
+            activeDirectory: state.activePane?.currentURL,
+            initialInput: initialInput
+        )
+    }
+
+    public func openFolderInNewTab(_ url: URL) {
+        let targetURL = url.isFileURL ? url.standardizedFileURL : url
+        if targetURL.isFileURL {
+            state.recordRecentLocation(targetURL)
+        }
+        _ = state.addTab(url: targetURL)
+        reloadAllVisiblePanes()
+        syncTabBar()
+        syncWorkspace()
+        syncToolbarAndStatus()
+    }
+
     internal func executePaletteCommand(_ cmd: CommandPaletteView.Command) {
         switch cmd.payload {
         case .navigate(let url): navigate(to: url)
@@ -14738,6 +14780,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "openExternalTerminal": openExternalTerminal()
             case "openEditor": openActiveOrSelectionInEditor()
             case "editPath": focusPathEditor()
+            case "goToFolder": openGoToFolder()
             case "refresh": refresh()
             case "toggleSortDirection": toggleSortDirection()
             case "saveSortAsDefault": saveCurrentSortAsDefault()
@@ -16279,6 +16322,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public var currentDedupeWindow: DedupeStudioWindowController? { dedupeWindow }
     public var currentAutoInboxWindow: AutoInboxRulesWindowController? { autoInboxWindow }
     public var paletteForTesting: CommandPaletteView { palette }
+    public var goToFolderPanelForTesting: GoToFolderPanel { goToFolderPanel }
     public var currentCloudDriveWindow: CloudDriveWindowController? { cloudDriveController }
     public var currentServerWindow: ConnectServerWindowController? { serverWindow }
 

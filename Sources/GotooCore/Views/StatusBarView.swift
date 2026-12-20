@@ -454,7 +454,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
             if let completed = PathBarView.completePathPrefix(
                 pathEditor.stringValue,
                 baseURL: currentURL,
-                quickLaunchItems: AppState.shared.settings.quickLaunchItems
+                quickLaunchItems: AppState.shared.settings.quickLaunchItems,
+                includeHiddenFiles: AppState.shared.settings.showHiddenFiles
             ) {
                 pathEditor.stringValue = completed
                 if let editor = window?.fieldEditor(false, for: pathEditor) {
