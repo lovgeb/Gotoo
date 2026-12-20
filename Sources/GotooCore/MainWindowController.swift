@@ -1737,6 +1737,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.onSetRightPanelColumnState = { [weak self] state in self?.setRightPanelColumnState(state) }
         toolbarView.onToggleSyncBrowsing = { [weak self] in self?.state.toggleSyncBrowsing() }
         toolbarView.onToggleStash = { [weak self] in self?.toggleStashShelf() }
+        toolbarView.onShare = { [weak self] anchor in self?.shareSelected(from: anchor) }
         toolbarView.onTogglePreview = { [weak self] in self?.togglePreview() }
         toolbarView.onToggleRightPlugin = { [weak self] in self?.toggleRightPlugin() }
         toolbarView.onSelectRightPlugin = { [weak self] id in self?.openRightPanelPlugin(id: id) }
@@ -2379,6 +2380,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.workspaceGrid.disableLiveQuickLookView = disabled
         }
         workspaceGrid.disableLiveQuickLookView = previewPanel.disableLiveQuickLookView
+        previewPanel.onShare = { [weak self] entries, anchor in self?.shareEntries(entries, from: anchor) }
+        previewPanel.onQuickActions = { [weak self] entries, anchor in self?.presentQuickActionsMenu(for: entries, from: anchor) }
 
         rightPanelContainer.pluginHostContext = self
         rightPanelContainer.onModeChanged = { [weak self] mode in
@@ -3104,6 +3107,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let activePane = state.activePane
         let resolvedSuppress = suppressVisualPreviewForGallery ?? (activePane?.viewMode == .gallery)
         let resolvedEntries = entries ?? activePane?.selectedEntries ?? []
+        toolbarView.setCanShareSelection(!QuickActionsService.localMaterializedURLs(from: resolvedEntries).isEmpty)
         previewPanel.setSuppressVisualPreviewForGallery(resolvedSuppress)
         if isPreviewPanelActive {
             if !previewPanel.isPanelActive {
@@ -3390,7 +3394,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             stashCount: state.stashEntries.count,
             rightPanelMode: rightPanelMode,
             rightPanelPlugins: PluginManager.shared.enabledRightPanelPlugins,
-            activeRightPanelPluginID: rightPanelContainer.activePluginID ?? state.settings.pluginSystem.activeRightPanelPluginID
+            activeRightPanelPluginID: rightPanelContainer.activePluginID ?? state.settings.pluginSystem.activeRightPanelPluginID,
+            canShareSelection: !QuickActionsService.localMaterializedURLs(from: activeSelection).isEmpty
         )
         if let pane {
             let searchBackend = pane.searchBackend
@@ -14426,7 +14431,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 openEnclosingFolder(for: entry, in: pid)
             }
         case .share:
-            shareSelected()
+            let anchor = workspaceGrid.activePaneView(for: state.activeTab)?.browserView
+            shareEntries(sel, from: anchor)
+        case .quickAction(let descriptor):
+            runQuickAction(descriptor, on: sel)
+        case .refreshQuickActions:
+            QuickActionsService.shared.refreshExternalActionsAsync(force: true)
         case .showInfo: showInfoDialog()
         case .putBack: putBackSelectedTrashItems(entries: sel)
         case .moveToTrash: moveToTrash(entries: sel)
@@ -15043,10 +15053,34 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    public override func validRequestor(
+        forSendType sendType: NSPasteboard.PasteboardType?,
+        returnType: NSPasteboard.PasteboardType?
+    ) -> Any? {
+        if returnType == nil,
+            let sendType,
+            (sendType == .fileURL || sendType == .string),
+            !QuickActionsService.localMaterializedURLs(from: activeSelection).isEmpty
+        {
+            return self
+        }
+        return super.validRequestor(forSendType: sendType, returnType: returnType)
+    }
+
     public func shareSelected(from anchorView: NSView? = nil) {
-        let localURLs = activeSelection.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+        shareEntries(activeSelection, from: anchorView)
+    }
+
+    public func shareEntries(_ entries: [FileEntry], from anchorView: NSView? = nil) {
+        let localURLs = QuickActionsService.localMaterializedURLs(from: entries)
         guard !localURLs.isEmpty else {
-            state.setStatus("请先选择可共享的本地文件或文件夹", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "status.share.noLocalSelection",
+                    defaultValue: "Select local files or folders to share."
+                ),
+                severity: .info
+            )
             return
         }
         guard
@@ -15057,6 +15091,66 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let picker = NSSharingServicePicker(items: localURLs)
         let rect = NSRect(x: anchor.bounds.midX - 1, y: anchor.bounds.midY - 1, width: 2, height: 2)
         picker.show(relativeTo: rect, of: anchor, preferredEdge: .minY)
+    }
+
+    public func presentQuickActionsMenu(for entries: [FileEntry], from anchorView: NSView) {
+        let localEntries = entries.filter { QuickActionsService.isLocalMaterializedEntry($0) }
+        guard !localEntries.isEmpty else {
+            state.setStatus(
+                GotooL10n.text(
+                    "quickActions.error.noLocalFiles",
+                    defaultValue: "No local files selected."
+                ),
+                severity: .info
+            )
+            return
+        }
+        if let paneID = state.activePane?.id {
+            contextMenuTarget = (paneID, localEntries)
+        }
+        let menu = contextMenuHelper.buildQuickActionsMenu(for: localEntries, triggerRefresh: true)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchorView.bounds.height + 4), in: anchorView)
+    }
+
+    public func runQuickAction(_ action: QuickActionDescriptor, on entries: [FileEntry]) {
+        let localURLs = QuickActionsService.localMaterializedURLs(from: entries)
+        guard !localURLs.isEmpty else {
+            state.setStatus(
+                GotooL10n.text(
+                    "quickActions.error.noLocalFiles",
+                    defaultValue: "No local files selected."
+                ),
+                severity: .info
+            )
+            return
+        }
+        let runningMsg = String(
+            format: GotooL10n.text(
+                "quickActions.status.running",
+                defaultValue: "Running Quick Action \"%@\"…"
+            ),
+            action.title
+        )
+        state.setStatus(runningMsg, severity: .info)
+
+        Task { @MainActor [weak self] in
+            let result = await QuickActionsService.shared.execute(action, on: localURLs)
+            guard let self else { return }
+            self.state.setStatus(result.message, severity: result.succeeded ? .success : .error)
+            let affectedPaths = Set(result.affectedDirectories.map { $0.standardizedFileURL.path })
+            var reloadedAny = false
+            if !affectedPaths.isEmpty, let activeTab = self.state.activeTab {
+                for pane in activeTab.panes where pane.activeServerID == nil && pane.activeCloudAccountID == nil && !pane.isBrowsingArchive {
+                    if affectedPaths.contains(pane.currentURL.standardizedFileURL.path) {
+                        self.reloadPane(pane.id)
+                        reloadedAny = true
+                    }
+                }
+            }
+            if !reloadedAny {
+                self.refresh()
+            }
+        }
     }
 
     private func moveSelectedWithPanel() {
@@ -19889,5 +19983,33 @@ internal struct RemoteDirectoryLoadDescriptor: Equatable, Sendable {
         case .ssh, .smb:
             return nil
         }
+    }
+}
+
+extension MainWindowController: @preconcurrency NSServicesMenuRequestor {
+    @objc public func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        let localURLs = QuickActionsService.localMaterializedURLs(from: activeSelection)
+        guard !localURLs.isEmpty else { return false }
+
+        let wantsFileURL = types.contains(.fileURL)
+        let wantsString = types.contains(.string)
+        guard wantsFileURL || wantsString else { return false }
+
+        pboard.clearContents()
+        var wroteAny = false
+        if wantsFileURL {
+            wroteAny = pboard.writeObjects(localURLs as [NSURL])
+        }
+        if wantsString {
+            let joinedPaths = localURLs.map(\.path).joined(separator: "\n")
+            if !wantsFileURL {
+                pboard.declareTypes([.string], owner: nil)
+                wroteAny = pboard.setString(joinedPaths, forType: .string)
+            } else if pboard.string(forType: .string) == nil {
+                pboard.addTypes([.string], owner: nil)
+                _ = pboard.setString(joinedPaths, forType: .string)
+            }
+        }
+        return wroteAny
     }
 }

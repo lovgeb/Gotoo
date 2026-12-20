@@ -6469,10 +6469,12 @@ struct GotooTests {
         #expect(multiTitles.contains(openWithTitle))
         #expect(multiTitles.contains(GotooL10n.text("contextMenu.batchRename", defaultValue: "Batch Rename…")))
         #expect(multiTitles.contains(String(format: GotooL10n.text("contextMenu.showMultipleInfo", defaultValue: "Get Info (%lld Items)"), Int64(2))))
+        #expect(multiTitles.contains(GotooL10n.text("contextMenu.share", defaultValue: "Share…")))
+        #expect(multiTitles.contains(GotooL10n.text("contextMenu.quickActions", defaultValue: "Quick Actions")))
         if let moreSub = multiMenu.items.first(where: { $0.title == moreActionsTitle })?.submenu {
             let moreTitles = moreSub.items.map(\.title)
             #expect(moreTitles.contains(GotooL10n.text("contextMenu.copyTo", defaultValue: "Copy To…")))
-            #expect(moreTitles.contains(GotooL10n.text("contextMenu.share", defaultValue: "Share…")))
+            #expect(!moreTitles.contains(GotooL10n.text("contextMenu.share", defaultValue: "Share…")))
         } else {
             Issue.record("Expected More Actions submenu for multi-file selection")
         }

@@ -66,6 +66,8 @@ public final class FileContextMenu: NSObject {
         case openEnclosingFolder
         case revealInFinder
         case share
+        case quickAction(QuickActionDescriptor)
+        case refreshQuickActions
         case showInfo
         case putBack
         case moveToTrash
@@ -113,6 +115,9 @@ public final class FileContextMenu: NSObject {
     }
 
     public var onAction: ((ContextAction) -> Void)?
+    public var quickActionsProvider: (([FileEntry]) -> [QuickActionDescriptor]) = { entries in
+        QuickActionsService.shared.availableActions(for: entries)
+    }
 
     public func buildMenu(
         for entries: [FileEntry],
@@ -586,6 +591,17 @@ public final class FileContextMenu: NSObject {
                 enabled: true,
                 actionID: .showInfo
             )
+            let localMaterializedEntries = entries.filter { QuickActionsService.isLocalMaterializedEntry($0) }
+            let hasLocalMaterialized = !localMaterializedEntries.isEmpty
+            add(
+                menu,
+                GotooL10n.text("contextMenu.share", defaultValue: "Share…"),
+                #selector(actShare),
+                enabled: hasLocalMaterialized
+            )
+            if hasLocalMaterialized {
+                addQuickActionsSubmenu(to: menu, entries: localMaterializedEntries)
+            }
 
             menu.addItem(.separator())
             let isTrashSelection =
@@ -1329,10 +1345,79 @@ public final class FileContextMenu: NSObject {
 
         moreSub.addItem(.separator())
         add(moreSub, GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"), #selector(actReveal), enabled: true)
-        add(moreSub, GotooL10n.text("contextMenu.share", defaultValue: "Share…"), #selector(actShare), enabled: true)
 
         moreItem.submenu = moreSub
         menu.addItem(moreItem)
+    }
+
+    public func buildQuickActionsMenu(for entries: [FileEntry], triggerRefresh: Bool = true) -> NSMenu {
+        if triggerRefresh {
+            QuickActionsService.shared.refreshExternalActionsAsync()
+        }
+        let sub = NSMenu(
+            title: GotooL10n.text("contextMenu.quickActions", defaultValue: "Quick Actions")
+        )
+        sub.autoenablesItems = false
+
+        let localEntries = entries.filter { QuickActionsService.isLocalMaterializedEntry($0) }
+        guard !localEntries.isEmpty else {
+            let emptyItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.quickActionsNone", defaultValue: "No Quick Actions Available"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            emptyItem.isEnabled = false
+            sub.addItem(emptyItem)
+            return sub
+        }
+
+        let actions = quickActionsProvider(localEntries)
+        let builtIns = actions.filter { $0.category == .builtIn }
+        let automators = actions.filter { $0.category == .automator }
+        let shortcuts = actions.filter { $0.category == .shortcut }
+
+        func appendSection(_ items: [QuickActionDescriptor]) {
+            guard !items.isEmpty else { return }
+            if !sub.items.isEmpty {
+                sub.addItem(.separator())
+            }
+            for descriptor in items {
+                let item = NSMenuItem(title: descriptor.title, action: #selector(actQuickAction(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = descriptor
+                if let img = NSImage(systemSymbolName: descriptor.symbolName, accessibilityDescription: descriptor.title) {
+                    img.size = NSSize(width: 14, height: 14)
+                    item.image = img
+                }
+                sub.addItem(item)
+            }
+        }
+
+        appendSection(builtIns)
+        appendSection(automators)
+        appendSection(shortcuts)
+
+        if sub.items.isEmpty {
+            let emptyItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.quickActionsNone", defaultValue: "No Quick Actions Available"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            emptyItem.isEnabled = false
+            sub.addItem(emptyItem)
+        }
+
+        return sub
+    }
+
+    private func addQuickActionsSubmenu(to menu: NSMenu, entries: [FileEntry]) {
+        let qaItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.quickActions", defaultValue: "Quick Actions"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        qaItem.submenu = buildQuickActionsMenu(for: entries, triggerRefresh: true)
+        menu.addItem(qaItem)
     }
 
     private func addSortSubmenu(to menu: NSMenu, directory: URL?, pane: PaneState?) {
@@ -1639,6 +1724,11 @@ public final class FileContextMenu: NSObject {
     @objc private func actOpenEnclosingFolder() { onAction?(.openEnclosingFolder) }
     @objc private func actReveal() { onAction?(.revealInFinder) }
     @objc private func actShare() { onAction?(.share) }
+    @objc private func actQuickAction(_ sender: NSMenuItem) {
+        if let descriptor = sender.representedObject as? QuickActionDescriptor {
+            onAction?(.quickAction(descriptor))
+        }
+    }
     @objc private func actShowInfo() { onAction?(.showInfo) }
     @objc private func actPutBack() { onAction?(.putBack) }
     @objc private func actTrash() { onAction?(.moveToTrash) }

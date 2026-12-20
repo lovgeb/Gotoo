@@ -12,6 +12,8 @@ public final class PreviewPanelView: NSView {
     public var onFindSimilar: ((FileEntry) -> Void)?
     public var onDownloadForPreview: ((FileEntry) -> Void)?
     public var onOpenMarkdownEditor: ((URL) -> Void)?
+    public var onShare: (([FileEntry], NSView) -> Void)?
+    public var onQuickActions: (([FileEntry], NSView) -> Void)?
 
     private struct LoadedPreviewState: Equatable {
         let entries: [FileEntry]
@@ -106,6 +108,18 @@ public final class PreviewPanelView: NSView {
     private let tagTokenField = FinderTagTokenField(frame: .zero)
     private var previousCommonTags: [String] = []
     private let actionBar = NSStackView()
+    private let shareBtn = GotooPillButton(
+        title: GotooL10n.text("inspector.action.share", defaultValue: "Share"),
+        symbol: "square.and.arrow.up",
+        style: .neutral,
+        tooltip: GotooL10n.text("inspector.action.shareTooltip", defaultValue: "Share selected items")
+    )
+    private let quickActionsBtn = GotooPillButton(
+        title: GotooL10n.text("inspector.action.quickActions", defaultValue: "Quick Actions"),
+        symbol: "wand.and.stars",
+        style: .neutral,
+        tooltip: GotooL10n.text("inspector.action.quickActionsTooltip", defaultValue: "Run Quick Actions")
+    )
     private let hashBtn = GotooPillButton(title: "哈希", symbol: "number", style: .neutral, tooltip: "哈希 (⌥⌘H)")
     private let similarBtn = GotooPillButton(title: "查找相似", symbol: "sparkles", style: .neutral, tooltip: "查找相似文件")
     private var actionBarHeightConstraints: [NSLayoutConstraint] = []
@@ -195,7 +209,13 @@ public final class PreviewPanelView: NSView {
         if !actionBar.isHidden { frames.append(actionBar.frame) }
         return frames
     }
-    public var isActionBarCompactIconOnly: Bool { hashBtn.compactIconOnly && similarBtn.compactIconOnly }
+    public var isActionBarCompactIconOnly: Bool {
+        shareBtn.compactIconOnly && quickActionsBtn.compactIconOnly && hashBtn.compactIconOnly && similarBtn.compactIconOnly
+    }
+    internal var shareButtonForTesting: GotooPillButton { shareBtn }
+    internal var quickActionsButtonForTesting: GotooPillButton { quickActionsBtn }
+    internal var hashButtonForTesting: GotooPillButton { hashBtn }
+    internal var similarButtonForTesting: GotooPillButton { similarBtn }
     public var isDownloadButtonCompactIconOnlyForTesting: Bool { downloadPreviewBtn.compactIconOnly }
     public var isClearTagButtonCompactIconOnlyForTesting: Bool { clearTagBtn.compactIconOnly }
     public var isMarkdownPreviewActiveForTesting: Bool { activeMarkdownDocument != nil && !codeCard.isHidden }
@@ -583,6 +603,8 @@ public final class PreviewPanelView: NSView {
         actionBar.setContentCompressionResistancePriority(.required, for: .vertical)
         var barHeights: [NSLayoutConstraint] = []
         for (btn, sel) in [
+            (shareBtn, #selector(actShare)),
+            (quickActionsBtn, #selector(actQuickActions)),
             (hashBtn, #selector(actHash)),
             (similarBtn, #selector(actSimilar)),
         ] {
@@ -670,6 +692,8 @@ public final class PreviewPanelView: NSView {
     }
 
     public func refreshShortcutTooltips() {
+        shareBtn.toolTip = GotooL10n.text("inspector.action.shareTooltip", defaultValue: "Share selected items")
+        quickActionsBtn.toolTip = GotooL10n.text("inspector.action.quickActionsTooltip", defaultValue: "Run Quick Actions")
         hashBtn.toolTip = GotooTooltipController.tooltipText("哈希", action: .calcHash)
         similarBtn.toolTip = "查找相似文件"
     }
@@ -1188,7 +1212,7 @@ public final class PreviewPanelView: NSView {
             openWebLinkBtn.horizontalPadding = 8
 
             actionBar.distribution = .fillEqually
-            for btn in [hashBtn, similarBtn] {
+            for btn in [shareBtn, quickActionsBtn, hashBtn, similarBtn] {
                 btn.compactIconOnly = true
                 btn.horizontalPadding = 5
             }
@@ -1208,7 +1232,7 @@ public final class PreviewPanelView: NSView {
             openWebLinkBtn.horizontalPadding = 12
 
             actionBar.distribution = .fillEqually
-            for btn in [hashBtn, similarBtn] {
+            for btn in [shareBtn, quickActionsBtn, hashBtn, similarBtn] {
                 btn.compactIconOnly = false
                 btn.horizontalPadding = 8
             }
@@ -1292,7 +1316,7 @@ public final class PreviewPanelView: NSView {
         refreshTagButtonsAppearance(compact: isCompactInspector)
         tagTokenField.applyTheme()
         updateTagBarEnabled(!FileService.localFileURLs(from: currentEntries).isEmpty)
-        for btn in [downloadPreviewBtn, openWebLinkBtn, clearTagBtn, hashBtn, similarBtn] {
+        for btn in [downloadPreviewBtn, openWebLinkBtn, clearTagBtn, shareBtn, quickActionsBtn, hashBtn, similarBtn] {
             btn.needsDisplay = true
         }
         needsDisplay = true
@@ -1369,6 +1393,8 @@ public final class PreviewPanelView: NSView {
             }
             refreshAdaptiveVerticalLayout()
             updateTagBarEnabled(false)
+            shareBtn.isEnabled = false
+            quickActionsBtn.isEnabled = false
             hashBtn.isEnabled = false
             similarBtn.isEnabled = false
             return
@@ -1409,6 +1435,9 @@ public final class PreviewPanelView: NSView {
             pathRow.setValue(entries[0].parent.map { Self.displayPath(for: $0) } ?? "—")
             setMetaRow(pathRow, dataVisible: true)
             refreshAdaptiveVerticalLayout()
+            let hasLocalMaterialized = !QuickActionsService.localMaterializedURLs(from: entries).isEmpty
+            shareBtn.isEnabled = hasLocalMaterialized
+            quickActionsBtn.isEnabled = hasLocalMaterialized
             hashBtn.isEnabled = false
             similarBtn.isEnabled = false
             return
@@ -1496,6 +1525,9 @@ public final class PreviewPanelView: NSView {
 
         let isUncachedCloudOrRemote = (localMaterializedURL == nil)
 
+        let isLocalMaterialized = QuickActionsService.isLocalMaterializedEntry(entry)
+        shareBtn.isEnabled = isLocalMaterialized
+        quickActionsBtn.isEnabled = isLocalMaterialized
         hashBtn.isEnabled = !entry.isDirectory && (localMaterializedURL != nil)
         similarBtn.isEnabled = !entry.isDirectory && !entry.isRemote
 
@@ -1831,6 +1863,14 @@ public final class PreviewPanelView: NSView {
         onSetTag?(currentEntries, nil)
     }
 
+    @objc private func actShare() {
+        guard !currentEntries.isEmpty else { return }
+        onShare?(currentEntries, shareBtn)
+    }
+    @objc private func actQuickActions() {
+        guard !currentEntries.isEmpty else { return }
+        onQuickActions?(currentEntries, quickActionsBtn)
+    }
     @objc private func actHash() { if let first = currentEntries.first { onCalculateHash?(first) } }
     @objc private func actSimilar() { if let first = currentEntries.first { onFindSimilar?(first) } }
     @objc private func actDownloadForPreview() { if let first = currentEntries.first { onDownloadForPreview?(first) } }

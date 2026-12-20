@@ -41166,6 +41166,380 @@
           }
         }
       }
+    },
+    "menu.app.services": {
+      "comment": "Services submenu title",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Services"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务"
+          }
+        }
+      }
+    },
+    "contextMenu.quickActions": {
+      "comment": "Quick Actions context submenu title",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Actions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速操作"
+          }
+        }
+      }
+    },
+    "contextMenu.quickActionsNone": {
+      "comment": "Placeholder when no quick actions are available",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Quick Actions Available"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无可用快速操作"
+          }
+        }
+      }
+    },
+    "toolbar.share": {
+      "comment": "Toolbar share button tooltip",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享"
+          }
+        }
+      }
+    },
+    "toolbar.shareEllipsis": {
+      "comment": "Toolbar overflow share menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享…"
+          }
+        }
+      }
+    },
+    "inspector.action.share": {
+      "comment": "Inspector share action button title",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享"
+          }
+        }
+      }
+    },
+    "inspector.action.shareTooltip": {
+      "comment": "Inspector share action button tooltip",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share selected items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享所选项目"
+          }
+        }
+      }
+    },
+    "inspector.action.quickActions": {
+      "comment": "Inspector quick actions button title",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Actions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速操作"
+          }
+        }
+      }
+    },
+    "inspector.action.quickActionsTooltip": {
+      "comment": "Inspector quick actions button tooltip",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run Quick Actions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行快速操作"
+          }
+        }
+      }
+    },
+    "status.share.noLocalSelection": {
+      "comment": "Status message when sharing without local selection",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select local files or folders to share."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先选择可共享的本地文件或文件夹。"
+          }
+        }
+      }
+    },
+    "quickActions.createPDF": {
+      "comment": "Built-in Quick Action to create a PDF from selected images or PDFs",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create PDF"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建 PDF"
+          }
+        }
+      }
+    },
+    "quickActions.error.noLocalFiles": {
+      "comment": "Quick Actions error when no local files are selected",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No local files selected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择本地文件。"
+          }
+        }
+      }
+    },
+    "quickActions.error.noLocalImages": {
+      "comment": "Quick Actions error when no local image files are selected",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select local image files for this Quick Action."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请为此快速操作选择本地图像文件。"
+          }
+        }
+      }
+    },
+    "quickActions.error.noPDFSources": {
+      "comment": "Quick Actions error when selected files cannot be converted to PDF",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select one or more local images or PDF files to create a PDF."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择一个或多个本地图像或 PDF 文件以创建 PDF。"
+          }
+        }
+      }
+    },
+    "quickActions.error.writePDFFailed": {
+      "comment": "Quick Actions error when writing generated PDF fails",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not save PDF \"%@\"."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存 PDF“%@”。"
+          }
+        }
+      }
+    },
+    "quickActions.error.actionFailed": {
+      "comment": "Generic Quick Action failure status message",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Action \"%@\" failed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速操作“%@”执行失败。"
+          }
+        }
+      }
+    },
+    "quickActions.error.actionFailedDetail": {
+      "comment": "Quick Action failure status message with error details",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Action \"%@\" failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速操作“%@”执行失败：%@"
+          }
+        }
+      }
+    },
+    "quickActions.error.actionFailedExitCode": {
+      "comment": "Quick Action failure status message with process exit code",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Action \"%@\" failed (exit code %lld)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速操作“%@”执行失败（退出码 %lld）。"
+          }
+        }
+      }
+    },
+    "quickActions.status.running": {
+      "comment": "Status message while running a Quick Action",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running Quick Action \"%@\"…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在运行快速操作“%@”…"
+          }
+        }
+      }
+    },
+    "quickActions.status.completed": {
+      "comment": "Quick Actions status when an Automator workflow or Shortcut finishes",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ran Quick Action \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已运行快速操作“%@”"
+          }
+        }
+      }
+    },
+    "quickActions.status.pdfCreated": {
+      "comment": "Quick Actions status when PDF creation succeeds",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Created PDF \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已创建 PDF“%@”"
+          }
+        }
+      }
+    },
+    "quickActions.status.imageTransformDone": {
+      "comment": "Quick Actions status after completing image transform",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: updated %lld of %lld images"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@：已处理 %lld/%lld 张图片"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
