@@ -342,7 +342,10 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         guard control === pathEditor else { return false }
         if commandSelector == #selector(NSResponder.insertTab(_:)) {
-            if let completed = PathBarView.completePathPrefix(pathEditor.stringValue) {
+            if let completed = PathBarView.completePathPrefix(
+                pathEditor.stringValue,
+                includeHiddenFiles: AppState.shared.settings.showHiddenFiles
+            ) {
                 pathEditor.stringValue = completed
                 if let editor = window?.fieldEditor(false, for: pathEditor) {
                     editor.selectedRange = NSRange(location: (completed as NSString).length, length: 0)

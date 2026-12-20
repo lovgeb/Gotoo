@@ -443,6 +443,17 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("在外部终端中打开当前目录", "使用所选外部终端应用打开当前文件夹", "arrow.up.forward.app", "", "openExternalTerminal"),
             ("在编辑器中打开当前项目", "使用偏好设置中选定的代码/文本编辑器打开", "chevron.left.forwardslash.chevron.right", "", "openEditor"),
             ("前往路径…", "输入绝对路径直达目录", "arrow.turn.down.right", sc(.focusPath), "editPath"),
+            (
+                GotooL10n.text("menu.go.goToFolder", defaultValue: "Go to Folder…", comment: "Go to folder command palette item"),
+                GotooL10n.text(
+                    "commandPalette.action.goToFolder.subtitle",
+                    defaultValue: "Open floating Go to Folder panel with live candidates and recent history",
+                    comment: "Subtitle for Go to Folder command in Command Palette"
+                ),
+                "folder.badge.magnifyingglass",
+                sc(.goToFolder),
+                "goToFolder"
+            ),
             ("刷新当前目录", "重新读取当前窗格文件列表", "arrow.clockwise", sc(.refresh), "refresh"),
         ]
         for (title, sub, icon, shortcutText, key) in actions {
@@ -616,7 +627,35 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 ))
         }
 
-        // 4. 工作区与书签
+        // 4. 最近访问文件夹、工作区与书签
+        let activeEntryPaths = Set(activeEntries.prefix(60).map { $0.url.standardizedFileURL.path })
+        let recentBadge = GotooL10n.text(
+            "commandPalette.recentFolder.badge",
+            defaultValue: "Recent",
+            comment: "Badge for recent folder items in Command Palette"
+        )
+        let recentTitlePrefix = GotooL10n.text(
+            "commandPalette.recentFolder.titlePrefix",
+            defaultValue: "Recent Folder: ",
+            comment: "Title prefix for recent folder items in Command Palette"
+        )
+        var seenRecentPaths = Set<String>()
+        for rawPath in state.settings.recentLocations {
+            let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let url = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath).standardizedFileURL
+            guard !activeEntryPaths.contains(url.path), seenRecentPaths.insert(url.path).inserted else { continue }
+            let name = url.path == "/" ? "/" : url.lastPathComponent
+            let subtitle = PathCompletionEngine.formatPath(url, homeDirectory: home, preferTilde: true, appendTrailingSlash: false)
+            list.append(
+                Command(
+                    title: "\(recentTitlePrefix)\(name)",
+                    subtitle: subtitle,
+                    icon: "clock.arrow.circlepath",
+                    shortcut: recentBadge,
+                    payload: .navigate(url)
+                ))
+        }
         for ws in state.settings.workspaces {
             list.append(Command(title: "工作区：\(ws.name)", subtitle: "恢复 \(ws.tabs.count) 个标签页", icon: ws.iconName, shortcut: "", payload: .workspace(ws.id)))
         }

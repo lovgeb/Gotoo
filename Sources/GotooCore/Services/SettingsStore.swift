@@ -661,12 +661,18 @@ public struct UserSettings: Codable, Sendable {
         hasCompletedPermissionOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedPermissionOnboarding) ?? false
     }
 
-    public mutating func recordRecent(path: String, maxCount: Int = 12) {
-        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+    public static let maxRecentLocationsCount: Int = 50
+
+    public mutating func recordRecent(path: String, maxCount: Int = UserSettings.maxRecentLocationsCount) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        let standardized = URL(fileURLWithPath: expanded).standardizedFileURL.path
         recentLocations.removeAll { $0 == standardized }
         recentLocations.insert(standardized, at: 0)
-        if recentLocations.count > maxCount {
-            recentLocations = Array(recentLocations.prefix(maxCount))
+        let effectiveMax = max(1, maxCount)
+        if recentLocations.count > effectiveMax {
+            recentLocations = Array(recentLocations.prefix(effectiveMax))
         }
     }
 

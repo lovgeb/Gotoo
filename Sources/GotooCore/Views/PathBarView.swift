@@ -277,7 +277,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertTab(_:)) {
-            if let completed = completePathPrefix(textField.stringValue) {
+            if let completed = completePathPrefix(textField.stringValue, includeHiddenFiles: AppState.shared.settings.showHiddenFiles) {
                 textField.stringValue = completed
                 if let editor = window?.fieldEditor(false, for: textField) {
                     editor.selectedRange = NSRange(location: (completed as NSString).length, length: 0)
@@ -317,11 +317,11 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         }
     }
 
-    public func completePathPrefix(_ input: String) -> String? {
-        Self.completePathPrefix(input)
+    public func completePathPrefix(_ input: String, includeHiddenFiles: Bool = false) -> String? {
+        Self.completePathPrefix(input, includeHiddenFiles: includeHiddenFiles)
     }
 
-    public static func completePathPrefix(_ input: String) -> String? {
+    public static func completePathPrefix(_ input: String, includeHiddenFiles: Bool = false) -> String? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let hadTilde = trimmed.hasPrefix("~")
@@ -339,16 +339,21 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             prefix = url.lastPathComponent
         }
 
+        let allowHidden = includeHiddenFiles || prefix.hasPrefix(".")
+        let enumerationOptions: FileManager.DirectoryEnumerationOptions = allowHidden ? [] : [.skipsHiddenFiles]
+
         let candidates =
             (try? fm.contentsOfDirectory(
                 at: searchDir,
                 includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
+                options: enumerationOptions
             ))?.filter { url in
                 let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                 guard isDir else { return false }
+                let name = url.lastPathComponent
+                if !allowHidden && name.hasPrefix(".") { return false }
                 if prefix.isEmpty { return true }
-                return url.lastPathComponent.lowercased().hasPrefix(prefix.lowercased())
+                return name.lowercased().hasPrefix(prefix.lowercased())
             }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending } ?? []
 
         guard !candidates.isEmpty else { return nil }

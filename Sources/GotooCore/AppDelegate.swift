@@ -994,7 +994,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 actionID: .focusPath))
         goMenu.addItem(
             makeItem(
-                GotooL10n.text("menu.go.goToFolder", defaultValue: "Go to Folder…", comment: "Go to folder menu item"), #selector(focusPath), key: "g",
+                GotooL10n.text("menu.go.goToFolder", defaultValue: "Go to Folder…", comment: "Go to folder menu item"), #selector(openGoToFolder), key: "g",
                 mods: [.command, .shift], actionID: .goToFolder))
         goMenu.addItem(
             makeItem(
@@ -1750,6 +1750,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func goTrash() { activeController?.goTrash() }
     @objc private func refresh() { activeController?.refresh() }
     @objc private func focusPath() { activeController?.focusPathEditor() }
+    @objc private func openGoToFolder() { activeController?.openGoToFolder() }
     @objc private func connectServer() { activeController?.showConnectServer() }
     @objc private func connectCloudDrive() { activeController?.openConnectCloudDrive() }
     @objc private func ejectAllAppDiskImages() { activeController?.ejectAllAppDiskImages() }
