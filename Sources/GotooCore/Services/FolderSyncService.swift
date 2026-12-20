@@ -552,56 +552,67 @@ public struct LocalSyncEndpoint: SyncEndpoint {
     }
 }
 
-public struct WebDAVSyncEndpoint: SyncEndpoint {
-    public let config: ServerConnectionConfig
-    public let basePath: String
-    public let password: String?
-    public let tailscaleRoute: TailscaleDialRoute?
-
-    public init(
-        config: ServerConnectionConfig,
-        basePath: String,
-        password: String?,
-        tailscaleRoute: TailscaleDialRoute? = nil
-    ) {
-        self.config = config
-        let trimmed = basePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.basePath = trimmed.isEmpty ? "/" : trimmed
-        self.password = password
-        self.tailscaleRoute = tailscaleRoute
+private func stageRemoteTempFile(
+    prefix: String,
+    relativePath: String,
+    isCancelled: @escaping @Sendable () -> Bool,
+    beforeStage: () throws -> Void = {},
+    download: (_ destinationURL: URL, _ filename: String) async throws -> Void
+) async throws -> URL {
+    if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
+    _ = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
+    try beforeStage()
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    let filename = (relativePath as NSString).lastPathComponent
+    let dest = tempDir.appendingPathComponent(filename.isEmpty ? "file" : filename)
+    do {
+        try await download(dest, filename)
+    } catch {
+        try? FileManager.default.removeItem(at: tempDir)
+        throw error
     }
+    return dest
+}
 
+protocol PathBasedRemoteSyncEndpoint: SyncEndpoint {
+    var config: ServerConnectionConfig { get }
+    var basePath: String { get }
+    var password: String? { get }
+    var tailscaleRoute: TailscaleDialRoute? { get }
+    var urlScheme: String { get }
+    var tempDirPrefix: String { get }
+    var skipSymlinks: Bool { get }
+    func listRemoteDirectory(remotePath: String) async throws -> [FileEntry]
+    func downloadRemoteFile(remotePath: String, to destinationURL: URL) async throws
+    func createRemoteDirectory(remotePath: String) async
+    func uploadRemoteFile(localURL: URL, remotePath: String) async throws
+    func deleteRemoteFile(remotePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws
+}
+
+extension PathBasedRemoteSyncEndpoint {
     public var displayName: String { "\(config.name):\(basePath)" }
-    public var displayPath: String { "webdav://\(config.host)\(basePath)" }
+    public var displayPath: String { "\(urlScheme)://\(config.host)\(basePath)" }
     public var localRootURL: URL? { nil }
-    public var maxConcurrentOperations: Int { 4 }
 
-    private func remotePath(for relativePath: String) -> String {
+    func remotePath(for relativePath: String) -> String {
         let root = basePath == "/" ? "" : (basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath)
         return "\(root)/\(relativePath)"
     }
 
     public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
-        let cfg = config
-        let pwd = password
-        let route = tailscaleRoute
-        let root = basePath
+        let endpoint = self
         return try await FolderSyncService.collectRemoteSnapshotsBFS(
-            rootKey: root,
+            rootKey: basePath,
             concurrencyLimit: maxConcurrentOperations,
             options: options,
+            skipSymlinks: skipSymlinks,
             isCancelled: isCancelled,
             listDirectory: { currentRemotePath in
-                try await NetworkService.listWebDAV(
-                    config: cfg,
-                    remotePath: currentRemotePath,
-                    password: pwd,
-                    tailscaleRoute: route
-                ).get()
+                try await endpoint.listRemoteDirectory(remotePath: currentRemotePath)
             },
             childDirectoryKey: { _, rel in
-                let normalizedRoot = root == "/" ? "" : (root.hasSuffix("/") ? String(root.dropLast()) : root)
-                return "\(normalizedRoot)/\(rel)"
+                endpoint.remotePath(for: rel)
             },
             makeSnapshot: { entry in
                 SyncFileSnapshot(
@@ -614,24 +625,14 @@ public struct WebDAVSyncEndpoint: SyncEndpoint {
 
     public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL {
         _ = snapshot
-        if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
-        _ = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-webdav-sync-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        let filename = (relativePath as NSString).lastPathComponent
-        let dest = tempDir.appendingPathComponent(filename.isEmpty ? "file" : filename)
-        let res = await NetworkService.downloadWebDAV(
-            config: config,
-            remotePath: remotePath(for: relativePath),
-            password: password,
-            to: dest,
-            tailscaleRoute: tailscaleRoute
+        return try await stageRemoteTempFile(
+            prefix: tempDirPrefix,
+            relativePath: relativePath,
+            isCancelled: isCancelled,
+            download: { dest, _ in
+                try await downloadRemoteFile(remotePath: remotePath(for: relativePath), to: dest)
+            }
         )
-        if case .failure(let err) = res {
-            try? FileManager.default.removeItem(at: tempDir)
-            throw err
-        }
-        return dest
     }
 
     public func writeFromLocalFile(
@@ -660,9 +661,7 @@ public struct WebDAVSyncEndpoint: SyncEndpoint {
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
         let segments = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
         if segments.count > 1 {
-            let cfg = config
-            let pwd = password
-            let route = tailscaleRoute
+            let endpoint = self
             var accum = ""
             for dirSeg in segments.dropLast() {
                 if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
@@ -671,53 +670,26 @@ public struct WebDAVSyncEndpoint: SyncEndpoint {
                 if let directoryCache {
                     try await directoryCache.ensurePath(dirRemotePath) {
                         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
-                        _ = await NetworkService.createWebDAVDirectory(
-                            config: cfg,
-                            remotePath: dirRemotePath,
-                            password: pwd,
-                            tailscaleRoute: route
-                        )
+                        await endpoint.createRemoteDirectory(remotePath: dirRemotePath)
                     }
                 } else {
-                    _ = await NetworkService.createWebDAVDirectory(
-                        config: cfg,
-                        remotePath: dirRemotePath,
-                        password: pwd,
-                        tailscaleRoute: route
-                    )
+                    await endpoint.createRemoteDirectory(remotePath: dirRemotePath)
                 }
             }
         }
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
-        let res = await NetworkService.uploadWebDAV(
-            localURL: localURL,
-            config: config,
-            remotePath: remotePath(for: relativePath),
-            password: password,
-            tailscaleRoute: tailscaleRoute
-        )
-        if case .failure(let err) = res {
-            throw err
-        }
+        try await uploadRemoteFile(localURL: localURL, remotePath: remotePath(for: relativePath))
     }
 
     public func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws {
         _ = snapshot
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
         _ = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
-        let res = await NetworkService.deleteWebDAV(
-            config: config,
-            remotePath: remotePath(for: relativePath),
-            password: password,
-            tailscaleRoute: tailscaleRoute
-        )
-        if case .failure(let err) = res {
-            throw err
-        }
+        try await deleteRemoteFile(remotePath: remotePath(for: relativePath), isCancelled: isCancelled)
     }
 }
 
-public struct SFTPSyncEndpoint: SyncEndpoint {
+public struct WebDAVSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
     public let config: ServerConnectionConfig
     public let basePath: String
     public let password: String?
@@ -736,173 +708,158 @@ public struct SFTPSyncEndpoint: SyncEndpoint {
         self.tailscaleRoute = tailscaleRoute
     }
 
-    public var displayName: String { "\(config.name):\(basePath)" }
-    public var displayPath: String { "sftp://\(config.host)\(basePath)" }
-    public var localRootURL: URL? { nil }
+    public var maxConcurrentOperations: Int { 4 }
+
+    var urlScheme: String { "webdav" }
+    var tempDirPrefix: String { "gotoo-webdav-sync-" }
+    var skipSymlinks: Bool { false }
+
+    func listRemoteDirectory(remotePath: String) async throws -> [FileEntry] {
+        try await NetworkService.listWebDAV(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        ).get()
+    }
+
+    func downloadRemoteFile(remotePath: String, to destinationURL: URL) async throws {
+        try await NetworkService.downloadWebDAV(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            to: destinationURL,
+            tailscaleRoute: tailscaleRoute
+        ).get()
+    }
+
+    func createRemoteDirectory(remotePath: String) async {
+        _ = await NetworkService.createWebDAVDirectory(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        )
+    }
+
+    func uploadRemoteFile(localURL: URL, remotePath: String) async throws {
+        try await NetworkService.uploadWebDAV(
+            localURL: localURL,
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        ).get()
+    }
+
+    func deleteRemoteFile(remotePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
+        _ = isCancelled
+        try await NetworkService.deleteWebDAV(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        ).get()
+    }
+}
+
+public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
+    public let config: ServerConnectionConfig
+    public let basePath: String
+    public let password: String?
+    public let tailscaleRoute: TailscaleDialRoute?
+
+    public init(
+        config: ServerConnectionConfig,
+        basePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) {
+        self.config = config
+        let trimmed = basePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.basePath = trimmed.isEmpty ? "/" : trimmed
+        self.password = password
+        self.tailscaleRoute = tailscaleRoute
+    }
+
     public var maxConcurrentOperations: Int { 3 }
 
-    private func remotePath(for relativePath: String) -> String {
-        let root = basePath == "/" ? "" : (basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath)
-        return "\(root)/\(relativePath)"
-    }
+    var urlScheme: String { "sftp" }
+    var tempDirPrefix: String { "gotoo-sftp-sync-" }
+    var skipSymlinks: Bool { true }
 
-    public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
-        let cfg = config
-        let root = basePath
-        let pwd = password
-        let route = tailscaleRoute
-        return try await FolderSyncService.collectRemoteSnapshotsBFS(
-            rootKey: root,
-            concurrencyLimit: maxConcurrentOperations,
-            options: options,
-            skipSymlinks: true,
-            isCancelled: isCancelled,
-            listDirectory: { currentRemotePath in
-                try await Task.detached(priority: .userInitiated) {
-                    try NetworkService.listSFTP(
-                        config: cfg,
-                        remotePath: currentRemotePath,
-                        password: pwd,
-                        tailscaleRoute: route
-                    ).get()
-                }.value
-            },
-            childDirectoryKey: { _, rel in
-                let base = root == "/" ? "" : (root.hasSuffix("/") ? String(root.dropLast()) : root)
-                return "\(base)/\(rel)"
-            },
-            makeSnapshot: { entry in
-                SyncFileSnapshot(
-                    size: max(0, entry.fileSize ?? 0),
-                    modified: entry.modificationDate ?? Date.distantPast
-                )
-            }
-        )
-    }
-
-    public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL {
-        _ = snapshot
-        if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
-        _ = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-sftp-sync-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        let filename = (relativePath as NSString).lastPathComponent
-        let dest = tempDir.appendingPathComponent(filename.isEmpty ? "file" : filename)
-        let rPath = remotePath(for: relativePath)
+    func listRemoteDirectory(remotePath: String) async throws -> [FileEntry] {
         let cfg = config
         let pwd = password
         let route = tailscaleRoute
-        let res = await Task.detached(priority: .userInitiated) {
-            NetworkService.downloadSFTP(
+        return try await Task.detached(priority: .userInitiated) {
+            try NetworkService.listSFTP(
                 config: cfg,
-                remotePath: rPath,
-                to: dest,
+                remotePath: remotePath,
+                password: pwd,
+                tailscaleRoute: route
+            ).get()
+        }.value
+    }
+
+    func downloadRemoteFile(remotePath: String, to destinationURL: URL) async throws {
+        let cfg = config
+        let pwd = password
+        let route = tailscaleRoute
+        try await Task.detached(priority: .userInitiated) {
+            try NetworkService.downloadSFTP(
+                config: cfg,
+                remotePath: remotePath,
+                to: destinationURL,
+                password: pwd,
+                tailscaleRoute: route
+            ).get()
+        }.value
+    }
+
+    func createRemoteDirectory(remotePath: String) async {
+        let cfg = config
+        let pwd = password
+        let route = tailscaleRoute
+        _ = await Task.detached(priority: .userInitiated) {
+            NetworkService.createSFTPDirectory(
+                config: cfg,
+                remotePath: remotePath,
                 password: pwd,
                 tailscaleRoute: route
             )
         }.value
-        if case .failure(let err) = res {
-            try? FileManager.default.removeItem(at: tempDir)
-            throw err
-        }
-        return dest
     }
 
-    public func writeFromLocalFile(
-        _ localURL: URL,
-        relativePath: String,
-        snapshot: SyncFileSnapshot?,
-        isCancelled: @escaping @Sendable () -> Bool
-    ) async throws {
-        try await writeFromLocalFile(
-            localURL,
-            relativePath: relativePath,
-            snapshot: snapshot,
-            directoryCache: nil,
-            isCancelled: isCancelled
-        )
-    }
-
-    public func writeFromLocalFile(
-        _ localURL: URL,
-        relativePath: String,
-        snapshot: SyncFileSnapshot?,
-        directoryCache: SyncDirectoryCache?,
-        isCancelled: @escaping @Sendable () -> Bool
-    ) async throws {
-        _ = snapshot
-        if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
-        let segments = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
-        let rPath = remotePath(for: relativePath)
+    func uploadRemoteFile(localURL: URL, remotePath: String) async throws {
         let cfg = config
         let pwd = password
         let route = tailscaleRoute
-        if segments.count > 1 {
-            var accum = ""
-            for dirSeg in segments.dropLast() {
-                if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
-                accum = accum.isEmpty ? dirSeg : "\(accum)/\(dirSeg)"
-                let dirRemotePath = remotePath(for: accum)
-                if let directoryCache {
-                    try await directoryCache.ensurePath(dirRemotePath) {
-                        if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
-                        _ = await Task.detached(priority: .userInitiated) {
-                            NetworkService.createSFTPDirectory(
-                                config: cfg,
-                                remotePath: dirRemotePath,
-                                password: pwd,
-                                tailscaleRoute: route
-                            )
-                        }.value
-                    }
-                } else {
-                    _ = await Task.detached(priority: .userInitiated) {
-                        NetworkService.createSFTPDirectory(
-                            config: cfg,
-                            remotePath: dirRemotePath,
-                            password: pwd,
-                            tailscaleRoute: route
-                        )
-                    }.value
-                }
-            }
-        }
-        if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
-        let res = await Task.detached(priority: .userInitiated) {
-            NetworkService.uploadSFTP(
+        try await Task.detached(priority: .userInitiated) {
+            try NetworkService.uploadSFTP(
                 localURL: localURL,
                 config: cfg,
-                remotePath: rPath,
+                remotePath: remotePath,
                 password: pwd,
                 tailscaleRoute: route
-            )
+            ).get()
         }.value
-        if case .failure(let err) = res {
-            throw err
-        }
     }
 
-    public func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws {
-        _ = snapshot
-        if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
-        _ = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
-        let rPath = remotePath(for: relativePath)
+    func deleteRemoteFile(remotePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
         let cfg = config
         let pwd = password
         let route = tailscaleRoute
-        let res = await Task.detached(priority: .userInitiated) {
-            NetworkService.deleteSFTP(
+        try await Task.detached(priority: .userInitiated) {
+            try NetworkService.deleteSFTP(
                 config: cfg,
-                remotePath: rPath,
+                remotePath: remotePath,
                 isDirectory: false,
                 password: pwd,
                 tailscaleRoute: route,
                 isCancelled: isCancelled
-            )
+            ).get()
         }.value
-        if case .failure(let err) = res {
-            throw err
-        }
     }
 }
 
@@ -959,27 +916,26 @@ public struct CloudSyncEndpoint: SyncEndpoint {
     }
 
     public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL {
-        if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
-        _ = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
-        guard let fileID = snapshot?.remoteID, !fileID.isEmpty else {
-            throw FileOpError(message: "\(relativePath): 缺少云端文件 ID")
-        }
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-cloud-sync-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        let filename = (relativePath as NSString).lastPathComponent
-        let dest = tempDir.appendingPathComponent(filename.isEmpty ? "file" : filename)
-        let res = await service.downloadFile(
-            account: account,
-            fileID: fileID,
-            filename: filename,
-            mimeType: snapshot?.mimeType,
-            to: dest
+        let fileID = snapshot?.remoteID ?? ""
+        return try await stageRemoteTempFile(
+            prefix: "gotoo-cloud-sync-",
+            relativePath: relativePath,
+            isCancelled: isCancelled,
+            beforeStage: {
+                guard !fileID.isEmpty else {
+                    throw FileOpError(message: "\(relativePath): 缺少云端文件 ID")
+                }
+            },
+            download: { dest, filename in
+                try await service.downloadFile(
+                    account: account,
+                    fileID: fileID,
+                    filename: filename,
+                    mimeType: snapshot?.mimeType,
+                    to: dest
+                ).get()
+            }
         )
-        if case .failure(let err) = res {
-            try? FileManager.default.removeItem(at: tempDir)
-            throw err
-        }
-        return dest
     }
 
     public func writeFromLocalFile(
@@ -2111,81 +2067,58 @@ public enum FolderSyncService {
                 continue
             }
 
+            let actionResult: OpResult?
             switch item.action {
             case .copyToRight:
-                let leftURL: URL
-                switch validateContainedPath(segments: segments, under: resolvedLeftRoot, relativePath: item.relativePath) {
-                case .success(let url):
-                    leftURL = url
-                case .failure(let err):
-                    failed += 1
-                    errors.append(err.message)
-                    failedPaths.append(item.relativePath)
-                    continue
-                }
-                let rightURL: URL
-                switch validateContainedPath(segments: segments, under: resolvedRightRoot, relativePath: item.relativePath) {
-                case .success(let url):
-                    rightURL = url
-                case .failure(let err):
-                    failed += 1
-                    errors.append(err.message)
-                    failedPaths.append(item.relativePath)
-                    continue
-                }
-                switch copyWithOverwriteSafety(
-                    from: leftURL,
-                    sourceRoot: resolvedLeftRoot,
-                    to: rightURL,
-                    targetRoot: resolvedRightRoot,
+                actionResult = executeLocalCopy(
                     segments: segments,
                     relativePath: item.relativePath,
+                    sourceRoot: resolvedLeftRoot,
+                    targetRoot: resolvedRightRoot,
                     txID: txID,
                     ops: &ops,
                     fm: fm,
                     isCancelled: isCancelled
-                ) {
-                case .success:
-                    succeeded += 1
-                case .failure(let err):
-                    failed += 1
-                    errors.append(err.message)
-                    failedPaths.append(item.relativePath)
-                }
+                )
 
             case .copyToLeft:
-                let rightURL: URL
-                switch validateContainedPath(segments: segments, under: resolvedRightRoot, relativePath: item.relativePath) {
-                case .success(let url):
-                    rightURL = url
-                case .failure(let err):
-                    failed += 1
-                    errors.append(err.message)
-                    failedPaths.append(item.relativePath)
-                    continue
-                }
-                let leftURL: URL
-                switch validateContainedPath(segments: segments, under: resolvedLeftRoot, relativePath: item.relativePath) {
-                case .success(let url):
-                    leftURL = url
-                case .failure(let err):
-                    failed += 1
-                    errors.append(err.message)
-                    failedPaths.append(item.relativePath)
-                    continue
-                }
-                switch copyWithOverwriteSafety(
-                    from: rightURL,
-                    sourceRoot: resolvedRightRoot,
-                    to: leftURL,
-                    targetRoot: resolvedLeftRoot,
+                actionResult = executeLocalCopy(
                     segments: segments,
                     relativePath: item.relativePath,
+                    sourceRoot: resolvedRightRoot,
+                    targetRoot: resolvedLeftRoot,
                     txID: txID,
                     ops: &ops,
                     fm: fm,
                     isCancelled: isCancelled
-                ) {
+                )
+
+            case .trashRight:
+                actionResult = executeLocalTrash(
+                    segments: segments,
+                    relativePath: item.relativePath,
+                    targetRoot: resolvedRightRoot,
+                    txID: txID,
+                    ops: &ops,
+                    fm: fm
+                )
+
+            case .trashLeft:
+                actionResult = executeLocalTrash(
+                    segments: segments,
+                    relativePath: item.relativePath,
+                    targetRoot: resolvedLeftRoot,
+                    txID: txID,
+                    ops: &ops,
+                    fm: fm
+                )
+
+            case .skip:
+                actionResult = nil
+            }
+
+            if let actionResult {
+                switch actionResult {
                 case .success:
                     succeeded += 1
                 case .failure(let err):
@@ -2193,73 +2126,6 @@ public enum FolderSyncService {
                     errors.append(err.message)
                     failedPaths.append(item.relativePath)
                 }
-
-            case .trashRight:
-                let rightURL: URL
-                switch validateContainedPath(segments: segments, under: resolvedRightRoot, relativePath: item.relativePath) {
-                case .success(let url):
-                    rightURL = url
-                case .failure(let err):
-                    failed += 1
-                    errors.append(err.message)
-                    failedPaths.append(item.relativePath)
-                    continue
-                }
-                do {
-                    var trashedURL: NSURL?
-                    try fm.trashItem(at: rightURL, resultingItemURL: &trashedURL)
-                    if let trashedPath = trashedURL?.path {
-                        ops.append(
-                            TransactionOpRecord(
-                                txID: txID,
-                                seq: ops.count,
-                                kind: .moveToTrash,
-                                srcPath: rightURL.path,
-                                dstPath: nil,
-                                trashedPath: trashedPath
-                            ))
-                    }
-                    succeeded += 1
-                } catch {
-                    failed += 1
-                    errors.append("\(item.relativePath)：\(UserFacingErrorMapper.map(error).message)")
-                    failedPaths.append(item.relativePath)
-                }
-
-            case .trashLeft:
-                let leftURL: URL
-                switch validateContainedPath(segments: segments, under: resolvedLeftRoot, relativePath: item.relativePath) {
-                case .success(let url):
-                    leftURL = url
-                case .failure(let err):
-                    failed += 1
-                    errors.append(err.message)
-                    failedPaths.append(item.relativePath)
-                    continue
-                }
-                do {
-                    var trashedURL: NSURL?
-                    try fm.trashItem(at: leftURL, resultingItemURL: &trashedURL)
-                    if let trashedPath = trashedURL?.path {
-                        ops.append(
-                            TransactionOpRecord(
-                                txID: txID,
-                                seq: ops.count,
-                                kind: .moveToTrash,
-                                srcPath: leftURL.path,
-                                dstPath: nil,
-                                trashedPath: trashedPath
-                            ))
-                    }
-                    succeeded += 1
-                } catch {
-                    failed += 1
-                    errors.append("\(item.relativePath)：\(UserFacingErrorMapper.map(error).message)")
-                    failedPaths.append(item.relativePath)
-                }
-
-            case .skip:
-                break
             }
         }
 
@@ -2283,6 +2149,79 @@ public enum FolderSyncService {
             transactionID: recordedID,
             failedPaths: failedPaths
         )
+    }
+
+    private static func executeLocalCopy(
+        segments: [String],
+        relativePath: String,
+        sourceRoot: URL,
+        targetRoot: URL,
+        txID: UUID,
+        ops: inout [TransactionOpRecord],
+        fm: FileManager,
+        isCancelled: @Sendable () -> Bool
+    ) -> OpResult {
+        let sourceURL: URL
+        switch validateContainedPath(segments: segments, under: sourceRoot, relativePath: relativePath) {
+        case .success(let url):
+            sourceURL = url
+        case .failure(let err):
+            return .failure(err)
+        }
+        let targetURL: URL
+        switch validateContainedPath(segments: segments, under: targetRoot, relativePath: relativePath) {
+        case .success(let url):
+            targetURL = url
+        case .failure(let err):
+            return .failure(err)
+        }
+        return copyWithOverwriteSafety(
+            from: sourceURL,
+            sourceRoot: sourceRoot,
+            to: targetURL,
+            targetRoot: targetRoot,
+            segments: segments,
+            relativePath: relativePath,
+            txID: txID,
+            ops: &ops,
+            fm: fm,
+            isCancelled: isCancelled
+        )
+    }
+
+    private static func executeLocalTrash(
+        segments: [String],
+        relativePath: String,
+        targetRoot: URL,
+        txID: UUID,
+        ops: inout [TransactionOpRecord],
+        fm: FileManager
+    ) -> OpResult {
+        let targetURL: URL
+        switch validateContainedPath(segments: segments, under: targetRoot, relativePath: relativePath) {
+        case .success(let url):
+            targetURL = url
+        case .failure(let err):
+            return .failure(err)
+        }
+        do {
+            var trashedURL: NSURL?
+            try fm.trashItem(at: targetURL, resultingItemURL: &trashedURL)
+            if let trashedPath = trashedURL?.path {
+                ops.append(
+                    TransactionOpRecord(
+                        txID: txID,
+                        seq: ops.count,
+                        kind: .moveToTrash,
+                        srcPath: targetURL.path,
+                        dstPath: nil,
+                        trashedPath: trashedPath
+                    ))
+            }
+            return .success(())
+        } catch {
+            return .failure(FileOpError(message: "\(relativePath)：\(UserFacingErrorMapper.map(error).message)"))
+        }
     }
 
     static func validatedRelativeSegments(for relativePath: String) -> Result<[String], FileOpError> {
