@@ -33548,6 +33548,118 @@
           }
         }
       }
+    },
+    "ai.permissionSummary.explicit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (Explicit Rule)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（此目录规则）"
+          }
+        }
+      }
+    },
+    "ai.permissionSummary.inherited": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (Inherited from %@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（继承自 %@）"
+          }
+        }
+      }
+    },
+    "ai.permissionSummary.canonical": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (Canonical Rule: %@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（真实路径规则：%@）"
+          }
+        }
+      }
+    },
+    "ai.permissionSummary.global": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (Global Policy)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（全局默认策略）"
+          }
+        }
+      }
+    },
+    "contextMenu.aiPathPermission.effective": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Effective: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前生效：%@"
+          }
+        }
+      }
+    },
+    "contextMenu.aiPathPermission.inheritParent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inherit from Parent (%@, %@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继承自上级目录（%@，%@）"
+          }
+        }
+      }
+    },
+    "status.aiPathPermission.updated": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI permission for “%@”: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」的 AI 权限：%@"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

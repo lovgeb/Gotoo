@@ -13472,21 +13472,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.setStatus("正在后台更新 \(dir.lastPathComponent) 多模态语义索引…", severity: .info)
             }
         case .setAIPathPermission(let folderURL, let permission):
-            let normalizedPath = AISettings.normalizedPermissionPath(folderURL.path)
-            state.updateSettings { s in
-                if let permission {
-                    s.ai.setPathPermission(permission, forPath: normalizedPath)
-                } else {
-                    s.ai.removePathPermission(forPath: normalizedPath)
-                }
-                s.ai.providerPreference = PreferencesWindowController.sanitizedAIProviderPreference(
-                    s.ai.providerPreference,
-                    for: s.ai.privacyMode,
-                    hasCloudPathRules: s.ai.hasAllowCloudPathRules
-                )
-            }
-            let permDesc = permission?.localizedTitle ?? "跟随全局默认策略"
-            state.setStatus("已将「\(folderURL.lastPathComponent)」的 AI 权限设为：\(permDesc)", severity: .info)
+            applyAIPathPermission(permission, for: folderURL)
         case .openAIPathPermissionPrefs:
             showPreferences(
                 page: .ai,
@@ -13513,6 +13499,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .cloudTrash: moveToTrash(entries: sel)
         case .cloudDelete: deleteDirectly(entries: sel)
         }
+    }
+
+    internal func applyAIPathPermission(_ permission: AIPathPermission?, for folderURL: URL) {
+        let normalizedPath = AISettings.normalizedPermissionPath(folderURL.path)
+        state.updateSettings { s in
+            if let permission {
+                s.ai.setPathPermission(permission, forPath: normalizedPath)
+            } else {
+                s.ai.removePathPermission(forPath: normalizedPath)
+            }
+            s.ai.providerPreference = PreferencesWindowController.sanitizedAIProviderPreference(
+                s.ai.providerPreference,
+                for: s.ai.privacyMode,
+                hasCloudPathRules: s.ai.hasAllowCloudPathRules
+            )
+        }
+        let statusMessage = AIPathPermissionFormatter.statusMessage(
+            for: folderURL,
+            settings: state.settings.ai
+        )
+        state.setStatus(statusMessage, severity: .info)
     }
 
     private func activeLocalDirectoryForTerminal(override: URL? = nil) -> URL? {

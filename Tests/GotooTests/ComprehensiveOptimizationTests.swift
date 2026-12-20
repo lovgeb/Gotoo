@@ -4770,13 +4770,13 @@ struct ComprehensiveOptimizationTests {
 
         let localReadiness = AIWorkspaceCoordinator.quickOrganizeReadiness(for: dir, settings: state.settings.ai, cloudAPIKey: nil)
         #expect(localReadiness.effectivePermission == .localOnly)
-        #expect(localReadiness.bannerMessage.contains("仅限本地 AI"))
+        #expect(localReadiness.bannerMessage.contains(AIPathPermissionFormatter.policyTitle(for: .localOnly)))
 
         var cloudPathSettings = state.settings.ai
         cloudPathSettings.setPathPermission(.allowCloud, forPath: dir.path)
         let cloudReadiness = AIWorkspaceCoordinator.quickOrganizeReadiness(for: dir, settings: cloudPathSettings, cloudAPIKey: nil)
         #expect(cloudReadiness.effectivePermission == .allowCloud)
-        #expect(cloudReadiness.bannerMessage.contains("允许云端 AI"))
+        #expect(cloudReadiness.bannerMessage.contains(AIPathPermissionFormatter.policyTitle(for: .allowCloud)))
         palette.dismiss(restoreFocus: false)
 
         // 3. findSimilarForSelection routes local non-image files into SpatialCanvasView .relationMap without overwriting search state
