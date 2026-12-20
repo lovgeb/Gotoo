@@ -45,6 +45,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var tagEditorPopover: NSPopover?
     private var folderNotePopover: NSPopover?
     private let spotlightSession = SpotlightSearchSession()
+    private let homeStartDataService = HomeStartDataService()
+    private var homeLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
     private var directorySearchToken = UUID()
     private var directorySearchCancellation: CancellationToken?
     private var pendingCompositeSearchFocusCheck = false
@@ -2340,6 +2342,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onRetryRemoteLoad = { [weak self] pid in self?.retryRemoteLoad(inPane: pid) }
         paneProxy.onReconnectRemote = { [weak self] pid in self?.reconnectRemote(inPane: pid) }
         paneProxy.onLoadStateAction = { [weak self] pid, action in self?.handlePaneLoadAction(action, inPane: pid) }
+        paneProxy.onHomeQuickLookEntry = { [weak self] pid, entry in
+            guard let self else { return }
+            self.state.setActivePane(id: pid)
+            self.previewURLInQuickLook(entry.url)
+        }
+        paneProxy.onHomeTrashEntry = { [weak self] pid, entry in
+            guard let self else { return }
+            self.state.setActivePane(id: pid)
+            let task = self.moveToTrash(entries: [entry])
+            Task { @MainActor [weak self] in
+                await task?.value
+                self?.refreshHomeStartView(for: pid)
+            }
+        }
+        paneProxy.onHomePerformSearch = { [weak self] pid, query in
+            guard let self else { return }
+            self.state.setActivePane(id: pid)
+            self.syncSearchUI(query: query, scope: .spotlight)
+            self.performSearch(query: query, scope: .spotlight, paneID: pid)
+        }
         paneProxy.onKeyViewLoopNeedsRebuild = { [weak self] in self?.rebuildKeyViewLoop() }
         workspaceGrid.paneActionProxy = paneProxy
 
@@ -2928,7 +2950,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     applyWorkspaceWindowLayout(wl)
                 }
             } else {
-                let startURL = state.settings.panePath(at: 0, fallback: FileManager.default.homeDirectoryForCurrentUser)
+                let startURL =
+                    state.settings.openHomeOnNewWindow
+                    ? HomeLocationURL.startURL
+                    : state.settings.panePath(at: 0, fallback: FileManager.default.homeDirectoryForCurrentUser)
                 state.addTab(url: startURL)
             }
         }
@@ -3421,6 +3446,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let smartName = pane.activeSmartFolderName, !smartName.isEmpty {
             return smartName
         }
+        if pane.isShowingHome {
+            return HomeLocationURL.localizedTitle
+        }
         if pane.activeCloudAccountID != nil {
             if let lastCrumb = pane.cloudBreadcrumbs.last?.name, !lastCrumb.isEmpty {
                 return lastCrumb
@@ -3507,6 +3535,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         directoryLoadTaskByPane.removeValue(forKey: paneID)
         syncBrowseTaskByPane[paneID]?.cancel()
         syncBrowseTaskByPane.removeValue(forKey: paneID)
+        homeLoadTaskByPane[paneID]?.cancel()
+        homeLoadTaskByPane.removeValue(forKey: paneID)
         if !preservePendingSelection {
             pendingSelectionByPane.removeValue(forKey: paneID)
         }
@@ -3864,6 +3894,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
+        if HomeLocationURL.isHomeURL(url) {
+            let targetURL = HomeLocationURL.startURL
+            state.updatePane(id: paneID) { pane in
+                if recordHistory && pane.currentURL.absoluteString != targetURL.absoluteString {
+                    pane.backStack.append(pane.currentURL)
+                    pane.forwardStack.removeAll()
+                }
+                pane.currentURL = targetURL
+                pane.activeCloudAccountID = nil
+                pane.cloudFolderID = nil
+                pane.cloudBreadcrumbs = []
+                pane.activeServerID = nil
+                pane.remotePath = nil
+                pane.activeArchiveURL = nil
+                pane.archiveInternalPath = ""
+                pane.archiveAllEntries = []
+                pane.archiveErrorMessage = nil
+                pane.resetSearchState()
+                pane.entries = []
+                pane.selection = []
+                pane.resolvedSelectedEntries = []
+                pane.loadState = .idle
+            }
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+            refreshHomeStartView(for: paneID)
+            return
+        }
+
         let std = url.isFileURL ? url.standardizedFileURL : url
         if std.isFileURL {
             var isDir: ObjCBool = false
@@ -4064,6 +4124,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             )
             return
         }
+        if pane.isShowingHome {
+            refreshHomeStartView(for: paneID, onLoaded: onLoaded)
+            return
+        }
         let settings = state.settings
         scheduleLocalDirectoryLoad(
             for: paneID,
@@ -4078,6 +4142,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             updateStatusOnComplete: pane.localLoadError != nil,
             onLoaded: onLoaded
         )
+    }
+
+    private func refreshHomeStartView(for paneID: UUID, onLoaded: (@MainActor () -> Void)? = nil) {
+        homeLoadTaskByPane[paneID]?.cancel()
+        let recentPaths = state.settings.recentLocations
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let snapshot = await HomeStartDataService.loadLocalModules(recentLocationPaths: recentPaths)
+            guard !Task.isCancelled else { return }
+            guard let pane = self.state.activeTab?.panes.first(where: { $0.id == paneID }),
+                pane.isShowingHome
+            else { return }
+            self.workspaceGrid.paneView(for: paneID)?.browserView.homeStartView.applySnapshot(snapshot)
+            self.homeStartDataService.startRecentFilesQuery { [weak self] entries in
+                guard let self,
+                    let activePane = self.state.activeTab?.panes.first(where: { $0.id == paneID }),
+                    activePane.isShowingHome
+                else { return }
+                self.workspaceGrid.paneView(for: paneID)?.browserView.homeStartView.updateRecentFiles(entries)
+            }
+            onLoaded?()
+        }
+        homeLoadTaskByPane[paneID] = task
     }
 
     internal func resyncVisibleLocalPanes() {
@@ -4108,7 +4195,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let tab = state.activeTab else { return }
         let settings = state.settings
         for pane in tab.visiblePanes {
-            if pane.activeCloudAccountID != nil {
+            if pane.activeCloudAccountID != nil || pane.isShowingHome {
                 reloadPane(pane.id)
             } else if pane.activeServerID == nil && !pane.isSearching && pane.currentURL.isFileURL {
                 scheduleLocalDirectoryLoad(
@@ -7123,6 +7210,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func newTab() {
         state.performBatch {
+            if state.settings.openHomeOnNewTab {
+                _ = state.addTab(url: HomeLocationURL.startURL)
+                reloadAllVisiblePanes()
+                return
+            }
             let active = state.activePane
             let cur = active?.currentURL
             let tab = state.addTab(url: cur)
@@ -12286,7 +12378,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             showTransactionTimeline()
         default:
             if let path = node.path {
-                navigate(to: URL(fileURLWithPath: path))
+                if path.hasPrefix("\(HomeLocationURL.scheme)://") {
+                    navigate(to: HomeLocationURL.startURL)
+                } else {
+                    navigate(to: URL(fileURLWithPath: path))
+                }
             }
         }
     }
@@ -19395,7 +19491,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         if let path = node.path {
-            let url = URL(fileURLWithPath: path)
+            let url =
+                path.hasPrefix("\(HomeLocationURL.scheme)://")
+                ? HomeLocationURL.startURL
+                : URL(fileURLWithPath: path)
             state.addTab(url: url)
             reloadAllVisiblePanes()
             syncTabBar()

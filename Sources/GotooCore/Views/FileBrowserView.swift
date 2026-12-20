@@ -46,6 +46,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onRemoveHubItem: ((UUID, UUID) -> Void)?
     public var onToggleHubItemStar: ((UUID, UUID) -> Void)?
     public var onPasteLinkToHub: ((UUID) -> Void)?
+    public var onHomeNavigateURL: ((URL) -> Void)?
+    public var onHomeQuickLookEntry: ((FileEntry) -> Void)?
+    public var onHomeTrashEntry: ((FileEntry) -> Void)?
+    public var onHomePerformSearch: ((String) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
 
     public let listView = FileListView(frame: .zero)
@@ -54,6 +58,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public let columnsView = FileColumnsView(frame: .zero)
     public let spatialView = SpatialCanvasView(frame: .zero)
     public let projectHubView = ProjectHubView(frame: .zero)
+    public let homeStartView = HomeStartView(frame: .zero)
     public var disableLiveQuickLookView: Bool = false {
         didSet {
             galleryView.disableLiveQuickLookView = disableLiveQuickLookView
@@ -136,6 +141,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         searchFilterBar.setTypographyTier(tier)
         downloadsTidyBar.setTypographyTier(tier)
         loadStateOverlay.setTypographyTier(tier)
+        homeStartView.setTypographyTier(tier)
         needsLayout = true
     }
 
@@ -148,7 +154,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     private func setup() {
         clipsToBounds = true
-        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, projectHubView] {
+        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView] {
             v.isHidden = true
             addSubview(v)
         }
@@ -362,6 +368,14 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         projectHubView.onPasteLinkRequested = { [weak self] hubID in self?.onPasteLinkToHub?(hubID) }
         projectHubView.onFocused = { [weak self] in self?.onFocused?() }
 
+        homeStartView.onNavigateURL = { [weak self] url in self?.onHomeNavigateURL?(url) }
+        homeStartView.onOpenEntry = { [weak self] entry in self?.onOpen?(entry) }
+        homeStartView.onQuickLookEntry = { [weak self] entry in self?.onHomeQuickLookEntry?(entry) }
+        homeStartView.onStashEntry = { [weak self] entry in self?.onStashEntries?([entry]) }
+        homeStartView.onTrashEntry = { [weak self] entry in self?.onHomeTrashEntry?(entry) }
+        homeStartView.onPerformSearch = { [weak self] query in self?.onHomePerformSearch?(query) }
+        homeStartView.onFocused = { [weak self] in self?.onFocused?() }
+
         showMode(.list)
     }
 
@@ -455,7 +469,13 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     private var fileViews: [NSView] {
-        [listView, iconsView, galleryView, columnsView, spatialView, projectHubView]
+        [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView]
+    }
+
+    public var isShowingHomeStartView: Bool {
+        lastPane?.isShowingHome == true
+            && lastPane?.isSearching != true
+            && lastPane?.activeSmartFolderID == nil
     }
 
     private func isResponderInsideFileViews(_ responder: NSResponder?) -> Bool {
@@ -471,13 +491,16 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         let isHub = lastPane.map { ProjectHubLocationURL.isHubURL($0.currentURL) } ?? false
         let hasLocalError = (lastPane?.localLoadError != nil)
         let isCovered = hasLocalError || loadStateOverlay.isFullPaneOverlay
-        listView.isHidden = isCovered || isHub || (mode != .list)
-        iconsView.isHidden = isCovered || isHub || (mode != .icons)
-        galleryView.isHidden = isCovered || isHub || (mode != .gallery)
-        columnsView.isHidden = isCovered || isHub || (mode != .columns)
-        spatialView.isHidden = isCovered || isHub || (mode != .spatial)
+        let showingHome = isShowingHomeStartView
+        let showingSpecial = isHub || showingHome
         projectHubView.isHidden = isCovered || !isHub
-        if !isCovered && !isHub && pushEntries && (modeChanged || needsEntriesPushOnReveal) {
+        homeStartView.isHidden = isCovered || isHub || !showingHome
+        listView.isHidden = isCovered || showingSpecial || (mode != .list)
+        iconsView.isHidden = isCovered || showingSpecial || (mode != .icons)
+        galleryView.isHidden = isCovered || showingSpecial || (mode != .gallery)
+        columnsView.isHidden = isCovered || showingSpecial || (mode != .columns)
+        spatialView.isHidden = isCovered || showingSpecial || (mode != .spatial)
+        if !isCovered && !showingSpecial && pushEntries && (modeChanged || needsEntriesPushOnReveal) {
             needsEntriesPushOnReveal = false
             pushEntriesToActiveView()
         }
@@ -795,6 +818,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             loadStateOverlay.focusPrimaryAction()
             return
         }
+        if isShowingHomeStartView {
+            homeStartView.focusSearchField()
+            return
+        }
         switch currentMode {
         case .list: listView.focusTable(selectFirstIfEmpty: selectFirstIfEmpty)
         case .icons: iconsView.focusCollection(selectFirstIfEmpty: selectFirstIfEmpty)
@@ -852,6 +879,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         searchFilterBar.applyTheme()
         downloadsTidyBar.applyTheme()
         loadStateOverlay.applyTheme()
+        homeStartView.applyTheme()
         applyQuickFilterTheme()
     }
 

@@ -387,6 +387,9 @@ public final class PaneView: GotooFocusableView {
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
     public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?
+    public var onHomeQuickLookEntry: ((UUID, FileEntry) -> Void)?
+    public var onHomeTrashEntry: ((UUID, FileEntry) -> Void)?
+    public var onHomePerformSearch: ((UUID, String) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?
     public var onEndPaneDrag: ((NSPoint) -> Void)?
@@ -696,6 +699,22 @@ public final class PaneView: GotooFocusableView {
         }
         browserView.onKeyViewLoopNeedsRebuild = { [weak self] in
             self?.onKeyViewLoopNeedsRebuild?()
+        }
+        browserView.onHomeNavigateURL = { [weak self] url in
+            guard let self else { return }
+            self.onNavigate?(self.paneID, url)
+        }
+        browserView.onHomeQuickLookEntry = { [weak self] entry in
+            guard let self else { return }
+            self.onHomeQuickLookEntry?(self.paneID, entry)
+        }
+        browserView.onHomeTrashEntry = { [weak self] entry in
+            guard let self else { return }
+            self.onHomeTrashEntry?(self.paneID, entry)
+        }
+        browserView.onHomePerformSearch = { [weak self] query in
+            guard let self else { return }
+            self.onHomePerformSearch?(self.paneID, query)
         }
 
         watcher.onChange = { [weak self] in
@@ -3395,6 +3414,9 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onRemoveHubItem = { [weak self] hubID, itemID in self?.paneActionProxy?.onRemoveHubItem?(hubID, itemID) }
         pv.onToggleHubItemStar = { [weak self] hubID, itemID in self?.paneActionProxy?.onToggleHubItemStar?(hubID, itemID) }
         pv.onPasteLinkToHub = { [weak self] hubID in self?.paneActionProxy?.onPasteLinkToHub?(hubID) }
+        pv.onHomeQuickLookEntry = { [weak self] pid, entry in self?.paneActionProxy?.onHomeQuickLookEntry?(pid, entry) }
+        pv.onHomeTrashEntry = { [weak self] pid, entry in self?.paneActionProxy?.onHomeTrashEntry?(pid, entry) }
+        pv.onHomePerformSearch = { [weak self] pid, query in self?.paneActionProxy?.onHomePerformSearch?(pid, query) }
         pv.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
             self?.paneActionProxy?.onBeginPaneDrag?(pid, winPt, screenPt)
         }
@@ -3498,6 +3520,9 @@ public final class PaneViewActionProxy {
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
     public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?
+    public var onHomeQuickLookEntry: ((UUID, FileEntry) -> Void)?
+    public var onHomeTrashEntry: ((UUID, FileEntry) -> Void)?
+    public var onHomePerformSearch: ((UUID, String) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?
     public var onEndPaneDrag: ((NSPoint) -> Void)?

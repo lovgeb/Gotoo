@@ -1750,6 +1750,33 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading(
+            GotooL10n.text("prefs.section.general.startup", defaultValue: "Home Start View"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
+        y = addSettingGroup(
+            [
+                .toggle(
+                    title: GotooL10n.text("prefs.general.startup.openHomeWindowTitle", defaultValue: "Open Home in New Windows"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.startup.openHomeWindowSub",
+                        defaultValue: "Start new windows on the Home surface when no workspace is active (disabled by default to keep folder startup)"
+                    ),
+                    isOn: settings.openHomeOnNewWindow
+                ) { _ in
+                    AppState.shared.updateSettings { $0.openHomeOnNewWindow.toggle() }
+                },
+                .toggle(
+                    title: GotooL10n.text("prefs.general.startup.openHomeTabTitle", defaultValue: "Open Home in New Tabs"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.startup.openHomeTabSub",
+                        defaultValue: "Open new tabs on the Home surface for quick search, recents, Downloads triage, and disk status"
+                    ),
+                    isOn: settings.openHomeOnNewTab
+                ) { _ in
+                    AppState.shared.updateSettings { $0.openHomeOnNewTab.toggle() }
+                },
+            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading(
             GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"), to: doc, x: cardX, y: y, width: cardW,
             theme: theme)
         y = addSettingGroup(

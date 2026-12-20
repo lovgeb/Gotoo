@@ -70,6 +70,9 @@ public enum PathBarCommandRouter {
         if raw.hasPrefix("\(ArchiveLocationURL.scheme)://"), let archiveURL = URL(string: raw) {
             return .navigate(archiveURL)
         }
+        if raw.hasPrefix("\(HomeLocationURL.scheme)://"), let homeURL = URL(string: raw) {
+            return .navigate(homeURL)
+        }
         if let serverID = activeServerID, raw.hasPrefix("/") {
             return .navigate(RemoteLocationURL.make(serverID: serverID, remotePath: raw))
         }
