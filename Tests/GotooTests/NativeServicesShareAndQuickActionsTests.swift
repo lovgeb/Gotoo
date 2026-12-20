@@ -97,19 +97,31 @@ struct NativeServicesShareAndQuickActionsTests {
         let pane = try #require(tab.panes.first)
 
         // Empty selection -> nil requestor
-        pane.selectedEntries = []
+        state.updatePane(id: pane.id) {
+            $0.entries = []
+            $0.selection = []
+            $0.resolvedSelectedEntries = []
+        }
         #expect(controller.validRequestor(forSendType: .fileURL, returnType: nil) == nil)
         #expect(controller.validRequestor(forSendType: .string, returnType: nil) == nil)
 
         // Non-local selections -> nil requestor
         for nonLocal in [[remoteEntry], [cloudOnlyEntry], [archiveEntry]] {
-            pane.selectedEntries = nonLocal
+            state.updatePane(id: pane.id) {
+                $0.entries = nonLocal
+                $0.selection = Set(nonLocal.map(\.url))
+                $0.resolvedSelectedEntries = []
+            }
             #expect(controller.validRequestor(forSendType: .fileURL, returnType: nil) == nil)
             #expect(controller.validRequestor(forSendType: .string, returnType: nil) == nil)
         }
 
         // Local selection -> returns self for .fileURL / .string with nil returnType
-        pane.selectedEntries = [localEntryA, localEntryB]
+        state.updatePane(id: pane.id) {
+            $0.entries = [localEntryA, localEntryB]
+            $0.selection = [localEntryA.url, localEntryB.url]
+            $0.resolvedSelectedEntries = []
+        }
         #expect((controller.validRequestor(forSendType: .fileURL, returnType: nil) as? MainWindowController) === controller)
         #expect((controller.validRequestor(forSendType: .string, returnType: nil) as? MainWindowController) === controller)
         #expect(controller.validRequestor(forSendType: .fileURL, returnType: .string) == nil)
@@ -388,7 +400,16 @@ struct NativeServicesShareAndQuickActionsTests {
         #expect(failResult.message.contains("Shortcut permission denied"))
 
         let calls = lock.withLock { recordedCalls }
-        #expect(calls.contains { $0.exec == "/mock/automator" && $0.args == ["-i", "-", workflowDir.path] && ($0.stdin?.contains(imgURL.path) == true) })
+        #expect(
+            calls.contains {
+                $0.exec == "/mock/automator"
+                    && $0.args.count == 3
+                    && $0.args[0] == "-i"
+                    && $0.args[1] == "-"
+                    && URL(fileURLWithPath: $0.args[2]).standardizedFileURL == workflowDir.standardizedFileURL
+                    && ($0.stdin?.contains(imgURL.path) == true)
+            }
+        )
         #expect(calls.contains { $0.exec == "/mock/shortcuts" && $0.args == ["run", "Failing Shortcut", "-i", imgURL.path] })
     }
 }

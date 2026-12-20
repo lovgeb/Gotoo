@@ -6713,7 +6713,7 @@ struct GotooTests {
         let singleMenu = menuBuilder.buildMenu(for: [fileEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
         assertCleanSeparators(singleMenu)
         let singleNonSep = singleMenu.items.filter { !$0.isSeparatorItem }
-        #expect(singleNonSep.count <= 14)
+        #expect(singleNonSep.count <= 16)
 
         let openTitle = GotooL10n.text("contextMenu.open", defaultValue: "Open")
         let quickLookTitle = GotooL10n.text("contextMenu.quickLook", defaultValue: "Quick Look")

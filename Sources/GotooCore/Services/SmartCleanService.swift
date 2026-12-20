@@ -666,8 +666,9 @@ public enum SmartCleanService {
         for spec in developerCacheSpecs {
             if isCancelled() { return [] }
             let rootURL = environment.homeDirectory.appendingPathComponent(spec.relativePath, isDirectory: true)
+            let allowPackageRoot = !spec.expandDirectChildren
             let isEligibleRoot = await BlockingIOExecutor.run(qos: .userInitiated) {
-                DirectorySizeCache.isEligibleDirectory(at: rootURL)
+                DirectorySizeCache.isEligibleDirectory(at: rootURL, allowPackageRoot: allowPackageRoot)
             }
             guard isEligibleRoot else { continue }
 
@@ -701,7 +702,7 @@ public enum SmartCleanService {
                     itemsByCategory[spec.categoryKind, default: []].append(item)
                 }
             } else {
-                guard let sized = await environment.directorySizeCache.size(for: rootURL), sized.bytes > 0 else {
+                guard let sized = await environment.directorySizeCache.size(for: rootURL, allowPackageRoot: true), sized.bytes > 0 else {
                     continue
                 }
                 let item = SmartCleanItem(

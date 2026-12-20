@@ -601,6 +601,7 @@ public final class PreviewPanelView: NSView {
         actionBar.distribution = .fillEqually
         actionBar.setContentHuggingPriority(.required, for: .vertical)
         actionBar.setContentCompressionResistancePriority(.required, for: .vertical)
+        actionBar.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         var barHeights: [NSLayoutConstraint] = []
         for (btn, sel) in [
             (shareBtn, #selector(actShare)),
@@ -615,6 +616,7 @@ public final class PreviewPanelView: NSView {
             btn.symbolPointSize = 11.5
             btn.target = self
             btn.action = sel
+            btn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             btn.translatesAutoresizingMaskIntoConstraints = false
             actionBar.addArrangedSubview(btn)
             let h = btn.heightAnchor.constraint(equalToConstant: 26)
@@ -786,7 +788,7 @@ public final class PreviewPanelView: NSView {
         clearTagBtn.font = scale.microFont
 
         let symPt: CGFloat = (tier == .standard) ? 11.5 : 11.0
-        for btn in [hashBtn, similarBtn] {
+        for btn in [shareBtn, quickActionsBtn, hashBtn, similarBtn] {
             btn.font = btnFont
             btn.symbolPointSize = symPt
             btn.needsDisplay = true

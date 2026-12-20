@@ -355,6 +355,7 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         cleanButton.cornerRadius = DesignTokens.radiusControl
         cleanButton.horizontalPadding = 12
         cleanButton.verticalPadding = 4
+        cleanButton.font = DesignTokens.fontMedium(11.5)
         cleanButton.symbolPointSize = 11
         cleanButton.isEnabled = false
         cleanButton.target = self

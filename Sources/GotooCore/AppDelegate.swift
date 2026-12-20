@@ -396,17 +396,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 GotooL10n.text("menu.app.emptyTrash", defaultValue: "Empty Trash…", comment: "Empty trash menu item"), #selector(emptyTrash), key: "\u{8}",
                 mods: [.command, .shift], actionID: .emptyTrash))
         appMenu.addItem(.separator())
+        let servicesTitle = GotooL10n.text("menu.app.services", defaultValue: "Services", comment: "Services submenu title")
         let servicesMenuItem = NSMenuItem(
-            title: GotooL10n.text("menu.app.services", defaultValue: "Services", comment: "Services submenu title"),
+            title: servicesTitle,
             action: nil,
             keyEquivalent: ""
         )
-        let servicesMenu = NSMenu(
-            title: GotooL10n.text("menu.app.services", defaultValue: "Services", comment: "Services submenu title")
-        )
+        let servicesMenu: NSMenu
+        if let existing = app.servicesMenu {
+            if let parentMenu = existing.supermenu {
+                for item in parentMenu.items where item.submenu === existing {
+                    item.submenu = nil
+                }
+            }
+            existing.removeAllItems()
+            existing.title = servicesTitle
+            servicesMenu = existing
+        } else {
+            servicesMenu = NSMenu(title: servicesTitle)
+        }
         servicesMenuItem.submenu = servicesMenu
         appMenu.addItem(servicesMenuItem)
-        app.servicesMenu = servicesMenu
+        if app.servicesMenu !== servicesMenu {
+            app.servicesMenu = servicesMenu
+        }
         appMenu.addItem(.separator())
         appMenu.addItem(
             makeItem(

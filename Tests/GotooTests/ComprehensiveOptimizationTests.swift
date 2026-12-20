@@ -804,6 +804,7 @@ struct ComprehensiveOptimizationTests {
         bar.layoutSubtreeIfNeeded()
         let pillBtns = bar.subviews.compactMap { $0 as? GotooPillButton }.filter {
             $0 !== bar.statusActionButtonForTesting && $0 !== bar.searchTriggerButtonForTesting
+                && $0 !== bar.freeSpaceButtonForTesting
         }
         #expect(pillBtns.count == 4)
         #expect(bar.searchTriggerButtonForTesting.compactIconOnly == true)

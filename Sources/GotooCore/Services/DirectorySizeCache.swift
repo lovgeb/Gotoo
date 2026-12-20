@@ -70,7 +70,7 @@ public actor DirectorySizeCache {
     }
 
     /// 判断本地目录 URL 是否适合进行后台体积遍历（跳过远程、云端占位、符号链接、包目录及归档路径）。
-    public static func isEligibleDirectory(at url: URL) -> Bool {
+    public static func isEligibleDirectory(at url: URL, allowPackageRoot: Bool = false) -> Bool {
         guard url.isFileURL else { return false }
         if ArchiveLocationURL.isArchiveURL(url)
             || RemoteLocationURL.parse(url) != nil
@@ -89,7 +89,7 @@ public actor DirectorySizeCache {
             return false
         }
         guard values.isDirectory == true,
-            values.isPackage != true,
+            (allowPackageRoot || values.isPackage != true),
             values.isSymbolicLink != true
         else {
             return false
@@ -162,9 +162,9 @@ public actor DirectorySizeCache {
     }
 
     /// 异步获取或计算目录体积；遵循并发上限、修改时间失效、LRU 缓存与调用方 `Task` 协作取消。
-    public func size(for url: URL) async -> DirectorySizeResult? {
+    public func size(for url: URL, allowPackageRoot: Bool = false) async -> DirectorySizeResult? {
         guard !Task.isCancelled else { return nil }
-        guard Self.isEligibleDirectory(at: url) else { return nil }
+        guard Self.isEligibleDirectory(at: url, allowPackageRoot: allowPackageRoot) else { return nil }
 
         let key = Self.cacheKey(for: url)
         let modDateBefore = Self.currentModificationDate(for: url)
