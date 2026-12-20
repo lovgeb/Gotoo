@@ -385,7 +385,20 @@ public final class PluginManager {
             )
         }
 
+        let builtInOrder: [String: Int] = [
+            "com.gotoo.calculator": 0,
+            "com.gotoo.packages": 1,
+            "com.gotoo.ai-agents": 2,
+        ]
         plugins = loadedPlugins.sorted { lhs, rhs in
+            if lhs.source == .builtIn,
+                rhs.source == .builtIn,
+                let lhsRank = builtInOrder[lhs.id],
+                let rhsRank = builtInOrder[rhs.id],
+                lhsRank != rhsRank
+            {
+                return lhsRank < rhsRank
+            }
             let nameOrder = lhs.localizedName.localizedStandardCompare(rhs.localizedName)
             if nameOrder != .orderedSame {
                 return nameOrder == .orderedAscending
