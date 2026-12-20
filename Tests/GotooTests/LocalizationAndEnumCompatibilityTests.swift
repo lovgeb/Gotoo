@@ -323,6 +323,42 @@ struct LocalizationAndEnumCompatibilityTests {
         }
     }
 
+    @Test("GotooL10n resolves Wave 4 chrome & AI strings in en and zh-Hans")
+    func wave4ChromeAndAILocalization() {
+        let pairs: [(key: String, en: String, zhHans: String)] = [
+            ("dirErrorOverlay.openSettings", "System Settings", "系统设置"),
+            ("dirErrorOverlay.retry", "Retry", "重试"),
+            ("bottomAIPanel.mode.inbox", "Smart Inbox", "智能收件箱"),
+            ("bottomAIPanel.mode.dedupe", "Visual & Byte Dedupe", "视觉与字节去重"),
+            ("autoInbox.tab.pending", "Pending", "待审"),
+            ("autoInbox.tab.rules", "Rules", "规则"),
+            ("ghostDiff.error.pathSecurityReason", "Path security check failed", "路径安全校验失败"),
+            ("toolbar.backInitialTooltip", "Back (⌘[)", "后退 (⌘[)"),
+            ("toolbar.view", "View", "视图"),
+            ("statusBar.path.iconA11y", "Current Path", "当前路径"),
+            ("statusBar.path.clickToEdit", "Click to edit path", "点击编辑路径"),
+            (
+                "commandPalette.search.placeholder",
+                "Search commands, files, semantic matches, or \"> organize request\"…",
+                "输入命令、文件名、语义搜索，或「> 整理需求」…"
+            ),
+        ]
+
+        for pair in pairs {
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "en") == pair.en)
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "zh-Hans") == pair.zhHans)
+        }
+
+        #expect(
+            String(format: GotooL10n.text("ghostDiff.retryPlan.summary", localeIdentifier: "en"), 3)
+                == "Contains only the 3 failed file operations from the previous run for re-confirmation"
+        )
+        #expect(
+            String(format: GotooL10n.text("ghostDiff.retryPlan.summary", localeIdentifier: "zh-Hans"), 3)
+                == "仅包含上次执行失败的 3 个文件操作，供重新确认后执行"
+        )
+    }
+
     @MainActor
     @Test("FileContextMenu renders localized titles for image transforms, group-by, and folder placement while dispatching rawValue")
     func fileContextMenuLocalizedEnumTitlesAndDispatch() throws {

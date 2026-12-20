@@ -24,6 +24,7 @@ import argparse
 import json
 import pathlib
 import re
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -306,8 +307,98 @@ def compute_legacy_baseline() -> dict[str, int]:
     return counts
 
 
-def write_baseline_file() -> None:
+def load_baseline_files_map(path: pathlib.Path) -> tuple[dict[str, int] | None, list[str]]:
+    if not path.exists():
+        return None, [
+            f"Missing baseline file: {path} "
+            "(run `python3 scripts/check-localization.py --update-baseline`)."
+        ]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return None, [f"{path}: invalid JSON ({exc})"]
+    files_map = data.get("files")
+    if not isinstance(files_map, dict):
+        return None, [f"{path}: 'files' must be a JSON object"]
+    return files_map, []
+
+
+def load_baseline_files_from_ref(ref_or_path: str) -> tuple[dict[str, int] | None, list[str]]:
+    candidate = pathlib.Path(ref_or_path)
+    if candidate.exists() and candidate.is_file():
+        return load_baseline_files_map(candidate)
+    rel_baseline = BASELINE.relative_to(ROOT).as_posix()
+    proc = subprocess.run(
+        ["git", "show", f"{ref_or_path}:{rel_baseline}"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None, [f"Could not read baseline from '{ref_or_path}': {proc.stderr.strip() or 'git show failed'}"]
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        return None, [f"{ref_or_path}:{rel_baseline}: invalid JSON ({exc})"]
+    files_map = data.get("files")
+    if not isinstance(files_map, dict):
+        return None, [f"{ref_or_path}:{rel_baseline}: 'files' must be a JSON object"]
+    return files_map, []
+
+
+def check_baseline_ratchet(
+    previous_files: dict[str, int],
+    current_files: dict[str, int],
+    migrated: set[str],
+    source_label: str = "previous baseline",
+) -> list[str]:
+    """Ensure localization-baseline.json only ratchets downward (never adds files or raises ceilings)."""
+    errors: list[str] = []
+    for rel, ceiling in sorted(current_files.items()):
+        if rel in migrated:
+            errors.append(
+                f"Baseline ratchet FAILED: migrated file '{rel}' must not appear in {BASELINE.relative_to(ROOT)}."
+            )
+            continue
+        if rel not in previous_files:
+            errors.append(
+                f"Baseline ratchet FAILED: '{rel}' ({ceiling} literal(s)) was not in {source_label}; "
+                "new legacy baseline entries are disallowed."
+            )
+            continue
+        prev_ceiling = previous_files[rel]
+        if isinstance(prev_ceiling, int) and isinstance(ceiling, int) and ceiling > prev_ceiling:
+            errors.append(
+                f"Baseline ratchet FAILED: '{rel}' ceiling increased from {prev_ceiling} to {ceiling} "
+                f"relative to {source_label}."
+            )
+    prev_total = sum(v for v in previous_files.values() if isinstance(v, int))
+    curr_total = sum(v for v in current_files.values() if isinstance(v, int))
+    if curr_total > prev_total:
+        errors.append(
+            f"Baseline ratchet FAILED: total legacy literal ceiling increased from {prev_total} to {curr_total} "
+            f"relative to {source_label}."
+        )
+    return errors
+
+
+def write_baseline_file(allow_regression: bool = False) -> list[str]:
     counts = compute_legacy_baseline()
+    migrated = load_migrated_files()
+    if BASELINE.exists() and not allow_regression:
+        prev_files, load_errors = load_baseline_files_map(BASELINE)
+        if load_errors:
+            return load_errors
+        if prev_files is not None:
+            ratchet_errors = check_baseline_ratchet(
+                prev_files,
+                counts,
+                migrated,
+                source_label=str(BASELINE.relative_to(ROOT)),
+            )
+            if ratchet_errors:
+                return ratchet_errors
     payload = {
         "schemaVersion": 1,
         "description": (
@@ -317,34 +408,40 @@ def write_baseline_file() -> None:
         "files": counts,
     }
     BASELINE.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return []
 
 
 def check_baseline_and_new_files() -> list[str]:
     errors: list[str] = []
-    if not BASELINE.exists():
-        return [
-            f"Missing baseline file: {BASELINE.relative_to(ROOT)} "
-            "(run `python3 scripts/check-localization.py --update-baseline`)."
-        ]
-
-    try:
-        data = json.loads(BASELINE.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        return [f"{BASELINE.relative_to(ROOT)}: invalid JSON ({exc})"]
-
-    files_map = data.get("files")
-    if not isinstance(files_map, dict):
-        return [f"{BASELINE.relative_to(ROOT)}: 'files' must be a JSON object"]
+    files_map, load_errors = load_baseline_files_map(BASELINE)
+    if load_errors or files_map is None:
+        return load_errors
 
     migrated = load_migrated_files()
-    for rel, ceiling in files_map.items():
-        if not isinstance(ceiling, int) or ceiling < 0:
-            errors.append(f"{BASELINE.relative_to(ROOT)}: invalid ceiling for '{rel}': {ceiling!r}")
+    for rel, ceiling in sorted(files_map.items()):
+        if not isinstance(ceiling, int) or ceiling <= 0:
+            errors.append(
+                f"{BASELINE.relative_to(ROOT)}: invalid ceiling for '{rel}': {ceiling!r} "
+                "(must be a positive integer; remove 0-literal files from baseline)."
+            )
             continue
         if rel in migrated:
             errors.append(
                 f"{BASELINE.relative_to(ROOT)}: '{rel}' is already in localization-migrated-files.txt "
                 "and must be removed from the legacy baseline."
+            )
+            continue
+        path = ROOT / rel
+        if not path.exists():
+            errors.append(
+                f"{BASELINE.relative_to(ROOT)}: '{rel}' no longer exists and must be removed from the legacy baseline."
+            )
+            continue
+        actual_hits = len(find_unlocalized_chinese_literals(path))
+        if actual_hits == 0:
+            errors.append(
+                f"{BASELINE.relative_to(ROOT)}: '{rel}' now has 0 unlocalized Chinese literals; "
+                "remove it from localization-baseline.json and register it in localization-migrated-files.txt."
             )
 
     for swift_file in sorted(SOURCES.rglob("*.swift")):
@@ -610,12 +707,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--update-baseline",
         action="store_true",
-        help="Regenerate scripts/localization-baseline.json from current unmigrated Swift files.",
+        help="Regenerate scripts/localization-baseline.json from current unmigrated Swift files (enforcing monotonic ratchet).",
+    )
+    parser.add_argument(
+        "--allow-baseline-regression",
+        action="store_true",
+        help="Allow --update-baseline to add files or raise ceilings (escape hatch, not for normal migrations).",
+    )
+    parser.add_argument(
+        "--ratchet-against",
+        metavar="REF_OR_PATH",
+        help="Verify scripts/localization-baseline.json does not add files or raise ceilings compared to a git ref or JSON file.",
     )
     args = parser.parse_args(argv)
 
     if args.update_baseline:
-        write_baseline_file()
+        update_errors = write_baseline_file(allow_regression=args.allow_baseline_regression)
+        if update_errors:
+            print("Baseline update FAILED:", file=sys.stderr)
+            for err in update_errors:
+                print(f"  - {err}", file=sys.stderr)
+            return 1
         print(f"Updated {BASELINE.relative_to(ROOT)}")
         return 0
 
@@ -623,6 +735,20 @@ def main(argv: list[str] | None = None) -> int:
     errors.extend(check_codable_enum_raw_values())
     errors.extend(check_migrated_files_no_chinese_literals())
     errors.extend(check_baseline_and_new_files())
+    if args.ratchet_against:
+        prev_files, prev_errors = load_baseline_files_from_ref(args.ratchet_against)
+        curr_files, curr_errors = load_baseline_files_map(BASELINE)
+        errors.extend(prev_errors)
+        errors.extend(curr_errors)
+        if prev_files is not None and curr_files is not None:
+            errors.extend(
+                check_baseline_ratchet(
+                    prev_files,
+                    curr_files,
+                    load_migrated_files(),
+                    source_label=args.ratchet_against,
+                )
+            )
     errors.extend(check_catalogs_and_references())
     errors.extend(check_builtin_plugins_localization())
 

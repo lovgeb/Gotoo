@@ -49,8 +49,17 @@ public enum AIPlanExecutor {
             }
             return AIActionPlan(
                 origin: originalPlan.origin,
-                title: "重试失败项 — \(originalPlan.title)",
-                summary: "仅包含上次失败的 \(retryOps.count) 项文件操作，可重新确认后执行",
+                title: String(
+                    format: GotooL10n.text("ghostDiff.retryPlan.title", defaultValue: "Retry Failed Items — %@"),
+                    originalPlan.title
+                ),
+                summary: String(
+                    format: GotooL10n.text(
+                        "ghostDiff.retryPlan.summary",
+                        defaultValue: "Contains only the %d failed file operations from the previous run for re-confirmation"
+                    ),
+                    retryOps.count
+                ),
                 providerName: originalPlan.providerName,
                 isCloudSuggestion: originalPlan.isCloudSuggestion,
                 operations: retryOps,
@@ -113,8 +122,17 @@ public enum AIPlanExecutor {
                     recordFailure(
                         op: op,
                         fileName: dst.lastPathComponent,
-                        reason: "路径安全校验未通过",
-                        legacyError: "路径安全校验失败：\(dst.lastPathComponent)"
+                        reason: GotooL10n.text(
+                            "ghostDiff.error.pathSecurityReason",
+                            defaultValue: "Path security check failed"
+                        ),
+                        legacyError: String(
+                            format: GotooL10n.text(
+                                "ghostDiff.error.pathSecurityLegacy",
+                                defaultValue: "Path security check failed: %@"
+                            ),
+                            dst.lastPathComponent
+                        )
                     )
                     continue
                 }
@@ -134,7 +152,11 @@ public enum AIPlanExecutor {
                             op: op,
                             fileName: dst.lastPathComponent,
                             reason: reason,
-                            legacyError: "\(dst.lastPathComponent)：\(reason)"
+                            legacyError: String(
+                                format: GotooL10n.text("ghostDiff.error.fileReasonLegacy", defaultValue: "%@: %@"),
+                                dst.lastPathComponent,
+                                reason
+                            )
                         )
                     }
                 } else if isExistingDir.boolValue {
@@ -147,8 +169,17 @@ public enum AIPlanExecutor {
                     recordFailure(
                         op: op,
                         fileName: src.lastPathComponent,
-                        reason: "重命名不允许跨目录",
-                        legacyError: "重命名不允许跨目录：\(src.lastPathComponent)"
+                        reason: GotooL10n.text(
+                            "ghostDiff.error.renameCrossDirReason",
+                            defaultValue: "Rename cannot move across folders"
+                        ),
+                        legacyError: String(
+                            format: GotooL10n.text(
+                                "ghostDiff.error.renameCrossDirLegacy",
+                                defaultValue: "Rename cannot move across folders: %@"
+                            ),
+                            src.lastPathComponent
+                        )
                     )
                     continue
                 }
@@ -167,8 +198,17 @@ public enum AIPlanExecutor {
                     recordFailure(
                         op: op,
                         fileName: dst.lastPathComponent,
-                        reason: "路径安全校验未通过",
-                        legacyError: "路径安全校验失败：\(dst.lastPathComponent)"
+                        reason: GotooL10n.text(
+                            "ghostDiff.error.pathSecurityReason",
+                            defaultValue: "Path security check failed"
+                        ),
+                        legacyError: String(
+                            format: GotooL10n.text(
+                                "ghostDiff.error.pathSecurityLegacy",
+                                defaultValue: "Path security check failed: %@"
+                            ),
+                            dst.lastPathComponent
+                        )
                     )
                     continue
                 }
@@ -176,8 +216,17 @@ public enum AIPlanExecutor {
                     recordFailure(
                         op: op,
                         fileName: src.lastPathComponent,
-                        reason: "源文件不存在",
-                        legacyError: "源文件不存在：\(src.lastPathComponent)"
+                        reason: GotooL10n.text(
+                            "ghostDiff.error.sourceMissingReason",
+                            defaultValue: "Source file not found"
+                        ),
+                        legacyError: String(
+                            format: GotooL10n.text(
+                                "ghostDiff.error.sourceMissingLegacy",
+                                defaultValue: "Source file not found: %@"
+                            ),
+                            src.lastPathComponent
+                        )
                     )
                     continue
                 }
@@ -185,8 +234,17 @@ public enum AIPlanExecutor {
                     recordFailure(
                         op: op,
                         fileName: dst.lastPathComponent,
-                        reason: "目标文件已存在",
-                        legacyError: "目标已存在：\(dst.lastPathComponent)"
+                        reason: GotooL10n.text(
+                            "ghostDiff.error.destExistsReason",
+                            defaultValue: "Destination file already exists"
+                        ),
+                        legacyError: String(
+                            format: GotooL10n.text(
+                                "ghostDiff.error.destExistsLegacy",
+                                defaultValue: "Destination already exists: %@"
+                            ),
+                            dst.lastPathComponent
+                        )
                     )
                     continue
                 }
@@ -202,8 +260,17 @@ public enum AIPlanExecutor {
                         recordFailure(
                             op: op,
                             fileName: dst.lastPathComponent,
-                            reason: "目标目录安全校验未通过",
-                            legacyError: "路径安全校验失败：\(dst.lastPathComponent)"
+                            reason: GotooL10n.text(
+                                "ghostDiff.error.destDirSecurityReason",
+                                defaultValue: "Destination folder security check failed"
+                            ),
+                            legacyError: String(
+                                format: GotooL10n.text(
+                                    "ghostDiff.error.pathSecurityLegacy",
+                                    defaultValue: "Path security check failed: %@"
+                                ),
+                                dst.lastPathComponent
+                            )
                         )
                         continue
                     }
@@ -223,8 +290,17 @@ public enum AIPlanExecutor {
                         recordFailure(
                             op: op,
                             fileName: dst.lastPathComponent,
-                            reason: "路径安全校验未通过",
-                            legacyError: "路径安全校验失败：\(dst.lastPathComponent)"
+                            reason: GotooL10n.text(
+                                "ghostDiff.error.pathSecurityReason",
+                                defaultValue: "Path security check failed"
+                            ),
+                            legacyError: String(
+                                format: GotooL10n.text(
+                                    "ghostDiff.error.pathSecurityLegacy",
+                                    defaultValue: "Path security check failed: %@"
+                                ),
+                                dst.lastPathComponent
+                            )
                         )
                         continue
                     }
@@ -241,7 +317,11 @@ public enum AIPlanExecutor {
                         op: op,
                         fileName: src.lastPathComponent,
                         reason: reason,
-                        legacyError: "\(src.lastPathComponent)：\(reason)"
+                        legacyError: String(
+                            format: GotooL10n.text("ghostDiff.error.fileReasonLegacy", defaultValue: "%@: %@"),
+                            src.lastPathComponent,
+                            reason
+                        )
                     )
                 }
 
@@ -251,8 +331,17 @@ public enum AIPlanExecutor {
                     recordFailure(
                         op: op,
                         fileName: src.lastPathComponent,
-                        reason: "源文件不存在",
-                        legacyError: "源文件不存在：\(src.lastPathComponent)"
+                        reason: GotooL10n.text(
+                            "ghostDiff.error.sourceMissingReason",
+                            defaultValue: "Source file not found"
+                        ),
+                        legacyError: String(
+                            format: GotooL10n.text(
+                                "ghostDiff.error.sourceMissingLegacy",
+                                defaultValue: "Source file not found: %@"
+                            ),
+                            src.lastPathComponent
+                        )
                     )
                     continue
                 }
@@ -272,7 +361,11 @@ public enum AIPlanExecutor {
                         op: op,
                         fileName: src.lastPathComponent,
                         reason: reason,
-                        legacyError: "\(src.lastPathComponent)：\(reason)"
+                        legacyError: String(
+                            format: GotooL10n.text("ghostDiff.error.fileReasonLegacy", defaultValue: "%@: %@"),
+                            src.lastPathComponent,
+                            reason
+                        )
                     )
                 }
 
@@ -282,8 +375,17 @@ public enum AIPlanExecutor {
                     recordFailure(
                         op: op,
                         fileName: src.lastPathComponent,
-                        reason: "源文件不存在",
-                        legacyError: "源文件不存在：\(src.lastPathComponent)"
+                        reason: GotooL10n.text(
+                            "ghostDiff.error.sourceMissingReason",
+                            defaultValue: "Source file not found"
+                        ),
+                        legacyError: String(
+                            format: GotooL10n.text(
+                                "ghostDiff.error.sourceMissingLegacy",
+                                defaultValue: "Source file not found: %@"
+                            ),
+                            src.lastPathComponent
+                        )
                     )
                     continue
                 }
@@ -304,7 +406,11 @@ public enum AIPlanExecutor {
                         op: op,
                         fileName: src.lastPathComponent,
                         reason: reason,
-                        legacyError: "\(src.lastPathComponent)：\(reason)"
+                        legacyError: String(
+                            format: GotooL10n.text("ghostDiff.error.fileReasonLegacy", defaultValue: "%@: %@"),
+                            src.lastPathComponent,
+                            reason
+                        )
                     )
                 }
 
@@ -314,8 +420,17 @@ public enum AIPlanExecutor {
                     recordFailure(
                         op: op,
                         fileName: src.lastPathComponent,
-                        reason: "源文件不存在",
-                        legacyError: "源文件不存在：\(src.lastPathComponent)"
+                        reason: GotooL10n.text(
+                            "ghostDiff.error.sourceMissingReason",
+                            defaultValue: "Source file not found"
+                        ),
+                        legacyError: String(
+                            format: GotooL10n.text(
+                                "ghostDiff.error.sourceMissingLegacy",
+                                defaultValue: "Source file not found: %@"
+                            ),
+                            src.lastPathComponent
+                        )
                     )
                     continue
                 }
@@ -334,7 +449,11 @@ public enum AIPlanExecutor {
                         op: op,
                         fileName: src.lastPathComponent,
                         reason: err.message,
-                        legacyError: "\(src.lastPathComponent)：\(err.message)"
+                        legacyError: String(
+                            format: GotooL10n.text("ghostDiff.error.fileReasonLegacy", defaultValue: "%@: %@"),
+                            src.lastPathComponent,
+                            err.message
+                        )
                     )
                 }
             }
@@ -379,34 +498,69 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
     private let titleLabel = NSTextField(labelWithString: "")
     private let summaryLabel = NSTextField(labelWithString: "")
     private let provenancePill = BackgroundView(frame: .zero)
-    private let provenanceIcon = GotooCenteredSymbolView(symbol: "lock", pointSize: 10.5, weight: .medium, accessibilityLabel: "推理引擎")
+    private let provenanceIcon = GotooCenteredSymbolView(
+        symbol: "lock",
+        pointSize: 10.5,
+        weight: .medium,
+        accessibilityLabel: GotooL10n.text("ghostDiff.provenance.accessibilityLabel", defaultValue: "Inference engine")
+    )
     private let provenanceLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMicro(11))
 
     private let fallbackBanner = BackgroundView(frame: .zero)
-    private let fallbackIcon = GotooCenteredSymbolView(symbol: "exclamationmark.triangle", pointSize: 12, weight: .medium, accessibilityLabel: "回退提示")
+    private let fallbackIcon = GotooCenteredSymbolView(
+        symbol: "exclamationmark.triangle",
+        pointSize: 12,
+        weight: .medium,
+        accessibilityLabel: GotooL10n.text("ghostDiff.fallback.accessibilityLabel", defaultValue: "Fallback notice")
+    )
     private let fallbackLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11.5))
-    private let aiPrefsBtn = GotooPillButton(title: "AI 偏好设置", style: .neutral)
+    private let aiPrefsBtn = GotooPillButton(
+        title: GotooL10n.text("ghostDiff.aiPreferences", defaultValue: "AI Preferences"),
+        style: .neutral
+    )
     private let statsLabel = NSTextField(labelWithString: "")
     private let conflictBadge = GotooStatusBadge(frame: .zero)
 
-    private let selectAllBtn = GotooPillButton(title: "全选", style: .neutral)
-    private let safeOnlyBtn = GotooPillButton(title: "仅无冲突", style: .neutral)
-    private let clearAllBtn = GotooPillButton(title: "清空", style: .neutral)
+    private let selectAllBtn = GotooPillButton(
+        title: GotooL10n.text("ghostDiff.selectAll", defaultValue: "Select All"),
+        style: .neutral
+    )
+    private let safeOnlyBtn = GotooPillButton(
+        title: GotooL10n.text("ghostDiff.safeOnly", defaultValue: "No Conflicts Only"),
+        style: .neutral
+    )
+    private let clearAllBtn = GotooPillButton(
+        title: GotooL10n.text("ghostDiff.clearAll", defaultValue: "Clear"),
+        style: .neutral
+    )
     private let batchStack = NSStackView()
 
     private let tableContainer = BackgroundView(frame: .zero)
     private let scrollView = GotooScrollView(frame: .zero)
     private let table = GhostDiffTableView(frame: .zero)
     private let footerDivider = HairlineView(frame: .zero)
-    private let footerHint = NSTextField(labelWithString: "Space 切换勾选 · ⌘⏎ 执行 · 执行后可在时间轴一键回滚")
-    private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
-    private let applyBtn = GotooPillButton(title: "批准并执行", style: .accent)
+    private let footerHint = NSTextField(
+        labelWithString: GotooL10n.text(
+            "ghostDiff.footerHint",
+            defaultValue: "Space to toggle · ⌘⏎ to apply · Undo anytime in Activity Timeline"
+        )
+    )
+    private let cancelBtn = GotooPillButton(
+        title: GotooL10n.text("ghostDiff.cancel", defaultValue: "Cancel"),
+        style: .neutral
+    )
+    private let applyBtn = GotooPillButton(
+        title: GotooL10n.text("ghostDiff.approveAndApply", defaultValue: "Approve & Apply"),
+        style: .accent
+    )
 
     public var isSafeOnlyButtonHidden: Bool { safeOnlyBtn.isHidden }
     public var provenanceTextForTesting: String { provenanceLabel.stringValue }
     public var providerBadgeTextForTesting: String {
         let providerLabel = plan.providerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return providerLabel.isEmpty ? "Gotoo 本地引擎" : providerLabel
+        return providerLabel.isEmpty
+            ? GotooL10n.text("ghostDiff.defaultProviderName", defaultValue: "Gotoo Local Engine")
+            : providerLabel
     }
     public var isCloudBadgeHiddenForTesting: Bool { !plan.isCloudSuggestion }
     public var isFallbackBannerHidden: Bool { fallbackBanner.isHidden }
@@ -429,7 +583,10 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
             backing: .buffered,
             defer: false
         )
-        window.title = "变更预览与审批 — \(plan.origin.displayTitle)"
+        window.title = String(
+            format: GotooL10n.text("ghostDiff.windowTitle", defaultValue: "Review & Approve Changes — %@"),
+            plan.origin.displayTitle
+        )
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
@@ -488,7 +645,10 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
         titleLabel.stringValue = plan.title
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let enginePrefix = plan.isCloudSuggestion ? "云端引擎" : "本地引擎"
+        let enginePrefix =
+            plan.isCloudSuggestion
+            ? GotooL10n.text("ghostDiff.engine.cloud", defaultValue: "Cloud Engine")
+            : GotooL10n.text("ghostDiff.engine.local", defaultValue: "Local Engine")
         provenancePill.cornerRadius = 11
         provenancePill.borderWidth = 0.6
         provenancePill.backgroundColor = theme.surfaceRaised
@@ -704,24 +864,39 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
         let approved = plan.approvedCount
         let total = plan.operations.count
         let conflicts = plan.conflictCount
-        statsLabel.stringValue = "已选 \(approved) / \(total) 项"
+        statsLabel.stringValue = String(
+            format: GotooL10n.text("ghostDiff.stats.selected", defaultValue: "Selected %d / %d"),
+            approved,
+            total
+        )
         let conflictText: String
         if conflicts > 0 {
-            conflictText = "\(conflicts) 项冲突"
+            conflictText = String(
+                format: GotooL10n.text("ghostDiff.stats.conflicts", defaultValue: "%d conflicts"),
+                conflicts
+            )
             conflictBadge.configure(text: "⚠ \(conflictText)", tint: theme.warning)
         } else {
-            conflictText = "零冲突"
+            conflictText = GotooL10n.text("ghostDiff.stats.noConflicts", defaultValue: "No conflicts")
             conflictBadge.configure(text: "✓ \(conflictText)", tint: theme.success)
         }
         safeOnlyBtn.isHidden = (conflicts == 0)
-        applyBtn.title = "批准并执行 (\(approved))"
+        applyBtn.title = String(
+            format: GotooL10n.text("ghostDiff.approveAndApplyCount", defaultValue: "Approve & Apply (%d)"),
+            approved
+        )
         applyBtn.isEnabled = approved > 0
         rebuildKeyViewLoop()
         if reloadRows {
             table.reloadData()
         }
         if announce {
-            let message = "已选 \(approved) / \(total) 项，\(conflictText)"
+            let message = String(
+                format: GotooL10n.text("ghostDiff.stats.announcement", defaultValue: "Selected %d of %d, %@"),
+                approved,
+                total,
+                conflictText
+            )
             announcementService.announce(
                 message,
                 priority: .medium,
@@ -1007,7 +1182,10 @@ private final class GhostDiffRowCell: NSTableCellView {
         )
 
         if op.kind == .createDirectory {
-            if let sym = NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: "新建文件夹") {
+            if let sym = NSImage(
+                systemSymbolName: "folder.badge.plus",
+                accessibilityDescription: GotooL10n.text("ghostDiff.row.newFolderAccessibility", defaultValue: "New Folder")
+            ) {
                 let cfg = NSImage.SymbolConfiguration(pointSize: 17, weight: .medium)
                 let styled = sym.withSymbolConfiguration(cfg) ?? sym
                 styled.isTemplate = true
@@ -1015,7 +1193,10 @@ private final class GhostDiffRowCell: NSTableCellView {
             }
             iconView.contentTintColor = theme.success
         } else if op.kind == .updateFinderTags {
-            if let sym = NSImage(systemSymbolName: "tag.fill", accessibilityDescription: "标签") {
+            if let sym = NSImage(
+                systemSymbolName: "tag.fill",
+                accessibilityDescription: GotooL10n.text("ghostDiff.row.tagAccessibility", defaultValue: "Tag")
+            ) {
                 let cfg = NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)
                 let styled = sym.withSymbolConfiguration(cfg) ?? sym
                 styled.isTemplate = true
@@ -1042,16 +1223,26 @@ private final class GhostDiffRowCell: NSTableCellView {
         let shortSrc = op.sourceURL.map { Self.shortenPath($0.path) } ?? srcName
         let shortDest = op.destinationURL.map { Self.shortenPath($0.path) } ?? ""
         let shortParent = op.destinationURL.map { Self.shortenPath($0.deletingLastPathComponent().path) } ?? ""
-        let conflictPrefix = op.hasConflict ? "⚠ 同名冲突 · " : ""
+        let conflictPrefix =
+            op.hasConflict
+            ? GotooL10n.text("ghostDiff.row.conflictPrefix", defaultValue: "⚠ Name conflict · ")
+            : ""
 
         switch op.kind {
         case .createDirectory:
-            pathLabel.stringValue = "新建文件夹「\(dstName)」"
+            pathLabel.stringValue = String(
+                format: GotooL10n.text("ghostDiff.row.createDirectory", defaultValue: "New folder \"%@\""),
+                dstName
+            )
             rationaleLabel.stringValue = "\(shortDest) · \(op.rationale)"
             toolTip = shortDest
         case .move:
             pathLabel.stringValue = srcName
-            rationaleLabel.stringValue = "\(conflictPrefix)移至 \(shortParent)"
+            rationaleLabel.stringValue = String(
+                format: GotooL10n.text("ghostDiff.row.moveTo", defaultValue: "%@Move to %@"),
+                conflictPrefix,
+                shortParent
+            )
             toolTip = "\(shortSrc) → \(shortDest)"
         case .rename:
             pathLabel.stringValue = "\(srcName)  →  \(dstName)"
@@ -1060,11 +1251,27 @@ private final class GhostDiffRowCell: NSTableCellView {
             toolTip = "\(shortSrc) → \(shortDest)"
         case .moveToTrash:
             pathLabel.stringValue = srcName
-            rationaleLabel.stringValue = "移入废纸篓 · \(shortSrc) · \(op.rationale)"
+            rationaleLabel.stringValue = String(
+                format: GotooL10n.text("ghostDiff.row.moveToTrash", defaultValue: "Move to Trash · %@ · %@"),
+                shortSrc,
+                op.rationale
+            )
             toolTip = shortSrc
         case .updateFinderTags:
-            let payload = op.commentOrTags.joined(separator: "、")
-            pathLabel.stringValue = payload.isEmpty ? "「\(srcName)」更新标签" : "「\(srcName)」添加标签：\(payload)"
+            let payload = op.commentOrTags.joined(
+                separator: GotooL10n.text("ghostDiff.row.tagSeparator", defaultValue: ", ")
+            )
+            pathLabel.stringValue =
+                payload.isEmpty
+                ? String(
+                    format: GotooL10n.text("ghostDiff.row.updateTagsEmpty", defaultValue: "Update tags for \"%@\""),
+                    srcName
+                )
+                : String(
+                    format: GotooL10n.text("ghostDiff.row.addTags", defaultValue: "Add tags to \"%@\": %@"),
+                    srcName,
+                    payload
+                )
             rationaleLabel.stringValue = "\(shortSrc) · \(op.rationale)"
             toolTip = shortSrc
         case .updateFinderComment:
@@ -1105,17 +1312,34 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
     public var onClose: (() -> Void)?
 
     private let headerBg = BackgroundView(frame: .zero)
-    private let headerIcon = GotooCenteredSymbolView(symbol: "exclamationmark.circle.fill", pointSize: 13.5, weight: .semibold, accessibilityLabel: "执行部分失败")
+    private let headerIcon = GotooCenteredSymbolView(
+        symbol: "exclamationmark.circle.fill",
+        pointSize: 13.5,
+        weight: .semibold,
+        accessibilityLabel: GotooL10n.text(
+            "ghostDiff.errorSheet.partialFailureAccessibility",
+            defaultValue: "Partially failed"
+        )
+    )
     private let headerLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMedium(12.5))
-    private let closeBtn = IconToolButton(symbol: "xmark", tooltip: "关闭")
+    private let closeBtn = IconToolButton(
+        symbol: "xmark",
+        tooltip: GotooL10n.text("ghostDiff.errorSheet.closeTooltip", defaultValue: "Close")
+    )
     private let headerDivider = HairlineView(frame: .zero)
 
     private let scrollView = GotooScrollView(frame: .zero)
     private let rowsStack = NSStackView()
     private let footerDivider = HairlineView(frame: .zero)
     private let footerBg = BackgroundView(frame: .zero)
-    private let copyBtn = GotooPillButton(title: "复制错误", style: .neutral)
-    private let retryBtn = GotooPillButton(title: "重试失败项", style: .accent)
+    private let copyBtn = GotooPillButton(
+        title: GotooL10n.text("ghostDiff.errorSheet.copyErrors", defaultValue: "Copy Errors"),
+        style: .neutral
+    )
+    private let retryBtn = GotooPillButton(
+        title: GotooL10n.text("ghostDiff.errorSheet.retryFailed", defaultValue: "Retry Failed"),
+        style: .accent
+    )
 
     private var rowLabels: [NSTextField] = []
     private var rowIcons: [GotooCenteredSymbolView] = []
@@ -1133,7 +1357,7 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
             backing: .buffered,
             defer: false
         )
-        window.title = "执行结果报告"
+        window.title = GotooL10n.text("ghostDiff.errorSheet.windowTitle", defaultValue: "Execution Report")
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
@@ -1154,7 +1378,14 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
         root.wantsLayer = true
 
         let failedCount = report.failedOperations.count
-        headerLabel.stringValue = "执行完成：\(report.succeededCount) 项成功，\(failedCount) 项失败"
+        headerLabel.stringValue = String(
+            format: GotooL10n.text(
+                "ghostDiff.errorSheet.headerSummary",
+                defaultValue: "Completed: %d succeeded, %d failed"
+            ),
+            report.succeededCount,
+            failedCount
+        )
         headerLabel.lineBreakMode = .byTruncatingTail
         closeBtn.symbolPointSize = 11
         closeBtn.onClick = { [weak self] in
@@ -1193,12 +1424,14 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
             let text = "\(item.fileName) — \(item.reason)"
             let label = NSTextField.gotooOpticallyCenteredLabel(text, font: DesignTokens.fontSmall(12))
             label.toolTip = text
-            let isPerm = item.reason.contains("权限") || item.reason.lowercased().contains("permission")
+            let isPerm = item.reason.contains("权限") || item.reason.lowercased().contains("permission")  // l10n-ignore: bilingual permission error keyword match
             let icon = GotooCenteredSymbolView(
                 symbol: isPerm ? "lock" : "exclamationmark.triangle",
                 pointSize: 12,
                 weight: .medium,
-                accessibilityLabel: isPerm ? "权限错误" : "操作冲突"
+                accessibilityLabel: isPerm
+                    ? GotooL10n.text("ghostDiff.errorSheet.permissionErrorAccessibility", defaultValue: "Permission error")
+                    : GotooL10n.text("ghostDiff.errorSheet.conflictErrorAccessibility", defaultValue: "Operation conflict")
             )
             label.translatesAutoresizingMaskIntoConstraints = false
             icon.translatesAutoresizingMaskIntoConstraints = false
@@ -1262,7 +1495,10 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
         copyBtn.target = self
         copyBtn.action = #selector(copyErrors)
 
-        retryBtn.title = "重试失败项 (\(failedCount))"
+        retryBtn.title = String(
+            format: GotooL10n.text("ghostDiff.errorSheet.retryFailedCount", defaultValue: "Retry Failed (%d)"),
+            failedCount
+        )
         retryBtn.controlSize = .small
         retryBtn.font = DesignTokens.fontSmall(11.5)
         retryBtn.horizontalPadding = 12
@@ -1360,10 +1596,10 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(formattedErrorSummary(), forType: .string)
-        copyBtn.title = "已复制"
+        copyBtn.title = GotooL10n.text("ghostDiff.errorSheet.copied", defaultValue: "Copied")
         copyResetWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            self?.copyBtn.title = "复制错误"
+            self?.copyBtn.title = GotooL10n.text("ghostDiff.errorSheet.copyErrors", defaultValue: "Copy Errors")
         }
         copyResetWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)

@@ -42,9 +42,15 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     public var announcementService: AccessibilityAnnouncementService = .shared
     public static let filterAnnouncementDebounce: TimeInterval = 0.25
 
-    private static let defaultFooterHint = "↑↓ 选择  ·  ↵ 执行  ·  > AI 整理  ·  Esc 关闭"
-    private static let aiOrganizeFooterHint = "输入整理需求或选择预设  ·  ↵ 生成预览方案  ·  Esc 关闭"
-    private static let fileFooterHint = "↑↓ 选择  ·  ↵ 打开  ·  ⇧↵ 暂存架  ·  ⌘I 快速预览  ·  Esc 关闭"
+    private static var defaultFooterHint: String {
+        GotooL10n.text("commandPalette.footer.default", defaultValue: "↑↓ Select  ·  ↵ Run  ·  > AI Organize  ·  Esc Close")
+    }
+    private static var aiOrganizeFooterHint: String {
+        GotooL10n.text("commandPalette.footer.aiOrganize", defaultValue: "Describe goal or pick a preset  ·  ↵ Preview Plan  ·  Esc Close")
+    }
+    private static var fileFooterHint: String {
+        GotooL10n.text("commandPalette.footer.file", defaultValue: "↑↓ Select  ·  ↵ Open  ·  ⇧↵ Stash  ·  ⌘I Quick Look  ·  Esc Close")
+    }
 
     private var allCommands: [Command] = []
     private var semanticCommands: [Command] = []
@@ -62,20 +68,34 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
 
     private let container = FloatingSurfaceView(frame: .zero)
     let searchContainer = BackgroundView(frame: .zero)
-    private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 13.5, weight: .medium, accessibilityLabel: "搜索")
+    private let searchIcon = GotooCenteredSymbolView(
+        symbol: "magnifyingglass",
+        pointSize: 13.5,
+        weight: .medium,
+        accessibilityLabel: GotooL10n.text("commandPalette.search.iconA11y", defaultValue: "Search")
+    )
     let searchField = GotooFocusAwareTextField(frame: .zero)
     private let semanticSpinner = NSProgressIndicator(frame: .zero)
     private var isSearchFocused = false
     private let divider = HairlineView(frame: .zero)
     private let aiStatusBanner = BackgroundView(frame: .zero)
-    private let aiStatusIcon = GotooCenteredSymbolView(symbol: "sparkles", pointSize: 12, weight: .medium, accessibilityLabel: "AI 引擎状态")
+    private let aiStatusIcon = GotooCenteredSymbolView(
+        symbol: "sparkles",
+        pointSize: 12,
+        weight: .medium,
+        accessibilityLabel: GotooL10n.text("commandPalette.aiStatus.iconA11y", defaultValue: "AI Engine Status")
+    )
     private let aiStatusLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), lineBreakMode: .byTruncatingTail)
     private let aiStatusActionBtn = GotooPillButton(
-        title: "配置模型…", symbol: "gearshape", style: .neutral, tooltip: "打开 AI 模型与路径权限设置")
+        title: GotooL10n.text("commandPalette.aiStatus.configureButton", defaultValue: "Configure Model…"),
+        symbol: "gearshape",
+        style: .neutral,
+        tooltip: GotooL10n.text("commandPalette.aiStatus.configureTooltip", defaultValue: "Open AI Model & Path Permission Settings")
+    )
     private let scrollView = GotooScrollView(frame: .zero)
     private let bottomFade = BottomFadeScrimView(frame: .zero)
     private let table = NSTableView(frame: .zero)
-    private let emptyLabel = NSTextField(labelWithString: "未找到匹配的结果")
+    private let emptyLabel = NSTextField(labelWithString: GotooL10n.text("commandPalette.empty", defaultValue: "No matching results"))
     private let footerDivider = HairlineView(frame: .zero)
     private let footerHintLabel = NSTextField.gotooOpticallyCenteredLabel(
         CommandPaletteView.defaultFooterHint,
@@ -119,8 +139,11 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         container.autoresizingMask = [.width, .height]
 
         searchField.font = DesignTokens.fontBody(15)
-        searchField.placeholderString = "输入命令、文件名、语义搜索，或「> 整理需求」…"
-        searchField.setAccessibilityLabel("命令与文件搜索")
+        searchField.placeholderString = GotooL10n.text(
+            "commandPalette.search.placeholder",
+            defaultValue: "Search commands, files, semantic matches, or \"> organize request\"…"
+        )
+        searchField.setAccessibilityLabel(GotooL10n.text("commandPalette.search.a11y", defaultValue: "Command & File Search"))
         searchField.delegate = self
         searchField.onFocusChanged = { [weak self] focused in
             guard let self else { return }
@@ -145,7 +168,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         table.delegate = self
         table.target = self
         table.action = #selector(rowClicked)
-        GotooAccessibilityHelpers.labelTable(table, label: "命令面板结果列表")
+        GotooAccessibilityHelpers.labelTable(
+            table,
+            label: GotooL10n.text("commandPalette.table.a11y", defaultValue: "Command Palette Results")
+        )
 
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
@@ -181,13 +207,13 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         aiStatusBanner.cornerRadius = DesignTokens.radiusControl
         aiStatusBanner.borderWidth = DesignTokens.strokeHairline
         aiStatusBanner.isHidden = true
-        aiStatusLabel.setAccessibilityLabel("AI 整理模型与权限状态")
+        aiStatusLabel.setAccessibilityLabel(GotooL10n.text("commandPalette.aiStatus.labelA11y", defaultValue: "AI Organize Model & Permission Status"))
         aiStatusActionBtn.font = DesignTokens.fontMicro(10.5)
         aiStatusActionBtn.cornerRadius = DesignTokens.radiusControl
         aiStatusActionBtn.horizontalPadding = 8
         aiStatusActionBtn.verticalPadding = 2
         aiStatusActionBtn.symbolPointSize = 10
-        aiStatusActionBtn.setAccessibilityLabel("配置 AI 模型与路径权限")
+        aiStatusActionBtn.setAccessibilityLabel(GotooL10n.text("commandPalette.aiStatus.configureA11y", defaultValue: "Configure AI Models & Path Permissions"))
         aiStatusActionBtn.target = self
         aiStatusActionBtn.action = #selector(openAIPrefsFromBannerClicked)
         aiStatusBanner.addSubview(aiStatusIcon)
@@ -372,7 +398,9 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             list.append(
                 Command(
                     title: entry.name,
-                    subtitle: entry.isDirectory ? "打开文件夹" : entry.localizedKind,
+                    subtitle: entry.isDirectory
+                        ? GotooL10n.text("commandPalette.entry.openFolder", defaultValue: "Open Folder")
+                        : entry.localizedKind,
                     icon: entry.isDirectory ? "folder.fill" : "doc",
                     shortcut: "",
                     payload: .navigate(entry.url)
@@ -382,10 +410,6 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         // 2. 高频操作命令（动态反映用户自定义快捷键）
         let sc: (ShortcutActionID) -> String = { state.binding(for: $0).displayString }
         let actions: [(String, String, String, String, String)] = [
-            ("新建文件夹", "在当前目录创建文件夹", "folder.badge.plus", sc(.newFolder), "newFolder"),
-            ("新建文件", "在当前目录创建空白文件", "doc.badge.plus", sc(.newFile), "newFile"),
-            ("批量重命名…", "按规则或 $n 模板重命名选中项目", "textformat.abc", sc(.batchRename), "batchRename"),
-            ("AI 整理当前目录…", "生成可预览审阅的智能整理方案", "wand.and.stars", sc(.aiOrganize), "aiOrganize"),
             (
                 GotooL10n.text("commandPalette.tidyDownloads.title", defaultValue: "Tidy Downloads…"),
                 GotooL10n.text(
@@ -396,9 +420,6 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 sc(.tidyDownloads),
                 "tidyDownloads"
             ),
-            ("视觉与重复文件去重…", "按文件内容精确去重，并对比相似图片", "square.on.square.dashed", sc(.aiDedupe), "aiDedupe"),
-            ("AI 智能收件箱与自动规则…", "查看待审队列并管理自然语言监控规则", "tray.2.fill", sc(.aiAutoInbox), "aiInbox"),
-            ("操作时间轴 (时间旅行撤销)…", "查看已持久化批次并一键整批回滚", "clock.arrow.2.circlepath", sc(.aiTimeline), "aiTimeline"),
             (
                 GotooL10n.text("commandPalette.smartClean.title", defaultValue: "Smart Clean…"),
                 GotooL10n.text(
@@ -409,7 +430,6 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 sc(.smartClean),
                 "smartClean"
             ),
-            ("切换多窗格布局", "在单窗格/双栏/三分屏/四分屏间循环切换", PaneLayout.quartered.symbol, sc(.cycleLayout), "cycleLayout"),
             (
                 GotooL10n.text("commandPalette.action.newPaneTab.title", defaultValue: "New Tab in Active Pane"),
                 GotooL10n.text("commandPalette.action.newPaneTab.subtitle", defaultValue: "Open a new independent tab inside the active pane"),
@@ -431,9 +451,6 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 sc(.previousPaneTab),
                 "previousPaneTab"
             ),
-            ("切换活动窗格", "在多窗格间循环移动焦点", "arrow.right.square", sc(.cyclePane), "cyclePane"),
-            ("交换双窗格目录", "互换左右/上下两侧窗格所在路径", "arrow.left.arrow.right.square", sc(.swapPanes), "swapPanes"),
-            ("同步当前目录到另一窗格", "让另一窗格快速跳转到当前路径", "arrow.right.to.line", sc(.syncPaneFolder), "syncPaneFolder"),
             (
                 GotooL10n.text("commandPalette.action.copyToOtherPane.title", defaultValue: "Copy to Other Pane"),
                 GotooL10n.text("commandPalette.action.copyToOtherPane.subtitle", defaultValue: "Copy selected items into the opposite pane folder"),
@@ -448,56 +465,341 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 sc(.moveToOtherPane),
                 "moveToOtherPane"
             ),
-            ("最大化 / 还原当前窗格", "临时单屏放大当前多窗格", "arrow.up.left.and.arrow.down.right", sc(.maximizePane), "maximizePane"),
-            ("双窗格同步浏览", "联动两侧窗格同步切换子目录", "arrow.left.arrow.right", sc(.toggleSyncBrowsing), "toggleSync"),
-            ("同步选择对比…", "对比左右窗格差异并选中", "square.split.2x1", "", "syncSelect"),
-            ("文件夹同步工作室（单向/双向）…", "镜像更新或双向合并左右两个文件夹", "arrow.triangle.2.circlepath", sc(.folderSync), "folderSync"),
-            ("浏览选中压缩包内容…", "在当前窗格内联只读浏览归档目录，支持搜索、快速查看与按需提取", "archivebox", "", "browseArchive"),
-            ("按条件选择…", "按名称/正则/扩展名/大小批量选中", "checklist", sc(.matchSelect), "matchSelect"),
-            ("反向选择", "反转当前目录已选项目", "checkmark.circle.badge.xmark", sc(.invertSelection), "invertSelection"),
-            ("选中同类文件", "按当前所选扩展名或文件夹批量选中", "doc.on.doc", sc(.selectSameType), "selectSameType"),
-            ("行内快速筛选", "用 / 实时过滤当前列表", "line.3.horizontal.decrease.circle", sc(.quickFilter), "quickFilter"),
-            ("显示文件简介…", "查看/编辑权限、访达备注与标签", "info.circle", sc(.showInfo), "showInfo"),
-            ("转换图片格式与尺寸…", "PNG/JPEG/HEIC/TIFF/BMP 批量转换与缩放", "photo", "", "convertImages"),
-            ("向左旋转选中图片 90°", "基于 ImageIO 重编码左转 90°", "rotate.left", "", "rotateLeft"),
-            ("向右旋转选中图片 90°", "基于 ImageIO 重编码右转 90°", "rotate.right", "", "rotateRight"),
-            ("显示/隐藏暂存架", "跨目录收集与批量传输文件", "tray.and.arrow.down", sc(.toggleStash), "toggleStash"),
             (
-                "切换新内容自动进入暂存架", state.settings.autoStashNewItems ? "当前已开启：监控目录的新增文件会自动进入暂存架" : "开启后，监控目录（默认下载）的新增文件会自动进入暂存架", "tray.and.arrow.down.fill", "",
-                "toggleAutoStash"
+                GotooL10n.text("commandPalette.action.newFolder.title", defaultValue: "New Folder"),
+                GotooL10n.text("commandPalette.action.newFolder.subtitle", defaultValue: "Create a folder in the current directory"),
+                "folder.badge.plus", sc(.newFolder), "newFolder"
             ),
-            ("智能分类移动暂存架内容", "按类型、OCR 与书签目录为暂存架文件推荐路径并批量移动", "wand.and.stars", "", "smartClassifyStash"),
-            ("自动安装选中安装包到「应用程序」", "打开 DMG / ZIP / App 安装包并将应用自动复制到 /Applications", "arrow.down.app", "", "installSelectedPackages"),
-            ("显示/隐藏侧栏", "展开或收起左侧导航栏", "sidebar.left", sc(.toggleSidebar), "toggleSidebar"),
-            ("显示/隐藏预览检查器", "展开或收起右侧 QuickLook 检查器", "sidebar.right", sc(.togglePreview), "togglePreview"),
-            ("显示/隐藏隐藏文件", "切换点文件可见性", "eye", sc(.toggleHidden), "toggleHidden"),
-            ("连接服务器…", "连接 WebDAV / SFTP / SMB / FTP", "server.rack", sc(.connectServer), "connectServer"),
-            ("连接云盘 (Google Drive / 123云盘)…", "连接 Google Drive 或 123云盘账号", "externaldrive.badge.icloud", sc(.connectCloudDrive), "connectCloudDrive"),
-            ("任务队列", "查看并管理后台传输与压缩任务", "list.bullet.rectangle", sc(.showTasks), "showTasks"),
-            ("计算文件哈希…", "MD5 / SHA-1 / SHA-256 / SHA-512 / CRC32", "number.square", sc(.calcHash), "calcHash"),
-            ("保存当前工作区…", "将全部标签页与窗格布局保存为工作区", "square.stack.3d.up", "", "saveWorkspace"),
-            ("打开偏好设置…", "主题、密度、动效与文件行为设置", "gearshape", sc(.openPreferences), "openPrefs"),
-            ("打开 AI 与本地模型设置…", "配置隐私边界、Ollama / BYOK 模型与语义索引", "brain.head.profile", "", "openAIPrefs"),
-            ("打开插件与社区设置…", "管理内置与本地插件、社区源与运行权限", "puzzlepiece.extension", "", "openPluginPrefs"),
-            ("打开通知与提醒设置…", "配置任务、自动安装与插件智能提醒及免打扰时段", "bell.badge", "", "openNotificationPrefs"),
-            ("打开开发者设置…", "插件热重载开发目录、WebView 审查器与 MCP 诊断", "hammer", "", "openDeveloperPrefs"),
-            ("打开服务中枢总览…", "查看本地 AI 索引、Tailscale、MCP 与插件运行时状态", "sparkles", "", "openServiceHubPrefs"),
-            ("默认文件管理 App 设置…", "将 Gotoo 设为系统默认文件管理器或恢复访达", "folder.badge.gearshape", "", "openDefaultFileManagerPrefs"),
-            ("在终端中打开当前目录", "按当前终端偏好在当前路径打开终端", "terminal", sc(.openTerminal), "openTerminal"),
-            ("新建终端标签", "在右栏内置终端新增本地 Shell 会话", "plus.square.on.square", sc(.newTerminalSession), "newTerminalSession"),
-            ("关闭终端标签", "关闭当前右栏内置终端标签页", "xmark.square", sc(.closeTerminalSession), "closeTerminalSession"),
-            ("SSH 快速连接…", "输入 user@host 或挑选 Tailscale / SSH Config 主机", "bolt.shield", sc(.sshQuickConnect), "sshQuickConnect"),
-            ("终端命令历史搜索", "在当前终端搜索历史与记忆命令", "clock.arrow.circlepath", "⌃R", "terminalHistorySearch"),
-            ("刷新 Tailscale 服务器列表", "重新读取 Tailscale 设备在线状态与 ~/.ssh/config", "bolt.horizontal.circle", "", "refreshTailscale"),
-            ("显示/隐藏侧栏「远程服务器」分组", "切换左侧栏远程服务器分组可见性", "server.rack", "", "toggleRemoteSidebarSection"),
-            ("显示/隐藏侧栏「Tailscale」分组", "切换左侧栏 Tailscale 分组可见性", "bolt.horizontal.circle", "", "toggleTailscaleSidebarSection"),
-            ("显示/隐藏侧栏已屏蔽的单条项目", "临时显示或收起右键单独隐藏的侧栏项目", "eye.slash", "", "toggleShowHiddenSidebarItems"),
-            ("恢复全部已隐藏的侧栏项目", "取消所有侧栏单条项目的隐藏状态", "arrow.uturn.backward.circle", "", "unhideAllSidebarItems"),
-            ("显示/隐藏右栏插件", "展开或切换右侧面板为已启用插件", "puzzlepiece.extension", sc(.toggleRightPlugin), "toggleRightPlugin"),
-            ("显示/隐藏右栏内置终端", "展开或切换右侧面板为当前目录内置终端", "terminal.fill", sc(.toggleRightTerminal), "toggleRightTerminal"),
-            ("在外部终端中打开当前目录", "使用所选外部终端应用打开当前文件夹", "arrow.up.forward.app", "", "openExternalTerminal"),
-            ("在编辑器中打开当前项目", "使用偏好设置中选定的代码/文本编辑器打开", "chevron.left.forwardslash.chevron.right", "", "openEditor"),
-            ("前往路径…", "输入绝对路径直达目录", "arrow.turn.down.right", sc(.focusPath), "editPath"),
+            (
+                GotooL10n.text("commandPalette.action.newFile.title", defaultValue: "New File"),
+                GotooL10n.text("commandPalette.action.newFile.subtitle", defaultValue: "Create a blank file in the current directory"),
+                "doc.badge.plus", sc(.newFile), "newFile"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.batchRename.title", defaultValue: "Batch Rename…"),
+                GotooL10n.text("commandPalette.action.batchRename.subtitle", defaultValue: "Rename selected items using rules or $n templates"),
+                "textformat.abc", sc(.batchRename), "batchRename"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.aiOrganize.title", defaultValue: "AI Organize Current Folder…"),
+                GotooL10n.text("commandPalette.action.aiOrganize.subtitle", defaultValue: "Generate a previewable smart organization plan"),
+                "wand.and.stars", sc(.aiOrganize), "aiOrganize"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.aiDedupe.title", defaultValue: "Visual & Duplicate File Deduplication…"),
+                GotooL10n.text("commandPalette.action.aiDedupe.subtitle", defaultValue: "Find exact duplicates by content and compare similar images"),
+                "square.on.square.dashed", sc(.aiDedupe), "aiDedupe"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.aiInbox.title", defaultValue: "AI Smart Inbox & Auto Rules…"),
+                GotooL10n.text("commandPalette.action.aiInbox.subtitle", defaultValue: "Review pending queue and manage natural-language watch rules"),
+                "tray.2.fill", sc(.aiAutoInbox), "aiInbox"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.aiTimeline.title", defaultValue: "Action Timeline (Time-Travel Undo)…"),
+                GotooL10n.text("commandPalette.action.aiTimeline.subtitle", defaultValue: "Inspect persisted batches and roll back with one click"),
+                "clock.arrow.2.circlepath", sc(.aiTimeline), "aiTimeline"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.cycleLayout.title", defaultValue: "Cycle Multi-Pane Layout"),
+                GotooL10n.text("commandPalette.action.cycleLayout.subtitle", defaultValue: "Cycle between single, dual, triple, and quad pane layouts"),
+                PaneLayout.quartered.symbol, sc(.cycleLayout), "cycleLayout"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.cyclePane.title", defaultValue: "Switch Active Pane"),
+                GotooL10n.text("commandPalette.action.cyclePane.subtitle", defaultValue: "Cycle focus across open panes"),
+                "arrow.right.square", sc(.cyclePane), "cyclePane"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.swapPanes.title", defaultValue: "Swap Dual Pane Folders"),
+                GotooL10n.text("commandPalette.action.swapPanes.subtitle", defaultValue: "Swap the current paths between the two panes"),
+                "arrow.left.arrow.right.square", sc(.swapPanes), "swapPanes"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.syncPaneFolder.title", defaultValue: "Sync Current Folder to Other Pane"),
+                GotooL10n.text("commandPalette.action.syncPaneFolder.subtitle", defaultValue: "Jump the other pane to the current folder"),
+                "arrow.right.to.line", sc(.syncPaneFolder), "syncPaneFolder"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.maximizePane.title", defaultValue: "Maximize / Restore Active Pane"),
+                GotooL10n.text("commandPalette.action.maximizePane.subtitle", defaultValue: "Temporarily expand the current pane to full window"),
+                "arrow.up.left.and.arrow.down.right", sc(.maximizePane), "maximizePane"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.toggleSync.title", defaultValue: "Dual-Pane Sync Browsing"),
+                GotooL10n.text("commandPalette.action.toggleSync.subtitle", defaultValue: "Navigate matching subfolders in both panes together"),
+                "arrow.left.arrow.right", sc(.toggleSyncBrowsing), "toggleSync"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.syncSelect.title", defaultValue: "Compare & Select Differences…"),
+                GotooL10n.text("commandPalette.action.syncSelect.subtitle", defaultValue: "Compare left and right panes and select differing items"),
+                "square.split.2x1", "", "syncSelect"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.folderSync.title", defaultValue: "Folder Sync Studio (One-Way / Two-Way)…"),
+                GotooL10n.text("commandPalette.action.folderSync.subtitle", defaultValue: "Mirror updates or merge two folders bidirectionally"),
+                "arrow.triangle.2.circlepath", sc(.folderSync), "folderSync"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.browseArchive.title", defaultValue: "Browse Selected Archive Contents…"),
+                GotooL10n.text(
+                    "commandPalette.action.browseArchive.subtitle",
+                    defaultValue: "Browse archive entries read-only inline with search, Quick Look, and extraction"
+                ),
+                "archivebox", "", "browseArchive"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.matchSelect.title", defaultValue: "Select by Criteria…"),
+                GotooL10n.text("commandPalette.action.matchSelect.subtitle", defaultValue: "Batch select by name, regex, extension, or size"),
+                "checklist", sc(.matchSelect), "matchSelect"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.invertSelection.title", defaultValue: "Invert Selection"),
+                GotooL10n.text("commandPalette.action.invertSelection.subtitle", defaultValue: "Invert the selected items in the current folder"),
+                "checkmark.circle.badge.xmark", sc(.invertSelection), "invertSelection"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.selectSameType.title", defaultValue: "Select Same Type"),
+                GotooL10n.text(
+                    "commandPalette.action.selectSameType.subtitle", defaultValue: "Select all items matching the selected extension or folder type"),
+                "doc.on.doc", sc(.selectSameType), "selectSameType"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.quickFilter.title", defaultValue: "Inline Quick Filter"),
+                GotooL10n.text("commandPalette.action.quickFilter.subtitle", defaultValue: "Filter the current list live with /"),
+                "line.3.horizontal.decrease.circle", sc(.quickFilter), "quickFilter"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.showInfo.title", defaultValue: "Get Info…"),
+                GotooL10n.text("commandPalette.action.showInfo.subtitle", defaultValue: "Inspect or edit permissions, Finder comments, and tags"),
+                "info.circle", sc(.showInfo), "showInfo"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.convertImages.title", defaultValue: "Convert Image Format & Size…"),
+                GotooL10n.text("commandPalette.action.convertImages.subtitle", defaultValue: "Batch convert and resize PNG/JPEG/HEIC/TIFF/BMP images"),
+                "photo", "", "convertImages"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.rotateLeft.title", defaultValue: "Rotate Selected Images Left 90°"),
+                GotooL10n.text("commandPalette.action.rotateLeft.subtitle", defaultValue: "Re-encode and rotate 90° counter-clockwise via ImageIO"),
+                "rotate.left", "", "rotateLeft"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.rotateRight.title", defaultValue: "Rotate Selected Images Right 90°"),
+                GotooL10n.text("commandPalette.action.rotateRight.subtitle", defaultValue: "Re-encode and rotate 90° clockwise via ImageIO"),
+                "rotate.right", "", "rotateRight"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.toggleStash.title", defaultValue: "Show/Hide Stash Shelf"),
+                GotooL10n.text("commandPalette.action.toggleStash.subtitle", defaultValue: "Collect and batch transfer files across folders"),
+                "tray.and.arrow.down", sc(.toggleStash), "toggleStash"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.toggleAutoStash.title", defaultValue: "Toggle Auto-Stash New Items"),
+                state.settings.autoStashNewItems
+                    ? GotooL10n.text(
+                        "commandPalette.action.toggleAutoStash.subtitleOn",
+                        defaultValue: "Currently On: new files in watched folders enter Stash automatically"
+                    )
+                    : GotooL10n.text(
+                        "commandPalette.action.toggleAutoStash.subtitleOff",
+                        defaultValue: "When enabled, new files in watched folders (Downloads by default) enter Stash automatically"
+                    ),
+                "tray.and.arrow.down.fill", "", "toggleAutoStash"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.smartClassifyStash.title", defaultValue: "Smart Classify & Move Stash Items"),
+                GotooL10n.text(
+                    "commandPalette.action.smartClassifyStash.subtitle",
+                    defaultValue: "Suggest destinations by type, OCR, and bookmarks and batch move"
+                ),
+                "wand.and.stars", "", "smartClassifyStash"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.installSelectedPackages.title", defaultValue: "Auto-Install Selected Packages to Applications"),
+                GotooL10n.text(
+                    "commandPalette.action.installSelectedPackages.subtitle",
+                    defaultValue: "Open DMG / ZIP / App installers and copy apps to /Applications"
+                ),
+                "arrow.down.app", "", "installSelectedPackages"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.toggleSidebar.title", defaultValue: "Show/Hide Sidebar"),
+                GotooL10n.text("commandPalette.action.toggleSidebar.subtitle", defaultValue: "Expand or collapse the left navigation sidebar"),
+                "sidebar.left", sc(.toggleSidebar), "toggleSidebar"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.togglePreview.title", defaultValue: "Show/Hide Preview Inspector"),
+                GotooL10n.text("commandPalette.action.togglePreview.subtitle", defaultValue: "Expand or collapse the right Quick Look inspector"),
+                "sidebar.right", sc(.togglePreview), "togglePreview"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.toggleHidden.title", defaultValue: "Show/Hide Hidden Files"),
+                GotooL10n.text("commandPalette.action.toggleHidden.subtitle", defaultValue: "Toggle visibility of dotfiles"),
+                "eye", sc(.toggleHidden), "toggleHidden"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.connectServer.title", defaultValue: "Connect to Server…"),
+                GotooL10n.text("commandPalette.action.connectServer.subtitle", defaultValue: "Connect via WebDAV / SFTP / SMB / FTP"),
+                "server.rack", sc(.connectServer), "connectServer"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.connectCloudDrive.title", defaultValue: "Connect Cloud Drive (Google Drive / 123Pan)…"),
+                GotooL10n.text("commandPalette.action.connectCloudDrive.subtitle", defaultValue: "Connect a Google Drive or 123Pan account"),
+                "externaldrive.badge.icloud", sc(.connectCloudDrive), "connectCloudDrive"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.showTasks.title", defaultValue: "Task Queue"),
+                GotooL10n.text("commandPalette.action.showTasks.subtitle", defaultValue: "View and manage background transfer and archive tasks"),
+                "list.bullet.rectangle", sc(.showTasks), "showTasks"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.calcHash.title", defaultValue: "Calculate File Hash…"),
+                "MD5 / SHA-1 / SHA-256 / SHA-512 / CRC32",
+                "number.square", sc(.calcHash), "calcHash"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.saveWorkspace.title", defaultValue: "Save Current Workspace…"),
+                GotooL10n.text("commandPalette.action.saveWorkspace.subtitle", defaultValue: "Save all tabs and pane layouts as a workspace"),
+                "square.stack.3d.up", "", "saveWorkspace"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.openPrefs.title", defaultValue: "Open Settings…"),
+                GotooL10n.text("commandPalette.action.openPrefs.subtitle", defaultValue: "Theme, density, motion, and file behavior settings"),
+                "gearshape", sc(.openPreferences), "openPrefs"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.openAIPrefs.title", defaultValue: "Open AI & Local Model Settings…"),
+                GotooL10n.text(
+                    "commandPalette.action.openAIPrefs.subtitle", defaultValue: "Configure privacy boundaries, Ollama / BYOK models, and semantic index"),
+                "brain.head.profile", "", "openAIPrefs"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.openPluginPrefs.title", defaultValue: "Open Plugins & Community Settings…"),
+                GotooL10n.text(
+                    "commandPalette.action.openPluginPrefs.subtitle", defaultValue: "Manage built-in and local plugins, community sources, and permissions"),
+                "puzzlepiece.extension", "", "openPluginPrefs"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.openNotificationPrefs.title", defaultValue: "Open Notifications & Alerts Settings…"),
+                GotooL10n.text(
+                    "commandPalette.action.openNotificationPrefs.subtitle",
+                    defaultValue: "Configure task, auto-install, and plugin smart alerts plus quiet hours"
+                ),
+                "bell.badge", "", "openNotificationPrefs"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.openDeveloperPrefs.title", defaultValue: "Open Developer Settings…"),
+                GotooL10n.text(
+                    "commandPalette.action.openDeveloperPrefs.subtitle",
+                    defaultValue: "Plugin hot-reload dev folders, WebView Inspector, and MCP diagnostics"
+                ),
+                "hammer", "", "openDeveloperPrefs"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.openServiceHubPrefs.title", defaultValue: "Open Service Hub Overview…"),
+                GotooL10n.text(
+                    "commandPalette.action.openServiceHubPrefs.subtitle",
+                    defaultValue: "Inspect local AI index, Tailscale, MCP, and plugin runtime status"
+                ),
+                "sparkles", "", "openServiceHubPrefs"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.openDefaultFileManagerPrefs.title", defaultValue: "Default File Manager Settings…"),
+                GotooL10n.text(
+                    "commandPalette.action.openDefaultFileManagerPrefs.subtitle",
+                    defaultValue: "Set Gotoo as the system default file manager or restore Finder"
+                ),
+                "folder.badge.gearshape", "", "openDefaultFileManagerPrefs"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.openTerminal.title", defaultValue: "Open Current Folder in Terminal"),
+                GotooL10n.text(
+                    "commandPalette.action.openTerminal.subtitle", defaultValue: "Open a terminal at the current path using your terminal preference"),
+                "terminal", sc(.openTerminal), "openTerminal"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.newTerminalSession.title", defaultValue: "New Terminal Tab"),
+                GotooL10n.text("commandPalette.action.newTerminalSession.subtitle", defaultValue: "Add a local shell session in the right-panel terminal"),
+                "plus.square.on.square", sc(.newTerminalSession), "newTerminalSession"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.closeTerminalSession.title", defaultValue: "Close Terminal Tab"),
+                GotooL10n.text("commandPalette.action.closeTerminalSession.subtitle", defaultValue: "Close the active tab in the right-panel terminal"),
+                "xmark.square", sc(.closeTerminalSession), "closeTerminalSession"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.sshQuickConnect.title", defaultValue: "SSH Quick Connect…"),
+                GotooL10n.text("commandPalette.action.sshQuickConnect.subtitle", defaultValue: "Enter user@host or pick a Tailscale / SSH Config host"),
+                "bolt.shield", sc(.sshQuickConnect), "sshQuickConnect"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.terminalHistorySearch.title", defaultValue: "Search Terminal Command History"),
+                GotooL10n.text(
+                    "commandPalette.action.terminalHistorySearch.subtitle", defaultValue: "Search history and remembered commands in the current terminal"),
+                "clock.arrow.circlepath", "⌃R", "terminalHistorySearch"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.refreshTailscale.title", defaultValue: "Refresh Tailscale Servers"),
+                GotooL10n.text("commandPalette.action.refreshTailscale.subtitle", defaultValue: "Reload Tailscale peer online status and ~/.ssh/config"),
+                "bolt.horizontal.circle", "", "refreshTailscale"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.toggleRemoteSidebarSection.title", defaultValue: "Show/Hide Sidebar \"Remote Servers\" Section"),
+                GotooL10n.text(
+                    "commandPalette.action.toggleRemoteSidebarSection.subtitle", defaultValue: "Toggle visibility of the Remote Servers sidebar section"),
+                "server.rack", "", "toggleRemoteSidebarSection"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.toggleTailscaleSidebarSection.title", defaultValue: "Show/Hide Sidebar \"Tailscale\" Section"),
+                GotooL10n.text(
+                    "commandPalette.action.toggleTailscaleSidebarSection.subtitle", defaultValue: "Toggle visibility of the Tailscale sidebar section"),
+                "bolt.horizontal.circle", "", "toggleTailscaleSidebarSection"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.toggleShowHiddenSidebarItems.title", defaultValue: "Show/Hide Hidden Sidebar Items"),
+                GotooL10n.text(
+                    "commandPalette.action.toggleShowHiddenSidebarItems.subtitle",
+                    defaultValue: "Temporarily reveal or hide individually hidden sidebar items"
+                ),
+                "eye.slash", "", "toggleShowHiddenSidebarItems"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.unhideAllSidebarItems.title", defaultValue: "Restore All Hidden Sidebar Items"),
+                GotooL10n.text("commandPalette.action.unhideAllSidebarItems.subtitle", defaultValue: "Unhide all individually hidden sidebar items"),
+                "arrow.uturn.backward.circle", "", "unhideAllSidebarItems"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.toggleRightPlugin.title", defaultValue: "Show/Hide Right-Panel Plugin"),
+                GotooL10n.text("commandPalette.action.toggleRightPlugin.subtitle", defaultValue: "Expand or switch the right panel to an enabled plugin"),
+                "puzzlepiece.extension", sc(.toggleRightPlugin), "toggleRightPlugin"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.toggleRightTerminal.title", defaultValue: "Show/Hide Built-in Right Terminal"),
+                GotooL10n.text("commandPalette.action.toggleRightTerminal.subtitle", defaultValue: "Expand or switch the right panel to the built-in terminal"),
+                "terminal.fill", sc(.toggleRightTerminal), "toggleRightTerminal"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.openExternalTerminal.title", defaultValue: "Open Current Folder in External Terminal"),
+                GotooL10n.text(
+                    "commandPalette.action.openExternalTerminal.subtitle", defaultValue: "Open the current folder in your chosen external terminal app"),
+                "arrow.up.forward.app", "", "openExternalTerminal"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.openEditor.title", defaultValue: "Open Current Item in Editor"),
+                GotooL10n.text("commandPalette.action.openEditor.subtitle", defaultValue: "Open with the code/text editor configured in Settings"),
+                "chevron.left.forwardslash.chevron.right", "", "openEditor"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.editPath.title", defaultValue: "Go to Path…"),
+                GotooL10n.text("commandPalette.action.editPath.subtitle", defaultValue: "Enter an absolute path to jump directly to a folder"),
+                "arrow.turn.down.right", sc(.focusPath), "editPath"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.refresh.title", defaultValue: "Refresh Current Folder"),
+                GotooL10n.text("commandPalette.action.refresh.subtitle", defaultValue: "Reload the file list in the active pane"),
+                "arrow.clockwise", sc(.refresh), "refresh"
+            ),
             (
                 GotooL10n.text("menu.go.goToFolder", defaultValue: "Go to Folder…", comment: "Go to folder command palette item"),
                 GotooL10n.text(
@@ -509,7 +811,6 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 sc(.goToFolder),
                 "goToFolder"
             ),
-            ("刷新当前目录", "重新读取当前窗格文件列表", "arrow.clockwise", sc(.refresh), "refresh"),
         ]
         for (title, sub, icon, shortcutText, key) in actions {
             list.append(Command(title: title, subtitle: sub, icon: icon, shortcut: shortcutText, payload: .action(key)))
@@ -520,10 +821,19 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         let primaryPluginID = state.settings.pluginSystem.activeRightPanelPluginID ?? enabledRightPlugins.first?.id
         for plugin in enabledRightPlugins {
             let trimmedDesc = plugin.localizedDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let subtitle = trimmedDesc.isEmpty ? "在右侧栏打开「\(plugin.tabTitle)」插件" : trimmedDesc
+            let subtitle =
+                trimmedDesc.isEmpty
+                ? String(
+                    format: GotooL10n.text("commandPalette.plugin.openSubtitle", defaultValue: "Open \"%@\" plugin in the right panel"),
+                    plugin.tabTitle
+                )
+                : trimmedDesc
             list.append(
                 Command(
-                    title: "打开插件：\(plugin.localizedName)",
+                    title: String(
+                        format: GotooL10n.text("commandPalette.plugin.openTitle", defaultValue: "Open Plugin: %@"),
+                        plugin.localizedName
+                    ),
                     subtitle: subtitle,
                     icon: plugin.resolvedSymbolName,
                     shortcut: plugin.id == primaryPluginID ? sc(.toggleRightPlugin) : "",
@@ -533,6 +843,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         }
 
         let ejectSubtitle: String
+        let defaultEjectSubtitle = GotooL10n.text(
+            "commandPalette.eject.defaultSubtitle",
+            defaultValue: "Eject the removable external disk for the current pane"
+        )
         if let pane = state.activePane,
             pane.activeCloudAccountID == nil,
             pane.activeServerID == nil,
@@ -547,16 +861,19 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 }
                 .max { $0.url.standardizedFileURL.path.count < $1.url.standardizedFileURL.path.count }
             if let vol = matchedVol, vol.isEjectable && !vol.isStartupDisk {
-                ejectSubtitle = "推出「\(vol.name)」"
+                ejectSubtitle = String(
+                    format: GotooL10n.text("commandPalette.eject.namedSubtitle", defaultValue: "Eject \"%@\""),
+                    vol.name
+                )
             } else {
-                ejectSubtitle = "推出当前窗格所在的可移动外接磁盘"
+                ejectSubtitle = defaultEjectSubtitle
             }
         } else {
-            ejectSubtitle = "推出当前窗格所在的可移动外接磁盘"
+            ejectSubtitle = defaultEjectSubtitle
         }
         list.append(
             Command(
-                title: "推出当前外接磁盘",
+                title: GotooL10n.text("commandPalette.eject.title", defaultValue: "Eject Current External Disk"),
                 subtitle: ejectSubtitle,
                 icon: "eject.fill",
                 shortcut: "",
@@ -564,8 +881,11 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ))
         list.append(
             Command(
-                title: "推出临时磁盘",
-                subtitle: "安全推出所有由应用程序挂载的 DMG / ISO 临时磁盘镜像",
+                title: GotooL10n.text("commandPalette.ejectTemp.title", defaultValue: "Eject Temporary Disk Images"),
+                subtitle: GotooL10n.text(
+                    "commandPalette.ejectTemp.subtitle",
+                    defaultValue: "Safely eject all DMG / ISO disk images mounted by apps"
+                ),
                 icon: "eject.circle",
                 shortcut: sc(.ejectAllAppDiskImages),
                 payload: .action("ejectAllAppDiskImages")
@@ -579,7 +899,11 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             let sub = acc.accountIdentifier.isEmpty ? acc.provider.localizedTitle : "\(acc.provider.localizedTitle) · \(acc.accountIdentifier)"
             list.append(
                 Command(
-                    title: "打开云盘: \(acc.displayName) (\(acc.provider.localizedTitle))",
+                    title: String(
+                        format: GotooL10n.text("commandPalette.cloud.openTitle", defaultValue: "Open Cloud Drive: %@ (%@)"),
+                        acc.displayName,
+                        acc.provider.localizedTitle
+                    ),
                     subtitle: sub,
                     icon: acc.provider.symbolName,
                     shortcut: "",
@@ -590,7 +914,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         for ql in state.settings.quickLaunchItems where ql.isEnabled {
             list.append(
                 Command(
-                    title: "快捷启动：\(ql.name)",
+                    title: String(
+                        format: GotooL10n.text("commandPalette.quickLaunch.title", defaultValue: "Quick Launch: %@"),
+                        ql.name
+                    ),
                     subtitle: "\(ql.kind.localizedTitle) · \(ql.target)",
                     icon: ql.symbolName,
                     shortcut: "",
@@ -601,8 +928,14 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         for tpl in state.settings.newFileTemplates where tpl.isEnabled {
             list.append(
                 Command(
-                    title: "新建\(tpl.name)",
-                    subtitle: "模板：\(tpl.fileNamePattern)",
+                    title: String(
+                        format: GotooL10n.text("commandPalette.template.newTitle", defaultValue: "New %@"),
+                        tpl.name
+                    ),
+                    subtitle: String(
+                        format: GotooL10n.text("commandPalette.template.subtitle", defaultValue: "Template: %@"),
+                        tpl.fileNamePattern
+                    ),
                     icon: "doc.badge.plus",
                     shortcut: "",
                     payload: .action("newTemplate:\(tpl.id.uuidString)")
@@ -661,7 +994,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         // 2.6 Tailscale / SSH 主机直连（自动排除本机、同机伴生节点与 Colima/Lima 本地 VM）
         let localIdentity = LocalHostIdentity.current(tailscale: state.tailscaleStatus)
         for node in state.tailscaleStatus.onlinePeers where !localIdentity.shouldExcludeFromRemoteDiscovery(tailscaleNode: node) {
-            let tag = node.supportsTailscaleSSH ? "Tailscale SSH" : (node.ipv4 ?? "在线")
+            let tag =
+                node.supportsTailscaleSSH
+                ? "Tailscale SSH"
+                : (node.ipv4 ?? GotooL10n.text("commandPalette.tailscale.online", defaultValue: "Online"))
             list.append(
                 Command(
                     title: "Tailscale SSH · \(node.hostName)",
@@ -674,7 +1010,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         for srv in state.settings.savedServers where srv.kind == .ssh || srv.kind == .sftp {
             list.append(
                 Command(
-                    title: "SSH 连接：\(srv.name)",
+                    title: String(
+                        format: GotooL10n.text("commandPalette.ssh.savedTitle", defaultValue: "SSH Connect: %@"),
+                        srv.name
+                    ),
                     subtitle: "\(srv.username.isEmpty ? "" : "\(srv.username)@")\(srv.host):\(srv.port)",
                     icon: "network",
                     shortcut: "",
@@ -700,8 +1039,11 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             let shortcutText = viewActions[safe: idx].map { sc($0) } ?? "⌘\(idx + 1)"
             list.append(
                 Command(
-                    title: "切换到\(mode.localizedTitle)视图",
-                    subtitle: "视图模式",
+                    title: String(
+                        format: GotooL10n.text("commandPalette.viewMode.title", defaultValue: "Switch to %@ View"),
+                        mode.localizedTitle
+                    ),
+                    subtitle: GotooL10n.text("commandPalette.viewMode.subtitle", defaultValue: "View Mode"),
                     icon: mode.symbol,
                     shortcut: shortcutText,
                     payload: .viewMode(mode)
@@ -712,18 +1054,29 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         for layout in PaneLayout.allCases {
             let layoutSub: String
             switch layout {
-            case .single: layoutSub = "切换为单窗格浏览视图"
-            case .vertical: layoutSub = "左右双栏并排布局"
-            case .horizontal: layoutSub = "上下双栏堆叠布局"
-            case .quartered: layoutSub = "2×2 四窗格网格布局"
-            case .leftOneRightTwo: layoutSub = "左侧单窗格 + 右侧上下双栏三分屏"
-            case .leftTwoRightOne: layoutSub = "左侧上下双栏 + 右侧单窗格三分屏"
-            case .topOneBottomTwo: layoutSub = "上方单窗格 + 下方双栏三分屏"
-            case .topTwoBottomOne: layoutSub = "上方双栏 + 下方单窗格三分屏"
+            case .single:
+                layoutSub = GotooL10n.text("commandPalette.layout.single", defaultValue: "Switch to single-pane view")
+            case .vertical:
+                layoutSub = GotooL10n.text("commandPalette.layout.vertical", defaultValue: "Side-by-side dual panes")
+            case .horizontal:
+                layoutSub = GotooL10n.text("commandPalette.layout.horizontal", defaultValue: "Top-and-bottom stacked panes")
+            case .quartered:
+                layoutSub = GotooL10n.text("commandPalette.layout.quartered", defaultValue: "2×2 four-pane grid layout")
+            case .leftOneRightTwo:
+                layoutSub = GotooL10n.text("commandPalette.layout.leftOneRightTwo", defaultValue: "One left pane + two stacked right panes")
+            case .leftTwoRightOne:
+                layoutSub = GotooL10n.text("commandPalette.layout.leftTwoRightOne", defaultValue: "Two stacked left panes + one right pane")
+            case .topOneBottomTwo:
+                layoutSub = GotooL10n.text("commandPalette.layout.topOneBottomTwo", defaultValue: "One top pane + two side-by-side bottom panes")
+            case .topTwoBottomOne:
+                layoutSub = GotooL10n.text("commandPalette.layout.topTwoBottomOne", defaultValue: "Two top panes + one bottom pane")
             }
             list.append(
                 Command(
-                    title: "窗格布局：\(layout.displayName)",
+                    title: String(
+                        format: GotooL10n.text("commandPalette.layout.title", defaultValue: "Pane Layout: %@"),
+                        layout.displayName
+                    ),
                     subtitle: layoutSub,
                     icon: layout.symbol,
                     shortcut: "",
@@ -761,45 +1114,110 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 ))
         }
         for ws in state.settings.workspaces {
-            list.append(Command(title: "工作区：\(ws.name)", subtitle: "恢复 \(ws.tabs.count) 个标签页", icon: ws.iconName, shortcut: "", payload: .workspace(ws.id)))
+            list.append(
+                Command(
+                    title: String(
+                        format: GotooL10n.text("commandPalette.workspace.title", defaultValue: "Workspace: %@"),
+                        ws.name
+                    ),
+                    subtitle: String(
+                        format: GotooL10n.text("commandPalette.workspace.subtitle", defaultValue: "Restore %d tab(s)"),
+                        ws.tabs.count
+                    ),
+                    icon: ws.iconName,
+                    shortcut: "",
+                    payload: .workspace(ws.id)
+                ))
         }
         for bm in state.settings.bookmarks {
             list.append(
-                Command(title: "书签：\(bm.title)", subtitle: bm.path, icon: "bookmark.fill", shortcut: "", payload: .navigate(URL(fileURLWithPath: bm.path))))
+                Command(
+                    title: String(
+                        format: GotooL10n.text("commandPalette.bookmark.title", defaultValue: "Bookmark: %@"),
+                        bm.title
+                    ),
+                    subtitle: bm.path,
+                    icon: "bookmark.fill",
+                    shortcut: "",
+                    payload: .navigate(URL(fileURLWithPath: bm.path))
+                ))
         }
 
         // 5. 系统位置
         let locs: [(URL, String, String)] = [
-            (home, "主目录", "house.fill"),
-            (home.appendingPathComponent("Desktop"), "桌面", "menubar.dock.rectangle"),
-            (home.appendingPathComponent("Documents"), "文稿", "doc.fill"),
-            (home.appendingPathComponent("Downloads"), "下载", "arrow.down.circle.fill"),
-            (URL(fileURLWithPath: "/Applications"), "应用程序", "square.grid.2x2.fill"),
+            (home, GotooL10n.text("commandPalette.location.home", defaultValue: "Home"), "house.fill"),
+            (home.appendingPathComponent("Desktop"), GotooL10n.text("commandPalette.location.desktop", defaultValue: "Desktop"), "menubar.dock.rectangle"),
+            (home.appendingPathComponent("Documents"), GotooL10n.text("commandPalette.location.documents", defaultValue: "Documents"), "doc.fill"),
+            (
+                home.appendingPathComponent("Downloads"), GotooL10n.text("commandPalette.location.downloads", defaultValue: "Downloads"),
+                "arrow.down.circle.fill"
+            ),
+            (
+                URL(fileURLWithPath: "/Applications"), GotooL10n.text("commandPalette.location.applications", defaultValue: "Applications"),
+                "square.grid.2x2.fill"
+            ),
         ]
         for (u, name, icon) in locs {
-            list.append(Command(title: "前往 \(name)", subtitle: u.path, icon: icon, shortcut: "", payload: .navigate(u)))
+            list.append(
+                Command(
+                    title: String(
+                        format: GotooL10n.text("commandPalette.location.goTo", defaultValue: "Go to %@"),
+                        name
+                    ),
+                    subtitle: u.path,
+                    icon: icon,
+                    shortcut: "",
+                    payload: .navigate(u)
+                ))
         }
 
         // 6. 主题预设与外观
         list.append(
             Command(
-                title: "切换深色 / 浅色模式",
-                subtitle: "一键在深色与浅色外观之间切换",
+                title: GotooL10n.text("commandPalette.theme.toggleDarkMode.title", defaultValue: "Toggle Dark / Light Mode"),
+                subtitle: GotooL10n.text("commandPalette.theme.toggleDarkMode.subtitle", defaultValue: "Switch between dark and light appearance"),
                 icon: "moon.circle",
                 shortcut: sc(.toggleDarkMode),
                 payload: .toggleDarkMode
             ))
         for preset in ThemePreset.allCases {
-            list.append(Command(title: "主题：\(preset.localizedTitle)", subtitle: preset.subtitle, icon: "paintpalette", shortcut: "", payload: .theme(preset)))
+            list.append(
+                Command(
+                    title: String(
+                        format: GotooL10n.text("commandPalette.theme.presetTitle", defaultValue: "Theme: %@"),
+                        preset.localizedTitle
+                    ),
+                    subtitle: preset.subtitle,
+                    icon: "paintpalette",
+                    shortcut: "",
+                    payload: .theme(preset)
+                ))
         }
         for appMode in AppearanceMode.allCases {
             list.append(
                 Command(
-                    title: "外观：\(appMode.localizedTitle)", subtitle: "切换浅色/深色/跟随系统", icon: "circle.lefthalf.filled", shortcut: "", payload: .appearance(appMode)
+                    title: String(
+                        format: GotooL10n.text("commandPalette.appearance.title", defaultValue: "Appearance: %@"),
+                        appMode.localizedTitle
+                    ),
+                    subtitle: GotooL10n.text("commandPalette.appearance.subtitle", defaultValue: "Switch Light / Dark / System appearance"),
+                    icon: "circle.lefthalf.filled",
+                    shortcut: "",
+                    payload: .appearance(appMode)
                 ))
         }
         for d in DensityMode.allCases {
-            list.append(Command(title: "列表密度：\(d.localizedTitle)", subtitle: "调整行高与排版节奏", icon: "line.3.horizontal", shortcut: "", payload: .density(d)))
+            list.append(
+                Command(
+                    title: String(
+                        format: GotooL10n.text("commandPalette.density.title", defaultValue: "List Density: %@"),
+                        d.localizedTitle
+                    ),
+                    subtitle: GotooL10n.text("commandPalette.density.subtitle", defaultValue: "Adjust row height and spacing rhythm"),
+                    icon: "line.3.horizontal",
+                    shortcut: "",
+                    payload: .density(d)
+                ))
         }
 
         // 7. 排序方式 / 分组显示 / 文件夹排位
@@ -813,8 +1231,14 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             let shortcutText = sortShortcutMap[key].map { sc($0) } ?? ""
             list.append(
                 Command(
-                    title: "排序：按\(key.localizedTitle)",
-                    subtitle: "切换或反转\(key.localizedTitle)排序",
+                    title: String(
+                        format: GotooL10n.text("commandPalette.sort.byTitle", defaultValue: "Sort: By %@"),
+                        key.localizedTitle
+                    ),
+                    subtitle: String(
+                        format: GotooL10n.text("commandPalette.sort.bySubtitle", defaultValue: "Switch to or reverse %@ sorting"),
+                        key.localizedTitle
+                    ),
                     icon: key.symbolName,
                     shortcut: shortcutText,
                     payload: .sortKey(key)
@@ -822,8 +1246,8 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         }
         list.append(
             Command(
-                title: "反转排序方向（升序 / 降序）",
-                subtitle: "切换当前目录的升序或降序排列",
+                title: GotooL10n.text("commandPalette.sort.reverse.title", defaultValue: "Reverse Sort Direction (Asc / Desc)"),
+                subtitle: GotooL10n.text("commandPalette.sort.reverse.subtitle", defaultValue: "Toggle ascending or descending order in the current folder"),
                 icon: "arrow.up.arrow.down",
                 shortcut: sc(.toggleSortDirection),
                 payload: .action("toggleSortDirection")
@@ -838,8 +1262,16 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             }
             list.append(
                 Command(
-                    title: g == .none ? "分组显示：取消分组" : "分组显示：按\(g.localizedTitle)",
-                    subtitle: "在列表与图标视图中按\(g.localizedTitle)分段",
+                    title: g == .none
+                        ? GotooL10n.text("commandPalette.group.noneTitle", defaultValue: "Group By: None")
+                        : String(
+                            format: GotooL10n.text("commandPalette.group.byTitle", defaultValue: "Group By: %@"),
+                            g.localizedTitle
+                        ),
+                    subtitle: String(
+                        format: GotooL10n.text("commandPalette.group.bySubtitle", defaultValue: "Group items by %@ in list and icon views"),
+                        g.localizedTitle
+                    ),
                     icon: g.symbolName,
                     shortcut: groupShortcut,
                     payload: .groupBy(g)
@@ -848,8 +1280,11 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         for fp in FolderPlacement.allCases {
             list.append(
                 Command(
-                    title: "文件夹位置：\(fp.localizedTitle)",
-                    subtitle: "调整文件夹与文件的排列方式",
+                    title: String(
+                        format: GotooL10n.text("commandPalette.folderPlacement.title", defaultValue: "Folder Placement: %@"),
+                        fp.localizedTitle
+                    ),
+                    subtitle: GotooL10n.text("commandPalette.folderPlacement.subtitle", defaultValue: "Adjust how folders are ordered alongside files"),
                     icon: "folder",
                     shortcut: "",
                     payload: .folderPlacement(fp)
@@ -857,16 +1292,16 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         }
         list.append(
             Command(
-                title: "将当前排序设为全局默认",
-                subtitle: "新打开目录将默认沿用当前排序与分组",
+                title: GotooL10n.text("commandPalette.sort.saveDefault.title", defaultValue: "Set Current Sort as Global Default"),
+                subtitle: GotooL10n.text("commandPalette.sort.saveDefault.subtitle", defaultValue: "Newly opened folders will inherit this sort and grouping"),
                 icon: "checkmark.seal",
                 shortcut: "",
                 payload: .action("saveSortAsDefault")
             ))
         list.append(
             Command(
-                title: "恢复当前目录为默认排序",
-                subtitle: "清除此目录的独立排序记忆",
+                title: GotooL10n.text("commandPalette.sort.resetFolder.title", defaultValue: "Reset Current Folder to Default Sort"),
+                subtitle: GotooL10n.text("commandPalette.sort.resetFolder.subtitle", defaultValue: "Clear custom sort memory for this folder"),
                 icon: "arrow.uturn.backward",
                 shortcut: "",
                 payload: .action("resetFolderSort")
@@ -955,7 +1390,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                                 title: hit.fileName,
                                 subtitle: "[\(hit.matchReason)] \(hit.url.deletingLastPathComponent().lastPathComponent)/ — \(hit.snippet)",
                                 icon: "sparkles",
-                                shortcut: "语义",
+                                shortcut: GotooL10n.text("commandPalette.semantic.badge", defaultValue: "Semantic"),
                                 payload: .navigate(hit.url)
                             )
                         }
@@ -1038,7 +1473,12 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         announce: Bool = false
     ) {
         let status = currentAIReadiness
-        let message = status?.bannerMessage ?? "正在检测 AI 模型配置与当前路径权限…"
+        let message =
+            status?.bannerMessage
+            ?? GotooL10n.text(
+                "commandPalette.aiStatus.probing",
+                defaultValue: "Checking AI model configuration and current folder permissions…"
+            )
         let isMissingModels = (status != nil && !status!.isProbing && !status!.hasConfiguredAnyExternalModel)
         let shouldAnnounce =
             announce
@@ -1083,57 +1523,73 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         let permSubtitle: String
         if let status = currentAIReadiness {
             if status.isProbing {
-                permSubtitle = "\(status.permissionBadgeText) · 点击打开 AI 模型与分路径权限设置"
+                permSubtitle = String(
+                    format: GotooL10n.text("commandPalette.aiStarter.permProbing", defaultValue: "%@ · Click to open AI model & path permission settings"),
+                    status.permissionBadgeText
+                )
             } else if status.hasConfiguredAnyExternalModel {
-                permSubtitle = "\(status.permissionBadgeText) · 已就绪模型可直接生成规划"
+                permSubtitle = String(
+                    format: GotooL10n.text("commandPalette.aiStarter.permReady", defaultValue: "%@ · Ready to generate organization plans"),
+                    status.permissionBadgeText
+                )
             } else {
-                permSubtitle = "尚未配置或连接本地/云端模型（\(status.permissionBadgeText)），点击前往配置"
+                permSubtitle = String(
+                    format: GotooL10n.text("commandPalette.aiStarter.permMissing", defaultValue: "No local/cloud model configured (%@); click to set up"),
+                    status.permissionBadgeText
+                )
             }
         } else {
-            permSubtitle = "配置本地 Ollama / 云端模型与分路径 AI 权限"
+            permSubtitle = GotooL10n.text(
+                "commandPalette.aiStarter.permDefault", defaultValue: "Configure local Ollama / cloud models and per-path AI permissions")
         }
 
+        let aiPresetBadge = GotooL10n.text("commandPalette.aiStarter.presetBadge", defaultValue: "AI Preset")
         return [
             Command(
-                title: "按文件类型智能分类整理",
-                subtitle: "将当前目录文件按文档、图片、压缩包等自动归类预览",
+                title: GotooL10n.text("commandPalette.aiStarter.byType.title", defaultValue: "Smart Sort by File Type"),
+                subtitle: GotooL10n.text(
+                    "commandPalette.aiStarter.byType.subtitle", defaultValue: "Preview grouping files into Documents, Images, Archives, etc."),
                 icon: "wand.and.stars",
-                shortcut: "AI 预设",
-                payload: .aiIntent("按文件类型智能分类整理")
+                shortcut: aiPresetBadge,
+                payload: .aiIntent(GotooL10n.text("commandPalette.aiStarter.byType.intent", defaultValue: "Organize files by type"))
             ),
             Command(
-                title: "归档 30 天以上未修改的旧文件",
-                subtitle: "将长期未修改的文件整理移入 _Archive 归档目录",
+                title: GotooL10n.text("commandPalette.aiStarter.archiveOld.title", defaultValue: "Archive Files Older Than 30 Days"),
+                subtitle: GotooL10n.text("commandPalette.aiStarter.archiveOld.subtitle", defaultValue: "Move files untouched for 30+ days into _Archive"),
                 icon: "archivebox",
-                shortcut: "AI 预设",
-                payload: .aiIntent("归档 30 天以上未修改的旧文件")
+                shortcut: aiPresetBadge,
+                payload: .aiIntent(GotooL10n.text("commandPalette.aiStarter.archiveOld.intent", defaultValue: "Archive files unmodified for over 30 days"))
             ),
             Command(
-                title: "按修改年月整理为时间目录",
-                subtitle: "按 YYYY/YYYY-MM 结构汇总整理当前目录文件",
+                title: GotooL10n.text("commandPalette.aiStarter.byDate.title", defaultValue: "Organize by Year & Month"),
+                subtitle: GotooL10n.text("commandPalette.aiStarter.byDate.subtitle", defaultValue: "Sort files into YYYY/YYYY-MM folders by modification date"),
                 icon: "calendar",
-                shortcut: "AI 预设",
-                payload: .aiIntent("按年份和月份整理文件")
+                shortcut: aiPresetBadge,
+                payload: .aiIntent(GotooL10n.text("commandPalette.aiStarter.byDate.intent", defaultValue: "Organize files by year and month"))
             ),
             Command(
-                title: "整理并规范命名发票与财务文档",
-                subtitle: "识别发票、收据与账单并按年份归档或规范命名",
+                title: GotooL10n.text("commandPalette.aiStarter.invoices.title", defaultValue: "Organize & Rename Invoices & Financial Docs"),
+                subtitle: GotooL10n.text(
+                    "commandPalette.aiStarter.invoices.subtitle", defaultValue: "Identify invoices, receipts, and statements and archive by year"),
                 icon: "doc.text.magnifyingglass",
-                shortcut: "AI 预设",
-                payload: .aiIntent("整理并重命名发票和财务文档")
+                shortcut: aiPresetBadge,
+                payload: .aiIntent(
+                    GotooL10n.text("commandPalette.aiStarter.invoices.intent", defaultValue: "Organize and rename invoices and financial documents"))
             ),
             Command(
-                title: "AI 语义重命名当前文件",
-                subtitle: "按「日期_类型_主题」生成可读文件名预览方案",
+                title: GotooL10n.text("commandPalette.aiStarter.semanticRename.title", defaultValue: "AI Semantic Rename Current Files"),
+                subtitle: GotooL10n.text(
+                    "commandPalette.aiStarter.semanticRename.subtitle", defaultValue: "Preview readable names using Date_Type_Topic format"),
                 icon: "textformat.abc",
-                shortcut: "AI 预设",
-                payload: .aiIntent("按语义重命名当前目录文件")
+                shortcut: aiPresetBadge,
+                payload: .aiIntent(
+                    GotooL10n.text("commandPalette.aiStarter.semanticRename.intent", defaultValue: "Semantically rename files in the current folder"))
             ),
             Command(
-                title: "配置本地 / 云端模型与路径 AI 权限…",
+                title: GotooL10n.text("commandPalette.aiStarter.configure.title", defaultValue: "Configure Local / Cloud Models & Path AI Permissions…"),
                 subtitle: permSubtitle,
                 icon: "gearshape",
-                shortcut: "设置",
+                shortcut: GotooL10n.text("commandPalette.aiStarter.settingsBadge", defaultValue: "Settings"),
                 payload: .action("openAIPrefs")
             ),
         ]
@@ -1143,7 +1599,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         let focusSnapshot = takeSavedHostFocusSnapshot()
         dismiss(restoreFocus: false)
         let cmd = Command(
-            title: "打开 AI 与本地模型设置…",
+            title: GotooL10n.text("commandPalette.action.openAIPrefs.title", defaultValue: "Open AI & Local Model Settings…"),
             subtitle: "",
             icon: "gearshape",
             shortcut: "",
@@ -1196,9 +1652,15 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         if filtered.isEmpty {
             message = emptyLabel.stringValue
         } else if isSemanticUpdate {
-            message = "找到 \(filtered.count) 个匹配结果（含语义搜索）"
+            message = String(
+                format: GotooL10n.text("commandPalette.a11y.matchesWithSemantic", defaultValue: "Found %d matching results (including semantic search)"),
+                filtered.count
+            )
         } else {
-            message = "找到 \(filtered.count) 个匹配结果"
+            message = String(
+                format: GotooL10n.text("commandPalette.a11y.matches", defaultValue: "Found %d matching results"),
+                filtered.count
+            )
         }
         announcementService.announce(
             message,
@@ -1215,7 +1677,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 title: hit.fileName,
                 subtitle: "[\(hit.matchReason)] \(hit.url.deletingLastPathComponent().lastPathComponent)/ — \(hit.snippet)",
                 icon: "sparkles",
-                shortcut: "语义",
+                shortcut: GotooL10n.text("commandPalette.semantic.badge", defaultValue: "Semantic"),
                 payload: .navigate(hit.url)
             )
         }
@@ -1229,15 +1691,22 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     private func buildIntentCommandIfApplicable(for q: String) -> Command? {
         let stripped = q.hasPrefix(">") ? String(q.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : q
         guard !stripped.isEmpty else { return nil }
-        let triggers = ["整理", "归档", "分类", "重命名", "去重", "清理", "移动", "发票", "organize", "sort", "archive", "clean", "rename", "dedupe"]
+        let zhTriggers = "整理,归档,分类,重命名,去重,清理,移动,发票".split(separator: ",").map(String.init)  // l10n-ignore: bilingual AI intent trigger keywords
+        let triggers = zhTriggers + ["organize", "sort", "archive", "clean", "rename", "dedupe"]
         let isExplicit = q.hasPrefix(">")
         let lower = stripped.lowercased()
         guard isExplicit || triggers.contains(where: { lower.contains($0) }) else { return nil }
         return Command(
-            title: "AI 规划：\(stripped)",
-            subtitle: "生成变更预览方案并由您审批后执行（支持一键撤回）",
+            title: String(
+                format: GotooL10n.text("commandPalette.aiIntent.title", defaultValue: "AI Plan: %@"),
+                stripped
+            ),
+            subtitle: GotooL10n.text(
+                "commandPalette.aiIntent.subtitle",
+                defaultValue: "Generate a change preview for your approval (one-click undo supported)"
+            ),
             icon: "wand.and.stars",
-            shortcut: "AI 意图",
+            shortcut: GotooL10n.text("commandPalette.aiIntent.badge", defaultValue: "AI Intent"),
             payload: .aiIntent(stripped)
         )
     }
