@@ -97,15 +97,19 @@ public struct SearchQuery: Sendable {
         "swift", "py", "js", "ts", "tsx", "jsx", "json", "yaml", "yml", "xml", "html", "css", "c", "cpp", "h", "hpp", "rs", "go", "java", "kt", "sh", "zsh",
     ]
 
-    /// Lightweight candidate built from a URL and minimal prefetched `URLResourceValues`.
-    /// Mirrors `FileService.makeEntry` and `FileEntry.init` derivation rules without hydrating full entries.
+    /// Lightweight candidate built from either a URL + minimal `URLResourceValues` or an `ArchiveEntry`.
+    /// Mirrors `FileService.makeEntry` / `FileEntry.fromArchiveEntry` derivation rules without hydrating full entries.
     internal struct Candidate {
-        let url: URL
+        private enum Source {
+            case fileSystem(URLResourceValues?)
+            case archive(ArchiveEntry)
+        }
+
         let name: String
         let fileExtension: String
         let isDirectory: Bool
         let isPackage: Bool
-        private let resourceValues: URLResourceValues?
+        private let source: Source
 
         init(url: URL, resourceValues: URLResourceValues?) {
             let resolvedName = url.lastPathComponent
@@ -113,12 +117,20 @@ public struct SearchQuery: Sendable {
                 url.pathExtension.isEmpty
                 ? (resolvedName as NSString).pathExtension.lowercased()
                 : url.pathExtension.lowercased()
-            self.url = url
             self.name = resolvedName
             self.fileExtension = resolvedExt
             self.isDirectory = resourceValues?.isDirectory ?? false
             self.isPackage = resourceValues?.isPackage ?? false
-            self.resourceValues = resourceValues
+            self.source = .fileSystem(resourceValues)
+        }
+
+        init(archiveEntry: ArchiveEntry) {
+            let resolvedExt = (archiveEntry.name as NSString).pathExtension.lowercased()
+            self.name = archiveEntry.name
+            self.fileExtension = resolvedExt
+            self.isDirectory = archiveEntry.isDirectory
+            self.isPackage = false
+            self.source = .archive(archiveEntry)
         }
 
         var isImage: Bool {
@@ -130,22 +142,42 @@ public struct SearchQuery: Sendable {
         }
 
         var fileSize: Int64? {
-            if isDirectory && !isPackage { return nil }
-            let rawSize = resourceValues?.fileSize ?? resourceValues?.totalFileSize
-            return rawSize.map { Int64($0) }
+            switch source {
+            case .fileSystem(let resourceValues):
+                if isDirectory && !isPackage { return nil }
+                let rawSize = resourceValues?.fileSize ?? resourceValues?.totalFileSize
+                return rawSize.map { Int64($0) }
+            case .archive(let entry):
+                return entry.isDirectory ? nil : entry.uncompressedSize
+            }
         }
 
         var modificationDate: Date? {
-            resourceValues?.contentModificationDate
+            switch source {
+            case .fileSystem(let resourceValues):
+                return resourceValues?.contentModificationDate
+            case .archive(let entry):
+                return ArchiveBrowseService.parseModifiedDate(entry.modifiedText)
+            }
         }
 
         var localizedKind: String {
-            resourceValues?.localizedTypeDescription
-                ?? (isDirectory ? "文件夹" : (fileExtension.isEmpty ? "文稿" : "\(fileExtension.uppercased()) 文件"))
+            switch source {
+            case .fileSystem(let resourceValues):
+                return resourceValues?.localizedTypeDescription
+                    ?? (isDirectory ? "文件夹" : (fileExtension.isEmpty ? "文稿" : "\(fileExtension.uppercased()) 文件"))
+            case .archive(let entry):
+                return FileEntry.archiveLocalizedKind(for: entry, fileExtension: fileExtension)
+            }
         }
 
         var tagNames: [String] {
-            resourceValues?.tagNames ?? []
+            switch source {
+            case .fileSystem(let resourceValues):
+                return resourceValues?.tagNames ?? []
+            case .archive:
+                return []
+            }
         }
     }
 
@@ -244,10 +276,10 @@ public struct SearchQuery: Sendable {
         }
     }
 
-    internal func matches(_ candidate: Candidate, now: Date = Date()) -> Bool {
+    internal func matches(_ candidate: Candidate, supplementaryText: String? = nil, now: Date = Date()) -> Bool {
         guard !isEmpty else { return true }
         return evaluationGroups.contains { andTerms in
-            !andTerms.isEmpty && andTerms.allSatisfy { matchesTerm($0, candidate: candidate, now: now) }
+            !andTerms.isEmpty && andTerms.allSatisfy { matchesTerm($0, candidate: candidate, supplementaryText: supplementaryText, now: now) }
         }
     }
 
@@ -297,12 +329,13 @@ public struct SearchQuery: Sendable {
         }
     }
 
-    private func matchesTerm(_ term: Term, candidate: Candidate, now: Date) -> Bool {
+    private func matchesTerm(_ term: Term, candidate: Candidate, supplementaryText: String?, now: Date) -> Bool {
         switch term {
         case .text(let needle, let neg):
             let hit =
                 candidate.name.localizedCaseInsensitiveContains(needle)
                 || candidate.localizedKind.localizedCaseInsensitiveContains(needle)
+                || (supplementaryText?.localizedCaseInsensitiveContains(needle) ?? false)
             return neg ? !hit : hit
 
         case .regex(let pattern, let neg):
@@ -818,7 +851,30 @@ public enum SearchService {
         now: Date = Date(),
         isCancelled: @Sendable () -> Bool = { false }
     ) -> [FileEntry] {
-        guard !entries.isEmpty, limit > 0, !isCancelled() else { return [] }
+        searchArchiveEntriesInternal(
+            entries,
+            in: archiveURL,
+            internalPath: internalPath,
+            query: query,
+            showHidden: showHidden,
+            limit: limit,
+            now: now,
+            isCancelled: isCancelled
+        ).entries
+    }
+
+    internal static func searchArchiveEntriesInternal(
+        _ entries: [ArchiveEntry],
+        in archiveURL: URL,
+        internalPath: String = "",
+        query: SearchQuery,
+        showHidden: Bool,
+        limit: Int = 400,
+        now: Date = Date(),
+        isCancelled: @Sendable () -> Bool = { false }
+    ) -> (entries: [FileEntry], diagnostics: SearchDiagnostics) {
+        let emptyDiagnostics = SearchDiagnostics(prefetchedKeys: [], visitedItemCount: 0, hydratedEntryCount: 0)
+        guard !entries.isEmpty, limit > 0, !isCancelled() else { return ([], emptyDiagnostics) }
         let trimmedPrefix = internalPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let normalizedPrefix: String
         if trimmedPrefix.isEmpty {
@@ -826,15 +882,20 @@ public enum SearchService {
         } else if let sanitized = ArchiveBrowseService.sanitizeRelativePath(trimmedPrefix) {
             normalizedPrefix = sanitized
         } else {
-            return []
+            return ([], emptyDiagnostics)
         }
         let subdirPrefix = normalizedPrefix.isEmpty ? "" : "\(normalizedPrefix)/"
         let stdArchive = archiveURL.standardizedFileURL
+        let isQueryEmpty = query.isEmpty
+        var visitedItemCount = 0
+        var hydratedEntryCount = 0
         var results: [FileEntry] = []
         results.reserveCapacity(min(entries.count, limit))
 
         for entry in entries {
-            if isCancelled() { return [] }
+            if isCancelled() {
+                return ([], SearchDiagnostics(prefetchedKeys: [], visitedItemCount: visitedItemCount, hydratedEntryCount: hydratedEntryCount))
+            }
             guard !entry.path.isEmpty else { continue }
 
             let relativePath: String
@@ -851,15 +912,30 @@ public enum SearchService {
                 if isHiddenInSubtree { continue }
             }
 
-            let fileEntry = FileEntry.fromArchiveEntry(entry, in: stdArchive)
-            if query.matches(fileEntry, supplementaryText: entry.path, now: now) {
-                results.append(fileEntry)
+            visitedItemCount += 1
+
+            let matched: Bool
+            if isQueryEmpty {
+                matched = true
+            } else {
+                let candidate = SearchQuery.Candidate(archiveEntry: entry)
+                matched = query.matches(candidate, supplementaryText: entry.path, now: now)
+            }
+
+            if matched {
+                results.append(FileEntry.fromArchiveEntry(entry, in: stdArchive))
+                hydratedEntryCount += 1
                 if results.count >= limit {
                     break
                 }
             }
         }
-        return results
+        let diagnostics = SearchDiagnostics(
+            prefetchedKeys: [],
+            visitedItemCount: visitedItemCount,
+            hydratedEntryCount: hydratedEntryCount
+        )
+        return (results, diagnostics)
     }
 
     /// Cancellable recursive folder search supporting full SearchQuery syntax.

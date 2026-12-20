@@ -554,4 +554,329 @@ struct InlineArchiveBrowsingTests {
         #expect(isolatedState.activePane?.entries.map(\.name) == ["logo.png"])
         #expect(!(isolatedState.activePane?.archiveAllEntries.isEmpty ?? true))
     }
+
+    @Test("SearchService.searchArchiveEntriesInternal matches full-hydration baseline across all SearchQuery terms and hydrates only matches")
+    func searchArchiveEntriesPreFilteringEquivalenceAndDiagnostics() throws {
+        let archiveURL = URL(fileURLWithPath: "/tmp/equivalence-bundle.zip")
+        let stdArchive = archiveURL.standardizedFileURL
+        let now = try #require(ArchiveBrowseService.parseModifiedDate("2026-10-12 12:00:00"))
+
+        let entries: [ArchiveEntry] = [
+            ArchiveEntry(path: "docs", isDirectory: true, uncompressedSize: 0, modifiedText: "2026-10-12 09:30:00"),
+            ArchiveEntry(path: "docs/release-notes.pdf", isDirectory: false, uncompressedSize: 24_576, modifiedText: "2026-10-12 09:30:15"),
+            ArchiveEntry(path: "docs/guide/setup.md", isDirectory: false, uncompressedSize: 2_048, modifiedText: "2025-01-15 08:00"),
+            ArchiveEntry(path: "docs/.secret.pdf", isDirectory: false, uncompressedSize: 32_768, modifiedText: "2026-10-12 09:30"),
+            ArchiveEntry(path: "src/AppCore.swift", isDirectory: false, uncompressedSize: 12_000, modifiedText: "2026-10-11 18:45"),
+            ArchiveEntry(path: "assets/photo_01.png", isDirectory: false, uncompressedSize: 2_097_152, modifiedText: "Oct 10 2026"),
+            ArchiveEntry(path: "media/demo.mp4", isDirectory: false, uncompressedSize: 5_242_880, modifiedText: "2024-05-01 12:00"),
+            ArchiveEntry(path: "media/theme.mp3", isDirectory: false, uncompressedSize: 1_048_576, modifiedText: "2026-10-08 10:00"),
+            ArchiveEntry(path: "dist/bundle.tar.gz", isDirectory: false, uncompressedSize: 512_000, modifiedText: "2025-06-01 00:00"),
+            ArchiveEntry(
+                path: "links/latest",
+                isDirectory: false,
+                uncompressedSize: 24,
+                modifiedText: "2026-10-12 09:30",
+                linkKind: .symlink,
+                linkTarget: "../docs/release-notes.pdf"
+            ),
+            ArchiveEntry(path: "LICENSE", isDirectory: false, uncompressedSize: 1_024, modifiedText: "—"),
+            ArchiveEntry(path: ".hidden/nested.pdf", isDirectory: false, uncompressedSize: 16_384, modifiedText: "2026-10-12 09:30"),
+        ]
+
+        func referenceFullHydrationArchiveSearch(
+            internalPath: String = "",
+            query: SearchQuery,
+            showHidden: Bool,
+            limit: Int = 400
+        ) -> [FileEntry] {
+            let subdirPrefix = internalPath.isEmpty ? "" : "\(internalPath)/"
+            var out: [FileEntry] = []
+            for entry in entries {
+                guard !entry.path.isEmpty else { continue }
+                let relativePath: String
+                if subdirPrefix.isEmpty {
+                    relativePath = entry.path
+                } else {
+                    guard entry.path.hasPrefix(subdirPrefix) else { continue }
+                    relativePath = String(entry.path.dropFirst(subdirPrefix.count))
+                    guard !relativePath.isEmpty else { continue }
+                }
+                if !showHidden, relativePath.split(separator: "/").contains(where: { $0.hasPrefix(".") }) {
+                    continue
+                }
+                let hydrated = FileEntry.fromArchiveEntry(entry, in: stdArchive)
+                if query.matches(hydrated, supplementaryText: entry.path, now: now) {
+                    out.append(hydrated)
+                    if out.count >= limit { break }
+                }
+            }
+            return out
+        }
+
+        let queries = [
+            "ext:pdf",
+            "-ext:pdf",
+            "kind:folder",
+            "kind:image",
+            "kind:video",
+            "kind:audio",
+            "kind:document",
+            "kind:code",
+            "kind:archive",
+            "-kind:folder",
+            "size:>1MB",
+            "size:<100B",
+            "-size:>1MB",
+            "modified:today",
+            "modified:7d",
+            "-modified:7d",
+            "tag:工作",
+            "-tag:工作",
+            "/photo_\\d+/",
+            "-/photo_\\d+/",
+            "docs/guide",
+            "替身",
+            "文件夹",
+            "归档文稿",
+            "PDF 文件",
+            "ext:pdf size:>20KB -secret",
+            "ext:swift OR kind:image",
+            "",
+        ]
+
+        for internalPath in ["", "docs"] {
+            for showHidden in [false, true] {
+                for raw in queries {
+                    let query = SearchQuery(rawQuery: raw)
+                    let baseline = referenceFullHydrationArchiveSearch(
+                        internalPath: internalPath,
+                        query: query,
+                        showHidden: showHidden
+                    )
+                    let optimized = SearchService.searchArchiveEntriesInternal(
+                        entries,
+                        in: archiveURL,
+                        internalPath: internalPath,
+                        query: query,
+                        showHidden: showHidden,
+                        now: now
+                    )
+                    #expect(optimized.entries == baseline)
+                    #expect(optimized.diagnostics.hydratedEntryCount == optimized.entries.count)
+                    #expect(optimized.diagnostics.visitedItemCount >= optimized.diagnostics.hydratedEntryCount)
+                }
+            }
+        }
+
+        // Verify specific localizedKind symlink hit and limit cap.
+        let symlinkSearch = SearchService.searchArchiveEntriesInternal(
+            entries,
+            in: archiveURL,
+            query: SearchQuery(rawQuery: "替身"),
+            showHidden: false,
+            now: now
+        )
+        #expect(symlinkSearch.entries.map(\.name) == ["latest"])
+        #expect(symlinkSearch.diagnostics.hydratedEntryCount == 1)
+
+        let limitQuery = SearchQuery(rawQuery: "-kind:folder")
+        let limitedBaseline = referenceFullHydrationArchiveSearch(query: limitQuery, showHidden: false, limit: 2)
+        let limitedOptimized = SearchService.searchArchiveEntriesInternal(
+            entries,
+            in: archiveURL,
+            query: limitQuery,
+            showHidden: false,
+            limit: 2,
+            now: now
+        )
+        #expect(limitedOptimized.entries == limitedBaseline)
+        #expect(limitedOptimized.entries.count == 2)
+        #expect(limitedOptimized.diagnostics.hydratedEntryCount == 2)
+    }
+
+    @Test("ArchiveBrowseService.parseModifiedDate parses all four formats, handles year rollover, and rejects invalid inputs")
+    func parseModifiedDateFormatsAndRollover() throws {
+        func freshDate(_ raw: String, format: String) throws -> Date {
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.timeZone = TimeZone.current
+            df.dateFormat = format
+            return try #require(df.date(from: raw))
+        }
+
+        let withSeconds = "2026-10-12 09:30:45"
+        let withMinutes = "2026-10-12 09:30"
+        let monthDayYear = "Oct 12 2026"
+
+        #expect(ArchiveBrowseService.parseModifiedDate(withSeconds) == (try freshDate(withSeconds, format: "yyyy-MM-dd HH:mm:ss")))
+        #expect(ArchiveBrowseService.parseModifiedDate("  \(withSeconds)\n") == (try freshDate(withSeconds, format: "yyyy-MM-dd HH:mm:ss")))
+        #expect(ArchiveBrowseService.parseModifiedDate(withMinutes) == (try freshDate(withMinutes, format: "yyyy-MM-dd HH:mm")))
+        #expect(ArchiveBrowseService.parseModifiedDate(monthDayYear) == (try freshDate(monthDayYear, format: "MMM d yyyy")))
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone.current
+
+        let octNow = try freshDate("2026-10-12 12:00:00", format: "yyyy-MM-dd HH:mm:ss")
+        let sameYear = try #require(ArchiveBrowseService.parseModifiedDate("Oct 10 14:25", now: octNow))
+        let sameYearComps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: sameYear)
+        #expect(sameYearComps.year == 2026)
+        #expect(sameYearComps.month == 10)
+        #expect(sameYearComps.day == 10)
+        #expect(sameYearComps.hour == 14)
+        #expect(sameYearComps.minute == 25)
+
+        let janNow = try freshDate("2026-01-15 12:00:00", format: "yyyy-MM-dd HH:mm:ss")
+        let rolledBack = try #require(ArchiveBrowseService.parseModifiedDate("Dec 25 08:15", now: janNow))
+        let rolledBackComps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: rolledBack)
+        #expect(rolledBackComps.year == 2025)
+        #expect(rolledBackComps.month == 12)
+        #expect(rolledBackComps.day == 25)
+        #expect(rolledBackComps.hour == 8)
+        #expect(rolledBackComps.minute == 15)
+
+        let nearFuture = try #require(ArchiveBrowseService.parseModifiedDate("Feb 1 08:15", now: janNow))
+        let nearFutureComps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: nearFuture)
+        #expect(nearFutureComps.year == 2026)
+        #expect(nearFutureComps.month == 2)
+        #expect(nearFutureComps.day == 1)
+
+        #expect(ArchiveBrowseService.parseModifiedDate("") == nil)
+        #expect(ArchiveBrowseService.parseModifiedDate("   \t\n ") == nil)
+        #expect(ArchiveBrowseService.parseModifiedDate("—") == nil)
+        #expect(ArchiveBrowseService.parseModifiedDate("not-a-date") == nil)
+    }
+
+    @Test("ArchiveBrowseService.parseModifiedDate is thread-safe under concurrent calls")
+    nonisolated func parseModifiedDateConcurrentSafety() async throws {
+        func freshDate(_ raw: String, format: String) throws -> Date {
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.timeZone = TimeZone.current
+            df.dateFormat = format
+            return try #require(df.date(from: raw))
+        }
+
+        let secStr = "2026-10-12 09:30:45"
+        let minStr = "2026-10-12 09:30"
+        let mdyStr = "Oct 12 2026"
+        let mdtStr = "Oct 10 14:25"
+        let fixedNow = try freshDate("2026-10-12 12:00:00", format: "yyyy-MM-dd HH:mm:ss")
+
+        let expectedSec = try freshDate(secStr, format: "yyyy-MM-dd HH:mm:ss")
+        let expectedMin = try freshDate(minStr, format: "yyyy-MM-dd HH:mm")
+        let expectedMdy = try freshDate(mdyStr, format: "MMM d yyyy")
+        let expectedMdt = try #require(ArchiveBrowseService.parseModifiedDate(mdtStr, now: fixedNow))
+
+        let allMatched = await withTaskGroup(of: Bool.self) { group in
+            for taskIdx in 0..<32 {
+                group.addTask {
+                    for step in 0..<25 {
+                        switch (taskIdx + step) % 5 {
+                        case 0:
+                            if ArchiveBrowseService.parseModifiedDate(secStr) != expectedSec { return false }
+                        case 1:
+                            if ArchiveBrowseService.parseModifiedDate(minStr) != expectedMin { return false }
+                        case 2:
+                            if ArchiveBrowseService.parseModifiedDate(mdyStr) != expectedMdy { return false }
+                        case 3:
+                            if ArchiveBrowseService.parseModifiedDate(mdtStr, now: fixedNow) != expectedMdt { return false }
+                        default:
+                            if ArchiveBrowseService.parseModifiedDate("invalid") != nil { return false }
+                        }
+                    }
+                    return true
+                }
+            }
+            var result = true
+            for await ok in group {
+                result = result && ok
+            }
+            return result
+        }
+        #expect(allMatched)
+
+        DispatchQueue.concurrentPerform(iterations: 64) { index in
+            switch index % 4 {
+            case 0:
+                #expect(ArchiveBrowseService.parseModifiedDate(secStr) == expectedSec)
+            case 1:
+                #expect(ArchiveBrowseService.parseModifiedDate(minStr) == expectedMin)
+            case 2:
+                #expect(ArchiveBrowseService.parseModifiedDate(mdyStr) == expectedMdy)
+            default:
+                #expect(ArchiveBrowseService.parseModifiedDate(mdtStr, now: fixedNow) == expectedMdt)
+            }
+        }
+    }
+
+    @Test("SearchService.searchArchiveEntriesInternal benchmark on 10,000-entry archive hydrates only matching entries")
+    func searchArchiveEntriesBenchmark10000Entries() throws {
+        let archiveURL = URL(fileURLWithPath: "/tmp/benchmark-10k.zip")
+        let stdArchive = archiveURL.standardizedFileURL
+        let now = try #require(ArchiveBrowseService.parseModifiedDate("2026-10-12 12:00:00"))
+
+        var entries: [ArchiveEntry] = []
+        entries.reserveCapacity(10_000)
+        var targetCount = 0
+        for i in 0..<10_000 {
+            if i.isMultiple(of: 500) {
+                entries.append(
+                    ArchiveEntry(
+                        path: "src/module_\(i % 20)/target_match_\(targetCount).swift",
+                        isDirectory: false,
+                        uncompressedSize: 32_768,
+                        modifiedText: "2026-10-12 09:30:00"
+                    )
+                )
+                targetCount += 1
+            } else {
+                entries.append(
+                    ArchiveEntry(
+                        path: "assets/bucket_\(i % 100)/noise_\(i).dat",
+                        isDirectory: false,
+                        uncompressedSize: 128,
+                        modifiedText: "Oct 12 2024"
+                    )
+                )
+            }
+        }
+
+        #expect(entries.count == 10_000)
+        #expect(targetCount == 20)
+
+        func fullHydrationBaseline(query: SearchQuery) -> [FileEntry] {
+            var out: [FileEntry] = []
+            for entry in entries {
+                let hydrated = FileEntry.fromArchiveEntry(entry, in: stdArchive)
+                if query.matches(hydrated, supplementaryText: entry.path, now: now) {
+                    out.append(hydrated)
+                }
+            }
+            return out
+        }
+
+        for raw in ["ext:swift", "size:>10KB", "target_match", "modified:7d"] {
+            let query = SearchQuery(rawQuery: raw)
+
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let baseline = fullHydrationBaseline(query: query)
+            let baselineElapsed = CFAbsoluteTimeGetCurrent() - t0
+
+            let t1 = CFAbsoluteTimeGetCurrent()
+            let optimized = SearchService.searchArchiveEntriesInternal(
+                entries,
+                in: archiveURL,
+                query: query,
+                showHidden: false,
+                now: now
+            )
+            let optimizedElapsed = CFAbsoluteTimeGetCurrent() - t1
+
+            #expect(optimized.entries == baseline)
+            #expect(optimized.entries.count == 20)
+            #expect(optimized.diagnostics.visitedItemCount == 10_000)
+            #expect(optimized.diagnostics.hydratedEntryCount == 20)
+            #expect(baselineElapsed >= 0 && optimizedElapsed >= 0)
+        }
+    }
 }

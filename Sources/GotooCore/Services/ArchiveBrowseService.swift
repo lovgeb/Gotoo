@@ -1556,34 +1556,85 @@ public enum ArchiveBrowseService {
         }
     }
 
+    private static let modifiedDateParser = LockedArchiveModifiedDateParser()
+
     /// 将归档条目的修改时间文本解析为 `Date`（支持 `yyyy-MM-dd HH:mm`、`yyyy-MM-dd HH:mm:ss` 及 `bsdtar` 月日格式）。
     public static func parseModifiedDate(_ text: String) -> Date? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "—" else { return nil }
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.timeZone = .current
-        for fmt in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "MMM d yyyy", "MMM d HH:mm"] {
-            df.dateFormat = fmt
-            if let date = df.date(from: trimmed) {
-                if fmt == "MMM d HH:mm" {
-                    let cal = Calendar(identifier: .gregorian)
-                    let now = Date()
-                    var comps = cal.dateComponents([.month, .day, .hour, .minute], from: date)
-                    comps.year = cal.component(.year, from: now)
-                    if let adjusted = cal.date(from: comps) {
+        modifiedDateParser.parse(text, now: Date())
+    }
+
+    internal static func parseModifiedDate(_ text: String, now: Date) -> Date? {
+        modifiedDateParser.parse(text, now: now)
+    }
+
+    private final class LockedArchiveModifiedDateParser: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cachedTimeZone: TimeZone
+        private var gregorianCalendar: Calendar
+        private let fullDateFormatters: [DateFormatter]
+        private let monthDayTimeFormatter: DateFormatter
+
+        init() {
+            let tz = TimeZone.current
+            let posixLocale = Locale(identifier: "en_US_POSIX")
+            self.cachedTimeZone = tz
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = tz
+            self.gregorianCalendar = cal
+
+            func makeFormatter(_ format: String) -> DateFormatter {
+                let formatter = DateFormatter()
+                formatter.locale = posixLocale
+                formatter.timeZone = tz
+                formatter.dateFormat = format
+                return formatter
+            }
+
+            self.fullDateFormatters = [
+                makeFormatter("yyyy-MM-dd HH:mm:ss"),
+                makeFormatter("yyyy-MM-dd HH:mm"),
+                makeFormatter("MMM d yyyy"),
+            ]
+            self.monthDayTimeFormatter = makeFormatter("MMM d HH:mm")
+        }
+
+        func parse(_ text: String, now: Date) -> Date? {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed != "—" else { return nil }
+            return lock.withLock {
+                let currentTimeZone = TimeZone.current
+                if cachedTimeZone != currentTimeZone {
+                    cachedTimeZone = currentTimeZone
+                    gregorianCalendar.timeZone = currentTimeZone
+                    for formatter in fullDateFormatters {
+                        formatter.timeZone = currentTimeZone
+                    }
+                    monthDayTimeFormatter.timeZone = currentTimeZone
+                }
+
+                for formatter in fullDateFormatters {
+                    if let date = formatter.date(from: trimmed) {
+                        return date
+                    }
+                }
+
+                if let date = monthDayTimeFormatter.date(from: trimmed) {
+                    var comps = gregorianCalendar.dateComponents([.month, .day, .hour, .minute], from: date)
+                    comps.year = gregorianCalendar.component(.year, from: now)
+                    if let adjusted = gregorianCalendar.date(from: comps) {
                         if adjusted > now.addingTimeInterval(86400 * 30),
-                            let prevYear = cal.date(byAdding: .year, value: -1, to: adjusted)
+                            let prevYear = gregorianCalendar.date(byAdding: .year, value: -1, to: adjusted)
                         {
                             return prevYear
                         }
                         return adjusted
                     }
+                    return date
                 }
-                return date
+
+                return nil
             }
         }
-        return nil
     }
 
     public static func previewData(
