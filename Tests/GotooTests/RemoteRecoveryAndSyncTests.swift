@@ -159,6 +159,93 @@ private final class InMemorySyncEndpoint: SyncEndpoint, @unchecked Sendable {
     }
 }
 
+private final class WriteInspectingSyncEndpoint: SyncEndpoint, @unchecked Sendable {
+    let displayName: String
+    let displayPath: String
+    var localRootURL: URL? { nil }
+
+    private let lock = NSLock()
+    private var files: [String: Data] = [:]
+    private var _observedWriteURLs: [String: URL] = [:]
+    private var _observedNewSyncReadTempDirs: Set<String> = []
+    private let baselineSyncReadTempDirs: Set<String>
+    private let failingWritePaths: Set<String>
+
+    init(
+        name: String,
+        path: String,
+        baselineSyncReadTempDirs: Set<String>,
+        failingWritePaths: Set<String> = []
+    ) {
+        self.displayName = name
+        self.displayPath = path
+        self.baselineSyncReadTempDirs = baselineSyncReadTempDirs
+        self.failingWritePaths = failingWritePaths
+    }
+
+    var observedWriteURLs: [String: URL] {
+        lock.withLock { _observedWriteURLs }
+    }
+
+    var observedNewSyncReadTempDirs: Set<String> {
+        lock.withLock { _observedNewSyncReadTempDirs }
+    }
+
+    func writtenData(for relativePath: String) -> Data? {
+        lock.withLock { files[relativePath] }
+    }
+
+    func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
+        _ = options
+        if isCancelled() || Task.isCancelled {
+            throw FileOpError(message: "同步已取消")
+        }
+        return [:]
+    }
+
+    func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL {
+        _ = snapshot
+        _ = isCancelled
+        throw FileOpError(message: "未实现读取：\(relativePath)")
+    }
+
+    func writeFromLocalFile(
+        _ localURL: URL,
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws {
+        _ = snapshot
+        if isCancelled() || Task.isCancelled {
+            throw FileOpError(message: "同步已取消")
+        }
+        let currentReadDirs = Set(
+            ((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+                .filter { $0.hasPrefix("gotoo-sync-read-") }
+        )
+        let newReadDirs = currentReadDirs.subtracting(baselineSyncReadTempDirs)
+        lock.withLock {
+            _observedWriteURLs[relativePath] = localURL.resolvingSymlinksInPath().standardizedFileURL
+            _observedNewSyncReadTempDirs.formUnion(newReadDirs)
+        }
+        if failingWritePaths.contains(relativePath) {
+            throw FileOpError(message: "模拟远端写入失败：\(relativePath)")
+        }
+        let data = try Data(contentsOf: localURL)
+        lock.withLock {
+            files[relativePath] = data
+        }
+    }
+
+    func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws {
+        _ = snapshot
+        _ = isCancelled
+        _ = lock.withLock {
+            files.removeValue(forKey: relativePath)
+        }
+    }
+}
+
 private final class MockGoogleDriveSyncStore: @unchecked Sendable {
     private let lock = NSLock()
     private var files: [(id: String, name: String, size: Int)] = [
@@ -1671,5 +1758,282 @@ extension RemoteRecoveryAndSyncTests {
         #expect(ctrl.lastExecutionErrors == ["WorkDrive: OAuth 令牌已过期，请重新认证"])
         #expect(ctrl.retryFailedItemPathsForTesting == ["docs/a.txt", "docs/b.txt"])
         #expect(ctrl.lastExecutionSummaryText.contains("失败 2"))
+    }
+
+    @Test("LocalSyncEndpoint.withReadableLocalFile exposes live source without temp directories and preserves readToLocalTempFile")
+    func localSyncEndpointScopedReadUsesLiveSourceWithoutTempDirectories() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-scoped-read-\(UUID().uuidString)", isDirectory: true)
+        let rootDir = dir.appendingPathComponent("Source", isDirectory: true)
+        let outsideFile = dir.appendingPathComponent("outside.txt")
+        let nestedDir = rootDir.appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sourceFile = nestedDir.appendingPathComponent("report.txt")
+        let symlinkFile = rootDir.appendingPathComponent("escape.txt")
+        try Data("live-source-payload".utf8).write(to: sourceFile)
+        try Data("outside-secret".utf8).write(to: outsideFile)
+        try FileManager.default.createSymbolicLink(at: symlinkFile, withDestinationURL: outsideFile)
+
+        let baselineTempReadDirs = Set(
+            ((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+                .filter { $0.hasPrefix("gotoo-sync-read-") }
+        )
+
+        let endpoint = LocalSyncEndpoint(rootURL: rootDir)
+        let expectedSourceURL = sourceFile.resolvingSymlinksInPath().standardizedFileURL
+
+        let (observedURL, newDirsDuringRead) = try await endpoint.withReadableLocalFile(
+            relativePath: "nested/report.txt",
+            snapshot: nil,
+            isCancelled: { false }
+        ) { localURL -> (URL, Set<String>) in
+            let currentTempReadDirs = Set(
+                ((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+                    .filter { $0.hasPrefix("gotoo-sync-read-") }
+            )
+            return (
+                localURL.resolvingSymlinksInPath().standardizedFileURL,
+                currentTempReadDirs.subtracting(baselineTempReadDirs)
+            )
+        }
+        #expect(observedURL == expectedSourceURL)
+        #expect(newDirsDuringRead.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: sourceFile.path))
+        #expect(try String(contentsOf: sourceFile, encoding: .utf8) == "live-source-payload")
+
+        var bodyThrew = false
+        do {
+            let _: Void = try await endpoint.withReadableLocalFile(
+                relativePath: "nested/report.txt",
+                snapshot: nil,
+                isCancelled: { false }
+            ) { _ in
+                throw FileOpError(message: "模拟读取回调失败")
+            }
+        } catch {
+            bodyThrew = true
+        }
+        #expect(bodyThrew)
+        #expect(FileManager.default.fileExists(atPath: sourceFile.path))
+        #expect(try String(contentsOf: sourceFile, encoding: .utf8) == "live-source-payload")
+
+        var symlinkRejected = false
+        do {
+            let _: Void = try await endpoint.withReadableLocalFile(
+                relativePath: "escape.txt",
+                snapshot: nil,
+                isCancelled: { false }
+            ) { _ in
+                Issue.record("Symlink escape should be rejected before invoking body")
+            }
+        } catch {
+            symlinkRejected = true
+        }
+        #expect(symlinkRejected)
+
+        // Direct readToLocalTempFile callers still receive a detached temporary copy.
+        let detachedTempFile = try await endpoint.readToLocalTempFile(
+            relativePath: "nested/report.txt",
+            snapshot: nil,
+            isCancelled: { false }
+        )
+        defer { try? FileManager.default.removeItem(at: detachedTempFile.deletingLastPathComponent()) }
+        #expect(detachedTempFile.resolvingSymlinksInPath().standardizedFileURL != expectedSourceURL)
+        #expect(detachedTempFile.deletingLastPathComponent().lastPathComponent.hasPrefix("gotoo-sync-read-"))
+        #expect(try String(contentsOf: detachedTempFile, encoding: .utf8) == "live-source-payload")
+    }
+
+    @Test("FolderSyncService local-source sync passes live URL directly, creates zero sync-read temp dirs, and preserves source on write failure")
+    func localSourceSyncPassesLiveURLAndPreservesSourceOnWriteFailure() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-local-direct-sync-\(UUID().uuidString)", isDirectory: true)
+        let leftDir = dir.appendingPathComponent("Left", isDirectory: true)
+        let rightDir = dir.appendingPathComponent("Right", isDirectory: true)
+        try FileManager.default.createDirectory(at: leftDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rightDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let okSource = leftDir.appendingPathComponent("ok.bin")
+        let failSource = leftDir.appendingPathComponent("fail.bin")
+        try Data("ok-payload-12345".utf8).write(to: okSource)
+        try Data("fail-payload-67890".utf8).write(to: failSource)
+
+        let baselineTempReadDirs = Set(
+            ((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+                .filter { $0.hasPrefix("gotoo-sync-read-") }
+        )
+
+        let localSource = LocalSyncEndpoint(rootURL: leftDir)
+        let remoteTarget = WriteInspectingSyncEndpoint(
+            name: "InspectRemote",
+            path: "remote://inspect",
+            baselineSyncReadTempDirs: baselineTempReadDirs,
+            failingWritePaths: ["fail.bin"]
+        )
+
+        let remoteItems = try await FolderSyncService.scan(
+            left: localSource,
+            right: remoteTarget,
+            options: FolderSyncOptions(mode: .updateRight)
+        )
+        let remoteResult = await FolderSyncService.execute(
+            items: remoteItems,
+            left: localSource,
+            right: remoteTarget
+        )
+
+        #expect(remoteResult.succeeded == 1)
+        #expect(remoteResult.failed == 1)
+        #expect(remoteResult.failedPaths == ["fail.bin"])
+        #expect(remoteTarget.observedNewSyncReadTempDirs.isEmpty)
+        #expect(remoteTarget.observedWriteURLs["ok.bin"] == okSource.resolvingSymlinksInPath().standardizedFileURL)
+        #expect(remoteTarget.observedWriteURLs["fail.bin"] == failSource.resolvingSymlinksInPath().standardizedFileURL)
+        #expect(remoteTarget.writtenData(for: "ok.bin") == Data("ok-payload-12345".utf8))
+        #expect(FileManager.default.fileExists(atPath: okSource.path))
+        #expect(FileManager.default.fileExists(atPath: failSource.path))
+        #expect(try Data(contentsOf: failSource) == Data("fail-payload-67890".utf8))
+
+        // Local-to-local sync transfers files cleanly without creating gotoo-sync-read-* directories.
+        let localTarget = LocalSyncEndpoint(rootURL: rightDir)
+        let localItems = try await FolderSyncService.scan(
+            left: localSource,
+            right: localTarget,
+            options: FolderSyncOptions(mode: .updateRight)
+        )
+        let localResult = await FolderSyncService.execute(
+            items: localItems,
+            left: localSource,
+            right: localTarget
+        )
+        #expect(localResult.succeeded == 2)
+        #expect(localResult.failed == 0)
+        #expect(try Data(contentsOf: rightDir.appendingPathComponent("ok.bin")) == Data("ok-payload-12345".utf8))
+        #expect(try Data(contentsOf: rightDir.appendingPathComponent("fail.bin")) == Data("fail-payload-67890".utf8))
+        let afterTempReadDirs = Set(
+            ((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+                .filter { $0.hasPrefix("gotoo-sync-read-") }
+        )
+        #expect(afterTempReadDirs.subtracting(baselineTempReadDirs).isEmpty)
+    }
+
+    @Test("Default SyncEndpoint.withReadableLocalFile cleans up remote temp directory on both success and failure")
+    func remoteEndpointScopedReadCleansUpTempDirectoryOnSuccessAndFailure() async throws {
+        let now = Date()
+        let remote = InstrumentedSyncEndpoint(
+            name: "RemoteTemp",
+            path: "remote://temp",
+            requiresSnapshotForReadOrDelete: false,
+            initialFiles: [
+                "doc.txt": (Data("remote-payload".utf8), now, nil)
+            ]
+        )
+
+        let successTempDir: URL = try await remote.withReadableLocalFile(
+            relativePath: "doc.txt",
+            snapshot: nil,
+            isCancelled: { false }
+        ) { tempFile in
+            #expect(FileManager.default.fileExists(atPath: tempFile.path))
+            #expect(try String(contentsOf: tempFile, encoding: .utf8) == "remote-payload")
+            return tempFile.deletingLastPathComponent()
+        }
+        #expect(!FileManager.default.fileExists(atPath: successTempDir.path))
+
+        final class URLBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: URL?
+
+            func set(_ url: URL) {
+                lock.withLock { value = url }
+            }
+
+            func get() -> URL? {
+                lock.withLock { value }
+            }
+        }
+        let failureDirBox = URLBox()
+        var failedAsExpected = false
+        do {
+            let _: Void = try await remote.withReadableLocalFile(
+                relativePath: "doc.txt",
+                snapshot: nil,
+                isCancelled: { false }
+            ) { tempFile in
+                failureDirBox.set(tempFile.deletingLastPathComponent())
+                #expect(FileManager.default.fileExists(atPath: tempFile.path))
+                throw FileOpError(message: "模拟消费端失败")
+            }
+        } catch {
+            failedAsExpected = true
+        }
+        #expect(failedAsExpected)
+        let failureTempDir = try #require(failureDirBox.get())
+        #expect(!FileManager.default.fileExists(atPath: failureTempDir.path))
+    }
+
+    @Test("LocalSyncEndpoint skips trashing when syncing a file onto itself or onto a hard link to the same inode")
+    func localSyncEndpointSameFileAndHardLinkWriteSucceedsWithoutTrashing() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-samefile-sync-\(UUID().uuidString)", isDirectory: true)
+        let leftDir = dir.appendingPathComponent("Left", isDirectory: true)
+        let rightDir = dir.appendingPathComponent("Right", isDirectory: true)
+        try FileManager.default.createDirectory(at: leftDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rightDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Identical file path
+        let selfFile = leftDir.appendingPathComponent("self.txt")
+        try Data("keep-me-intact".utf8).write(to: selfFile)
+        let selfEndpoint = LocalSyncEndpoint(rootURL: leftDir)
+        let selfTrashRecord = try await selfEndpoint.writeFromLocalFileReturningTrashRecord(
+            selfFile,
+            relativePath: "self.txt",
+            snapshot: nil,
+            isCancelled: { false }
+        )
+        #expect(selfTrashRecord == nil)
+        #expect(FileManager.default.fileExists(atPath: selfFile.path))
+        #expect(try String(contentsOf: selfFile, encoding: .utf8) == "keep-me-intact")
+
+        // 2. Hard link to the same inode across two local sync roots
+        let leftShared = leftDir.appendingPathComponent("shared.txt")
+        let rightShared = rightDir.appendingPathComponent("shared.txt")
+        try Data("hardlink-content".utf8).write(to: leftShared)
+        try FileManager.default.linkItem(at: leftShared, to: rightShared)
+        #expect(FileService.isSameFile(leftShared, rightShared))
+
+        let now = Date()
+        let item = FolderSyncItem(
+            id: "shared.txt",
+            relativePath: "shared.txt",
+            status: .leftNewer,
+            action: .copyToRight,
+            isIncluded: true,
+            leftSize: 16,
+            rightSize: 16,
+            leftModified: now,
+            rightModified: now
+        )
+        let result = await FolderSyncService.execute(
+            items: [item],
+            left: LocalSyncEndpoint(rootURL: leftDir),
+            right: LocalSyncEndpoint(rootURL: rightDir)
+        )
+        #expect(result.succeeded == 1)
+        #expect(result.failed == 0)
+        #expect(result.transactionID == nil)
+        #expect(FileManager.default.fileExists(atPath: leftShared.path))
+        #expect(FileManager.default.fileExists(atPath: rightShared.path))
+        #expect(FileService.isSameFile(leftShared, rightShared))
+        #expect(try String(contentsOf: rightShared, encoding: .utf8) == "hardlink-content")
+
+        let leftStaging = try FileManager.default.contentsOfDirectory(atPath: leftDir.path)
+            .filter { $0.hasPrefix(".gotoo-sync-stage-") }
+        let rightStaging = try FileManager.default.contentsOfDirectory(atPath: rightDir.path)
+            .filter { $0.hasPrefix(".gotoo-sync-stage-") }
+        #expect(leftStaging.isEmpty)
+        #expect(rightStaging.isEmpty)
     }
 }
