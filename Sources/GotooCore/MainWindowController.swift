@@ -3386,6 +3386,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private func reloadNestedViewsIfNeeded(for paneID: UUID, viewMode: ViewMode) {
+        guard let browserView = workspaceGrid.paneView(for: paneID)?.browserView else { return }
+        switch viewMode {
+        case .columns:
+            browserView.columnsView.reloadSubcolumns()
+        case .list:
+            browserView.listView.reloadExpandedFolders()
+        case .icons, .gallery, .spatial:
+            break
+        }
+    }
+
     private func scheduleLocalDirectoryLoad(
         for paneID: UUID,
         url: URL,
@@ -3395,7 +3407,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         showHidden: Bool,
         customHiddenPatterns: [String],
         onlyUpdateIfChanged: Bool = false,
-        reloadSubcolumnsIfColumnsMode: Bool = false,
+        reloadNestedViews: Bool = false,
         selecting pendingSelection: Set<URL>? = nil,
         updateStatusOnComplete: Bool = false,
         onLoaded: (@MainActor () -> Void)? = nil
@@ -3458,8 +3470,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let wasInErrorState = currentPane.localLoadError != nil
                 if onlyUpdateIfChanged && !wasInErrorState && effectivePendingSelection == nil && FileEntry.listContentEquals(finalEntries, currentPane.entries)
                 {
-                    if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
-                        self.workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
+                    if reloadNestedViews {
+                        self.reloadNestedViewsIfNeeded(for: paneID, viewMode: currentPane.viewMode)
                     }
                     return
                 }
@@ -3498,8 +3510,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         self.syncPreviewPanel(entries: matchedEntries)
                     }
                 }
-                if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
-                    self.workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
+                if reloadNestedViews {
+                    self.reloadNestedViewsIfNeeded(for: paneID, viewMode: currentPane.viewMode)
                 }
                 self.syncToolbarAndStatus()
                 if paneID == self.state.activePane?.id {
@@ -3521,8 +3533,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.pendingSelectionByPane.removeValue(forKey: paneID)
                 let errorChanged = currentPane.localLoadError != error
                 if onlyUpdateIfChanged && !errorChanged && currentPane.entries.isEmpty {
-                    if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
-                        self.workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
+                    if reloadNestedViews {
+                        self.reloadNestedViewsIfNeeded(for: paneID, viewMode: currentPane.viewMode)
                     }
                     return
                 }
@@ -3807,7 +3819,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             folderPlacement: settings.folderPlacement,
             showHidden: settings.showHiddenFiles,
             customHiddenPatterns: settings.customHiddenPatterns,
-            reloadSubcolumnsIfColumnsMode: true,
+            reloadNestedViews: true,
             selecting: pendingSelection,
             updateStatusOnComplete: pane.localLoadError != nil,
             onLoaded: onLoaded
@@ -3832,7 +3844,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 showHidden: settings.showHiddenFiles,
                 customHiddenPatterns: settings.customHiddenPatterns,
                 onlyUpdateIfChanged: true,
-                reloadSubcolumnsIfColumnsMode: true
+                reloadNestedViews: true
             )
         }
     }
@@ -3852,7 +3864,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     ascending: pane.sortAscending,
                     folderPlacement: settings.folderPlacement,
                     showHidden: settings.showHiddenFiles,
-                    customHiddenPatterns: settings.customHiddenPatterns
+                    customHiddenPatterns: settings.customHiddenPatterns,
+                    reloadNestedViews: true
                 )
             } else {
                 state.updatePane(id: pane.id) { p in
