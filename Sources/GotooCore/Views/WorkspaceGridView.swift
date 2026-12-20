@@ -714,7 +714,7 @@ public final class PaneView: GotooFocusableView {
         shadowHost.frame = bounds
         cardContainer.frame = shadowHost.bounds
         let hh: CGFloat = headerVisible ? DesignTokens.scaledPaneHeaderHeight : 0
-        let tabStripH: CGFloat = paneTabStripVisible ? PaneTabStripView.preferredHeight : 0
+        let tabStripH: CGFloat = paneTabStripVisible ? PaneTabStripView.scaledPreferredHeight : 0
         paneTabStrip.isHidden = !paneTabStripVisible
         paneTabStrip.frame = NSRect(x: 0, y: max(0, bounds.height - tabStripH), width: bounds.width, height: tabStripH)
         header.isHidden = !headerVisible
@@ -759,8 +759,12 @@ public final class PaneView: GotooFocusableView {
     ) {
         self.isActivePane = isActive
         self.headerVisible = true
+        let wasPaneTabStripVisible = self.paneTabStripVisible
         self.paneTabStripVisible = pane.paneTabs.count > 1
         paneTabStrip.update(tabs: pane.paneTabs, activeID: pane.activePaneTabID)
+        if wasPaneTabStripVisible != self.paneTabStripVisible {
+            onKeyViewLoopNeedsRebuild?()
+        }
 
         let state = AppState.shared
         let pathInfo = PanePathDisplayInfo.resolve(for: pane, state: state)
