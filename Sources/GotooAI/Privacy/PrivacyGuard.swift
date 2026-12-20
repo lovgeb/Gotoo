@@ -386,24 +386,29 @@ public enum PrivacyGuard {
         case blockedByGlobalLocalOnly
     }
 
-    public static func effectivePathPermissionDetail(for url: URL, settings: AISettings) -> AIPathPermissionResolution {
-        let globalDefault: AIPathPermission = (settings.privacyMode == .hybridOptIn) ? .allowCloud : .localOnly
-        guard url.isFileURL else {
-            return AIPathPermissionResolution(permission: globalDefault, matchedRulePath: nil, isFromPathRule: false)
-        }
-        guard let canonical = canonicalFileURL(url) else {
-            return AIPathPermissionResolution(permission: .localOnly, matchedRulePath: nil, isFromPathRule: false)
-        }
+    private struct NormalizedPathRule: Sendable {
+        let rule: AIPathPermissionRule
+        let stdLower: String
+        let canLower: String?
+    }
 
-        let normalizedRules: [(rule: AIPathPermissionRule, stdLower: String, canLower: String?)] = settings.pathPermissionRules.compactMap { rule in
+    private static func normalizePathRules(_ rules: [AIPathPermissionRule]) -> [NormalizedPathRule] {
+        rules.compactMap { rule in
             let normalized = AISettings.normalizedPermissionPath(rule.path)
             guard !normalized.isEmpty else { return nil }
             let ruleURL = URL(fileURLWithPath: normalized, isDirectory: true)
             let stdLower = ruleURL.standardizedFileURL.path.lowercased()
             let canLower = canonicalFileURL(ruleURL)?.path.lowercased()
-            return (rule: rule, stdLower: stdLower, canLower: canLower)
+            return NormalizedPathRule(rule: rule, stdLower: stdLower, canLower: canLower)
         }
+    }
 
+    private static func resolvePathPermission(
+        for url: URL,
+        canonicalURL: URL,
+        globalDefault: AIPathPermission,
+        normalizedRules: [NormalizedPathRule]
+    ) -> AIPathPermissionResolution {
         func bestRule(for candidateLower: String, useCanonical: Bool) -> AIPathPermissionRule? {
             var best: AIPathPermissionRule?
             var bestLen = -1
@@ -422,7 +427,7 @@ public enum PrivacyGuard {
         }
 
         let stdPath = url.standardizedFileURL.path.lowercased()
-        let resPath = canonical.path.lowercased()
+        let resPath = canonicalURL.path.lowercased()
         let lexicalRule = bestRule(for: stdPath, useCanonical: false)
         let canonicalRule = bestRule(for: resPath, useCanonical: true)
 
@@ -448,6 +453,23 @@ public enum PrivacyGuard {
         )
     }
 
+    public static func effectivePathPermissionDetail(for url: URL, settings: AISettings) -> AIPathPermissionResolution {
+        let globalDefault: AIPathPermission = (settings.privacyMode == .hybridOptIn) ? .allowCloud : .localOnly
+        guard url.isFileURL else {
+            return AIPathPermissionResolution(permission: globalDefault, matchedRulePath: nil, isFromPathRule: false)
+        }
+        guard let canonical = canonicalFileURL(url) else {
+            return AIPathPermissionResolution(permission: .localOnly, matchedRulePath: nil, isFromPathRule: false)
+        }
+        let normalizedRules = normalizePathRules(settings.pathPermissionRules)
+        return resolvePathPermission(
+            for: url,
+            canonicalURL: canonical,
+            globalDefault: globalDefault,
+            normalizedRules: normalizedRules
+        )
+    }
+
     public static func effectivePathPermission(for url: URL, settings: AISettings) -> AIPathPermission {
         effectivePathPermissionDetail(for: url, settings: settings).permission
     }
@@ -460,12 +482,6 @@ public enum PrivacyGuard {
             var gotooIgnoreDirectoryReads: Int = 0
             var hasAllowCloudPathRuleEvaluations: Int = 0
             var cloudAccessEvaluations: Int = 0
-        }
-
-        private struct NormalizedPathRule: Sendable {
-            let rule: AIPathPermissionRule
-            let stdLower: String
-            let canLower: String?
         }
 
         private struct NormalizedSupportDirectory: Sendable {
@@ -490,16 +506,8 @@ public enum PrivacyGuard {
         init(settings: AISettings) {
             self.settings = settings
 
-            var ruleCanonicalizationCount = 0
-            self.normalizedPathRules = settings.pathPermissionRules.compactMap { rule in
-                let normalized = AISettings.normalizedPermissionPath(rule.path)
-                guard !normalized.isEmpty else { return nil }
-                let ruleURL = URL(fileURLWithPath: normalized, isDirectory: true)
-                let stdLower = ruleURL.standardizedFileURL.path.lowercased()
-                ruleCanonicalizationCount += 1
-                let canLower = PrivacyGuard.canonicalFileURL(ruleURL)?.path.lowercased()
-                return NormalizedPathRule(rule: rule, stdLower: stdLower, canLower: canLower)
-            }
+            let normalizedRules = PrivacyGuard.normalizePathRules(settings.pathPermissionRules)
+            self.normalizedPathRules = normalizedRules
 
             var supportCanonicalizationCount = 0
             self.protectedSupportDirectories = PrivacyGuard.protectedSupportDirectoryURLs.map { dir in
@@ -513,7 +521,7 @@ public enum PrivacyGuard {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty && !$0.hasPrefix("#") }
 
-            self.metrics.ruleCanonicalizations = ruleCanonicalizationCount
+            self.metrics.ruleCanonicalizations = normalizedRules.count
             self.metrics.protectedSupportCanonicalizations = supportCanonicalizationCount
         }
 
@@ -654,48 +662,11 @@ public enum PrivacyGuard {
             guard let canonical = canonicalFileURL(url) else {
                 return AIPathPermissionResolution(permission: .localOnly, matchedRulePath: nil, isFromPathRule: false)
             }
-
-            func bestRule(for candidateLower: String, useCanonical: Bool) -> AIPathPermissionRule? {
-                var best: AIPathPermissionRule?
-                var bestLen = -1
-                for item in normalizedPathRules {
-                    let targetPrefix = useCanonical ? (item.canLower ?? item.stdLower) : item.stdLower
-                    guard PrivacyGuard.isPath(candidateLower, withinNormalizedRoot: targetPrefix) else { continue }
-                    let len = targetPrefix.count
-                    if len > bestLen {
-                        bestLen = len
-                        best = item.rule
-                    } else if len == bestLen, item.rule.permission == .localOnly {
-                        best = item.rule
-                    }
-                }
-                return best
-            }
-
-            let stdPath = url.standardizedFileURL.path.lowercased()
-            let resPath = canonical.path.lowercased()
-            let lexicalRule = bestRule(for: stdPath, useCanonical: false)
-            let canonicalRule = bestRule(for: resPath, useCanonical: true)
-
-            let lexicalPerm = lexicalRule?.permission ?? globalDefault
-            let canonicalPerm = canonicalRule?.permission ?? globalDefault
-
-            // Fail-closed: if either the lexical path or realpath target resolves to .localOnly, deny cloud.
-            if lexicalPerm == .localOnly || canonicalPerm == .localOnly {
-                if let canRule = canonicalRule, canRule.permission == .localOnly {
-                    return AIPathPermissionResolution(permission: .localOnly, matchedRulePath: canRule.path, isFromPathRule: true)
-                }
-                if let lexRule = lexicalRule, lexRule.permission == .localOnly {
-                    return AIPathPermissionResolution(permission: .localOnly, matchedRulePath: lexRule.path, isFromPathRule: true)
-                }
-                return AIPathPermissionResolution(permission: .localOnly, matchedRulePath: nil, isFromPathRule: false)
-            }
-
-            let matchedAllowPath = canonicalRule?.path ?? lexicalRule?.path
-            return AIPathPermissionResolution(
-                permission: .allowCloud,
-                matchedRulePath: matchedAllowPath,
-                isFromPathRule: matchedAllowPath != nil
+            return PrivacyGuard.resolvePathPermission(
+                for: url,
+                canonicalURL: canonical,
+                globalDefault: globalDefault,
+                normalizedRules: normalizedPathRules
             )
         }
 
