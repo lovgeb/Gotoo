@@ -1773,6 +1773,21 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public var sshIdentityFile: String?
     public var proxyJump: String?
     public var useTailscaleSSH: Bool
+    public var groupPath: [String]
+
+    public static func normalizeGroupPath(_ path: [String]) -> [String] {
+        path.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    public static func parseGroupPath(_ raw: String) -> [String] {
+        let separators = CharacterSet(charactersIn: "/>\\")
+        return normalizeGroupPath(raw.components(separatedBy: separators))
+    }
+
+    public var groupPathDisplayString: String {
+        groupPath.joined(separator: " / ")
+    }
 
     public init(
         id: UUID = UUID(),
@@ -1786,7 +1801,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         allowInsecureTLS: Bool = false,
         sshIdentityFile: String? = nil,
         proxyJump: String? = nil,
-        useTailscaleSSH: Bool = false
+        useTailscaleSSH: Bool = false,
+        groupPath: [String] = []
     ) {
         self.id = id
         self.name = name
@@ -1800,6 +1816,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.sshIdentityFile = sshIdentityFile
         self.proxyJump = proxyJump
         self.useTailscaleSSH = useTailscaleSSH
+        self.groupPath = Self.normalizeGroupPath(groupPath)
     }
 
     public init(from decoder: Decoder) throws {
@@ -1816,6 +1833,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         sshIdentityFile = try c.decodeIfPresent(String.self, forKey: .sshIdentityFile)
         proxyJump = try c.decodeIfPresent(String.self, forKey: .proxyJump)
         useTailscaleSSH = try c.decodeIfPresent(Bool.self, forKey: .useTailscaleSSH) ?? false
+        let decodedGroupPath = try c.decodeIfPresent([String].self, forKey: .groupPath) ?? []
+        groupPath = Self.normalizeGroupPath(decodedGroupPath)
     }
 
     public var displayURL: String {
@@ -1886,6 +1905,7 @@ public enum SidebarItemKind: String, Codable, Sendable {
     case workspace
     case tag
     case server
+    case serverGroup
     case sshConfigHost
     case tailscaleNode
     case tailscaleStatus
@@ -1917,6 +1937,7 @@ public final class SidebarNode: Identifiable {
     public var smartFolderID: UUID?
     public var smartFolder: SmartFolder?
     public var serverID: UUID?
+    public var serverGroupPath: [String]?
     public var children: [SidebarNode]
     public var cloudAccountID: UUID?
     public var volumeInfo: VolumeInfo?
@@ -1949,6 +1970,7 @@ public final class SidebarNode: Identifiable {
         smartFolderID: UUID? = nil,
         smartFolder: SmartFolder? = nil,
         serverID: UUID? = nil,
+        serverGroupPath: [String]? = nil,
         children: [SidebarNode] = [],
         cloudAccountID: UUID? = nil,
         volumeInfo: VolumeInfo? = nil,
@@ -1980,6 +2002,7 @@ public final class SidebarNode: Identifiable {
         self.smartFolderID = smartFolderID
         self.smartFolder = smartFolder
         self.serverID = serverID
+        self.serverGroupPath = serverGroupPath
         self.children = children
         self.cloudAccountID = cloudAccountID
         self.volumeInfo = volumeInfo
@@ -2000,7 +2023,7 @@ public final class SidebarNode: Identifiable {
         self.statusTooltip = statusTooltip
     }
 
-    public var isSelectable: Bool { kind != .section }
+    public var isSelectable: Bool { kind != .section && kind != .serverGroup }
 
     /// 远程服务器与 Tailscale 节点采用两行堆叠布局（名称在上、IP/地址在下），节省侧栏横向空间。
     public var usesStackedSubtitleLayout: Bool {

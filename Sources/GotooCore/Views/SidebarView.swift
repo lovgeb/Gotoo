@@ -1185,7 +1185,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     }
 
     public func toggleSectionExpansion(_ node: SidebarNode) {
-        guard node.kind == .section else { return }
+        guard node.kind == .section || (node.kind == .serverGroup && !node.children.isEmpty) else { return }
         if outline.isItemExpanded(node) {
             outline.collapseItem(node)
         } else {
@@ -1202,14 +1202,17 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     private func sectionNode(forRow row: Int) -> SidebarNode? {
         guard row >= 0, row < outline.numberOfRows,
-            let node = outline.item(atRow: row) as? SidebarNode
+            var node = outline.item(atRow: row) as? SidebarNode
         else {
             return nil
         }
-        if node.kind == .section {
-            return node
+        while node.kind != .section {
+            guard let parent = outline.parent(forItem: node) as? SidebarNode else {
+                return nil
+            }
+            node = parent
         }
-        return outline.parent(forItem: node) as? SidebarNode
+        return node
     }
 
     public func handleCompactHoverRow(_ row: Int, immediate: Bool = false) {
@@ -1457,29 +1460,37 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
             guard !collapsedSectionIDs.contains(section.id) else { continue }
             guard section.id != "sec-recent" else { continue }
-            for child in section.children {
-                guard child.kind != .recent else { continue }
-                let titleW = ceil((child.title as NSString).size(withAttributes: [.font: bodyFont]).width)
-                let iconAndGapW: CGFloat = 15 + 8
-                let ejectW: CGFloat = (child.kind == .volume && child.isEjectable) ? 20 : 0
-                let rowW: CGFloat
-                if child.usesStackedSubtitleLayout {
-                    let rawStackedSubW = (child.subtitle.map { ceil(($0 as NSString).size(withAttributes: [.font: subFont]).width) + 2 }) ?? 0
-                    rowW = rail * 2 + iconAndGapW + max(titleW, min(140, rawStackedSubW)) + ejectW + 4
-                } else {
-                    let isCapacity = (child.kind == .volume || child.kind == .cloudAccount)
-                    let showSub = !isCapacity || spaceMode != .off
-                    let subTextW: CGFloat
-                    if showSub, let sub = child.subtitle, !sub.isEmpty {
-                        let rawSubW = ceil((sub as NSString).size(withAttributes: [.font: subFont]).width) + 6
-                        subTextW = min(110, max(40, rawSubW)) + 6
+            func measureChildren(_ children: [SidebarNode], depth: Int) {
+                let extraIndent = CGFloat(min(4, max(0, depth))) * 14
+                for child in children {
+                    guard child.kind != .recent else { continue }
+                    let titleW = ceil((child.title as NSString).size(withAttributes: [.font: bodyFont]).width)
+                    let iconAndGapW: CGFloat = 15 + 8
+                    let ejectW: CGFloat = (child.kind == .volume && child.isEjectable) ? 20 : 0
+                    let disclosureW: CGFloat = (child.kind == .serverGroup && !child.children.isEmpty) ? 16 : 0
+                    let rowW: CGFloat
+                    if child.usesStackedSubtitleLayout {
+                        let rawStackedSubW = (child.subtitle.map { ceil(($0 as NSString).size(withAttributes: [.font: subFont]).width) + 2 }) ?? 0
+                        rowW = rail * 2 + extraIndent + iconAndGapW + max(titleW, min(140, rawStackedSubW)) + ejectW + disclosureW + 4
                     } else {
-                        subTextW = 0
+                        let isCapacity = (child.kind == .volume || child.kind == .cloudAccount)
+                        let showSub = !isCapacity || spaceMode != .off
+                        let subTextW: CGFloat
+                        if showSub, let sub = child.subtitle, !sub.isEmpty {
+                            let rawSubW = ceil((sub as NSString).size(withAttributes: [.font: subFont]).width) + 6
+                            subTextW = min(110, max(40, rawSubW)) + 6
+                        } else {
+                            subTextW = 0
+                        }
+                        rowW = rail * 2 + extraIndent + iconAndGapW + titleW + subTextW + ejectW + disclosureW + 4
                     }
-                    rowW = rail * 2 + iconAndGapW + titleW + subTextW + ejectW + 4
+                    requiredWidth = max(requiredWidth, rowW)
+                    if child.kind == .serverGroup && !collapsedSectionIDs.contains(child.id) {
+                        measureChildren(child.children, depth: depth + 1)
+                    }
                 }
-                requiredWidth = max(requiredWidth, rowW)
             }
+            measureChildren(section.children, depth: 0)
         }
 
         let width = min(DesignTokens.sidebarMaxWidth, max(DesignTokens.sidebarOptimalMinWidth, ceil(requiredWidth)))
@@ -1521,20 +1532,39 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private func expandAllSections() {
         isApplyingExpandState = true
         defer { isApplyingExpandState = false }
+        let hasActiveSidebarFilter = !windowState.sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let visibleSections = displayedNodes
-        for node in visibleSections {
-            let shouldExpand =
-                !collapsedSectionIDs.contains(node.id)
-                || (isCompactRail && hoverExpandedSectionID == node.id)
-            if shouldExpand {
-                outline.expandItem(node)
-            } else {
-                outline.collapseItem(node)
+
+        func applyExpandStateRecursively(_ nodes: [SidebarNode]) {
+            for node in nodes {
+                if node.kind == .section {
+                    let shouldExpand =
+                        hasActiveSidebarFilter
+                        || !collapsedSectionIDs.contains(node.id)
+                        || (isCompactRail && hoverExpandedSectionID == node.id)
+                    if shouldExpand {
+                        outline.expandItem(node)
+                        applyExpandStateRecursively(node.children)
+                    } else {
+                        outline.collapseItem(node)
+                    }
+                } else if node.kind == .serverGroup && !node.children.isEmpty {
+                    let shouldExpand = hasActiveSidebarFilter || !collapsedSectionIDs.contains(node.id)
+                    if shouldExpand {
+                        outline.expandItem(node)
+                        applyExpandStateRecursively(node.children)
+                    } else {
+                        outline.collapseItem(node)
+                    }
+                }
             }
         }
+
+        applyExpandStateRecursively(visibleSections)
+
         for row in 0..<outline.numberOfRows {
             if let node = outline.item(atRow: row) as? SidebarNode,
-                node.kind == .section
+                node.kind == .section || node.kind == .serverGroup
             {
                 let expanded = outline.isItemExpanded(node)
                 let isFirst = (visibleSections.first?.id == node.id)
@@ -1544,10 +1574,12 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                         selected: outline.isRowSelected(row),
                         isFirstSection: isFirst,
                         isExpanded: expanded,
-                        isCompactRail: isCompactRail
+                        isCompactRail: isCompactRail,
+                        typographyTier: typographyTier,
+                        indentLevel: outline.level(forItem: node)
                     )
                 }
-                if let rv = outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView {
+                if node.kind == .section, let rv = outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView {
                     rv.isCompactRail = isCompactRail
                     rv.isFirstSectionRow = isFirst
                     rv.isSectionExpanded = expanded
@@ -1645,7 +1677,7 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
 
     public func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
         guard let node = item as? SidebarNode else { return false }
-        return node.kind == .section
+        return node.kind == .section || (node.kind == .serverGroup && !node.children.isEmpty)
     }
 
     public func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool {
@@ -1783,9 +1815,10 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
             node: node,
             selected: row >= 0 && outlineView.isRowSelected(row),
             isFirstSection: displayedNodes.first?.id == node.id,
-            isExpanded: node.kind == .section ? outlineView.isItemExpanded(node) : true,
+            isExpanded: (node.kind == .section || node.kind == .serverGroup) ? outlineView.isItemExpanded(node) : true,
             isCompactRail: isCompactRail,
-            typographyTier: typographyTier
+            typographyTier: typographyTier,
+            indentLevel: outlineView.level(forItem: node)
         )
         cell.onSectionAction = { [weak self] sectionNode in
             switch sectionNode.id {
@@ -3251,6 +3284,7 @@ public final class SidebarCellView: NSTableCellView {
     private var isFirstSection = false
     private var isSectionExpanded = true
     private var isCompactRail = false
+    private var indentLevel: Int = 0
     private var typographyTier: TypographyTier = .standard
 
     internal var titleFrameForTesting: NSRect { titleLabel.frame }
@@ -3545,10 +3579,12 @@ public final class SidebarCellView: NSTableCellView {
             return
         }
 
+        let extraIndent: CGFloat = CGFloat(min(4, max(0, indentLevel - 1))) * 14
         let iconSz: CGFloat = currentNode?.kind == .tag ? 11 : 15
-        iconView.frame = NSRect(x: rail + (15 - iconSz) / 2, y: round(((h - iconSz) / 2) * 2) / 2, width: iconSz, height: iconSz)
-        let textX: CGFloat = rail + 15 + 8
+        iconView.frame = NSRect(x: rail + extraIndent + (15 - iconSz) / 2, y: round(((h - iconSz) / 2) * 2) / 2, width: iconSz, height: iconSz)
+        let textX: CGFloat = rail + extraIndent + 15 + 8
 
+        let isServerGroup = (currentNode?.kind == .serverGroup)
         let ejectTarget = DesignTokens.minPointerTarget
         let ejectW: CGFloat = ejectBtn.isHidden ? 0 : ejectTarget
         let rightEdge = w - rail
@@ -3560,8 +3596,13 @@ public final class SidebarCellView: NSTableCellView {
                 : round(((h - ejectTarget) / 2) * 2) / 2
             ejectBtn.frame = NSRect(x: ejectX, y: ejectY, width: ejectTarget, height: ejectTarget)
         }
+        let groupDisclosureW: CGFloat = (isServerGroup && !disclosureView.isHidden) ? 15 : 0
+        if isServerGroup && !disclosureView.isHidden {
+            let discY = round(((h - 11) / 2) * 2) / 2
+            disclosureView.frame = NSRect(x: rightEdge - 11, y: discY, width: 11, height: 11)
+        }
 
-        let baseSubAvailableRight = ejectBtn.isHidden ? rightEdge : (ejectX - 4)
+        let baseSubAvailableRight = ejectBtn.isHidden ? (rightEdge - groupDisclosureW) : (ejectX - 4)
         let subAvailableRight: CGFloat
         if !statusIndicatorView.isHidden {
             let indSize = statusIndicatorView.intrinsicContentSize
@@ -3640,12 +3681,14 @@ public final class SidebarCellView: NSTableCellView {
         isFirstSection: Bool = false,
         isExpanded: Bool = true,
         isCompactRail: Bool = false,
-        typographyTier: TypographyTier = .standard
+        typographyTier: TypographyTier = .standard,
+        indentLevel: Int = 0
     ) {
         currentNode = node
         self.isFirstSection = isFirstSection
         self.isCompactRail = isCompactRail
         self.typographyTier = typographyTier
+        self.indentLevel = indentLevel
         subLabel.font = DesignTokens.typography(for: typographyTier).microMonoFont
         let state = AppState.shared
         let theme = state.resolvedTheme
@@ -3799,7 +3842,11 @@ public final class SidebarCellView: NSTableCellView {
         } else {
             iconView.isHidden = false
             actionBtn.isHidden = true
-            disclosureView.isHidden = true
+            let showGroupDisclosure = (node.kind == .serverGroup && !node.children.isEmpty)
+            disclosureView.isHidden = !showGroupDisclosure
+            if showGroupDisclosure {
+                setExpanded(isExpanded)
+            }
             let resolvedIconName = (node.kind == .tag) ? FileService.finderTagSymbolName(for: node.title) : node.iconName
             let baseLabel = (node.kind == .tag) ? FileService.finderTagAccessibilityLabel(for: node.title) : node.title
             let a11yLabel = GotooAccessibilityHelpers.sidebarItemLabel(
@@ -3927,7 +3974,7 @@ public final class SidebarCellView: NSTableCellView {
     public func updateSelected(_ selected: Bool, node: SidebarNode, isCompactRail: Bool = false) {
         configure(
             node: node, selected: selected, isFirstSection: isFirstSection, isExpanded: isSectionExpanded, isCompactRail: isCompactRail,
-            typographyTier: typographyTier)
+            typographyTier: typographyTier, indentLevel: indentLevel)
     }
 
     @objc private func sectionAddTapped() {
@@ -4297,8 +4344,14 @@ private final class SidebarOutlineView: NSOutlineView, NSSpringLoadingDestinatio
         }
         if clickedRow >= 0,
             let node = item(atRow: clickedRow) as? SidebarNode,
-            node.kind == .section
+            node.kind == .section || node.kind == .serverGroup
         {
+            if node.kind == .serverGroup {
+                if !node.children.isEmpty {
+                    onToggleSection?(node)
+                }
+                return
+            }
             if isCompactRail {
                 if !isItemExpanded(node) && !node.children.isEmpty {
                     onCompactCollapsedSectionClick?(node)
