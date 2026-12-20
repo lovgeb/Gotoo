@@ -421,6 +421,11 @@ public final class PaneView: GotooFocusableView {
     public let paneTabStrip = PaneTabStripView(frame: .zero)
     public let header = PaneHeaderBar(frame: .zero)
     public let browserView = FileBrowserView(frame: .zero)
+    public var disableLiveQuickLookView: Bool = false {
+        didSet {
+            browserView.disableLiveQuickLookView = disableLiveQuickLookView
+        }
+    }
     public let topDragHandle = PaneTopDragHandleView(frame: .zero)
     private let shadowHost = NSView(frame: .zero)
     private let cardContainer = NSView(frame: .zero)
@@ -2373,6 +2378,14 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
     private var hasPreview = true
     public private(set) var typographyTier: TypographyTier = .standard
 
+    public var disableLiveQuickLookView: Bool = false {
+        didSet {
+            for pv in paneViews.values {
+                pv.disableLiveQuickLookView = disableLiveQuickLookView
+            }
+        }
+    }
+
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
@@ -3318,6 +3331,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
 
     private func makePaneView(for id: UUID) -> PaneView {
         let pv = PaneView(paneID: id)
+        pv.disableLiveQuickLookView = disableLiveQuickLookView
         pv.onActivated = { [weak self] pid in self?.paneActionProxy?.onActivated?(pid) }
         pv.onNavigate = { [weak self] pid, url in self?.paneActionProxy?.onNavigate?(pid, url) }
         pv.onBack = { [weak self] pid in self?.paneActionProxy?.onBack?(pid) }

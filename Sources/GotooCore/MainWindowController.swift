@@ -18,6 +18,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public let sidebarView = SidebarView(frame: .zero)
     public let workspaceGrid = WorkspaceGridView(frame: .zero)
     public let previewPanel = PreviewPanelView(frame: .zero)
+    public var disableLiveQuickLookView: Bool {
+        get { previewPanel.disableLiveQuickLookView }
+        set {
+            previewPanel.disableLiveQuickLookView = newValue
+            workspaceGrid.disableLiveQuickLookView = newValue
+        }
+    }
     public let terminalPanel = EmbeddedTerminalPanelView(frame: .zero)
     public let rightPanelContainer: RightPanelContainerView
     public let stashShelf = StashShelfView(frame: .zero)
@@ -2346,6 +2353,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         previewPanel.onFindSimilar = { [weak self] _ in self?.findSimilarForSelection() }
         previewPanel.onDownloadForPreview = { [weak self] entry in self?.downloadForPreview(entry: entry) }
         previewPanel.onOpenMarkdownEditor = { [weak self] url in self?.showMarkdownEditor(for: url) }
+        previewPanel.onDisableLiveQuickLookViewChanged = { [weak self] disabled in
+            self?.workspaceGrid.disableLiveQuickLookView = disabled
+        }
+        workspaceGrid.disableLiveQuickLookView = previewPanel.disableLiveQuickLookView
 
         rightPanelContainer.pluginHostContext = self
         rightPanelContainer.onModeChanged = { [weak self] mode in
