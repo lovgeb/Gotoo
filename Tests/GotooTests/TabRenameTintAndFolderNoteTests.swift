@@ -279,7 +279,9 @@ struct TabRenameTintAndFolderNoteTests {
             hasClipboard: false,
             hasOtherPane: false
         )
-        let localItem = localMenu.items.first(where: { $0.title == folderNoteTitle })
+        let moreActionsTitle = GotooL10n.text("contextMenu.moreActions", defaultValue: "More Actions")
+        let moreSub = localMenu.items.first(where: { $0.title == moreActionsTitle })?.submenu
+        let localItem = moreSub?.items.first(where: { $0.title == folderNoteTitle })
         #expect(localItem != nil)
         #expect(localItem?.isEnabled == true)
     }

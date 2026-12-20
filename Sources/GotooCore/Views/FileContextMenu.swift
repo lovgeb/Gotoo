@@ -567,18 +567,6 @@ public final class FileContextMenu: NSObject {
                 enabled: directory != nil,
                 actionID: .invertSelection
             )
-            add(
-                menu,
-                GotooL10n.text("contextMenu.addBookmark", defaultValue: "Add Current Folder to Bookmarks"),
-                #selector(actAddBookmark),
-                enabled: directory != nil
-            )
-            add(
-                menu,
-                GotooL10n.text("contextMenu.folderNote", defaultValue: "Folder Note…"),
-                #selector(actEditFolderNote),
-                enabled: directory?.isFileURL == true
-            )
 
             menu.addItem(.separator())
             addDeveloperToolsSubmenu(
@@ -588,6 +576,27 @@ public final class FileContextMenu: NSObject {
                 enabled: directory != nil
             )
             addAISmartSubmenu(to: menu, entries: [], directory: directory, single: false, enabled: directory != nil)
+            let moreItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.moreActions", defaultValue: "More Actions"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            let moreSub = NSMenu()
+            moreSub.autoenablesItems = false
+            add(
+                moreSub,
+                GotooL10n.text("contextMenu.addBookmark", defaultValue: "Add Current Folder to Bookmarks"),
+                #selector(actAddBookmark),
+                enabled: directory != nil
+            )
+            add(
+                moreSub,
+                GotooL10n.text("contextMenu.folderNote", defaultValue: "Folder Note…"),
+                #selector(actEditFolderNote),
+                enabled: directory?.isFileURL == true
+            )
+            moreItem.submenu = moreSub
+            menu.addItem(moreItem)
         }
         sanitizeSeparators(in: menu)
         return menu
