@@ -1499,24 +1499,25 @@ public final class PreviewPanelView: NSView {
             directoryScanCountForTesting += 1
         }
         sizeTask = Task { @MainActor [weak self] in
-            async let metaTask: (
-                posix: Int?,
-                imgMeta: ImageMetadata?,
-                snippet: (text: String, lineCount: Int, truncated: Bool)?,
-                markdownDoc: MarkdownLoadedDocument?
-            ) = Task.detached(priority: .userInitiated) {
-                if cancelToken.isCancelled || Task.isCancelled {
-                    return (nil, nil, nil, nil)
-                }
-                let posix = !isRemote ? FileService.readPOSIXPermissions(for: previewURL) : nil
-                let imgMeta = isImage ? ImageToolsService.metadata(for: previewURL) : nil
-                if isMarkdown {
-                    let mdDoc = try? MarkdownDocumentService.loadDocument(from: previewURL)
-                    return (posix, imgMeta, nil, mdDoc)
-                }
-                let snippet = !isDirectory ? FileService.readTextSnippet(for: previewURL) : nil
-                return (posix, imgMeta, snippet, nil)
-            }.value
+            async let metaTask:
+                (
+                    posix: Int?,
+                    imgMeta: ImageMetadata?,
+                    snippet: (text: String, lineCount: Int, truncated: Bool)?,
+                    markdownDoc: MarkdownLoadedDocument?
+                ) = Task.detached(priority: .userInitiated) {
+                    if cancelToken.isCancelled || Task.isCancelled {
+                        return (nil, nil, nil, nil)
+                    }
+                    let posix = !isRemote ? FileService.readPOSIXPermissions(for: previewURL) : nil
+                    let imgMeta = isImage ? ImageToolsService.metadata(for: previewURL) : nil
+                    if isMarkdown {
+                        let mdDoc = try? MarkdownDocumentService.loadDocument(from: previewURL)
+                        return (posix, imgMeta, nil, mdDoc)
+                    }
+                    let snippet = !isDirectory ? FileService.readTextSnippet(for: previewURL) : nil
+                    return (posix, imgMeta, snippet, nil)
+                }.value
 
             let dirStats: DirectorySizeResult? =
                 (isDirectory && !isRemote)
@@ -1612,7 +1613,8 @@ public final class PreviewPanelView: NSView {
         guard let document = activeMarkdownDocument else { return }
         let theme = AppState.shared.resolvedTheme
         let scale = DesignTokens.typography(for: inspectorTypographyTier)
-        let notice = document.isTruncatedLargeFile
+        let notice =
+            document.isTruncatedLargeFile
             ? MarkdownDocumentService.largeFileNotice(fileSizeBytes: document.fileSizeBytes)
             : nil
         let rendered = MarkdownDocumentService.render(

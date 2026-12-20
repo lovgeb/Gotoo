@@ -872,7 +872,8 @@ public enum MarkdownDocumentService: Sendable {
         baseFontSize: CGFloat
     ) {
         let codeFont = DesignTokens.fontMonospace(max(10.0, baseFontSize - 1.0))
-        let codeBg = theme.isDark
+        let codeBg =
+            theme.isDark
             ? theme.surfaceRaised.withAlphaComponent(0.9)
             : theme.controlBg.withAlphaComponent(0.9)
 
@@ -933,7 +934,8 @@ public enum MarkdownDocumentService: Sendable {
         let borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         let borderColor = theme.hairline
         let headerBg = theme.controlBg
-        let stripeBg = theme.isDark
+        let stripeBg =
+            theme.isDark
             ? theme.surfaceRaised.withAlphaComponent(0.45)
             : theme.controlBg.withAlphaComponent(0.42)
 
@@ -965,7 +967,8 @@ public enum MarkdownDocumentService: Sendable {
                 style.alignment = colIdx < alignments.count ? alignments[colIdx] : .left
                 style.lineSpacing = 1.5
 
-                let cellFont = row.isHeader
+                let cellFont =
+                    row.isHeader
                     ? DesignTokens.fontMedium(max(10.5, baseFontSize - 0.5))
                     : DesignTokens.fontBody(max(10.5, baseFontSize - 0.5))
                 let cellAttr = renderInlineMarkdown(
@@ -1044,7 +1047,8 @@ public enum MarkdownDocumentService: Sendable {
                     flushPlain()
                     let codeText = String(chars[(i + 1)..<closeIdx])
                     let codeFont = DesignTokens.fontMonospace(max(10.0, baseFont.pointSize - 1.0))
-                    let codeBg = theme.isDark
+                    let codeBg =
+                        theme.isDark
                         ? theme.surfaceRaised.withAlphaComponent(0.95)
                         : theme.controlBg
                     var attrs = baseAttrs

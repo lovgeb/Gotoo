@@ -44,31 +44,31 @@ struct MarkdownInspectorAndEditorTests {
     func parsesMarkdownElementsAndExtractsOutline() throws {
         _ = NSApplication.shared
         let sample = """
-        # Project Guide
+            # Project Guide
 
-        Intro with **bold**, *italic*, `inlineCode`, ~~old~~, and [Gotoo](https://example.com).
+            Intro with **bold**, *italic*, `inlineCode`, ~~old~~, and [Gotoo](https://example.com).
 
-        ## Tasks & Lists
+            ## Tasks & Lists
 
-        - Bullet item
-        1. Ordered item
-        - [ ] Unchecked task
-        - [x] Completed task
+            - Bullet item
+            1. Ordered item
+            - [ ] Unchecked task
+            - [x] Completed task
 
-        > A quoted note
+            > A quoted note
 
-        ```swift
-        # Not a heading inside code fence
-        let value = 42
-        ```
+            ```swift
+            # Not a heading inside code fence
+            let value = 42
+            ```
 
-        ### Comparison Table ###
+            ### Comparison Table ###
 
-        | Feature | Status |
-        | --- | ---: |
-        | Inspector | Done |
-        | Split Editor | Done |
-        """
+            | Feature | Status |
+            | --- | ---: |
+            | Inspector | Done |
+            | Split Editor | Done |
+            """
 
         let extracted = MarkdownDocumentService.extractHeadings(from: sample)
         #expect(extracted.count == 3)
