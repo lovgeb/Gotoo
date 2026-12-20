@@ -1066,11 +1066,6 @@ public struct CloudSyncEndpoint: SyncEndpoint {
 
 public enum FolderSyncService {
 
-    private struct FileSnapshot {
-        let size: Int64
-        let modified: Date
-    }
-
     private struct SnapshotListingError: Error, Sendable {
         let endpointName: String
         let message: String

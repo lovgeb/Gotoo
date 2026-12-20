@@ -95,7 +95,6 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     private let userContentController: WKUserContentController
     private let panelCard = FramedPanelCardView(frame: .zero)
 
-    private var currentTheme: ResolvedTheme
     private var currentSettings: UserSettings
     private var currentLocale: String
     private var isPanelVisible: Bool = true
@@ -143,7 +142,6 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
             )
 
         self.plugin = plugin
-        self.currentTheme = resolvedTheme
         self.currentSettings = resolvedSettings
         self.currentLocale = resolvedLocale
         self.schemeHandler = PluginSchemeHandler(plugin: plugin, pluginSystemSettings: resolvedSettings.pluginSystem)
@@ -372,7 +370,6 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     }
 
     public func applyTheme(_ theme: ResolvedTheme, settings: UserSettings) {
-        currentTheme = theme
         currentSettings = settings
         bridgeHandler.updateTheme(theme, settings: settings)
 
