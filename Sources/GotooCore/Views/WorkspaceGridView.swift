@@ -798,6 +798,7 @@ public final class PaneView: GotooFocusableView {
             locationSymbol: pathInfo.locationSymbol,
             activeServerID: pathInfo.activeServerID,
             isReadOnlyArchive: pathInfo.isReadOnlyArchive,
+            isWritableArchive: pathInfo.isWritableArchive,
             itemSummary: itemSummary,
             canShowAIOrganize: canShowAIOrganize
         )
@@ -1054,6 +1055,11 @@ public final class PaneHeaderBar: GotooFocusableView {
     private let aiOrganizeBtn = GotooPillButton(
         title: "AI 整理", symbol: "sparkles", style: .ghost, compactIconOnly: false, tooltip: "AI 整理当前目录 (⌥⌘O)")
     private let readOnlyArchiveBadge = NSTextField.gotooOpticallyCenteredLabel("只读归档", font: DesignTokens.fontMicro(10), alignment: .center)
+    private let writableArchiveBadge = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("archive.badge.writableZip", defaultValue: "Writable ZIP"),
+        font: DesignTokens.fontMicro(10),
+        alignment: .center
+    )
     private let syncBadge = NSTextField.gotooOpticallyCenteredLabel("同步", alignment: .center)
     private let copyOtherBtn = IconToolButton(symbol: "doc.on.doc", tooltip: "复制到另一窗格")
     private let moveOtherBtn = IconToolButton(symbol: "arrow.right.doc.on.clipboard", tooltip: "移动到另一窗格")
@@ -1076,8 +1082,10 @@ public final class PaneHeaderBar: GotooFocusableView {
     private var syncOn = false
     private var isReadOnlyArchive = false
     private var locationSeparatorX: CGFloat?
+    private var isWritableArchive = false
     public private(set) var currentDisplayPath: String = ""
     public var isShowingReadOnlyArchiveBadge: Bool { !readOnlyArchiveBadge.isHidden }
+    public var isShowingWritableArchiveBadge: Bool { !writableArchiveBadge.isHidden }
     public var locationColorHex: String?
     public var isExternalOrRemoteLocation: Bool = false
 
@@ -1233,11 +1241,23 @@ public final class PaneHeaderBar: GotooFocusableView {
         readOnlyArchiveBadge.isHidden = true
         readOnlyArchiveBadge.setAccessibilityLabel("只读归档")
         readOnlyArchiveBadge.toolTip = "当前正在只读浏览压缩包内容"
+
+        writableArchiveBadge.wantsLayer = true
+        writableArchiveBadge.layer?.cornerRadius = 5
+        writableArchiveBadge.layer?.borderWidth = DesignTokens.strokeHairline
+        writableArchiveBadge.isHidden = true
+        writableArchiveBadge.setAccessibilityLabel(
+            GotooL10n.text("archive.badge.writableZip", defaultValue: "Writable ZIP")
+        )
+        writableArchiveBadge.toolTip = GotooL10n.text(
+            "archive.badge.writableZip.tooltip",
+            defaultValue: "Writable ZIP archive: drop files to add or press ⌘⌫ to delete entries"
+        )
         syncBadge.font = DesignTokens.fontMicro(10)
         syncBadge.isHidden = true
 
         for v: NSView in [
-            locationIconView, locationLabel, statsLabel, aiOrganizeBtn, readOnlyArchiveBadge, syncBadge,
+            locationIconView, locationLabel, statsLabel, aiOrganizeBtn, readOnlyArchiveBadge, writableArchiveBadge, syncBadge,
             copyOtherBtn, moveOtherBtn, newPaneTabBtn, splitLayoutBtn, maxBtn, closeBtn,
         ] {
             addSubview(v)
@@ -1304,6 +1324,7 @@ public final class PaneHeaderBar: GotooFocusableView {
         statsLabel.font = DesignTokens.fontMonoDigits(typographyTier == .standard ? 11.0 : 10.0)
         aiOrganizeBtn.font = (typographyTier == .standard) ? DesignTokens.fontMicro(10.5) : scale.microFont
         readOnlyArchiveBadge.font = scale.microFont
+        writableArchiveBadge.font = scale.microFont
         syncBadge.font = scale.microFont
         updateLocationColors()
         locationIconView.needsDisplay = true
@@ -1359,7 +1380,7 @@ public final class PaneHeaderBar: GotooFocusableView {
         copyOtherBtn.isHidden = !showTransferBtns
         moveOtherBtn.isHidden = !showTransferBtns
         copyOtherBtn.isEnabled = hasSelection
-        moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive
+        moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive && !isWritableArchive
         refreshStatsDisplay()
         needsLayout = true
         needsDisplay = true
@@ -1380,10 +1401,12 @@ public final class PaneHeaderBar: GotooFocusableView {
         locationSymbol: String = "folder",
         activeServerID: UUID? = nil,
         isReadOnlyArchive: Bool = false,
+        isWritableArchive: Bool = false,
         itemSummary: String = "",
         canShowAIOrganize: Bool? = nil
     ) {
-        let resolvedCanShowOrganize = canShowAIOrganize ?? (!isReadOnlyArchive && activeServerID == nil && url.isFileURL)
+        let isArchive = isReadOnlyArchive || isWritableArchive
+        let resolvedCanShowOrganize = canShowAIOrganize ?? (!isArchive && activeServerID == nil && url.isFileURL)
         if url != currentURL || !resolvedCanShowOrganize {
             currentBrief = nil
         }
@@ -1392,6 +1415,7 @@ public final class PaneHeaderBar: GotooFocusableView {
         self.isMultiPane = isMultiPane
         self.syncOn = syncOn
         self.isReadOnlyArchive = isReadOnlyArchive
+        self.isWritableArchive = isWritableArchive
         self.hasSelection = hasSelection
         self.baseItemSummary = itemSummary
         self.canShowAIOrganize = resolvedCanShowOrganize
@@ -1427,10 +1451,20 @@ public final class PaneHeaderBar: GotooFocusableView {
         copyOtherBtn.isHidden = !showTransferBtns
         moveOtherBtn.isHidden = !showTransferBtns
         copyOtherBtn.isEnabled = hasSelection
-        copyOtherBtn.toolTip = isReadOnlyArchive ? "解压到另一窗格" : "复制到另一窗格"
-        moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive
-        moveOtherBtn.toolTip = isReadOnlyArchive ? "压缩包只读，无法移动" : "移动到另一窗格"
+        copyOtherBtn.toolTip = isArchive ? "解压到另一窗格" : "复制到另一窗格"
+        moveOtherBtn.isEnabled = hasSelection && !isArchive
+        if isReadOnlyArchive {
+            moveOtherBtn.toolTip = "压缩包只读，无法移动"
+        } else if isWritableArchive {
+            moveOtherBtn.toolTip = GotooL10n.text(
+                "archive.header.moveDisabledWritableTooltip",
+                defaultValue: "Direct move from a ZIP archive is not supported; extract or delete entries instead"
+            )
+        } else {
+            moveOtherBtn.toolTip = "移动到另一窗格"
+        }
         readOnlyArchiveBadge.isHidden = !isReadOnlyArchive
+        writableArchiveBadge.isHidden = !isWritableArchive
         newPaneTabBtn.isHidden = !isMultiPane
         splitLayoutBtn.isHidden = !isMultiPane || isMaximized
         maxBtn.isHidden = !isMultiPane
@@ -1561,17 +1595,31 @@ public final class PaneHeaderBar: GotooFocusableView {
             syncBadge.frame = .zero
         }
 
+        let activeArchiveBadge: NSTextField?
         if isReadOnlyArchive {
-            let badgeFont = readOnlyArchiveBadge.font ?? DesignTokens.typography(for: typographyTier).microFont
-            let textW = ceil((readOnlyArchiveBadge.stringValue as NSString).size(withAttributes: [.font: badgeFont]).width)
+            activeArchiveBadge = readOnlyArchiveBadge
+            writableArchiveBadge.isHidden = true
+            writableArchiveBadge.frame = .zero
+        } else if isWritableArchive {
+            activeArchiveBadge = writableArchiveBadge
+            readOnlyArchiveBadge.isHidden = true
+            readOnlyArchiveBadge.frame = .zero
+        } else {
+            activeArchiveBadge = nil
+            readOnlyArchiveBadge.isHidden = true
+            readOnlyArchiveBadge.frame = .zero
+            writableArchiveBadge.isHidden = true
+            writableArchiveBadge.frame = .zero
+        }
+
+        if let badge = activeArchiveBadge {
+            let badgeFont = badge.font ?? DesignTokens.typography(for: typographyTier).microFont
+            let textW = ceil((badge.stringValue as NSString).size(withAttributes: [.font: badgeFont]).width)
             let badgeW = max(52, textW + 14)
             let badgeH = min(20, max(16, h - 8))
             rx -= (badgeW + 4)
-            readOnlyArchiveBadge.isHidden = false
-            readOnlyArchiveBadge.frame = NSRect(x: rx, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
-        } else {
-            readOnlyArchiveBadge.isHidden = true
-            readOnlyArchiveBadge.frame = .zero
+            badge.isHidden = false
+            badge.frame = NSRect(x: rx, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
         }
 
         let hasStats = !statsLabel.stringValue.isEmpty
@@ -1755,6 +1803,13 @@ public final class PaneHeaderBar: GotooFocusableView {
             readOnlyArchiveBadge.textColor = theme.inkSecondary
             readOnlyArchiveBadge.layer?.backgroundColor = theme.warning.withAlphaComponent(theme.isDark ? 0.18 : 0.12).cgColor
             readOnlyArchiveBadge.layer?.borderColor = theme.warning.withAlphaComponent(theme.isDark ? 0.38 : 0.28).cgColor
+            readOnlyArchiveBadge.layer?.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        }
+        if !writableArchiveBadge.isHidden {
+            writableArchiveBadge.textColor = theme.inkSecondary
+            writableArchiveBadge.layer?.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.16 : 0.10).cgColor
+            writableArchiveBadge.layer?.borderColor = theme.accent.withAlphaComponent(theme.isDark ? 0.34 : 0.24).cgColor
+            writableArchiveBadge.layer?.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         }
 
         if let sepX = locationSeparatorX {
@@ -1768,7 +1823,7 @@ public final class PaneHeaderBar: GotooFocusableView {
             locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
             ?? theme.accent.withAlphaComponent(isActive ? 0.85 : 0.45)
 
-        if isReadOnlyArchive {
+        if isReadOnlyArchive || isWritableArchive {
             if isMultiPane && isActive {
                 theme.accent.withAlphaComponent(theme.isDark ? 0.65 : 0.68).setFill()
                 NSRect(x: 0, y: 0, width: bounds.width, height: 2.0).fill()

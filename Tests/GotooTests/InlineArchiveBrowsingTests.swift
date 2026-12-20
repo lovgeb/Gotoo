@@ -996,4 +996,356 @@ struct InlineArchiveBrowsingTests {
             #expect(baselineElapsed >= 0 && optimizedElapsed >= 0)
         }
     }
+
+    @Test("Failed archive loads and archive search populate PaneLoadState with recovery actions")
+    func failedArchiveLoadAndSearchPopulatePaneLoadState() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-archive-load-state-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let corruptZip = tempRoot.appendingPathComponent("corrupt.zip")
+        try Data("not-a-valid-zip-payload".utf8).write(to: corruptZip)
+        let missingZip = tempRoot.appendingPathComponent("missing.zip")
+
+        var initialSettings = UserSettings()
+        initialSettings.openArchivesInline = true
+        initialSettings.motionSpeed = .off
+        let isolatedState = AppState(
+            settingsURL: tempRoot.appendingPathComponent("settings.json"),
+            initialSettings: initialSettings,
+            monitorVolumes: false
+        )
+        defer { isolatedState.detachFromSharedParent() }
+
+        let controller = MainWindowController(state: isolatedState)
+        controller.previewPanel.disableLiveQuickLookView = true
+        let win = try #require(controller.window)
+        defer {
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+        }
+
+        let tab = isolatedState.addTab(url: tempRoot, layout: .single, activate: true)
+        let paneID = try #require(tab.panes.first?.id)
+
+        // 1. Corrupt archive open populates .failed with .archiveDirectory, .retry, and .goUp.
+        controller.navigatePane(paneID, to: ArchiveLocationURL.make(archiveURL: corruptZip, internalPath: ""), recordHistory: true)
+        for _ in 0..<150 {
+            if isolatedState.activePane?.loadState.isFailed == true {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard case .failed(let source, _, let message, let actions) = isolatedState.activePane?.loadState else {
+            Issue.record("Expected corrupt archive load to set PaneLoadState.failed")
+            return
+        }
+        if case .archiveDirectory(let failedArchiveURL, _) = source {
+            #expect(failedArchiveURL.standardizedFileURL.path == corruptZip.standardizedFileURL.path)
+        } else {
+            Issue.record("Expected .archiveDirectory load source on corrupt archive failure")
+        }
+        #expect(!message.isEmpty)
+        #expect(actions.contains(.retry))
+        #expect(actions.contains(.goUp))
+
+        // 2. Failing archive search populates .failed with .archiveSearch, .retry, and .clearSearch.
+        controller.performSearch(query: "readme", scope: .currentFolder, paneID: paneID)
+        for _ in 0..<150 {
+            if case .failed(let searchSource, _, _, _) = isolatedState.activePane?.loadState,
+                case .archiveSearch = searchSource
+            {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard case .failed(let searchSource, _, _, let searchActions) = isolatedState.activePane?.loadState else {
+            Issue.record("Expected archive search failure to set PaneLoadState.failed")
+            return
+        }
+        if case .archiveSearch(let searchArchiveURL, _, let query) = searchSource {
+            #expect(searchArchiveURL.standardizedFileURL.path == corruptZip.standardizedFileURL.path)
+            #expect(query == "readme")
+        } else {
+            Issue.record("Expected .archiveSearch load source on failed archive search")
+        }
+        #expect(searchActions == [.retry, .clearSearch])
+
+        // 3. Go Up recovers back to the parent local directory.
+        controller.handlePaneLoadAction(.goUp, inPane: paneID)
+        #expect(isolatedState.activePane?.activeArchiveURL == nil)
+        #expect(isolatedState.activePane?.currentURL.standardizedFileURL.path == tempRoot.standardizedFileURL.path)
+
+        // 4. Missing archive populates .failed with .retry and .goUp immediately.
+        controller.navigatePane(paneID, to: ArchiveLocationURL.make(archiveURL: missingZip, internalPath: ""), recordHistory: true)
+        guard case .failed(let missingSource, _, _, let missingActions) = isolatedState.activePane?.loadState else {
+            Issue.record("Expected missing archive open to set PaneLoadState.failed")
+            return
+        }
+        if case .archiveDirectory(let failedArchiveURL, _) = missingSource {
+            #expect(failedArchiveURL.standardizedFileURL.path == missingZip.standardizedFileURL.path)
+        } else {
+            Issue.record("Expected .archiveDirectory load source for missing archive")
+        }
+        #expect(missingActions.contains(.retry))
+        #expect(missingActions.contains(.goUp))
+    }
+
+    @Test("moveToTrash routes writable ZIP to direct delete confirmation and blocks read-only archives")
+    func moveToTrashRoutesWritableZipAndBlocksReadOnly() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-archive-trash-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let srcDir = tempRoot.appendingPathComponent("src", isDirectory: true)
+        try fm.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: srcDir.appendingPathComponent("keep.txt"))
+        try Data("delete-me".utf8).write(to: srcDir.appendingPathComponent("drop.txt"))
+
+        let zipURL = tempRoot.appendingPathComponent("writable.zip")
+        let zipProc = Process()
+        zipProc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zipProc.currentDirectoryURL = srcDir
+        zipProc.arguments = ["-q", "-r", zipURL.path, "keep.txt", "drop.txt"]
+        try zipProc.run()
+        zipProc.waitUntilExit()
+        #expect(zipProc.terminationStatus == 0)
+
+        var initialSettings = UserSettings()
+        initialSettings.openArchivesInline = true
+        initialSettings.motionSpeed = .off
+        let isolatedState = AppState(
+            settingsURL: tempRoot.appendingPathComponent("settings.json"),
+            initialSettings: initialSettings,
+            monitorVolumes: false
+        )
+        defer { isolatedState.detachFromSharedParent() }
+
+        let controller = MainWindowController(state: isolatedState)
+        controller.previewPanel.disableLiveQuickLookView = true
+        let win = try #require(controller.window)
+        defer {
+            WindowSheetCoordinator.confirmHandlerForTesting = nil
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+        }
+
+        let tab = isolatedState.addTab(url: tempRoot, layout: .single, activate: true)
+        let paneID = try #require(tab.panes.first?.id)
+
+        // 1. Read-only archive member is rejected with read-only status.
+        let tarURL = tempRoot.appendingPathComponent("readonly.tar.gz")
+        let tarMember = FileEntry.fromArchiveEntry(
+            ArchiveEntry(path: "drop.txt", isDirectory: false, uncompressedSize: 9, modifiedText: ""),
+            in: tarURL
+        )
+        isolatedState.updatePane(id: paneID) { p in
+            p.currentURL = ArchiveLocationURL.make(archiveURL: tarURL, internalPath: "")
+            p.activeArchiveURL = tarURL
+            p.archiveInternalPath = ""
+            p.entries = [tarMember]
+            p.selection = [tarMember.url]
+            p.resolvedSelectedEntries = [tarMember]
+        }
+        let roTask = controller.moveToTrash()
+        #expect(roTask == nil)
+        #expect(
+            isolatedState.statusMessage
+                == GotooL10n.text(
+                    "archive.delete.status.readOnly",
+                    defaultValue: "This archive format is read-only and entries cannot be deleted"
+                )
+        )
+
+        // 2. Writable ZIP member routes to direct deletion confirmation and deletes when confirmed.
+        let zipMember = FileEntry.fromArchiveEntry(
+            ArchiveEntry(path: "drop.txt", isDirectory: false, uncompressedSize: 9, modifiedText: ""),
+            in: zipURL
+        )
+        isolatedState.updatePane(id: paneID) { p in
+            p.currentURL = ArchiveLocationURL.make(archiveURL: zipURL, internalPath: "")
+            p.activeArchiveURL = zipURL
+            p.archiveInternalPath = ""
+            p.entries = [zipMember]
+            p.selection = [zipMember.url]
+            p.resolvedSelectedEntries = [zipMember]
+        }
+        var confirmPromptShown = false
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, _, _, _, _, isDestructive in
+            confirmPromptShown = title.contains("writable.zip") && isDestructive
+            return true
+        }
+        let zipTask = controller.moveToTrash()
+        #expect(zipTask != nil)
+        await zipTask?.value
+        #expect(confirmPromptShown)
+
+        let remaining = ArchiveBrowseService.listEntries(in: zipURL)
+        if case .success(let entries) = remaining {
+            let names = Set(entries.map(\.path))
+            #expect(names.contains("keep.txt"))
+            #expect(!names.contains("drop.txt"))
+        } else {
+            Issue.record("Expected listEntries to succeed after deleting from writable ZIP")
+        }
+    }
+
+    @Test("Dropping local or promised files into encrypted ZIP forwards session password, prompts when locked, and aborts on cancel")
+    func encryptedZipDragDropPasswordForwardingAndPrompting() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-encrypted-drop-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let srcDir = tempRoot.appendingPathComponent("src", isDirectory: true)
+        try fm.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        let initialFile = srcDir.appendingPathComponent("initial.txt")
+        try "initial-secret".write(to: initialFile, atomically: true, encoding: .utf8)
+
+        let zipURL = tempRoot.appendingPathComponent("vault.zip")
+        let secretPassword = "vault-session-password"
+        let createRes = FileService.compress(
+            [FileEntry(url: initialFile, name: "initial.txt", isDirectory: false, fileSize: 14)],
+            to: zipURL,
+            format: .zip,
+            password: secretPassword
+        )
+        guard case .success = createRes else {
+            Issue.record("Failed to create encrypted ZIP: \(createRes)")
+            return
+        }
+
+        let droppedCachedFile = tempRoot.appendingPathComponent("from-cached.txt")
+        try "cached-payload".write(to: droppedCachedFile, atomically: true, encoding: .utf8)
+        let droppedCancelledFile = tempRoot.appendingPathComponent("should-not-exist.txt")
+        try "cancelled-payload".write(to: droppedCancelledFile, atomically: true, encoding: .utf8)
+        let droppedPromptedFile = tempRoot.appendingPathComponent("from-prompt.txt")
+        try "prompted-payload".write(to: droppedPromptedFile, atomically: true, encoding: .utf8)
+        let promisedFile = tempRoot.appendingPathComponent("from-promise.txt")
+        try "promised-payload".write(to: promisedFile, atomically: true, encoding: .utf8)
+
+        var initialSettings = UserSettings()
+        initialSettings.openArchivesInline = true
+        initialSettings.motionSpeed = .off
+        let isolatedState = AppState(
+            settingsURL: tempRoot.appendingPathComponent("settings.json"),
+            initialSettings: initialSettings,
+            monitorVolumes: false
+        )
+        defer { isolatedState.detachFromSharedParent() }
+
+        let controller = MainWindowController(state: isolatedState)
+        controller.previewPanel.disableLiveQuickLookView = true
+        let win = try #require(controller.window)
+        let tab = isolatedState.addTab(url: tempRoot, layout: .single, activate: true)
+        let paneID = try #require(tab.panes.first?.id)
+        defer {
+            ArchivePasswordPromptSheetController.testPasswordProvider = nil
+            ArchiveSessionPasswordStore.shared.clearSession(paneID)
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+        }
+
+        // 1. Unlocked encrypted ZIP (cached session password) encrypts dropped local files without prompting.
+        var promptCalls = 0
+        ArchivePasswordPromptSheetController.testPasswordProvider = { _, _ in
+            promptCalls += 1
+            return nil
+        }
+        ArchiveSessionPasswordStore.shared.setPassword(secretPassword, for: zipURL, sessionID: paneID)
+        await controller.addLocalFilesToArchive([droppedCachedFile], archiveURL: zipURL, internalDirectory: "", paneID: paneID).value
+        #expect(promptCalls == 0)
+
+        let cachedPreviewNoPwd = ArchiveBrowseService.previewDataResult(for: "from-cached.txt", in: zipURL, password: nil)
+        guard case .failure(let cachedNoPwdErr) = cachedPreviewNoPwd else {
+            Issue.record("Expected from-cached.txt to be encrypted and reject nil password")
+            return
+        }
+        #expect(cachedNoPwdErr.isArchivePasswordRequired)
+        let cachedPreviewWithPwd = ArchiveBrowseService.previewDataResult(for: "from-cached.txt", in: zipURL, password: secretPassword)
+        if case .success(let bytes) = cachedPreviewWithPwd {
+            #expect(String(data: bytes, encoding: .utf8) == "cached-payload")
+        } else {
+            Issue.record("Expected from-cached.txt to decrypt with session password")
+        }
+
+        // 2. Locked encrypted ZIP (no cached password) prompts and leaves archive unchanged on cancel.
+        ArchiveSessionPasswordStore.shared.clearSession(paneID)
+        ArchivePasswordPromptSheetController.testPasswordProvider = { _, _ in
+            promptCalls += 1
+            return nil
+        }
+        await controller.addLocalFilesToArchive([droppedCancelledFile], archiveURL: zipURL, internalDirectory: "", paneID: paneID).value
+        #expect(promptCalls == 1)
+        if case .success(let entriesAfterCancel) = ArchiveBrowseService.listEntries(in: zipURL) {
+            #expect(!entriesAfterCancel.contains(where: { $0.path == "should-not-exist.txt" }))
+        } else {
+            Issue.record("Expected listEntries to succeed after cancelled add")
+        }
+
+        // 3. Locked encrypted ZIP prompts, caches entered password, and encrypts added file.
+        ArchivePasswordPromptSheetController.testPasswordProvider = { _, _ in
+            promptCalls += 1
+            return secretPassword
+        }
+        await controller.addLocalFilesToArchive([droppedPromptedFile], archiveURL: zipURL, internalDirectory: "", paneID: paneID).value
+        #expect(promptCalls == 2)
+        #expect(ArchiveSessionPasswordStore.shared.password(for: zipURL, sessionID: paneID) == secretPassword)
+        let promptedPreviewWithPwd = ArchiveBrowseService.previewDataResult(for: "from-prompt.txt", in: zipURL, password: secretPassword)
+        if case .success(let bytes) = promptedPreviewWithPwd {
+            #expect(String(data: bytes, encoding: .utf8) == "prompted-payload")
+        } else {
+            Issue.record("Expected from-prompt.txt to decrypt with prompted password")
+        }
+
+        // 4. Promised-file drop helper reuses cached password, prompts when locked, and cancels safely.
+        let isolatedStore = ArchiveSessionPasswordStore()
+        let promiseSessionID = UUID()
+        ArchivePasswordPromptSheetController.testPasswordProvider = { _, _ in nil }
+        let cancelResolution = FileDragDrop.makeArchiveWritePasswordTaskIfNeeded(
+            for: zipURL,
+            sessionID: promiseSessionID,
+            parentWindow: win,
+            passwordStore: isolatedStore
+        )
+        let cancelOutcome = await FileDragDrop.addStagedFileToArchive(
+            promisedFile,
+            toZipArchive: zipURL,
+            inInternalDirectory: "",
+            cachedPassword: cancelResolution.cachedPassword,
+            promptTask: cancelResolution.promptTask
+        )
+        #expect(cancelOutcome == .cancelled)
+
+        ArchivePasswordPromptSheetController.testPasswordProvider = { _, _ in secretPassword }
+        let promptResolution = FileDragDrop.makeArchiveWritePasswordTaskIfNeeded(
+            for: zipURL,
+            sessionID: promiseSessionID,
+            parentWindow: win,
+            passwordStore: isolatedStore
+        )
+        let addedOutcome = await FileDragDrop.addStagedFileToArchive(
+            promisedFile,
+            toZipArchive: zipURL,
+            inInternalDirectory: "",
+            cachedPassword: promptResolution.cachedPassword,
+            promptTask: promptResolution.promptTask
+        )
+        #expect(addedOutcome == .added)
+        #expect(isolatedStore.password(for: zipURL, sessionID: promiseSessionID) == secretPassword)
+        let promisedPreviewNoPwd = ArchiveBrowseService.previewDataResult(for: "from-promise.txt", in: zipURL, password: nil)
+        guard case .failure(let promisedNoPwdErr) = promisedPreviewNoPwd else {
+            Issue.record("Expected from-promise.txt to be encrypted and reject nil password")
+            return
+        }
+        #expect(promisedNoPwdErr.isArchivePasswordRequired)
+        let promisedPreviewWithPwd = ArchiveBrowseService.previewDataResult(for: "from-promise.txt", in: zipURL, password: secretPassword)
+        if case .success(let bytes) = promisedPreviewWithPwd {
+            #expect(String(data: bytes, encoding: .utf8) == "promised-payload")
+        } else {
+            Issue.record("Expected from-promise.txt to decrypt with session password")
+        }
+    }
 }

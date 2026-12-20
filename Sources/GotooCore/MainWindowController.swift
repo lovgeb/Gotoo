@@ -2666,9 +2666,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ) { [weak self] note in
             let dest = note.userInfo?["destination"] as? URL
             let errorMessage = note.userInfo?["error"] as? String
+            let wasCancelled = (note.userInfo?["cancelled"] as? Bool) == true
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if let errorMessage, !errorMessage.isEmpty {
+                if wasCancelled {
+                    self.state.setStatus(
+                        GotooL10n.text("archive.add.status.cancelled", defaultValue: "Cancelled adding files to archive"),
+                        severity: .info
+                    )
+                } else if let errorMessage, !errorMessage.isEmpty {
                     self.state.setStatus("拖出传输失败：\(errorMessage)", severity: .error)
                 } else if let dest {
                     if let parsedArchive = ArchiveLocationURL.parse(dest) {
@@ -3665,7 +3671,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pane.activeArchiveURL = nil
             pane.archiveInternalPath = ""
             pane.archiveAllEntries = []
-            pane.archiveErrorMessage = nil
             pane.loadState = .idle
             if state.settings.rememberFolderSort {
                 let pref = state.settings.resolvedSortPreference(for: std)
@@ -3740,12 +3745,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setActivePane(id: paneID)
         switch action {
         case .retry:
-            if case .failed(let source, _, _, _) = pane.loadState,
-                case .cloudSearch(_, let query) = source
-            {
-                performSearch(query: query, scope: pane.searchScope)
-            } else if pane.isSearching, !pane.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                performSearch(query: pane.searchQuery, scope: pane.searchScope)
+            if case .failed(let source, _, _, _) = pane.loadState {
+                switch source {
+                case .cloudSearch(_, let query):
+                    performSearch(query: query, scope: pane.searchScope, paneID: paneID)
+                    return
+                case .archiveSearch(_, _, let query):
+                    performSearch(query: query, scope: pane.searchScope, paneID: paneID)
+                    return
+                default:
+                    break
+                }
+            }
+            if pane.isSearching, !pane.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                performSearch(query: pane.searchQuery, scope: pane.searchScope, paneID: paneID)
             } else {
                 reloadPane(paneID)
             }
@@ -5946,14 +5959,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 fallbackNotice = nil
             }
 
+            let searchSource = PaneLoadSource.archiveSearch(
+                archiveURL: archiveURL,
+                internalPath: internalPath,
+                query: trimmed
+            )
             if cachedEntries.isEmpty {
-                state.setStatus(
-                    String(
-                        format: GotooL10n.text("archive.search.status.loadingFormat", defaultValue: "Reading and searching archive: %@…"),
-                        archiveURL.lastPathComponent
-                    ),
-                    severity: .info
+                let loadingMessage = String(
+                    format: GotooL10n.text("archive.search.status.loadingFormat", defaultValue: "Reading and searching archive: %@…"),
+                    archiveURL.lastPathComponent
                 )
+                state.updatePane(id: pid) { p in
+                    p.entries = []
+                    p.selection = []
+                    p.resolvedSelectedEntries = []
+                    p.loadState = .loading(source: searchSource, message: loadingMessage)
+                }
+                syncWorkspace()
+                syncToolbarAndStatus()
+                state.setStatus(loadingMessage, severity: .info)
             }
 
             Task { [weak self] in
@@ -5972,7 +5996,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             guard !cancelToken.isCancelled, self.directorySearchToken == token else { return }
                             self.state.updatePane(id: pid) { p in
                                 p.entries = []
-                                p.archiveErrorMessage = err.message
+                                p.selection = []
+                                p.resolvedSelectedEntries = []
+                                p.loadState = .failed(
+                                    source: searchSource,
+                                    title: GotooL10n.text("archive.search.error.title", defaultValue: "Archive search failed"),
+                                    message: err.message,
+                                    actions: [.retry, .clearSearch]
+                                )
                             }
                             self.syncWorkspace()
                             self.syncToolbarAndStatus()
@@ -6018,7 +6049,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             p.archiveAllEntries = allEntries
                         }
                         p.entries = sorted
-                        p.archiveErrorMessage = nil
+                        p.loadState = .idle
                     }
                     self.syncWorkspace()
                     self.syncToolbarAndStatus()
@@ -6776,7 +6807,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         p.activeArchiveURL = active.activeArchiveURL
                         p.archiveInternalPath = active.archiveInternalPath
                         p.archiveAllEntries = active.archiveAllEntries
-                        p.archiveErrorMessage = active.archiveErrorMessage
                         p.entries = active.entries
                     }
                 }
@@ -9045,7 +9075,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     @discardableResult
     public func moveToTrash(entries overrideEntries: [FileEntry]? = nil) -> Task<Void, Never>? {
         if state.activePane?.isBrowsingArchive == true || (overrideEntries?.first?.isArchiveMember == true) {
-            state.setStatus("压缩包为只读虚拟目录，无法移到废纸篓", severity: .info)
+            let sel = overrideEntries ?? activeSelection
+            let archiveURL =
+                sel.first.flatMap { ArchiveLocationURL.parse($0.url)?.archiveURL }
+                ?? state.activePane?.activeArchiveURL
+            if let archiveURL, ArchiveBrowseService.isWritableArchive(archiveURL) {
+                return deleteDirectly(entries: overrideEntries)
+            }
+            state.setStatus(
+                GotooL10n.text(
+                    "archive.delete.status.readOnly",
+                    defaultValue: "This archive format is read-only and entries cannot be deleted"
+                ),
+                severity: .info
+            )
             return nil
         }
         if let pane = state.activePane,
@@ -9489,9 +9532,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         targetPaneID: UUID? = nil
     ) -> Task<Void, Never> {
         let resolvedPaneID = targetPaneID ?? state.activePane?.id
+        let cachedPassword = resolvedPaneID.flatMap {
+            ArchiveSessionPasswordStore.shared.password(for: archiveURL, sessionID: $0)
+        }
         state.setStatus("正在从 \(archiveURL.lastPathComponent) 删除 \(internalPaths.count) 项…", severity: .info)
         return Task { @MainActor [weak self] in
-            let result = await ArchiveBrowseService.deleteEntriesAsync(internalPaths, fromZipArchive: archiveURL)
+            let result = await ArchiveBrowseService.deleteEntriesAsync(
+                internalPaths,
+                fromZipArchive: archiveURL,
+                password: cachedPassword
+            )
             guard let self else { return }
             switch result {
             case .success:
@@ -9773,28 +9823,54 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         enqueueDroppedURLs(urls, to: dest, forceCopy: forceCopy)
     }
 
-    private func addLocalFilesToArchive(
+    @discardableResult
+    internal func addLocalFilesToArchive(
         _ localURLs: [URL],
         archiveURL: URL,
         internalDirectory: String,
         paneID: UUID
-    ) {
+    ) -> Task<Void, Never> {
+        let stdArchive = archiveURL.standardizedFileURL
         let targetLabel =
             internalDirectory.isEmpty
-            ? archiveURL.lastPathComponent
-            : "\(archiveURL.lastPathComponent)/\(internalDirectory)"
-        state.setStatus("正在向 \(targetLabel) 添加 \(localURLs.count) 项…", severity: .info)
-        Task { @MainActor [weak self] in
+            ? stdArchive.lastPathComponent
+            : "\(stdArchive.lastPathComponent)/\(internalDirectory)"
+        return Task { @MainActor [weak self] in
+            guard let self else { return }
+            var password = ArchiveSessionPasswordStore.shared.password(for: stdArchive, sessionID: paneID)
+            if password == nil {
+                let isEncrypted = await BlockingIOExecutor.run(qos: .userInitiated) {
+                    ArchiveBrowseService.zipContainsEncryptedEntries(at: stdArchive)
+                }
+                if isEncrypted {
+                    guard
+                        let entered = await ArchivePasswordPromptSheetController.presentSheet(
+                            in: self.window,
+                            archiveName: stdArchive.lastPathComponent,
+                            isRetry: false
+                        )
+                    else {
+                        self.state.setStatus(
+                            GotooL10n.text("archive.add.status.cancelled", defaultValue: "Cancelled adding files to archive"),
+                            severity: .info
+                        )
+                        return
+                    }
+                    ArchiveSessionPasswordStore.shared.setPassword(entered, for: stdArchive, sessionID: paneID)
+                    password = entered
+                }
+            }
+            self.state.setStatus("正在向 \(targetLabel) 添加 \(localURLs.count) 项…", severity: .info)
             let result = await ArchiveBrowseService.addEntriesAsync(
                 localURLs,
-                toZipArchive: archiveURL,
-                inInternalDirectory: internalDirectory
+                toZipArchive: stdArchive,
+                inInternalDirectory: internalDirectory,
+                password: password
             )
-            guard let self else { return }
             switch result {
             case .success:
-                self.reloadVisibleArchivePanes(for: archiveURL)
-                self.reloadVisiblePanesMatching(url: archiveURL.deletingLastPathComponent())
+                self.reloadVisibleArchivePanes(for: stdArchive)
+                self.reloadVisiblePanesMatching(url: stdArchive.deletingLastPathComponent())
                 self.state.setStatus("已向 \(targetLabel) 添加 \(localURLs.count) 项", severity: .success)
             case .failure(let err):
                 self.state.setStatus("添加到归档失败：\(err.message)", severity: .error)
@@ -10406,8 +10482,60 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         preserveSearchUIState: Bool = false
     ) {
         let stdArchive = archiveURL.standardizedFileURL
+        let trimmedInternal = internalPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let normalizedInternal = trimmedInternal.isEmpty ? "" : (ArchiveBrowseService.sanitizeRelativePath(trimmedInternal) ?? "")
+        let targetURL = ArchiveLocationURL.make(archiveURL: stdArchive, internalPath: normalizedInternal)
+        let loadSource = PaneLoadSource.archiveDirectory(archiveURL: stdArchive, internalPath: normalizedInternal)
+
         guard FileManager.default.fileExists(atPath: stdArchive.path) else {
-            state.setStatus("压缩包不存在：\(stdArchive.lastPathComponent)", severity: .error)
+            let notFoundMessage = String(
+                format: GotooL10n.text("archive.load.error.notFoundFormat", defaultValue: "Archive not found: %@"),
+                stdArchive.lastPathComponent
+            )
+            _ = beginPaneLoad(for: paneID)
+            var hadSearchState = false
+            state.updatePane(id: paneID) { pane in
+                hadSearchState = Self.hasActiveSearchUIState(pane)
+                if recordHistory && pane.currentURL.absoluteString != targetURL.absoluteString {
+                    pane.backStack.append(pane.currentURL)
+                    pane.forwardStack.removeAll()
+                }
+                pane.currentURL = targetURL
+                pane.activeArchiveURL = stdArchive
+                pane.archiveInternalPath = normalizedInternal
+                pane.archiveAllEntries = []
+                pane.entries = []
+                pane.selection = []
+                pane.resolvedSelectedEntries = []
+                if !preserveSearchUIState {
+                    pane.resetSearchState()
+                }
+                pane.activeServerID = nil
+                pane.remotePath = nil
+                pane.activeCloudAccountID = nil
+                pane.cloudFolderID = nil
+                pane.cloudBreadcrumbs = []
+                var actions: [PaneLoadAction] = [.retry, .goUp]
+                if pane.canGoBack {
+                    actions.append(.goBack)
+                }
+                pane.loadState = .failed(
+                    source: loadSource,
+                    title: GotooL10n.text("archive.load.error.title", defaultValue: "Failed to open archive"),
+                    message: notFoundMessage,
+                    actions: actions
+                )
+            }
+            if !fromSync {
+                state.setActivePane(id: paneID)
+            }
+            if !preserveSearchUIState {
+                clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
+            }
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+            state.setStatus(notFoundMessage, severity: .error)
             return
         }
         guard ArchiveBrowseService.isSupportedArchive(stdArchive) else {
@@ -10415,9 +10543,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
-        let trimmedInternal = internalPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let normalizedInternal = trimmedInternal.isEmpty ? "" : (ArchiveBrowseService.sanitizeRelativePath(trimmedInternal) ?? "")
-        let targetURL = ArchiveLocationURL.make(archiveURL: stdArchive, internalPath: normalizedInternal)
         let existingPane = state.activeTab?.panes.first(where: { $0.id == paneID })
         let sameArchive =
             existingPane?.activeArchiveURL?.standardizedFileURL.path == stdArchive.path
@@ -10443,7 +10568,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.currentURL = targetURL
                 pane.activeArchiveURL = stdArchive
                 pane.archiveInternalPath = normalizedInternal
-                pane.archiveErrorMessage = nil
                 pane.entries = sorted
                 pane.selection = []
                 pane.resolvedSelectedEntries = []
@@ -10482,6 +10606,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             ArchiveSessionPasswordStore.shared.clearSession(paneID)
         }
 
+        let loadingMessage = String(
+            format: GotooL10n.text("archive.load.status.loadingFormat", defaultValue: "Reading archive: %@…"),
+            stdArchive.lastPathComponent
+        )
         var hadSearchState = false
         state.updatePane(id: paneID) { pane in
             hadSearchState = Self.hasActiveSearchUIState(pane)
@@ -10493,7 +10621,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pane.activeArchiveURL = stdArchive
             pane.archiveInternalPath = normalizedInternal
             pane.archiveAllEntries = []
-            pane.archiveErrorMessage = nil
             pane.entries = []
             pane.selection = []
             pane.resolvedSelectedEntries = []
@@ -10503,7 +10630,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pane.activeCloudAccountID = nil
             pane.cloudFolderID = nil
             pane.cloudBreadcrumbs = []
-            pane.cloudErrorMessage = nil
+            pane.loadState = .loading(source: loadSource, message: loadingMessage)
         }
         if !fromSync {
             state.setActivePane(id: paneID)
@@ -10513,7 +10640,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncTabBar()
         syncWorkspace()
         syncToolbarAndStatus()
-        state.setStatus("正在读取压缩包：\(stdArchive.lastPathComponent)…", severity: .info)
+        state.setStatus(loadingMessage, severity: .info)
 
         archiveListReloadCountForTesting += 1
         directoryLoadTaskByPane[paneID] = Task { @MainActor [weak self] in
@@ -10546,7 +10673,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.updatePane(id: paneID) { p in
                     p.archiveAllEntries = allEntries
                     p.entries = sorted
-                    p.archiveErrorMessage = nil
+                    p.loadState = .idle
                 }
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
@@ -10558,7 +10685,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.updatePane(id: paneID) { p in
                     p.archiveAllEntries = []
                     p.entries = []
-                    p.archiveErrorMessage = err.message
+                    var actions: [PaneLoadAction] = [.retry, .goUp]
+                    if p.canGoBack {
+                        actions.append(.goBack)
+                    }
+                    p.loadState = .failed(
+                        source: .archiveDirectory(archiveURL: stdArchive, internalPath: currentPane.archiveInternalPath),
+                        title: GotooL10n.text("archive.load.error.title", defaultValue: "Failed to open archive"),
+                        message: err.message,
+                        actions: actions
+                    )
                 }
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
@@ -16213,7 +16349,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.activeArchiveURL = nil
             p.archiveInternalPath = ""
             p.archiveAllEntries = []
-            p.archiveErrorMessage = nil
             p.resetSearchState()
             p.selection = []
             p.resolvedSelectedEntries = []

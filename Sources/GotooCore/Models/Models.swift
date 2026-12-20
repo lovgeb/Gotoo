@@ -2081,6 +2081,8 @@ public enum PaneLoadSource: Equatable, Sendable {
     case webdav(serverID: UUID, path: String)
     case sftp(serverID: UUID, path: String)
     case ftp(serverID: UUID, path: String)
+    case archiveDirectory(archiveURL: URL, internalPath: String)
+    case archiveSearch(archiveURL: URL, internalPath: String, query: String)
 }
 
 public enum PaneLoadAction: Equatable, Sendable {
@@ -2271,7 +2273,6 @@ public struct PaneState: Identifiable, Sendable {
     public var selection: Set<URL> = []
     public var resolvedSelectedEntries: [FileEntry] = []
     public var archiveAllEntries: [ArchiveEntry] = []
-    public var archiveErrorMessage: String? = nil
     public var loadState: PaneLoadState = .idle
 
     private var activePaneTabIndex: Int {
@@ -2427,7 +2428,7 @@ public struct PaneState: Identifiable, Sendable {
         get {
             guard case .failed(let source, _, let message, _) = loadState else { return nil }
             switch source {
-            case .localDirectory:
+            case .localDirectory, .archiveDirectory, .archiveSearch:
                 return nil
             case .cloudDirectory, .cloudSearch:
                 return message
@@ -2457,7 +2458,7 @@ public struct PaneState: Identifiable, Sendable {
             switch source {
             case .webdav, .sftp, .ftp:
                 return message
-            case .localDirectory, .cloudDirectory, .cloudSearch:
+            case .localDirectory, .cloudDirectory, .cloudSearch, .archiveDirectory, .archiveSearch:
                 return nil
             }
         }
@@ -2501,7 +2502,6 @@ public struct PaneState: Identifiable, Sendable {
         activeArchiveURL: URL? = nil,
         archiveInternalPath: String = "",
         archiveAllEntries: [ArchiveEntry] = [],
-        archiveErrorMessage: String? = nil,
         loadState: PaneLoadState = .idle,
         paneTabs: [PaneTabItem]? = nil,
         activePaneTabID: UUID? = nil
@@ -2533,7 +2533,6 @@ public struct PaneState: Identifiable, Sendable {
         self.sortAscending = sortAscending
         self.groupBy = groupBy
         self.archiveAllEntries = archiveAllEntries
-        self.archiveErrorMessage = archiveErrorMessage
         if loadState != .idle {
             self.loadState = loadState
         } else if let localLoadError {

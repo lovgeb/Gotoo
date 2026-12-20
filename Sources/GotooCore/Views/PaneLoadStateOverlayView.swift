@@ -424,6 +424,8 @@ public final class PaneLoadStateOverlayView: NSView {
             return "icloud.slash"
         case .webdav, .sftp, .ftp:
             return "externaldrive.badge.exclamationmark"
+        case .archiveDirectory, .archiveSearch:
+            return "doc.zipper"
         }
     }
 
@@ -439,7 +441,7 @@ public final class PaneLoadStateOverlayView: NSView {
             case .notFound, .notADirectory, .readFailed:
                 return theme.danger
             }
-        case .cloudDirectory, .cloudSearch, .webdav, .sftp, .ftp:
+        case .cloudDirectory, .cloudSearch, .webdav, .sftp, .ftp, .archiveDirectory, .archiveSearch:
             return theme.danger
         }
     }

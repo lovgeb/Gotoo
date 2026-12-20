@@ -1975,7 +1975,6 @@ public final class AppState {
                 activeArchiveURL: p.activeArchiveURL,
                 archiveInternalPath: p.archiveInternalPath,
                 archiveAllEntries: p.archiveAllEntries,
-                archiveErrorMessage: p.archiveErrorMessage,
                 loadState: p.loadState.sanitizedForCopy,
                 paneTabs: copiedPaneTabs,
                 activePaneTabID: copiedActivePaneTabID

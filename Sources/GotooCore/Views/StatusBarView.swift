@@ -15,6 +15,7 @@ public struct PanePathDisplayInfo: Equatable {
     public let locationColorHex: String?
     public let isExternalOrRemote: Bool
     public let isReadOnlyArchive: Bool
+    public let isWritableArchive: Bool
     public let activeServerID: UUID?
 
     public init(
@@ -25,6 +26,7 @@ public struct PanePathDisplayInfo: Equatable {
         locationColorHex: String? = nil,
         isExternalOrRemote: Bool = false,
         isReadOnlyArchive: Bool = false,
+        isWritableArchive: Bool = false,
         activeServerID: UUID? = nil
     ) {
         self.url = url
@@ -34,6 +36,7 @@ public struct PanePathDisplayInfo: Equatable {
         self.locationColorHex = locationColorHex
         self.isExternalOrRemote = isExternalOrRemote
         self.isReadOnlyArchive = isReadOnlyArchive
+        self.isWritableArchive = isWritableArchive
         self.activeServerID = activeServerID
     }
 
@@ -70,6 +73,9 @@ public struct PanePathDisplayInfo: Equatable {
 
         let locKey = state.locationKey(forPane: pane)
         let colorHex = locKey.flatMap { state.locationColorHex(forLocationKey: $0) }
+        let resolvedArchiveURL = pane.activeArchiveURL ?? ArchiveLocationURL.parse(pane.currentURL)?.archiveURL
+        let isWritableArchive = resolvedArchiveURL.map(ArchiveBrowseService.isWritableArchive) ?? false
+        let isReadOnlyArchive = resolvedArchiveURL != nil && !isWritableArchive
         return PanePathDisplayInfo(
             url: pane.currentURL,
             displayPath: displayPath,
@@ -77,7 +83,8 @@ public struct PanePathDisplayInfo: Equatable {
             locationSymbol: locationSymbol,
             locationColorHex: colorHex,
             isExternalOrRemote: locKey != nil,
-            isReadOnlyArchive: pane.isBrowsingArchive,
+            isReadOnlyArchive: isReadOnlyArchive,
+            isWritableArchive: isWritableArchive,
             activeServerID: pane.activeServerID
         )
     }
@@ -124,6 +131,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     private var isPathHovered = false
     private var isDropHighlighted = false
     private var isReadOnlyArchive = false
+    private var isWritableArchive = false
     private var isStartingPathEdit = false
     public private(set) var isEditingPath = false
     public private(set) var locationColorHex: String?
@@ -216,6 +224,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         locationColorHex = info.locationColorHex
         isExternalOrRemoteLocation = info.isExternalOrRemote
         isReadOnlyArchive = info.isReadOnlyArchive
+        isWritableArchive = info.isWritableArchive
 
         pathLabel.stringValue = info.displayPath
         locationIconView.symbolName = info.locationSymbol
@@ -701,6 +710,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
             locationIconView.tintColor = theme.accent
         } else if isReadOnlyArchive {
             locationIconView.tintColor = theme.warning.withAlphaComponent(0.95)
+        } else if isWritableArchive {
+            locationIconView.tintColor = theme.accent.withAlphaComponent(0.95)
         } else if isExternalOrRemoteLocation {
             locationIconView.tintColor = baseAccent.withAlphaComponent(0.95)
         } else {
