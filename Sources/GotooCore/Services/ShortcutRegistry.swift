@@ -6,11 +6,14 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case openPreferences
     case newWindow
     case newTab
+    case newPaneTab
     case reopenClosedTab
     case closeTab
     case closeWindow
     case nextTab
     case previousTab
+    case nextPaneTab
+    case previousPaneTab
     case newFolder
     case newFile
     case newFolderWithSelection
@@ -607,6 +610,24 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.toggleSyncBrowsing", defaultValue: "Dual Pane Sync Browsing"),
             category: catPanes,
             defaultBinding: KeyBinding(key: "d", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .newPaneTab,
+            title: GotooL10n.text("shortcuts.action.newPaneTab", defaultValue: "New Tab in Active Pane"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "t", modifiers: [.control, .command])
+        ),
+        ShortcutDescriptor(
+            action: .nextPaneTab,
+            title: GotooL10n.text("shortcuts.action.nextPaneTab", defaultValue: "Next Pane Tab"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "]", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .previousPaneTab,
+            title: GotooL10n.text("shortcuts.action.previousPaneTab", defaultValue: "Previous Pane Tab"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "[", modifiers: [.command, .option])
         ),
         ShortcutDescriptor(
             action: .toggleSidebar,

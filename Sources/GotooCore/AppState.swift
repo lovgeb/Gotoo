@@ -138,8 +138,29 @@ public final class AppState {
         didSet { rebuildSidebarNodes() }
     }
 
+    public struct ClosedPaneTabSnapshot: Sendable {
+        public let windowTabID: UUID
+        public let paneID: UUID
+        public let item: PaneTabItem
+        public let originalIndex: Int
+    }
+
+    public enum ClosedTabEntry: Sendable {
+        case windowTab(WindowTab)
+        case paneTab(ClosedPaneTabSnapshot)
+    }
+
     public private(set) var tabs: [WindowTab] = []
-    public private(set) var closedTabs: [WindowTab] = []
+    public private(set) var closedTabHistory: [ClosedTabEntry] = []
+    public var closedTabs: [WindowTab] {
+        closedTabHistory.compactMap { entry in
+            if case .windowTab(let tab) = entry { return tab }
+            return nil
+        }
+    }
+    public var hasClosedTabsToReopen: Bool {
+        !closedTabHistory.isEmpty
+    }
     public var activeTabID: UUID? {
         didSet { if activeTabID != oldValue { emit(.activeTab) } }
     }
@@ -1866,9 +1887,41 @@ public final class AppState {
 
     private func recordClosedTabSnapshot(_ tab: WindowTab) {
         let copy = clonedTabWithFreshIDs(tab, clearPin: true, preserveHistory: true)
-        closedTabs.append(copy)
-        if closedTabs.count > 20 {
-            closedTabs.removeFirst(closedTabs.count - 20)
+        closedTabHistory.append(.windowTab(copy))
+        trimClosedTabHistoryIfNeeded()
+    }
+
+    private func recordClosedPaneTabSnapshot(_ item: PaneTabItem, windowTabID: UUID, paneID: UUID, originalIndex: Int) {
+        let copy = PaneTabItem(
+            id: UUID(),
+            currentURL: item.currentURL,
+            backStack: item.backStack,
+            forwardStack: item.forwardStack,
+            customTitle: item.customTitle,
+            activeServerID: item.activeServerID,
+            remotePath: item.remotePath,
+            activeCloudAccountID: item.activeCloudAccountID,
+            cloudFolderID: item.cloudFolderID,
+            cloudBreadcrumbs: item.cloudBreadcrumbs,
+            activeArchiveURL: item.activeArchiveURL,
+            archiveInternalPath: item.archiveInternalPath
+        )
+        closedTabHistory.append(
+            .paneTab(
+                ClosedPaneTabSnapshot(
+                    windowTabID: windowTabID,
+                    paneID: paneID,
+                    item: copy,
+                    originalIndex: originalIndex
+                )
+            )
+        )
+        trimClosedTabHistoryIfNeeded()
+    }
+
+    private func trimClosedTabHistoryIfNeeded() {
+        if closedTabHistory.count > 20 {
+            closedTabHistory.removeFirst(closedTabHistory.count - 20)
         }
     }
 
@@ -1941,12 +1994,89 @@ public final class AppState {
 
     @discardableResult
     public func reopenLastClosedTab() -> WindowTab? {
-        guard let restored = closedTabs.popLast() else { return nil }
+        guard let entry = closedTabHistory.popLast() else { return nil }
         return performBatch {
-            tabs.append(restored)
-            activeTabID = restored.id
-            emit(.tabs)
-            return restored
+            switch entry {
+            case .windowTab(let restored):
+                tabs.append(restored)
+                activeTabID = restored.id
+                emit(.tabs)
+                return restored
+            case .paneTab(let snapshot):
+                var targetTIdx: Int?
+                var targetPIdx: Int?
+                var matchedOriginalPane = false
+
+                if let preferredTIdx = tabs.firstIndex(where: { $0.id == snapshot.windowTabID }),
+                    let pIdx = tabs[preferredTIdx].panes.firstIndex(where: { $0.id == snapshot.paneID })
+                {
+                    targetTIdx = preferredTIdx
+                    targetPIdx = pIdx
+                    matchedOriginalPane = true
+                } else {
+                    for tIdx in tabs.indices {
+                        if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == snapshot.paneID }) {
+                            targetTIdx = tIdx
+                            targetPIdx = pIdx
+                            matchedOriginalPane = true
+                            break
+                        }
+                    }
+                }
+
+                if targetTIdx == nil || targetPIdx == nil {
+                    if let activeTIdx = activeTabIndex {
+                        targetTIdx = activeTIdx
+                        targetPIdx =
+                            tabs[activeTIdx].panes.firstIndex(where: { $0.id == tabs[activeTIdx].activePaneID })
+                            ?? (tabs[activeTIdx].panes.isEmpty ? nil : 0)
+                    } else if !tabs.isEmpty {
+                        targetTIdx = 0
+                        targetPIdx = tabs[0].panes.isEmpty ? nil : 0
+                    }
+                }
+
+                guard let tIdx = targetTIdx, let pIdx = targetPIdx else {
+                    let pane = PaneState(
+                        currentURL: snapshot.item.currentURL,
+                        activeServerID: snapshot.item.activeServerID,
+                        remotePath: snapshot.item.remotePath,
+                        activeCloudAccountID: snapshot.item.activeCloudAccountID,
+                        cloudFolderID: snapshot.item.cloudFolderID,
+                        cloudBreadcrumbs: snapshot.item.cloudBreadcrumbs,
+                        activeArchiveURL: snapshot.item.activeArchiveURL,
+                        archiveInternalPath: snapshot.item.archiveInternalPath,
+                        paneTabs: [snapshot.item],
+                        activePaneTabID: snapshot.item.id
+                    )
+                    let tab = WindowTab(panes: [pane], activePaneID: pane.id)
+                    tabs.append(tab)
+                    activeTabID = tab.id
+                    emit(.tabs)
+                    return tab
+                }
+
+                let insertionIndex =
+                    matchedOriginalPane
+                    ? min(max(0, snapshot.originalIndex), tabs[tIdx].panes[pIdx].paneTabs.count)
+                    : tabs[tIdx].panes[pIdx].paneTabs.count
+                tabs[tIdx].panes[pIdx].paneTabs.insert(snapshot.item, at: insertionIndex)
+                tabs[tIdx].panes[pIdx].activePaneTabID = snapshot.item.id
+                tabs[tIdx].panes[pIdx].resetSearchState()
+                tabs[tIdx].panes[pIdx].entries = []
+                tabs[tIdx].panes[pIdx].selection = []
+                tabs[tIdx].panes[pIdx].resolvedSelectedEntries = []
+                tabs[tIdx].panes[pIdx].loadState = .idle
+                tabs[tIdx].activePaneID = tabs[tIdx].panes[pIdx].id
+                activeTabID = tabs[tIdx].id
+                let updated = tabs[tIdx].panes[pIdx]
+                if updated.activeServerID == nil && updated.activeCloudAccountID == nil && updated.currentURL.isFileURL {
+                    settings.setPanePath(updated.currentURL.path, at: pIdx)
+                    sharedParent?.settings.setPanePath(updated.currentURL.path, at: pIdx)
+                }
+                emit(.tabs)
+                return tabs[tIdx]
+            }
         }
     }
 
@@ -2139,7 +2269,8 @@ public final class AppState {
                     return false
                 }
                 let wasActive = tabs[tIdx].panes[pIdx].activePaneTabID == paneTabID
-                tabs[tIdx].panes[pIdx].paneTabs.remove(at: itemIdx)
+                let removed = tabs[tIdx].panes[pIdx].paneTabs.remove(at: itemIdx)
+                recordClosedPaneTabSnapshot(removed, windowTabID: tabs[tIdx].id, paneID: paneID, originalIndex: itemIdx)
                 if wasActive {
                     let nextIdx = min(itemIdx, tabs[tIdx].panes[pIdx].paneTabs.count - 1)
                     tabs[tIdx].panes[pIdx].activePaneTabID = tabs[tIdx].panes[pIdx].paneTabs[nextIdx].id
@@ -2197,6 +2328,30 @@ public final class AppState {
                 tabs[tIdx].panes[pIdx].paneTabs.insert(moved, at: destinationIndex)
                 emit(.tabs)
                 return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func selectNextPaneTab(inPane paneID: UUID? = nil) -> Bool {
+        cyclePaneTab(inPane: paneID, step: 1)
+    }
+
+    @discardableResult
+    public func selectPreviousPaneTab(inPane paneID: UUID? = nil) -> Bool {
+        cyclePaneTab(inPane: paneID, step: -1)
+    }
+
+    private func cyclePaneTab(inPane paneID: UUID?, step: Int) -> Bool {
+        guard let targetPaneID = paneID ?? activePane?.id else { return false }
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == targetPaneID }) {
+                let paneTabs = tabs[tIdx].panes[pIdx].paneTabs
+                guard paneTabs.count > 1 else { return false }
+                let curIdx = paneTabs.firstIndex(where: { $0.id == tabs[tIdx].panes[pIdx].activePaneTabID }) ?? 0
+                let nextIdx = (curIdx + step + paneTabs.count) % paneTabs.count
+                return selectPaneTab(id: paneTabs[nextIdx].id, inPane: targetPaneID)
             }
         }
         return false

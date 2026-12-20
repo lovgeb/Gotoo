@@ -517,6 +517,9 @@ public final class PaneView: GotooFocusableView {
         header.onClosePane = { [weak self] in
             guard let self else { return }; self.onClosePane?(self.paneID)
         }
+        header.onNewPaneTab = { [weak self] in
+            guard let self else { return }; self.onNewPaneTab?(self.paneID)
+        }
         header.onRequestSplitLayoutMenu = { [weak self] in
             guard let self else { return nil }; return self.onRequestSplitLayoutMenu?(self.paneID)
         }
@@ -1030,6 +1033,7 @@ public final class PaneHeaderBar: GotooFocusableView {
     public var onMoveOther: (() -> Void)?
     public var onToggleMaximize: (() -> Void)?
     public var onClosePane: (() -> Void)?
+    public var onNewPaneTab: (() -> Void)?
     public var onRequestSplitLayoutMenu: (() -> NSMenu?)?
     public var onOrganizeFolder: (() -> Void)?
     public var onActivatePane: (() -> Void)?
@@ -1042,6 +1046,10 @@ public final class PaneHeaderBar: GotooFocusableView {
     private let syncBadge = NSTextField.gotooOpticallyCenteredLabel("同步", alignment: .center)
     private let copyOtherBtn = IconToolButton(symbol: "doc.on.doc", tooltip: "复制到另一窗格")
     private let moveOtherBtn = IconToolButton(symbol: "arrow.right.doc.on.clipboard", tooltip: "移动到另一窗格")
+    private let newPaneTabBtn = IconToolButton(
+        symbol: "plus.rectangle.on.rectangle",
+        tooltip: GotooL10n.text("paneTab.new.title", defaultValue: "New Tab in This Pane")
+    )
     private let splitLayoutBtn = IconToolButton(symbol: "rectangle.split.2x1", tooltip: "调整分栏比例")
     private let maxBtn = IconToolButton(symbol: "arrow.up.left.and.arrow.down.right", tooltip: "最大化/还原窗格 (⇧⌘M)")
     private let closeBtn = IconToolButton(symbol: "xmark", tooltip: "关闭当前窗格 (⌘W)")
@@ -1065,11 +1073,13 @@ public final class PaneHeaderBar: GotooFocusableView {
     public var visibleAIOrganizeButtonFrame: NSRect { aiOrganizeBtn.isHidden ? .zero : aiOrganizeBtn.frame }
     public var visibleStatsTextForTesting: String { statsLabel.stringValue }
     public var aiOrganizeButtonForTesting: GotooPillButton { aiOrganizeBtn }
+    public var newPaneTabButtonForTesting: IconToolButton { newPaneTabBtn }
     public var splitLayoutButtonForTesting: IconToolButton { splitLayoutBtn }
     public var maxButtonForTesting: IconToolButton { maxBtn }
     public var closeButtonForTesting: IconToolButton { closeBtn }
     internal var copyOtherButtonFrameForTesting: NSRect { copyOtherBtn.frame }
     internal var moveOtherButtonFrameForTesting: NSRect { moveOtherBtn.frame }
+    internal var newPaneTabButtonFrameForTesting: NSRect { newPaneTabBtn.frame }
     internal var maxButtonFrameForTesting: NSRect { maxBtn.frame }
     internal var closeButtonFrameForTesting: NSRect { closeBtn.frame }
 
@@ -1094,6 +1104,13 @@ public final class PaneHeaderBar: GotooFocusableView {
 
         copyOtherBtn.onClick = { [weak self] in self?.onCopyOther?() }
         moveOtherBtn.onClick = { [weak self] in self?.onMoveOther?() }
+        newPaneTabBtn.acceptsKeyboardFocus = true
+        newPaneTabBtn.symbolPointSize = 11.0
+        newPaneTabBtn.setAccessibilityLabel(GotooL10n.text("paneTab.new.accessibility", defaultValue: "New Tab in This Pane"))
+        newPaneTabBtn.onClick = { [weak self] in
+            self?.onActivatePane?()
+            self?.onNewPaneTab?()
+        }
         splitLayoutBtn.acceptsKeyboardFocus = true
         splitLayoutBtn.symbolPointSize = 11.5
         splitLayoutBtn.setAccessibilityLabel("调整分栏比例")
@@ -1118,7 +1135,7 @@ public final class PaneHeaderBar: GotooFocusableView {
 
         for v: NSView in [
             statsLabel, aiOrganizeBtn, readOnlyArchiveBadge, syncBadge, copyOtherBtn, moveOtherBtn,
-            splitLayoutBtn, maxBtn, closeBtn,
+            newPaneTabBtn, splitLayoutBtn, maxBtn, closeBtn,
         ] {
             addSubview(v)
         }
@@ -1145,6 +1162,10 @@ public final class PaneHeaderBar: GotooFocusableView {
 
     public func refreshShortcutTooltips() {
         aiOrganizeBtn.toolTip = GotooTooltipController.tooltipText("AI 整理当前目录", action: .aiOrganize)
+        newPaneTabBtn.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("paneTab.new.title", defaultValue: "New Tab in This Pane"),
+            action: .newPaneTab
+        )
         closeBtn.toolTip = GotooTooltipController.tooltipText("关闭当前窗格", action: .closeTab)
         needsLayout = true
         needsDisplay = true
@@ -1157,7 +1178,7 @@ public final class PaneHeaderBar: GotooFocusableView {
         readOnlyArchiveBadge.font = scale.microFont
         syncBadge.font = scale.microFont
         aiOrganizeBtn.needsDisplay = true
-        for btn in [copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn, closeBtn] {
+        for btn in [copyOtherBtn, moveOtherBtn, newPaneTabBtn, splitLayoutBtn, maxBtn, closeBtn] {
             btn.needsDisplay = true
         }
         needsLayout = true
@@ -1255,6 +1276,10 @@ public final class PaneHeaderBar: GotooFocusableView {
         refreshStatsDisplay()
 
         aiOrganizeBtn.toolTip = GotooTooltipController.tooltipText("AI 整理当前目录", action: .aiOrganize)
+        newPaneTabBtn.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("paneTab.new.title", defaultValue: "New Tab in This Pane"),
+            action: .newPaneTab
+        )
         maxBtn.toolTip = GotooTooltipController.tooltipText(isMaximized ? "还原窗格" : "最大化窗格", action: .maximizePane)
         closeBtn.toolTip = GotooTooltipController.tooltipText("关闭当前窗格", action: .closeTab)
 
@@ -1266,13 +1291,14 @@ public final class PaneHeaderBar: GotooFocusableView {
         moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive
         moveOtherBtn.toolTip = isReadOnlyArchive ? "压缩包只读，无法移动" : "移动到另一窗格"
         readOnlyArchiveBadge.isHidden = !isReadOnlyArchive
+        newPaneTabBtn.isHidden = !isMultiPane
         splitLayoutBtn.isHidden = !isMultiPane || isMaximized
         maxBtn.isHidden = !isMultiPane
         closeBtn.isHidden = !isMultiPane
         syncBadge.isHidden = !(isMultiPane && syncOn)
         maxBtn.symbolName = isMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
         let ctrlAlpha: CGFloat = isActive ? 1.0 : 0.55
-        for b in [splitLayoutBtn, maxBtn, closeBtn] {
+        for b in [newPaneTabBtn, splitLayoutBtn, maxBtn, closeBtn] {
             b.alphaValue = ctrlAlpha
         }
         aiOrganizeBtn.alphaValue = isActive ? 1.0 : 0.65
@@ -1300,7 +1326,7 @@ public final class PaneHeaderBar: GotooFocusableView {
         guard !isHidden, let superview else { return nil }
         let local = convert(point, from: superview)
         guard bounds.contains(local) else { return nil }
-        for btn: NSView in [aiOrganizeBtn, copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn, closeBtn]
+        for btn: NSView in [aiOrganizeBtn, copyOtherBtn, moveOtherBtn, newPaneTabBtn, splitLayoutBtn, maxBtn, closeBtn]
         where !btn.isHidden && btn.frame.contains(local) {
             return super.hitTest(point)
         }
@@ -1335,6 +1361,8 @@ public final class PaneHeaderBar: GotooFocusableView {
             } else {
                 splitLayoutBtn.frame = .zero
             }
+            rx -= (btnGap + btnSize)
+            newPaneTabBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
             if isActive {
                 rx -= (btnGap + btnSize)
                 moveOtherBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
@@ -1355,6 +1383,7 @@ public final class PaneHeaderBar: GotooFocusableView {
             closeBtn.frame = .zero
             maxBtn.frame = .zero
             splitLayoutBtn.frame = .zero
+            newPaneTabBtn.frame = .zero
             moveOtherBtn.frame = .zero
             copyOtherBtn.frame = .zero
             syncBadge.frame = .zero
@@ -1697,13 +1726,17 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         menu.addItem(balance)
 
         let newPaneTabItem = NSMenuItem(
-            title: "在此窗格新建标签页",
+            title: GotooL10n.text("paneTab.menu.new", defaultValue: "New Tab in This Pane"),
             action: #selector(handleGridSplitMenuAction(_:)),
             keyEquivalent: ""
         )
         newPaneTabItem.target = self
+        newPaneTabItem.applyShortcut(.newPaneTab)
         newPaneTabItem.representedObject = GridSplitMenuAction.newPaneTab(paneID: paneID)
-        newPaneTabItem.toolTip = "仅在此窗格内新建独立标签页，不影响其他分栏"
+        newPaneTabItem.toolTip = GotooL10n.text(
+            "paneTab.menu.new.tooltip",
+            defaultValue: "Open an independent tab inside this pane without affecting other panes"
+        )
         menu.addItem(newPaneTabItem)
 
         if paneViews.count > 1 {

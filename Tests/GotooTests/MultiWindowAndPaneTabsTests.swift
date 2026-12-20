@@ -165,4 +165,211 @@ struct MultiWindowAndPaneTabsTests {
         #expect(decodedModern.paneTabs?[1].count == 2)
         #expect(decodedModern.activePaneTabIndices == [0, 1])
     }
+
+    @Test("PaneHeaderBar shows new-pane-tab trigger in multi-pane and maximized modes and hides in single-pane")
+    func paneHeaderBarNewPaneTabButtonVisibilityAndTrigger() {
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: DesignTokens.paneHeaderHeight))
+        let bar = PaneHeaderBar(frame: host.bounds)
+        host.addSubview(bar)
+
+        var newTabClicks = 0
+        bar.onNewPaneTab = { newTabClicks += 1 }
+
+        // Multi-pane (not maximized)
+        bar.configure(
+            url: URL(fileURLWithPath: "/tmp"),
+            canBack: false,
+            canForward: false,
+            isActive: true,
+            isMultiPane: true,
+            isMaximized: false,
+            syncOn: false,
+            hasSelection: true
+        )
+        bar.layoutSubtreeIfNeeded()
+        #expect(!bar.newPaneTabButtonForTesting.isHidden)
+        #expect(!bar.splitLayoutButtonForTesting.isHidden)
+        let btnFrame = bar.newPaneTabButtonFrameForTesting
+        #expect(btnFrame.width >= 24 && btnFrame.height >= 24)
+        #expect(bar.hitTest(NSPoint(x: btnFrame.midX, y: btnFrame.midY)) === bar.newPaneTabButtonForTesting)
+        #expect(bar.newPaneTabButtonForTesting.toolTip?.contains(AppState.shared.binding(for: .newPaneTab).displayString) == true)
+        #expect(bar.newPaneTabButtonForTesting.accessibilityPerformPress() == true)
+        #expect(newTabClicks == 1)
+
+        // Maximized pane: splitLayoutBtn hides, but newPaneTabBtn remains visible
+        bar.configure(
+            url: URL(fileURLWithPath: "/tmp"),
+            canBack: false,
+            canForward: false,
+            isActive: true,
+            isMultiPane: true,
+            isMaximized: true,
+            syncOn: false,
+            hasSelection: true
+        )
+        bar.layoutSubtreeIfNeeded()
+        #expect(bar.splitLayoutButtonForTesting.isHidden)
+        #expect(!bar.newPaneTabButtonForTesting.isHidden)
+        #expect(bar.newPaneTabButtonFrameForTesting.width >= 24)
+
+        // Single-pane: newPaneTabBtn hides
+        bar.configure(
+            url: URL(fileURLWithPath: "/tmp"),
+            canBack: false,
+            canForward: false,
+            isActive: true,
+            isMultiPane: false,
+            isMaximized: false,
+            syncOn: false,
+            hasSelection: true
+        )
+        bar.layoutSubtreeIfNeeded()
+        #expect(bar.newPaneTabButtonForTesting.isHidden)
+        #expect(bar.newPaneTabButtonFrameForTesting == .zero)
+    }
+
+    @Test("PaneTabStripView keeps active tab visible on overflow, exposes overflow menu, and uses GotooL10n")
+    func paneTabStripOverflowAndLocalization() throws {
+        let tabs = (1...6).map { idx in
+            PaneTabItem(currentURL: URL(fileURLWithPath: "/tmp/folder-\(idx)"), customTitle: "Folder \(idx)")
+        }
+        let strip = PaneTabStripView(frame: NSRect(x: 0, y: 0, width: 200, height: PaneTabStripView.preferredHeight))
+        var selectedID: UUID?
+        strip.onSelectPaneTab = { selectedID = $0 }
+
+        // Activate the last tab (index 5) in a narrow strip
+        strip.update(tabs: tabs, activeID: tabs[5].id)
+        strip.layoutSubtreeIfNeeded()
+
+        let visibleRects = strip.tabRectsForTesting
+        let overflowRect = strip.overflowRectForTesting
+        let plusRect = strip.plusRectForTesting
+
+        #expect(!visibleRects.isEmpty)
+        #expect(visibleRects.contains(where: { $0.id == tabs[5].id }))
+        #expect(!overflowRect.isEmpty)
+        #expect(strip.hiddenTabCountForTesting == tabs.count - visibleRects.count)
+        #expect(strip.hiddenTabCountForTesting > 0)
+        if let lastVisible = visibleRects.last {
+            #expect(lastVisible.rect.maxX <= overflowRect.minX)
+        }
+        #expect(overflowRect.maxX <= plusRect.minX)
+
+        // Overflow menu lists all 6 tabs with active checkmark and switching works
+        let menu = strip.overflowMenuForTesting()
+        #expect(menu.items.count == 6)
+        #expect(menu.items[5].state == .on)
+        #expect(menu.items[0].state == .off)
+        let firstItem = try #require(menu.items.first)
+        if let action = firstItem.action, let target = firstItem.target as? NSObject {
+            target.perform(action, with: firstItem)
+        }
+        #expect(selectedID == tabs[0].id)
+
+        // Switching active tab back to index 0 shifts visible window so tab 0 is visible
+        strip.update(tabs: tabs, activeID: tabs[0].id)
+        #expect(strip.tabRectsForTesting.contains(where: { $0.id == tabs[0].id }))
+
+        // Accessibility label uses GotooL10n
+        #expect(strip.accessibilityLabel() == GotooL10n.text("paneTab.strip.accessibility", defaultValue: "Pane Tab Bar"))
+    }
+
+    @Test("ShortcutRegistry registers per-pane tab shortcuts without conflicts across presets")
+    func paneTabShortcutsRegisteredWithoutConflicts() {
+        for preset in ShortcutPreset.allCases {
+            for action in [ShortcutActionID.newPaneTab, .nextPaneTab, .previousPaneTab] {
+                let binding = ShortcutRegistry.defaultBinding(for: action, preset: preset)
+                #expect(!binding.keyEquivalent.isEmpty)
+                #expect(ShortcutRegistry.findConflict(for: binding, excluding: action, preset: preset, custom: [:]) == nil)
+            }
+        }
+        #expect(ShortcutRegistry.allDescriptors.count == ShortcutActionID.allCases.count)
+    }
+
+    @Test("AppState unifies chronological closed-tab recovery for pane tabs and window tabs and cycles pane tabs")
+    func unifiedClosedTabRecoveryAndPaneTabCycling() throws {
+        let state = makeIsolatedState(name: "pane-tab-recovery-cycle")
+        let dirA = URL(fileURLWithPath: "/tmp")
+        let dirB = URL(fileURLWithPath: "/var")
+        let dirC = URL(fileURLWithPath: "/Applications")
+        let dirD = URL(fileURLWithPath: "/Library")
+
+        let winTab1 = state.addTab(url: dirA, activate: true)
+        state.setActiveTabLayout(.vertical)
+        let leftPaneID = try #require(state.activeTab?.visiblePanes[0].id)
+        let rightPaneID = try #require(state.activeTab?.visiblePanes[1].id)
+
+        let paneTab2 = try #require(state.addPaneTab(inPane: rightPaneID, url: dirB, activate: true))
+        let paneTab3 = try #require(state.addPaneTab(inPane: rightPaneID, url: dirC, activate: true))
+        state.updatePane(id: rightPaneID) { pane in
+            pane.backStack = [dirA]
+            pane.forwardStack = [dirD]
+        }
+
+        // Cycle forward and backward across all 3 tabs in rightPane
+        let rightTabsBefore = try #require(state.activeTab?.visiblePanes[1].paneTabs)
+        #expect(rightTabsBefore.count == 3)
+        #expect(state.activeTab?.visiblePanes[1].activePaneTabID == paneTab3.id)
+        #expect(state.selectNextPaneTab(inPane: rightPaneID) == true)
+        #expect(state.activeTab?.visiblePanes[1].activePaneTabID == rightTabsBefore[0].id)
+        #expect(state.selectPreviousPaneTab(inPane: rightPaneID) == true)
+        #expect(state.activeTab?.visiblePanes[1].activePaneTabID == paneTab3.id)
+
+        // Close a window tab first, then close paneTab3 in rightPane
+        let winTab2 = state.addTab(url: dirD, activate: true)
+        state.closeTab(id: winTab2.id)
+        state.selectTab(id: winTab1.id)
+        #expect(state.closePaneTab(id: paneTab3.id, inPane: rightPaneID) == true)
+        #expect(state.hasClosedTabsToReopen == true)
+
+        // First reopen restores paneTab3 (closed most recently) with URL & history intact
+        let firstReopen = state.reopenLastClosedTab()
+        #expect(firstReopen != nil)
+        let restoredRightPane = try #require(state.activeTab?.panes.first(where: { $0.id == rightPaneID }))
+        #expect(restoredRightPane.paneTabs.count == 3)
+        #expect(restoredRightPane.currentURL == dirC)
+        #expect(restoredRightPane.backStack == [dirA])
+        #expect(restoredRightPane.forwardStack == [dirD])
+
+        // Second reopen restores winTab2 (closed earlier)
+        let secondReopen = state.reopenLastClosedTab()
+        #expect(secondReopen != nil)
+        #expect(state.activeTab?.panes.first?.currentURL == dirD)
+        #expect(state.hasClosedTabsToReopen == false)
+
+        // Fallback when original pane was closed: restores pane tab into active pane
+        state.selectTab(id: winTab1.id)
+        #expect(state.closePaneTab(id: paneTab2.id, inPane: rightPaneID) == true)
+        #expect(state.closePane(id: rightPaneID, inTab: winTab1.id) == true)
+        #expect(state.reopenLastClosedTab() != nil)
+        let fallbackPane = try #require(state.activeTab?.panes.first(where: { $0.id == leftPaneID }))
+        #expect(fallbackPane.paneTabs.contains(where: { $0.currentURL == dirB }))
+        #expect(fallbackPane.currentURL == dirB)
+    }
+
+    @Test("FileContextMenu exposes localized Open in New Pane Tab for directories")
+    func fileContextMenuExposesOpenInNewPaneTab() {
+        let dirEntry = FileService.makeEntry(for: URL(fileURLWithPath: "/tmp"))
+        let contextMenu = FileContextMenu()
+        var triggered: FileContextMenu.ContextAction?
+        contextMenu.onAction = { triggered = $0 }
+
+        let menu = contextMenu.buildMenu(
+            for: [dirEntry],
+            directory: URL(fileURLWithPath: "/"),
+            hasClipboard: false,
+            hasOtherPane: true
+        )
+        let expectedTitle = GotooL10n.text("contextMenu.openInNewPaneTab", defaultValue: "Open in New Pane Tab")
+        let item = menu.items.first(where: { $0.title == expectedTitle })
+        #expect(item != nil)
+        if let item, let action = item.action, let target = item.target as? NSObject {
+            target.perform(action, with: item)
+        }
+        if case .openInNewPaneTab = triggered {
+            #expect(true)
+        } else {
+            Issue.record("Expected .openInNewPaneTab action to fire")
+        }
+    }
 }
