@@ -788,7 +788,10 @@ struct GotooAIPerformanceAndReliabilityTests {
         let store = SemanticIndexStore(database: db, maxCachedEmbeddings: 3)
         var settings = AISettings()
         settings.indexedRoots = [dir.path]
-        _ = await store.indexDirectory(dir, settings: settings, recursive: false)
+        let stats = await store.indexDirectory(dir, settings: settings, recursive: false)
+        #expect(stats.scanned == 8)
+        #expect(stats.indexed == 8)
+        #expect(stats.skippedUnchanged == 0)
 
         let hits = await store.search(query: "unique_token_0", scopeDirectory: dir, limit: 5)
         #expect(hits.contains { $0.fileName == "doc_0.txt" })

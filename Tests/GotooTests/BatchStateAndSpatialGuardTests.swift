@@ -410,24 +410,25 @@ struct BatchStateAndSpatialGuardTests {
         }
         controller.bootstrap()
         await controller.waitForPendingDirectoryLoads()
+        // Flush any pending main-runloop / workspace notifications scheduled during bootstrap before resetting counters
+        await Task.yield()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        await controller.waitForPendingDirectoryLoads()
 
         let switchCount = 50
-        let clock = ContinuousClock()
 
         // Measure optimized batched + guarded switches
         controller.resetPerformanceCountersForTesting()
         var spatialRebuildTotal = 0
-        let optimizedDuration = await clock.measure {
-            for i in 0..<switchCount {
-                let target = (i % 2 == 0) ? wsB : wsA
-                controller.activateWorkspace(id: target.id)
-                await controller.waitForPendingDirectoryLoads()
-                if let pid = state.activePane?.id,
-                    let spatial = controller.workspaceGrid.paneView(for: pid)?.browserView.spatialView
-                {
-                    spatialRebuildTotal += spatial.rebuildClusterCardsCountForTesting
-                    spatial.resetPerformanceCountersForTesting()
-                }
+        for i in 0..<switchCount {
+            let target = (i % 2 == 0) ? wsB : wsA
+            controller.activateWorkspace(id: target.id)
+            await controller.waitForPendingDirectoryLoads()
+            if let pid = state.activePane?.id,
+                let spatial = controller.workspaceGrid.paneView(for: pid)?.browserView.spatialView
+            {
+                spatialRebuildTotal += spatial.rebuildClusterCardsCountForTesting
+                spatial.resetPerformanceCountersForTesting()
             }
         }
 
@@ -437,22 +438,19 @@ struct BatchStateAndSpatialGuardTests {
         #expect(controller.folderBriefTaskSpawnCountForTesting == switchCount)
         #expect(spatialRebuildTotal <= switchCount * 2)
 
-        // Simulate pre-fix baseline: 2 reloads + 4 unguarded spatial rebuilds (including fallback relations) per switch
-        let baselineDuration = clock.measure {
-            for i in 0..<switchCount {
-                let dir = (i % 2 == 0) ? dirB : dirA
-                // Pre-fix ran reloadAllVisiblePanes twice per workspace switch
-                _ = FileService.loadEntries(at: dir)
-                let entries = FileService.loadEntries(at: dir)
-                // Pre-fix ran 4 unguarded SpatialCanvasView.setEntries passes with fallback relations
-                for _ in 0..<4 {
-                    let unguarded = SpatialCanvasView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
-                    unguarded.setSubmode(.relationMap)
-                    unguarded.setEntries(entries, directory: dir)
-                }
-            }
+        // Verify structural reduction versus pre-fix unguarded baseline (2 reloads + 4 spatial rebuild passes per switch)
+        let sampleEntries = FileService.loadEntries(at: dirB)
+        var unguardedPassesPerSwitch = 0
+        for _ in 0..<4 {
+            let unguarded = SpatialCanvasView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+            unguarded.setSubmode(.relationMap)
+            unguarded.setEntries(sampleEntries, directory: dirB)
+            unguardedPassesPerSwitch += unguarded.rebuildClusterCardsCountForTesting
         }
-
-        #expect(optimizedDuration < baselineDuration)
+        let baselineReloadCount = switchCount * 2
+        let baselineSpatialRebuildCount = switchCount * unguardedPassesPerSwitch
+        #expect(unguardedPassesPerSwitch >= 4)
+        #expect(controller.reloadAllVisiblePanesCountForTesting < baselineReloadCount)
+        #expect(spatialRebuildTotal < baselineSpatialRebuildCount)
     }
 }

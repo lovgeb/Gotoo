@@ -98,8 +98,8 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: xcode-27
-          # Note: xcode-27 runners are Apple Silicon (arm64) only.
+            runner: macos-26
+          # Note: macos-26 runners are Apple Silicon (arm64) only.
     outputs:
       signing_mode: ${{ steps.signing_config.outputs.signing_mode }}
       notarized: ${{ steps.signing_config.outputs.notarized }}

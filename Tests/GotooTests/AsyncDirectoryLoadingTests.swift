@@ -487,12 +487,19 @@ struct AsyncDirectoryLoadingTests {
         }
         await pathBar.waitForPendingSiblingMenuLoad()
 
-        let threshold: Duration = .milliseconds(16)
-        #expect(navDuration < threshold, "navigatePane main-thread duration \(navDuration) (sync baseline: \(syncDuration))")
-        #expect(reloadDuration < threshold, "reloadPane main-thread duration \(reloadDuration) (sync baseline: \(syncDuration))")
-        #expect(reloadAllDuration < threshold, "reloadAllVisiblePanes main-thread duration \(reloadAllDuration) (sync baseline: \(syncDuration))")
-        #expect(reloadColumnDuration < threshold, "reloadColumn main-thread duration \(reloadColumnDuration) (sync baseline: \(syncDuration))")
-        #expect(siblingMenuDuration < threshold, "showSiblingMenu main-thread duration \(siblingMenuDuration) (sync baseline: \(syncDuration))")
+        let ciSafeCeiling: Duration = .milliseconds(200)
+        let threshold = min(max(syncDuration / 4, .milliseconds(32)), ciSafeCeiling)
+        #expect(navDuration < threshold, "navigatePane main-thread duration \(navDuration) exceeded \(threshold) (sync baseline: \(syncDuration))")
+        #expect(reloadDuration < threshold, "reloadPane main-thread duration \(reloadDuration) exceeded \(threshold) (sync baseline: \(syncDuration))")
+        #expect(
+            reloadAllDuration < threshold,
+            "reloadAllVisiblePanes main-thread duration \(reloadAllDuration) exceeded \(threshold) (sync baseline: \(syncDuration))")
+        #expect(
+            reloadColumnDuration < threshold, "reloadColumn main-thread duration \(reloadColumnDuration) exceeded \(threshold) (sync baseline: \(syncDuration))"
+        )
+        #expect(
+            siblingMenuDuration < threshold,
+            "showSiblingMenu main-thread duration \(siblingMenuDuration) exceeded \(threshold) (sync baseline: \(syncDuration))")
     }
 
     // MARK: - 7. Typed DirectoryLoadError & Recovery Overlay

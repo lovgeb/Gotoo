@@ -152,7 +152,7 @@ jobs:
     name: Swift (Build & Test)
     needs: changes
     if: needs.changes.outputs.swift == 'true'
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - name: Checkout repository
@@ -171,9 +171,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: xcode-27-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
+          key: macos-26-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
           restore-keys: |
-            xcode-27-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-
+            macos-26-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-
           save-always: true
 
       - name: Build Swift targets and tests
