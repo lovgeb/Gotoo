@@ -52,6 +52,8 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case cyclePane
     case swapPanes
     case syncPaneFolder
+    case copyToOtherPane
+    case moveToOtherPane
     case maximizePane
     case toggleSyncBrowsing
     case toggleSidebar
@@ -595,6 +597,18 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.syncPaneFolder", defaultValue: "Sync Folder to Other Pane"),
             category: catPanes,
             defaultBinding: KeyBinding(key: "=", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .copyToOtherPane,
+            title: GotooL10n.text("shortcuts.action.copyToOtherPane", defaultValue: "Copy to Other Pane"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "\u{F708}", modifiers: [])
+        ),
+        ShortcutDescriptor(
+            action: .moveToOtherPane,
+            title: GotooL10n.text("shortcuts.action.moveToOtherPane", defaultValue: "Move to Other Pane"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "\u{F709}", modifiers: [])
         ),
         ShortcutDescriptor(
             action: .maximizePane,
