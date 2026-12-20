@@ -167,19 +167,26 @@ jobs:
           echo "Swift toolchain: ${SWIFT_VERSION}"
           echo "hash=$(printf '%s' "${SWIFT_VERSION}" | shasum -a 256 | awk '{print $1}')" >> "$GITHUB_OUTPUT"
 
-      - name: Cache SwiftPM build artifacts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore SwiftPM build artifacts
+        id: swift-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
           key: xcode-27-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
           restore-keys: |
             xcode-27-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-
-          save-always: true
 
       - name: Build Swift targets and tests
         id: build-swift
         timeout-minutes: 10
         run: swift build --build-tests
+
+      - name: Save SwiftPM build artifacts
+        if: ${{ !cancelled() && steps.build-swift.outcome == 'success' && steps.swift-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: ${{ steps.swift-cache.outputs.cache-primary-key }}
 
       - name: Run GotooAITests
         timeout-minutes: 6
