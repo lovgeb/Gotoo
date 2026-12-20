@@ -67,5 +67,5 @@ repos:
         name: Localization guardrail
         entry: python3 scripts/check-localization.py
         language: system
-        files: ^(Sources/.*\.swift|Sources/.*/Resources/Localizable\.xcstrings|scripts/check-localization\.py|scripts/localization-migrated-files\.txt)$
+        files: ^(Sources/.*\.swift|Sources/.*/Resources/Localizable\.xcstrings|Sources/GotooCore/BuiltInPlugins/.*|scripts/check-localization\.py|scripts/localization-migrated-files\.txt|scripts/localization-baseline\.json)$
         pass_filenames: false
