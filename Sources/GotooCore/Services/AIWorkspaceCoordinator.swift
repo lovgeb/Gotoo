@@ -90,7 +90,6 @@ public final class AIWorkspaceCoordinator {
     }
 
     public var activeInboxWatcherCount: Int { inboxWatchersByPath.count }
-    public var onIndexActivityChanged: ((Bool) -> Void)?
     public var onInboxUpdated: ((Int) -> Void)?
     public var onAutoExecutionCompleted: ((AutoExecutionSummary) -> Void)?
     public var onStorageHealthChanged: ((StorageHealth) -> Void)?
@@ -112,7 +111,6 @@ public final class AIWorkspaceCoordinator {
     }
 
     private func notifyIndexActivityChanged(_ active: Bool) {
-        onIndexActivityChanged?(active)
         for observer in indexActivityObservers.values {
             observer(active)
         }

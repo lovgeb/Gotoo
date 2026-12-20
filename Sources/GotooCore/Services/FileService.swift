@@ -3187,7 +3187,6 @@ public enum FileService {
 
         public var hasFailures: Bool { !failures.isEmpty }
         public var isSuccess: Bool { failures.isEmpty }
-        public var failureMessage: String { failures.joined(separator: "\n") }
     }
 
     public static func normalizedTagName(_ raw: String) -> String? {

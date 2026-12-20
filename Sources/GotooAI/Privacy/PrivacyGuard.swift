@@ -478,10 +478,6 @@ public enum PrivacyGuard {
         )
     }
 
-    public static func effectivePathPermission(for url: URL, settings: AISettings) -> AIPathPermission {
-        effectivePathPermissionDetail(for: url, settings: settings).permission
-    }
-
     internal struct BatchEvaluationContext: Sendable {
         internal struct Metrics: Sendable, Equatable {
             var ruleCanonicalizations: Int = 0

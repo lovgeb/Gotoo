@@ -149,9 +149,6 @@ public final class PluginManager {
 
     public let installedDirectoryURL: URL
     public let pluginDataDirectoryURL: URL
-    public var builtInDirectoryURL: URL? {
-        explicitBuiltInDirectory ?? Self.resolveDefaultBuiltInDirectory(fileManager: fileManager)
-    }
 
     private let explicitBuiltInDirectory: URL?
     private let settingsProvider: @MainActor () -> PluginSystemSettings
@@ -671,13 +668,6 @@ public final class PluginManager {
             settings.developerModeEnabled = isEnabled
         }
         triggerReloadAllAsync()
-    }
-
-    public func setDeveloperModeEnabledAsync(_ isEnabled: Bool) async {
-        settingsUpdater { settings in
-            settings.developerModeEnabled = isEnabled
-        }
-        await reloadAllAsync()
     }
 
     /// 构造插件持久化数据目录的回退路径（保持内置插件 `PluginData/<plugin-id>/` 不变，已安装与本地开发插件独立命名空间隔离）。
