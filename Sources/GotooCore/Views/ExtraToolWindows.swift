@@ -460,7 +460,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             (isLocalEditable && entry.isEffectiveFolder)
             || (isRemotePermissionEditable && entry.isEffectiveFolder && !entry.isSymlink && supportsRemoteRecursive)
 
-        let currentMode = isLocalEditable
+        let currentMode =
+            isLocalEditable
             ? (FileService.readPOSIXPermissions(for: entry.url) ?? 0o644)
             : (entry.posixPermissions ?? 0o644)
         currentSpecialBits = currentMode & 0o7000

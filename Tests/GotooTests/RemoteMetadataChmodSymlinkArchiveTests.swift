@@ -125,7 +125,7 @@ struct RemoteMetadataChmodSymlinkArchiveTests {
                 FileEntry(url: linkURL, name: "current", isDirectory: true, isSymlink: true, isRemote: true, symlinkTarget: "/srv/other"),
             ],
             "/srv/app/sub": [
-                FileEntry(url: nestedFileURL, name: "run.sh", isDirectory: false, isRemote: true),
+                FileEntry(url: nestedFileURL, name: "run.sh", isDirectory: false, isRemote: true)
             ],
         ]
 
