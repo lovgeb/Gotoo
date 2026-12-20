@@ -126,7 +126,7 @@ public struct PreferencesPageDescriptor: Sendable {
             title: GotooL10n.text("prefs.page.plugins.title", defaultValue: "Plugins & Community"),
             subtitle: GotooL10n.text(
                 "prefs.page.plugins.subtitle",
-                defaultValue: "Manage built-in and locally installed plugins, activation policies, permissions, and the GitHub community registry"
+                defaultValue: "Manage built-in and locally installed plugins, activation policies, and permissions"
             ),
             symbolName: "puzzlepiece.extension"
         ),
@@ -781,12 +781,12 @@ public enum PreferenceSearchIndex {
             itemTitle: GotooL10n.text("prefs.search.plugins.system.title", defaultValue: "Enable Gotoo Plugin System & Install Local Plugins"),
             subtitle: GotooL10n.text(
                 "prefs.search.plugins.system.subtitle",
-                defaultValue: "Manage the master plugin switch, community registry policy, local installs, and loaded plugins"
+                defaultValue: "Manage the master plugin switch, local installs, and loaded plugins"
             ),
             keywords: splitKeywords(
                 GotooL10n.text(
                     "prefs.search.plugins.system.keywords",
-                    defaultValue: "plugin,extension,calculator,soulver,community,install"
+                    defaultValue: "plugin,extension,calculator,soulver,install"
                 )
             )
         ),
@@ -802,21 +802,6 @@ public enum PreferenceSearchIndex {
                 GotooL10n.text(
                     "prefs.search.plugins.loaded.keywords",
                     defaultValue: "plugin,installed,builtin,permission,calculator,uninstall"
-                )
-            )
-        ),
-        PreferenceSearchEntry(
-            pageID: .plugins,
-            sectionTitle: GotooL10n.text("prefs.section.plugins.registry", defaultValue: "GitHub Open Community Registry"),
-            itemTitle: GotooL10n.text("prefs.search.plugins.registry.title", defaultValue: "Community Registry URL (registry.json)"),
-            subtitle: GotooL10n.text(
-                "prefs.search.plugins.registry.subtitle",
-                defaultValue: "Configure the community plugin index source or restore the official Gotoo registry"
-            ),
-            keywords: splitKeywords(
-                GotooL10n.text(
-                    "prefs.search.plugins.registry.keywords",
-                    defaultValue: "github,registry,community,store"
                 )
             )
         ),

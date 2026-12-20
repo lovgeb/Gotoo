@@ -421,7 +421,7 @@ struct NotificationAndPluginGatingTests {
                 accessibilityLabel: GotooL10n.text("prefs.plugins.enableSystemTitle", defaultValue: "Enable Gotoo Plugin System")) == true)
         #expect(
             prefs.toggleIsEnabledInBodyForTesting(
-                accessibilityLabel: GotooL10n.text("prefs.plugins.enableRegistryTitle", defaultValue: "Allow Installing Plugins from GitHub Community")) == true
+                accessibilityLabel: GotooL10n.text("prefs.plugins.enableRegistryTitle", defaultValue: "Allow Installing Plugins from GitHub Community")) == nil
         )
         #expect(
             prefs.toggleIsEnabledInBodyForTesting(
@@ -435,9 +435,9 @@ struct NotificationAndPluginGatingTests {
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.plugins.rescanBtn", defaultValue: "Rescan")) == true)
         let openPluginBtnTitle = GotooL10n.text("prefs.plugins.openBtn", defaultValue: "Open")
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: openPluginBtnTitle) == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.plugins.resetRegistryBtn", defaultValue: "Reset Official Registry")) == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.plugins.resetRegistryBtn", defaultValue: "Reset Official Registry")) == nil)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.plugins.openDevBtn", defaultValue: "Developer Tools…")) == true)
-        #expect(prefs.textFieldIsEnabledInBodyForTesting(placeholder: PluginSystemSettings.defaultRegistryURL) == true)
+        #expect(prefs.textFieldIsEnabledInBodyForTesting(placeholder: PluginSystemSettings.defaultRegistryURL) == nil)
 
         // Disabling calculator via PluginManager updates runtime + preferences state
         PluginManager.shared.setPluginEnabled("com.gotoo.calculator", enabled: false)

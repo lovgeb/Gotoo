@@ -3562,4 +3562,184 @@ struct PluginSystemTests {
         #expect(stoppedTask.receivedErrors.isEmpty)
         #expect(handler.pendingTaskCountForTesting == 0)
     }
+
+    @MainActor
+    @Test("Preferences search omits dead GitHub community registry entry for registry and store queries")
+    func preferencesCatalogOmitsStubRegistrySearchEntry() {
+        let registryMatches = PreferencesCatalog.search("registry")
+        let storeMatches = PreferencesCatalog.search("store")
+        #expect(!registryMatches.contains { $0.pageID == .plugins })
+        #expect(!storeMatches.contains { $0.pageID == .plugins })
+    }
+
+    @MainActor
+    @Test("Preferences guards local plugin install and uninstall with permission review, dirty-edit checks, destructive confirm, and in-window errors")
+    func preferencesGuardedLocalInstallAndUninstallFlows() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-prefs-guarded-plugin")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let builtInDir = workspace.appendingPathComponent("BuiltIn", isDirectory: true)
+        let installedDir = workspace.appendingPathComponent("Installed", isDirectory: true)
+        let dataDir = workspace.appendingPathComponent("PluginData", isDirectory: true)
+        try FileManager.default.createDirectory(at: builtInDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: installedDir, withIntermediateDirectories: true)
+
+        let settingsBox = SettingsBox(PluginSystemSettings(enabled: true))
+        let manager = PluginManager(
+            builtInDirectory: builtInDir,
+            installedDirectory: installedDir,
+            pluginDataDirectory: dataDir,
+            settingsProvider: { settingsBox.value },
+            settingsUpdater: { mutate in mutate(&settingsBox.value) }
+        )
+        manager.reloadAll()
+
+        let prefs = PreferencesWindowController()
+        let previewPanel = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
+        let terminalPanel = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
+        let container = RightPanelContainerView(
+            previewPanel: previewPanel,
+            terminalPanel: terminalPanel,
+            frame: NSRect(x: 0, y: 0, width: 300, height: 480)
+        )
+
+        defer {
+            WindowSheetCoordinator.confirmHandlerForTesting = nil
+            WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = nil
+            WindowSheetCoordinator.informHandlerForTesting = nil
+            container.teardownAllPluginHosts()
+            prefs.close()
+        }
+
+        // 1) Valid local plugin folder: permission sheet shown; canceling leaves installed dir empty
+        let validSource = workspace.appendingPathComponent("guarded-demo.gotooplugin", isDirectory: true)
+        try Self.writePluginFixture(
+            at: validSource,
+            id: "com.example.guarded",
+            name: "Guarded Demo",
+            version: "1.0.0",
+            permissions: ["theme.read", "storage.local"]
+        )
+
+        var capturedInstallConfirmMessage = ""
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, message, _, _, _, _ in
+            capturedInstallConfirmMessage = message
+            return false
+        }
+        await prefs.performLocalPluginInstall(from: validSource, pluginManager: manager)
+        #expect(capturedInstallConfirmMessage.contains("com.example.guarded"))
+        #expect(capturedInstallConfirmMessage.contains("theme.read"))
+        #expect(manager.plugin(id: "com.example.guarded") == nil)
+
+        // 2) Approving permission sheet installs the plugin
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
+        await prefs.performLocalPluginInstall(from: validSource, pluginManager: manager)
+        let installedPlugin = try #require(manager.plugin(id: "com.example.guarded"))
+        #expect(installedPlugin.source == .installed)
+
+        // 3) Invalid local plugin package surfaces an in-window error sheet
+        let invalidFolder = workspace.appendingPathComponent("broken-plugin", isDirectory: true)
+        try FileManager.default.createDirectory(at: invalidFolder, withIntermediateDirectories: true)
+        var informCalls: [(title: String, message: String)] = []
+        WindowSheetCoordinator.informHandlerForTesting = { title, message, _ in
+            informCalls.append((title, message))
+        }
+        await prefs.performLocalPluginInstall(from: invalidFolder, pluginManager: manager)
+        #expect(informCalls.count == 1)
+        #expect(informCalls[0].title == GotooL10n.text("prefs.plugins.error.installTitle", defaultValue: "Could Not Install Plugin"))
+
+        // 4) Mount installed plugin in right panel with unsaved bound-file edits
+        container.syncPlugins([installedPlugin], pluginSystemSettings: settingsBox.value, notifyOnFallback: false)
+        #expect(container.showPlugin(id: installedPlugin.id, notify: false))
+        let host = try #require(container.activePluginWebViewHost)
+        host.bridgeHandler.updateDirtyState(
+            PluginDirtyState(
+                isDirty: true,
+                dirtyFiles: ["/tmp/unsaved.calc.md"],
+                activeFilePath: "/tmp/unsaved.calc.md",
+                activeFileName: "unsaved.calc.md"
+            )
+        )
+
+        // 4a) Cancel on dirty-edit prompt aborts before destructive confirmation and preserves plugin
+        var uninstallConfirmCalls = 0
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, message, _, _, _ in
+            #expect(message.contains("unsaved.calc.md"))
+            return .cancel
+        }
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in
+            uninstallConfirmCalls += 1
+            return true
+        }
+        await prefs.performPluginUninstall(
+            pluginID: installedPlugin.id,
+            pluginManager: manager,
+            rightPanelContainers: [container]
+        )
+        #expect(uninstallConfirmCalls == 0)
+        #expect(manager.plugin(id: installedPlugin.id) != nil)
+
+        // 4b) Discard proceeds to destructive confirmation; canceling confirmation preserves plugin
+        var discardCalled = false
+        host.discardDirtyOverrideForTesting = {
+            discardCalled = true
+            host.bridgeHandler.updateDirtyState(PluginDirtyState())
+        }
+        var lastConfirmDestructive = false
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, _, _, _, _ in .discard }
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, isDestructive in
+            uninstallConfirmCalls += 1
+            lastConfirmDestructive = isDestructive
+            return false
+        }
+        await prefs.performPluginUninstall(
+            pluginID: installedPlugin.id,
+            pluginManager: manager,
+            rightPanelContainers: [container]
+        )
+        #expect(discardCalled)
+        #expect(uninstallConfirmCalls == 1)
+        #expect(lastConfirmDestructive)
+        #expect(manager.plugin(id: installedPlugin.id) != nil)
+
+        // 4c) Re-mark dirty, choose Save, then approve destructive confirmation -> saves and uninstalls
+        host.bridgeHandler.updateDirtyState(
+            PluginDirtyState(
+                isDirty: true,
+                dirtyFiles: ["/tmp/unsaved.calc.md"],
+                activeFilePath: "/tmp/unsaved.calc.md",
+                activeFileName: "unsaved.calc.md"
+            )
+        )
+        var saveCalled = false
+        host.saveDirtyOverrideForTesting = {
+            saveCalled = true
+            host.bridgeHandler.updateDirtyState(PluginDirtyState())
+            return .saved
+        }
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, _, _, _, _ in .save }
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, isDestructive in
+            lastConfirmDestructive = isDestructive
+            return true
+        }
+        await prefs.performPluginUninstall(
+            pluginID: installedPlugin.id,
+            pluginManager: manager,
+            rightPanelContainers: [container]
+        )
+        #expect(saveCalled)
+        #expect(lastConfirmDestructive)
+        #expect(manager.plugin(id: installedPlugin.id) == nil)
+
+        // 5) Failing uninstall (non-existent plugin) surfaces an in-window error sheet
+        informCalls.removeAll()
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
+        await prefs.performPluginUninstall(
+            pluginID: "com.example.missing",
+            pluginManager: manager,
+            rightPanelContainers: [container]
+        )
+        #expect(informCalls.count == 1)
+        #expect(informCalls[0].title == GotooL10n.text("prefs.plugins.error.uninstallTitle", defaultValue: "Could Not Uninstall Plugin"))
+    }
 }

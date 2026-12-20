@@ -22761,13 +22761,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Manage built-in and locally installed plugins, activation policies, permissions, and the GitHub community registry"
+            "value": "Manage built-in and locally installed plugins, activation policies, and permissions"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "管理内置与本地安装插件、启停策略、权限声明与 GitHub 开放社区注册表"
+            "value": "管理内置与本地安装插件、启停策略与权限声明"
           }
         }
       }
@@ -26488,13 +26488,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "plugin,extension,calculator,soulver,community,install"
+            "value": "plugin,extension,calculator,soulver,install"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "plugin,extension,calculator,soulver,插件,扩展,计算器,灵算,社区,安装,community,install"
+            "value": "plugin,extension,calculator,soulver,插件,扩展,计算器,灵算,安装,install"
           }
         }
       }
@@ -26504,13 +26504,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Manage the master plugin switch, community registry policy, local installs, and loaded plugins"
+            "value": "Manage the master plugin switch, local installs, and loaded plugins"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "管理插件总开关、社区源策略、本地插件安装与已加载插件启停"
+            "value": "管理插件总开关、本地插件安装与已加载插件启停"
           }
         }
       }
@@ -33369,6 +33369,182 @@
           "stringUnit": {
             "state": "translated",
             "value": "窗格 %d"
+          }
+        }
+      }
+    },
+    "prefs.section.plugins.developerAndSpec": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Developer Tools & Specification"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开发者工具与规范"
+          }
+        }
+      }
+    },
+    "prefs.plugins.devAndSpecTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Developer Tools & Plugin Spec"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开发者工具与插件规范"
+          }
+        }
+      }
+    },
+    "prefs.plugins.devAndSpecSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open developer hot-reload debugging or view the plugin architecture spec"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开开发者热重载调试，或查阅插件架构规范文档"
+          }
+        }
+      }
+    },
+    "prefs.plugins.error.installTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could Not Install Plugin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法安装插件"
+          }
+        }
+      }
+    },
+    "prefs.plugins.error.uninstallTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could Not Uninstall Plugin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法卸载插件"
+          }
+        }
+      }
+    },
+    "prefs.plugins.error.saveBeforeUninstallTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could Not Save Unsaved Plugin Changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存未保存的插件更改"
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.uninstallTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstall Plugin \"%@\"?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确定卸载插件「%@」？"
+          }
+        }
+      }
+    },
+    "prefs.plugins.confirm.uninstallMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This will remove \"%@\" (%@) from your installed plugins folder. This action cannot be undone."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这将从已安装插件目录中移除「%@」（%@）。此操作不可撤销。"
+          }
+        }
+      }
+    },
+    "plugin.dirtyGuard.uninstall.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save unsaved changes in \"%@\" before uninstalling?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卸载「%@」前是否保存未保存的更改？"
+          }
+        }
+      }
+    },
+    "plugin.dirtyGuard.uninstall.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The following files have unsaved changes: %@. Save or discard these changes before uninstalling the plugin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下文件存在未保存的更改：%@。请先选择保存或放弃更改，再卸载该插件。"
+          }
+        }
+      }
+    },
+    "plugin.dirtyGuard.uninstall.timedOut": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin save timed out; uninstall cancelled to protect unsaved changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件保存响应超时，已取消卸载以保护未保存修改"
           }
         }
       }
