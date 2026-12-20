@@ -5064,4 +5064,157 @@ struct ComprehensiveOptimizationTests {
             #expect(cell.statusIndicatorHiddenForTesting == false)
         }
     }
+
+    @MainActor
+    @Test("DualPaneHintFooterView aligns chips, arrow, and target folder optically at 2x and adapts to narrow widths")
+    func dualPaneHintFooterViewRetina2xOpticalAlignment() throws {
+        let state = AppState.shared
+        let prevPreset = state.settings.themePreset
+        let prevApp = state.settings.appearance
+        defer {
+            state.applyTheme(preset: prevPreset, appearance: prevApp)
+        }
+
+        func renderFooter2x(_ root: NSView) throws -> NSBitmapImageRep {
+            let size = root.bounds.size
+            let pw = max(2, Int(ceil(size.width * 2)))
+            let ph = max(2, Int(ceil(size.height * 2)))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                )
+            )
+            rep.size = size
+
+            func drawNode(_ view: NSView, in cg: CGContext, parentFlipped: Bool, parentH: CGFloat) {
+                guard !view.isHidden, view.bounds.width > 0, view.bounds.height > 0 else { return }
+                cg.saveGState()
+                let f = view.frame
+                let topY = parentFlipped ? f.origin.y : (parentH - f.maxY)
+                cg.translateBy(x: f.origin.x, y: topY)
+                cg.saveGState()
+                if !view.isFlipped {
+                    cg.translateBy(x: 0, y: f.height)
+                    cg.scaleBy(x: 1, y: -1)
+                }
+                let prevCtx = NSGraphicsContext.current
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: view.isFlipped)
+                view.draw(view.bounds)
+                NSGraphicsContext.current = prevCtx
+                cg.restoreGState()
+                for sub in view.subviews {
+                    drawNode(sub, in: cg, parentFlipped: view.isFlipped, parentH: view.bounds.height)
+                }
+                cg.restoreGState()
+            }
+
+            NSGraphicsContext.saveGraphicsState()
+            let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+            let cg = ctx.cgContext
+            cg.translateBy(x: 0, y: size.height)
+            cg.scaleBy(x: 1, y: -1)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+            state.resolvedTheme.surfaceBackground.setFill()
+            root.bounds.fill()
+            for sub in root.subviews {
+                drawNode(sub, in: cg, parentFlipped: root.isFlipped, parentH: root.bounds.height)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            return rep
+        }
+
+        func inkVerticalMidY(in rep: NSBitmapImageRep, frame: NSRect) throws -> Double {
+            let minX = max(0, Int(round(frame.minX * 2)) + 2)
+            let maxX = min(rep.pixelsWide - 1, Int(round(frame.maxX * 2)) - 2)
+            let bg = try #require(rep.colorAt(x: 1, y: 1)?.usingColorSpace(.deviceRGB))
+            let bgR = bg.redComponent * 255
+            let bgG = bg.greenComponent * 255
+            let bgB = bg.blueComponent * 255
+            var minY = Int.max
+            var maxY = Int.min
+            for y in 4..<(rep.pixelsHigh - 4) {
+                for x in minX...maxX {
+                    guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    let diff =
+                        abs(c.redComponent * 255 - bgR)
+                        + abs(c.greenComponent * 255 - bgG)
+                        + abs(c.blueComponent * 255 - bgB)
+                    if diff > 28 {
+                        if y < minY { minY = y }
+                        if y > maxY { maxY = y }
+                    }
+                }
+            }
+            #expect(minY <= maxY, "Expected visible ink in frame \(frame)")
+            return Double(minY + maxY) / 2.0
+        }
+
+        for appearance: AppearanceMode in [.light, .dark] {
+            state.applyTheme(preset: .classic, appearance: appearance)
+
+            let footer = DualPaneHintFooterView(frame: NSRect(x: 0, y: 0, width: 640, height: DualPaneHintFooterView.barHeight))
+            footer.configure(
+                targetFolderName: "Downloads",
+                hasSelection: true,
+                sourceIsReadOnlyArchive: false,
+                targetIsReadOnlyArchive: false
+            )
+            footer.applyTheme()
+            footer.layoutSubtreeIfNeeded()
+
+            // Default contrast mode enforces 0.5pt hairline border
+            let expectedBorder = state.resolvedTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+            #expect(footer.layer?.borderWidth == expectedBorder)
+            #expect(footer.isCopyActionEnabled == true)
+            #expect(footer.isMoveActionEnabled == true)
+            #expect(footer.targetFolderDisplayText == "Downloads")
+            #expect(footer.visibleSwitchHintFrame.width > 0)
+
+            let rep = try renderFooter2x(footer)
+            let midYs = try [
+                footer.visibleCopyButtonFrame,
+                footer.visibleMoveButtonFrame,
+                footer.visibleTargetArrowFrame,
+                footer.visibleTargetFolderFrame,
+                footer.visibleSwitchHintFrame,
+            ].map { try inkVerticalMidY(in: rep, frame: $0) }
+
+            if let lo = midYs.min(), let hi = midYs.max() {
+                #expect((hi - lo) <= 1.0, "DualPaneHintFooterView optical midline spread \(hi - lo)px exceeded 1.0px")
+            }
+        }
+
+        // Narrow split width hides trailing switch hint to avoid overlap and preserves target folder label
+        let narrowFooter = DualPaneHintFooterView(frame: NSRect(x: 0, y: 0, width: 260, height: DualPaneHintFooterView.barHeight))
+        narrowFooter.configure(
+            targetFolderName: "VeryLongDestinationFolderNameForNarrowDualPaneSplit",
+            hasSelection: true,
+            sourceIsReadOnlyArchive: true,
+            targetIsReadOnlyArchive: false
+        )
+        narrowFooter.layoutSubtreeIfNeeded()
+        #expect(narrowFooter.visibleSwitchHintFrame == .zero)
+        #expect(narrowFooter.visibleTargetFolderFrame.width > 0)
+        #expect(narrowFooter.isCopyActionEnabled == true)
+        #expect(narrowFooter.isMoveActionEnabled == false)
+
+        // Read-only archive target disables both copy and move
+        narrowFooter.configure(
+            targetFolderName: "Archive.zip",
+            hasSelection: true,
+            sourceIsReadOnlyArchive: false,
+            targetIsReadOnlyArchive: true
+        )
+        #expect(narrowFooter.isCopyActionEnabled == false)
+        #expect(narrowFooter.isMoveActionEnabled == false)
+    }
 }

@@ -6791,7 +6791,10 @@ public final class GotooTooltipController {
 
     /// 拆分单行提示文本中的操作名称与快捷键徽标，兼容括号形式 `名称 (⌘[)` 与空格分隔形式 `名称 ⌘[`。
     public static func parseTooltipLine(_ rawLine: String) -> (label: String, shortcut: String?) {
-        let shortcutHints = ["⌘", "⌥", "⌃", "⇧", "Space", "Esc", "Return", "Enter", "Tab", "⌫", "↵", "↑", "↓", "←", "→"]
+        let functionKeyHints = ["F12", "F11", "F10", "F9", "F8", "F7", "F6", "F5", "F4", "F3", "F2", "F1"]
+        let shortcutHints =
+            ["⌘", "⌥", "⌃", "⇧", "Space", "Esc", "Return", "Enter", "Tab", "⇥", "⌫", "↵", "↑", "↓", "←", "→"]
+            + functionKeyHints
         let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return ("", nil) }
 
@@ -6814,6 +6817,8 @@ public final class GotooTooltipController {
                 || trailing.hasPrefix("⌥")
                 || trailing.hasPrefix("⌃")
                 || trailing.hasPrefix("⇧")
+                || trailing == "⇥"
+                || functionKeyHints.contains(trailing)
             if startsWithModifier {
                 let label = String(trimmed[..<lastSpace.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !label.isEmpty {

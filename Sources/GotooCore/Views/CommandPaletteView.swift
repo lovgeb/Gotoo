@@ -393,6 +393,20 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("切换活动窗格", "在多窗格间循环移动焦点", "arrow.right.square", sc(.cyclePane), "cyclePane"),
             ("交换双窗格目录", "互换左右/上下两侧窗格所在路径", "arrow.left.arrow.right.square", sc(.swapPanes), "swapPanes"),
             ("同步当前目录到另一窗格", "让另一窗格快速跳转到当前路径", "arrow.right.to.line", sc(.syncPaneFolder), "syncPaneFolder"),
+            (
+                GotooL10n.text("commandPalette.action.copyToOtherPane.title", defaultValue: "Copy to Other Pane"),
+                GotooL10n.text("commandPalette.action.copyToOtherPane.subtitle", defaultValue: "Copy selected items to the opposite pane"),
+                "doc.on.doc",
+                sc(.copyToOtherPane),
+                "copyToOtherPane"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.moveToOtherPane.title", defaultValue: "Move to Other Pane"),
+                GotooL10n.text("commandPalette.action.moveToOtherPane.subtitle", defaultValue: "Move selected items to the opposite pane"),
+                "arrow.right.doc.on.clipboard",
+                sc(.moveToOtherPane),
+                "moveToOtherPane"
+            ),
             ("最大化 / 还原当前窗格", "临时单屏放大当前多窗格", "arrow.up.left.and.arrow.down.right", sc(.maximizePane), "maximizePane"),
             ("双窗格同步浏览", "联动两侧窗格同步切换子目录", "arrow.left.arrow.right", sc(.toggleSyncBrowsing), "toggleSync"),
             ("同步选择对比…", "对比左右窗格差异并选中", "square.split.2x1", "", "syncSelect"),

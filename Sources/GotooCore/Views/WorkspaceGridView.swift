@@ -1146,8 +1146,26 @@ public final class PaneHeaderBar: GotooFocusableView {
     public func refreshShortcutTooltips() {
         aiOrganizeBtn.toolTip = GotooTooltipController.tooltipText("AI 整理当前目录", action: .aiOrganize)
         closeBtn.toolTip = GotooTooltipController.tooltipText("关闭当前窗格", action: .closeTab)
+        updateTransferTooltips()
         needsLayout = true
         needsDisplay = true
+    }
+
+    private func updateTransferTooltips() {
+        let copyTitle =
+            isReadOnlyArchive
+            ? GotooL10n.text("workspace.paneHeader.extractToOtherPane", defaultValue: "Extract to Other Pane")
+            : GotooL10n.text("workspace.paneHeader.copyToOtherPane", defaultValue: "Copy to Other Pane")
+        copyOtherBtn.toolTip = GotooTooltipController.tooltipText(copyTitle, action: .copyToOtherPane)
+        if isReadOnlyArchive {
+            moveOtherBtn.toolTip = GotooL10n.text(
+                "workspace.paneHeader.archiveReadOnlyNoMove",
+                defaultValue: "Archive is read-only and cannot be moved"
+            )
+        } else {
+            let moveTitle = GotooL10n.text("workspace.paneHeader.moveToOtherPane", defaultValue: "Move to Other Pane")
+            moveOtherBtn.toolTip = GotooTooltipController.tooltipText(moveTitle, action: .moveToOtherPane)
+        }
     }
 
     public func applyTheme() {
@@ -1262,9 +1280,8 @@ public final class PaneHeaderBar: GotooFocusableView {
         copyOtherBtn.isHidden = !showTransferBtns
         moveOtherBtn.isHidden = !showTransferBtns
         copyOtherBtn.isEnabled = hasSelection
-        copyOtherBtn.toolTip = isReadOnlyArchive ? "解压到另一窗格" : "复制到另一窗格"
         moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive
-        moveOtherBtn.toolTip = isReadOnlyArchive ? "压缩包只读，无法移动" : "移动到另一窗格"
+        updateTransferTooltips()
         readOnlyArchiveBadge.isHidden = !isReadOnlyArchive
         splitLayoutBtn.isHidden = !isMultiPane || isMaximized
         maxBtn.isHidden = !isMultiPane
@@ -1454,6 +1471,363 @@ public final class PaneHeaderBar: GotooFocusableView {
     }
 }
 
+// MARK: - Dual-Pane Hint Footer
+
+@MainActor
+private final class DualPaneHintChipButton: NSView {
+    var shortcutText: String = "" { didSet { needsDisplay = true } }
+    var titleText: String = "" { didSet { needsDisplay = true } }
+    var isInteractive: Bool = true
+    var isEnabled: Bool = true {
+        didSet {
+            if !isEnabled {
+                isHovered = false
+                isPressed = false
+            }
+            alphaValue = isEnabled ? 1.0 : 0.42
+            needsDisplay = true
+        }
+    }
+    var typographyTier: TypographyTier = .standard { didSet { needsDisplay = true } }
+    var onClick: (() -> Void)?
+
+    private var isHovered = false
+    private var isPressed = false
+    private var trackingArea: NSTrackingArea?
+
+    private var keyFont: NSFont {
+        DesignTokens.fontMonoDigits(typographyTier == .standard ? 10.0 : 9.5, weight: .semibold)
+    }
+
+    private var labelFont: NSFont {
+        typographyTier == .standard ? DesignTokens.fontMedium(11.0) : DesignTokens.typography(for: typographyTier).microFont
+    }
+
+    var preferredWidth: CGFloat {
+        let keyW = ceil((shortcutText as NSString).size(withAttributes: [.font: keyFont]).width) + 10
+        let labelW = ceil((titleText as NSString).size(withAttributes: [.font: labelFont]).width)
+        return max(36, 4 + keyW + (labelW > 0 ? 5 + labelW : 0) + 6)
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isInteractive && isEnabled else { return }
+        isHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        isPressed = false
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isInteractive && isEnabled else { return }
+        isPressed = true
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isInteractive && isEnabled else {
+            isPressed = false
+            return
+        }
+        let loc = convert(event.locationInWindow, from: nil)
+        let shouldFire = isPressed && bounds.contains(loc)
+        isPressed = false
+        needsDisplay = true
+        if shouldFire {
+            onClick?()
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let scale = window?.backingScaleFactor ?? 2.0
+
+        if isInteractive && isEnabled && (isHovered || isPressed) {
+            let pillRect = bounds.insetBy(dx: 0, dy: 3)
+            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 5, yRadius: 5)
+            (isPressed ? theme.controlPressed : theme.controlHover).setFill()
+            pillPath.fill()
+        }
+
+        let keyAttrs: [NSAttributedString.Key: Any] = [
+            .font: keyFont,
+            .foregroundColor: isInteractive ? theme.inkPrimary : theme.inkSecondary,
+        ]
+        let labelAttrs: [NSAttributedString.Key: Any] = [
+            .font: labelFont,
+            .foregroundColor: isInteractive ? theme.inkSecondary : theme.inkTertiary,
+        ]
+
+        let keyTextW = ceil((shortcutText as NSString).size(withAttributes: keyAttrs).width)
+        let keycapW = max(20, keyTextW + 10)
+        let keycapH: CGFloat = 16
+        let keycapY = round(((bounds.height - keycapH) / 2.0) * scale) / scale
+        let keycapRect = NSRect(x: 4, y: keycapY, width: keycapW, height: keycapH)
+        let keycapPath = NSBezierPath(roundedRect: keycapRect, xRadius: 4, yRadius: 4)
+        theme.controlBg.setFill()
+        keycapPath.fill()
+        (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline).setStroke()
+        keycapPath.lineWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        keycapPath.stroke()
+
+        let keyTextRect = NSRect(x: keycapRect.minX, y: 0, width: keycapRect.width, height: bounds.height)
+        _ = GotooTextMetrics.drawOpticallyCenteredText(
+            shortcutText,
+            attributes: keyAttrs,
+            in: keyTextRect,
+            alignment: .center,
+            isFlipped: false,
+            backingScale: scale,
+            centerByInkContent: true
+        )
+
+        if !titleText.isEmpty {
+            let labelX = keycapRect.maxX + 5
+            let labelRect = NSRect(x: labelX, y: 0, width: max(0, bounds.width - labelX - 4), height: bounds.height)
+            _ = GotooTextMetrics.drawOpticallyCenteredText(
+                titleText,
+                attributes: labelAttrs,
+                in: labelRect,
+                alignment: .left,
+                isFlipped: false,
+                backingScale: scale,
+                centerByInkContent: true
+            )
+        }
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { isInteractive ? .button : .staticText }
+    override func accessibilityLabel() -> String? {
+        shortcutText.isEmpty ? titleText : "\(titleText) (\(shortcutText))"
+    }
+    override func isAccessibilityEnabled() -> Bool { isEnabled }
+}
+
+/// 多窗格底部快捷提示栏：展示 F5/F6/⌃⇥ 实时绑定与目标窗格文件夹名，点击可直接触发跨窗格复制/移动。
+@MainActor
+public final class DualPaneHintFooterView: NSView {
+
+    public static let barHeight: CGFloat = 26
+
+    public var onCopyToOtherPane: (() -> Void)?
+    public var onMoveToOtherPane: (() -> Void)?
+
+    private let copyButton = DualPaneHintChipButton(frame: .zero)
+    private let moveButton = DualPaneHintChipButton(frame: .zero)
+    private let targetArrowView = GotooCenteredSymbolView(
+        symbol: "arrow.right",
+        pointSize: 10,
+        weight: .medium,
+        tintColor: .tertiaryLabelColor
+    )
+    private let targetFolderLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontMedium(11),
+        alignment: .left,
+        lineBreakMode: .byTruncatingMiddle,
+        centerByInkContent: true
+    )
+    private let switchHintView = DualPaneHintChipButton(frame: .zero)
+
+    private var sourceIsReadOnlyArchive = false
+    private var typographyTier: TypographyTier = .standard
+
+    public var visibleCopyButtonFrame: NSRect { copyButton.frame }
+    public var visibleMoveButtonFrame: NSRect { moveButton.frame }
+    public var visibleTargetArrowFrame: NSRect { targetArrowView.frame }
+    public var visibleTargetFolderFrame: NSRect { targetFolderLabel.frame }
+    public var visibleSwitchHintFrame: NSRect { switchHintView.isHidden ? .zero : switchHintView.frame }
+    public var targetFolderDisplayText: String { targetFolderLabel.stringValue }
+    public var isCopyActionEnabled: Bool { copyButton.isEnabled }
+    public var isMoveActionEnabled: Bool { moveButton.isEnabled }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = DesignTokens.radiusControl
+
+        copyButton.isInteractive = true
+        copyButton.onClick = { [weak self] in self?.onCopyToOtherPane?() }
+
+        moveButton.isInteractive = true
+        moveButton.onClick = { [weak self] in self?.onMoveToOtherPane?() }
+
+        switchHintView.isInteractive = false
+
+        targetFolderLabel.isEditable = false
+        targetFolderLabel.isSelectable = false
+        targetFolderLabel.isBezeled = false
+        targetFolderLabel.drawsBackground = false
+
+        for v in [copyButton, moveButton, targetArrowView, targetFolderLabel, switchHintView] as [NSView] {
+            addSubview(v)
+        }
+
+        refreshShortcuts()
+        applyTheme()
+    }
+
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public static func targetFolderName(for pane: PaneState, state: AppState = .shared) -> String {
+        let info = PanePathDisplayInfo.resolve(for: pane, state: state)
+        let trimmed = info.displayPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return pane.currentURL.lastPathComponent
+        }
+        if trimmed == "/" {
+            return "/"
+        }
+        let name = URL(fileURLWithPath: trimmed).lastPathComponent
+        return name.isEmpty ? trimmed : name
+    }
+
+    public func configure(
+        targetFolderName: String,
+        hasSelection: Bool,
+        sourceIsReadOnlyArchive: Bool,
+        targetIsReadOnlyArchive: Bool
+    ) {
+        self.sourceIsReadOnlyArchive = sourceIsReadOnlyArchive
+        targetFolderLabel.stringValue = targetFolderName
+        targetFolderLabel.toolTip = targetFolderName
+
+        copyButton.isEnabled = hasSelection && !targetIsReadOnlyArchive
+        moveButton.isEnabled = hasSelection && !sourceIsReadOnlyArchive && !targetIsReadOnlyArchive
+
+        refreshShortcuts()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func refreshShortcuts() {
+        let state = AppState.shared
+        copyButton.shortcutText = state.binding(for: .copyToOtherPane).displayString
+        copyButton.titleText =
+            sourceIsReadOnlyArchive
+            ? GotooL10n.text("workspace.dualPaneFooter.extract", defaultValue: "Extract")
+            : GotooL10n.text("workspace.dualPaneFooter.copy", defaultValue: "Copy")
+        let copyTipTitle =
+            sourceIsReadOnlyArchive
+            ? GotooL10n.text("workspace.paneHeader.extractToOtherPane", defaultValue: "Extract to Other Pane")
+            : GotooL10n.text("workspace.paneHeader.copyToOtherPane", defaultValue: "Copy to Other Pane")
+        copyButton.toolTip = GotooTooltipController.tooltipText(copyTipTitle, action: .copyToOtherPane)
+
+        moveButton.shortcutText = state.binding(for: .moveToOtherPane).displayString
+        moveButton.titleText = GotooL10n.text("workspace.dualPaneFooter.move", defaultValue: "Move")
+        if sourceIsReadOnlyArchive {
+            moveButton.toolTip = GotooL10n.text(
+                "workspace.paneHeader.archiveReadOnlyNoMove",
+                defaultValue: "Archive is read-only and cannot be moved"
+            )
+        } else {
+            let moveTipTitle = GotooL10n.text("workspace.paneHeader.moveToOtherPane", defaultValue: "Move to Other Pane")
+            moveButton.toolTip = GotooTooltipController.tooltipText(moveTipTitle, action: .moveToOtherPane)
+        }
+
+        switchHintView.shortcutText = state.binding(for: .cyclePane).displayString
+        switchHintView.titleText = GotooL10n.text("workspace.dualPaneFooter.switchPane", defaultValue: "Switch Pane")
+        needsLayout = true
+    }
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        copyButton.typographyTier = tier
+        moveButton.typographyTier = tier
+        switchHintView.typographyTier = tier
+        applyTheme()
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        layer?.backgroundColor = theme.surfaceBackground.withAlphaComponent(theme.isDark ? 0.88 : 0.94).cgColor
+        layer?.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        layer?.borderColor = (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline).cgColor
+
+        targetArrowView.tintColor = theme.inkTertiary
+        targetFolderLabel.textColor = theme.inkSecondary
+        targetFolderLabel.font =
+            typographyTier == .standard
+            ? DesignTokens.fontMedium(11.0)
+            : DesignTokens.typography(for: typographyTier).microFont
+
+        copyButton.needsDisplay = true
+        moveButton.needsDisplay = true
+        switchHintView.needsDisplay = true
+        targetArrowView.needsDisplay = true
+        needsDisplay = true
+    }
+
+    public override func layout() {
+        super.layout()
+        let h = bounds.height
+        let padX: CGFloat = 8
+        let gap: CGFloat = 6
+
+        var x = padX
+        let copyW = copyButton.preferredWidth
+        copyButton.frame = NSRect(x: x, y: 0, width: copyW, height: h)
+        x += copyW + gap
+
+        let moveW = moveButton.preferredWidth
+        moveButton.frame = NSRect(x: x, y: 0, width: moveW, height: h)
+        x += moveW + gap
+
+        let switchW = switchHintView.preferredWidth
+        let minFolderW: CGFloat = 48
+        let arrowW: CGFloat = 12
+        let arrowGap: CGFloat = 4
+        let availableWithSwitch = bounds.width - padX - switchW - gap - x - arrowW - arrowGap
+        let showSwitch = availableWithSwitch >= minFolderW
+        switchHintView.isHidden = !showSwitch
+        if showSwitch {
+            switchHintView.frame = NSRect(x: bounds.width - padX - switchW, y: 0, width: switchW, height: h)
+        }
+
+        let rightLimit = showSwitch ? (switchHintView.frame.minX - gap) : (bounds.width - padX)
+        let folderX = x + arrowW + arrowGap
+        let folderW = rightLimit - folderX
+        if folderW >= 16 && !targetFolderLabel.stringValue.isEmpty {
+            targetArrowView.isHidden = false
+            targetFolderLabel.isHidden = false
+            targetArrowView.frame = NSRect(x: x, y: 0, width: arrowW, height: h)
+            targetFolderLabel.frame = NSRect(x: folderX, y: 0, width: folderW, height: h)
+        } else {
+            targetArrowView.isHidden = true
+            targetFolderLabel.isHidden = true
+            targetArrowView.frame = .zero
+            targetFolderLabel.frame = .zero
+        }
+    }
+}
+
 /// 统一工作区多窗格容器（使用 GotooCanvasSplitView 实现 1 / 垂直2 / 水平2 / 三分屏（左一右二 / 左二右一 / 上一下二 / 上二下一） / 四分屏 可拖拽圆角卡片布局 + 最大化）。
 @MainActor
 public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
@@ -1480,6 +1854,9 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
     private var pendingCustomTreeForLayout: PaneSplitNode?
     internal var rootSplitForTesting: GotooCanvasSplitView? { rootSplit }
     internal var dockOverlayViewForTesting: WorkspaceDockOverlayView { dockOverlayView }
+    private let dualPaneFooterView = DualPaneHintFooterView(frame: .zero)
+    internal var dualPaneFooterViewForTesting: DualPaneHintFooterView { dualPaneFooterView }
+    private var activePaneIDForFooter: UUID?
     private var layoutSignature: String = ""
     private var needsInitialDividerBalance = false
     private var hasSidebar = true
@@ -1492,12 +1869,23 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         for pv in paneViews.values {
             pv.setTypographyTier(tier)
         }
+        dualPaneFooterView.setTypographyTier(tier)
     }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         clipsToBounds = false
+        dualPaneFooterView.isHidden = true
+        dualPaneFooterView.onCopyToOtherPane = { [weak self] in
+            guard let self, let activeID = self.activePaneIDForFooter else { return }
+            self.paneActionProxy?.onCopyToOtherPane?(activeID)
+        }
+        dualPaneFooterView.onMoveToOtherPane = { [weak self] in
+            guard let self, let activeID = self.activePaneIDForFooter else { return }
+            self.paneActionProxy?.onMoveToOtherPane?(activeID)
+        }
+        addSubview(dualPaneFooterView)
         dockOverlayView.frame = bounds
         dockOverlayView.autoresizingMask = [.width, .height]
         addSubview(dockOverlayView)
@@ -1518,12 +1906,35 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         )
     }
 
+    private var paneGridFrame: NSRect {
+        let inset = contentInsetFrame
+        guard !dualPaneFooterView.isHidden else { return inset }
+        let footerReserve = DualPaneHintFooterView.barHeight + 4
+        return NSRect(
+            x: inset.minX,
+            y: inset.minY + footerReserve,
+            width: inset.width,
+            height: max(80, inset.height - footerReserve)
+        )
+    }
+
     public override func layout() {
         super.layout()
-        let gridFrame = contentInsetFrame
+        let inset = contentInsetFrame
+        let gridFrame = paneGridFrame
+        if !dualPaneFooterView.isHidden {
+            dualPaneFooterView.frame = NSRect(
+                x: inset.minX,
+                y: inset.minY,
+                width: inset.width,
+                height: DualPaneHintFooterView.barHeight
+            )
+        }
         for sub in subviews {
             if sub === dockOverlayView {
                 sub.frame = bounds
+            } else if sub === dualPaneFooterView {
+                continue
             } else {
                 sub.frame = gridFrame
             }
@@ -1949,6 +2360,8 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             maximizedPaneID = nil
         }
 
+        updateDualPaneFooter(tab: tab)
+
         let splitTree = tab.effectiveSplitTree
         let sig = "\(splitTree.signature)|\(maximizedPaneID?.uuidString ?? "")"
         if sig != layoutSignature {
@@ -1969,16 +2382,58 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         }
     }
 
+    public func updateDualPaneFooter(tab: WindowTab?) {
+        let wasHidden = dualPaneFooterView.isHidden
+        guard let tab,
+            tab.isMultiPane,
+            maximizedPaneID == nil
+        else {
+            activePaneIDForFooter = nil
+            dualPaneFooterView.isHidden = true
+            if !wasHidden {
+                needsLayout = true
+            }
+            return
+        }
+        let panes = tab.visiblePanes
+        guard panes.count >= 2,
+            let activeID = tab.activePaneID,
+            let srcIdx = panes.firstIndex(where: { $0.id == activeID })
+        else {
+            activePaneIDForFooter = nil
+            dualPaneFooterView.isHidden = true
+            if !wasHidden {
+                needsLayout = true
+            }
+            return
+        }
+        let src = panes[srcIdx]
+        let dst = panes[(srcIdx + 1) % panes.count]
+        activePaneIDForFooter = src.id
+        dualPaneFooterView.isHidden = false
+        dualPaneFooterView.configure(
+            targetFolderName: DualPaneHintFooterView.targetFolderName(for: dst, state: AppState.shared),
+            hasSelection: !src.selectedEntries.isEmpty,
+            sourceIsReadOnlyArchive: src.isBrowsingArchive,
+            targetIsReadOnlyArchive: dst.isBrowsingArchive
+        )
+        if wasHidden {
+            needsLayout = true
+        }
+    }
+
     public func refreshShortcutTooltips() {
         for pv in paneViews.values {
             pv.refreshShortcutTooltips()
         }
+        dualPaneFooterView.refreshShortcuts()
     }
 
     public func applyTheme(isMultiPane: Bool) {
         for pv in paneViews.values {
             pv.applyTheme(isMultiPane: isMultiPane)
         }
+        dualPaneFooterView.applyTheme()
     }
 
     public func refreshWindowFocusState() {
@@ -2001,12 +2456,12 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             pv.removeFromSuperview()
             pv.translatesAutoresizingMaskIntoConstraints = true
         }
-        subviews.filter { $0 !== dockOverlayView }.forEach { $0.removeFromSuperview() }
+        subviews.filter { $0 !== dockOverlayView && $0 !== dualPaneFooterView }.forEach { $0.removeFromSuperview() }
         rootSplit = nil
         secondarySplits.removeAll()
         pendingCustomTreeForLayout = nil
 
-        let gridFrame = contentInsetFrame
+        let gridFrame = paneGridFrame
         if let maxID = maximizedPaneID, let maxView = paneViews[maxID] {
             maxView.frame = gridFrame
             maxView.autoresizingMask = [.width, .height]

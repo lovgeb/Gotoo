@@ -12247,4 +12247,151 @@ struct GotooTests {
         #expect(spy.lastQueriedHeights[0] == 24)
         #expect(spy.lastQueriedHeights[1] == 44)
     }
+
+    @MainActor
+    @Test("F5/F6 dual-pane shortcuts register conflict-free, parse tooltips, expose menu equivalents, and gate keyDown intercept")
+    func dualPaneF5F6ShortcutsAndKeyDownGating() throws {
+        // 1. Default bindings & conflict freedom across all presets
+        let copyDefault = ShortcutRegistry.defaultBinding(for: .copyToOtherPane)
+        let moveDefault = ShortcutRegistry.defaultBinding(for: .moveToOtherPane)
+        #expect(copyDefault == KeyBinding(key: "\u{F708}", modifiers: []))
+        #expect(moveDefault == KeyBinding(key: "\u{F709}", modifiers: []))
+        #expect(copyDefault.displayString == "F5")
+        #expect(moveDefault.displayString == "F6")
+
+        for preset in ShortcutPreset.allCases {
+            #expect(
+                ShortcutRegistry.findConflict(
+                    for: ShortcutRegistry.defaultBinding(for: .copyToOtherPane, preset: preset),
+                    excluding: .copyToOtherPane,
+                    preset: preset,
+                    custom: [:]
+                ) == nil
+            )
+            #expect(
+                ShortcutRegistry.findConflict(
+                    for: ShortcutRegistry.defaultBinding(for: .moveToOtherPane, preset: preset),
+                    excluding: .moveToOtherPane,
+                    preset: preset,
+                    custom: [:]
+                ) == nil
+            )
+        }
+
+        // 2. Tooltip parsing recognizes F1-F12 and Tab symbol (⇥)
+        let copyTip = GotooTooltipController.parseTooltipLine("Copy to Other Pane (F5)")
+        #expect(copyTip.label == "Copy to Other Pane")
+        #expect(copyTip.shortcut == "F5")
+
+        let moveTip = GotooTooltipController.parseTooltipLine("Move to Other Pane (F6)")
+        #expect(moveTip.label == "Move to Other Pane")
+        #expect(moveTip.shortcut == "F6")
+
+        let tabTip = GotooTooltipController.parseTooltipLine("Switch Active Pane (⌃⇥)")
+        #expect(tabTip.label == "Switch Active Pane")
+        #expect(tabTip.shortcut == "⌃⇥")
+
+        let trailingF5 = GotooTooltipController.parseTooltipLine("Copy F5")
+        #expect(trailingF5.label == "Copy")
+        #expect(trailingF5.shortcut == "F5")
+
+        // 3. View menu exposes F5 and F6 key equivalents
+        let prevPreset = AppState.shared.settings.shortcutPreset
+        let prevCustom = AppState.shared.settings.customShortcuts
+        defer {
+            AppState.shared.updateSettings {
+                $0.shortcutPreset = prevPreset
+                $0.customShortcuts = prevCustom
+            }
+        }
+        AppState.shared.updateSettings {
+            $0.shortcutPreset = .gotooDefault
+            $0.customShortcuts.removeAll()
+        }
+
+        let delegate = AppDelegate()
+        let mainMenu = delegate.buildMainMenuForTesting()
+        func findMenuItem(in menu: NSMenu, key: String, mods: NSEvent.ModifierFlags) -> NSMenuItem? {
+            let allowed: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+            for item in menu.items {
+                if item.keyEquivalent.lowercased() == key.lowercased()
+                    && item.keyEquivalentModifierMask.intersection(allowed) == mods
+                {
+                    return item
+                }
+                if let sub = item.submenu, let found = findMenuItem(in: sub, key: key, mods: mods) {
+                    return found
+                }
+            }
+            return nil
+        }
+        #expect(findMenuItem(in: mainMenu, key: "\u{F708}", mods: []) != nil)
+        #expect(findMenuItem(in: mainMenu, key: "\u{F709}", mods: []) != nil)
+
+        // 4. handleWindowKeyDownIntercept gating for F5/F6
+        func makeFKeyEvent(keyCode: UInt16, scalar: String) throws -> NSEvent {
+            try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    characters: scalar,
+                    charactersIgnoringModifiers: scalar,
+                    isARepeat: false,
+                    keyCode: keyCode
+                )
+            )
+        }
+        let f5Event = try makeFKeyEvent(keyCode: 96, scalar: "\u{F708}")
+        let f6Event = try makeFKeyEvent(keyCode: 97, scalar: "\u{F709}")
+
+        let controller = MainWindowController()
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+
+        // Single-pane mode: ignore F5/F6 and hide footer
+        controller.setPaneLayout(.single)
+        #expect(controller.workspaceGrid.dualPaneFooterViewForTesting.isHidden == true)
+        #expect(controller.handleWindowKeyDownIntercept(f5Event) == false)
+        #expect(controller.handleWindowKeyDownIntercept(f6Event) == false)
+
+        // Multi-pane mode: show footer and intercept F5/F6 when normal focus
+        controller.setPaneLayout(.vertical)
+        #expect(controller.workspaceGrid.dualPaneFooterViewForTesting.isHidden == false)
+        controller.window?.makeFirstResponder(nil)
+        #expect(controller.handleWindowKeyDownIntercept(f5Event) == true)
+        #expect(controller.handleWindowKeyDownIntercept(f6Event) == true)
+
+        // Maximized-pane mode: hide footer and ignore F5/F6
+        controller.toggleMaximizeActivePane()
+        #expect(controller.workspaceGrid.maximizedPaneID != nil)
+        #expect(controller.workspaceGrid.dualPaneFooterViewForTesting.isHidden == true)
+        #expect(controller.handleWindowKeyDownIntercept(f5Event) == false)
+        #expect(controller.handleWindowKeyDownIntercept(f6Event) == false)
+        controller.toggleMaximizeActivePane()
+        #expect(controller.workspaceGrid.maximizedPaneID == nil)
+        #expect(controller.workspaceGrid.dualPaneFooterViewForTesting.isHidden == false)
+
+        // Text input focus: ignore F5/F6
+        let inlineField = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
+        controller.window?.contentView?.addSubview(inlineField)
+        controller.window?.makeFirstResponder(inlineField)
+        #expect(controller.handleWindowKeyDownIntercept(f5Event) == false)
+        #expect(controller.handleWindowKeyDownIntercept(f6Event) == false)
+        inlineField.removeFromSuperview()
+
+        // Embedded terminal focus: ignore F5/F6
+        controller.toggleRightTerminal()
+        if !controller.isRightTerminalVisibleForTesting {
+            controller.toggleRightTerminal()
+        }
+        controller.terminalPanel.focusTerminal()
+        #expect(controller.handleWindowKeyDownIntercept(f5Event) == false)
+        #expect(controller.handleWindowKeyDownIntercept(f6Event) == false)
+    }
 }

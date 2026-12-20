@@ -4450,6 +4450,45 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncToolbarAndStatus()
     }
 
+    private func activeAndOppositePanesForTransfer() -> (source: PaneState, target: PaneState)? {
+        guard let tab = state.activeTab,
+            tab.isMultiPane,
+            workspaceGrid.maximizedPaneID == nil
+        else { return nil }
+        let panes = tab.visiblePanes
+        guard panes.count >= 2,
+            let activeID = tab.activePaneID,
+            let srcIdx = panes.firstIndex(where: { $0.id == activeID })
+        else { return nil }
+        return (panes[srcIdx], panes[(srcIdx + 1) % panes.count])
+    }
+
+    public var canCopySelectedToOtherPane: Bool {
+        guard let pair = activeAndOppositePanesForTransfer() else { return false }
+        return !pair.source.selectedEntries.isEmpty && !pair.target.isBrowsingArchive
+    }
+
+    public var canMoveSelectedToOtherPane: Bool {
+        guard let pair = activeAndOppositePanesForTransfer() else { return false }
+        return !pair.source.selectedEntries.isEmpty && !pair.source.isBrowsingArchive && !pair.target.isBrowsingArchive
+    }
+
+    public func copySelectedToOtherPane() {
+        guard state.activeTab?.isMultiPane == true,
+            workspaceGrid.maximizedPaneID == nil,
+            let pid = state.activePane?.id
+        else { return }
+        transferToOtherPane(from: pid, isMove: false)
+    }
+
+    public func moveSelectedToOtherPane() {
+        guard state.activeTab?.isMultiPane == true,
+            workspaceGrid.maximizedPaneID == nil,
+            let pid = state.activePane?.id
+        else { return }
+        transferToOtherPane(from: pid, isMove: true)
+    }
+
     public func toggleMaximizeActivePane() {
         guard let pid = state.activePane?.id else { return }
         workspaceGrid.toggleMaximize(paneID: pid)
@@ -5151,6 +5190,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private var isTextInputOrInlineRenameFocused: Bool {
+        if isResponderInCompositeSearchRegion(window?.firstResponder) {
+            return true
+        }
+        guard let responder = window?.firstResponder else { return false }
+        if responder is NSTextView || responder is NSTextField || responder is TerminalCanvasView {
+            return true
+        }
+        if let view = responder as? NSView {
+            if view === terminalPanel || view.isDescendant(of: terminalPanel) {
+                return true
+            }
+            if view.className.contains("WKWebView") || view.enclosingScrollView?.documentView is NSTextView {
+                return true
+            }
+        }
+        return false
+    }
+
     func handleWindowKeyDownIntercept(_ event: NSEvent) -> Bool {
         guard window?.attachedSheet == nil else { return false }
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -5235,6 +5293,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 showSSHQuickConnectDialog()
             }
             return true
+        }
+        if !isTerminalFocus && !isTextInputOrInlineRenameFocused
+            && state.activeTab?.isMultiPane == true
+            && workspaceGrid.maximizedPaneID == nil
+        {
+            if state.binding(for: .copyToOtherPane).matches(event: event) {
+                if !event.isARepeat {
+                    copySelectedToOtherPane()
+                }
+                return true
+            }
+            if state.binding(for: .moveToOtherPane).matches(event: event) {
+                if !event.isARepeat {
+                    moveSelectedToOtherPane()
+                }
+                return true
+            }
         }
         return false
     }
@@ -6454,6 +6529,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pv.header.updateSelectionSummary(summary, hasSelection: !entries.isEmpty)
         }
         if paneID == state.activePane?.id {
+            workspaceGrid.updateDualPaneFooter(tab: state.activeTab)
             syncPreviewPanel(
                 entries: entries,
                 suppressVisualPreviewForGallery: state.activePane?.viewMode == .gallery
@@ -14292,6 +14368,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "cyclePane": cycleActivePane()
             case "swapPanes": swapDualPanes()
             case "syncPaneFolder": syncFolderToOtherPane()
+            case "copyToOtherPane": copySelectedToOtherPane()
+            case "moveToOtherPane": moveSelectedToOtherPane()
             case "maximizePane": toggleMaximizeActivePane()
             case "toggleSync": state.toggleSyncBrowsing()
             case "syncSelect": showSyncSelect()
