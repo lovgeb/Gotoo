@@ -37,6 +37,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onReconnectRemote: (() -> Void)?
     public var onLoadStateAction: ((PaneLoadAction) -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
+    public var onOpenHubItem: ((ProjectHubItem) -> Void)?
+    public var onSelectHubItem: ((ProjectHubItem?) -> Void)?
+    public var onDropURLsToHub: ((UUID, [URL]) -> Void)?
+    public var onRemoveHubItem: ((UUID, UUID) -> Void)?
+    public var onToggleHubItemStar: ((UUID, UUID) -> Void)?
+    public var onPasteLinkToHub: ((UUID) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
 
     public let listView = FileListView(frame: .zero)
@@ -44,6 +50,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public let galleryView = FileGalleryView(frame: .zero)
     public let columnsView = FileColumnsView(frame: .zero)
     public let spatialView = SpatialCanvasView(frame: .zero)
+    public let projectHubView = ProjectHubView(frame: .zero)
     public var cutPaths: Set<String> = [] {
         didSet {
             listView.cutPaths = cutPaths
@@ -104,6 +111,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         columnsView.setTypographyTier(tier)
         iconsView.setTypographyTier(tier)
         galleryView.setTypographyTier(tier)
+        projectHubView.setTypographyTier(tier)
         searchFilterBar.setTypographyTier(tier)
         loadStateOverlay.setTypographyTier(tier)
         needsLayout = true
@@ -118,7 +126,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     private func setup() {
         clipsToBounds = true
-        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView] {
+        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, projectHubView] {
             v.isHidden = true
             addSubview(v)
         }
@@ -310,6 +318,14 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         spatialView.onRequestRelations = { [weak self] entry, dir in self?.onRequestSpatialRelations?(entry, dir) }
         spatialView.onNavigateToSidebar = { [weak self] in self?.onNavigateToSidebar?() ?? false }
 
+        projectHubView.onOpenItem = { [weak self] item in self?.onOpenHubItem?(item) }
+        projectHubView.onSelectItem = { [weak self] item in self?.onSelectHubItem?(item) }
+        projectHubView.onDropURLs = { [weak self] hubID, urls in self?.onDropURLsToHub?(hubID, urls) }
+        projectHubView.onRemoveItem = { [weak self] itemID, hubID in self?.onRemoveHubItem?(itemID, hubID) }
+        projectHubView.onToggleStar = { [weak self] itemID, hubID in self?.onToggleHubItemStar?(itemID, hubID) }
+        projectHubView.onPasteLinkRequested = { [weak self] hubID in self?.onPasteLinkToHub?(hubID) }
+        projectHubView.onFocused = { [weak self] in self?.onFocused?() }
+
         showMode(.list)
     }
 
@@ -389,7 +405,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     private var fileViews: [NSView] {
-        [listView, iconsView, galleryView, columnsView, spatialView]
+        [listView, iconsView, galleryView, columnsView, spatialView, projectHubView]
     }
 
     private func isResponderInsideFileViews(_ responder: NSResponder?) -> Bool {
@@ -402,14 +418,16 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public func showMode(_ mode: ViewMode, pushEntries: Bool = true) {
         let modeChanged = (currentMode != mode)
         currentMode = mode
+        let isHub = lastPane.map { ProjectHubLocationURL.isHubURL($0.currentURL) } ?? false
         let hasLocalError = (lastPane?.localLoadError != nil)
         let isCovered = hasLocalError || loadStateOverlay.isFullPaneOverlay
-        listView.isHidden = isCovered || (mode != .list)
-        iconsView.isHidden = isCovered || (mode != .icons)
-        galleryView.isHidden = isCovered || (mode != .gallery)
-        columnsView.isHidden = isCovered || (mode != .columns)
-        spatialView.isHidden = isCovered || (mode != .spatial)
-        if !isCovered && pushEntries && (modeChanged || needsEntriesPushOnReveal) {
+        listView.isHidden = isCovered || isHub || (mode != .list)
+        iconsView.isHidden = isCovered || isHub || (mode != .icons)
+        galleryView.isHidden = isCovered || isHub || (mode != .gallery)
+        columnsView.isHidden = isCovered || isHub || (mode != .columns)
+        spatialView.isHidden = isCovered || isHub || (mode != .spatial)
+        projectHubView.isHidden = isCovered || !isHub
+        if !isCovered && !isHub && pushEntries && (modeChanged || needsEntriesPushOnReveal) {
             needsEntriesPushOnReveal = false
             pushEntriesToActiveView()
         }
@@ -474,8 +492,13 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         )
         columnsView.currentArchiveAllEntries = pane.archiveAllEntries
         loadStateOverlay.update(state: pane.loadState, hasEntries: !pane.entries.isEmpty)
+        if let hubID = ProjectHubLocationURL.parse(pane.currentURL) {
+            projectHubView.update(hub: AppState.shared.projectHub(id: hubID))
+        }
         showMode(pane.viewMode, pushEntries: false)
-        if pane.localLoadError == nil && !loadStateOverlay.isFullPaneOverlay {
+        if ProjectHubLocationURL.isHubURL(pane.currentURL) {
+            needsEntriesPushOnReveal = false
+        } else if pane.localLoadError == nil && !loadStateOverlay.isFullPaneOverlay {
             needsEntriesPushOnReveal = false
             pushEntriesToActiveView()
         } else {

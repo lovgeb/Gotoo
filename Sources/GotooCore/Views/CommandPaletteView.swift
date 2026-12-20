@@ -543,6 +543,55 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 ))
         }
 
+        // 2.55 项目集线器与网页书签索引
+        list.append(
+            Command(
+                title: GotooL10n.text("palette.action.newProjectHub", defaultValue: "New Project Hub…"),
+                subtitle: GotooL10n.text(
+                    "palette.action.newProjectHub.subtitle", defaultValue: "Create a virtual page to group local, cloud, and web resources"),
+                icon: ProjectHub.defaultIconName,
+                shortcut: "",
+                payload: .action("newProjectHub")
+            ))
+        for hub in state.settings.projectHubs {
+            list.append(
+                Command(
+                    title: hub.name,
+                    subtitle: String(
+                        format: GotooL10n.text("palette.hub.subtitle", defaultValue: "Project Hub · %d items"),
+                        hub.items.count
+                    ),
+                    icon: hub.iconName,
+                    shortcut: "",
+                    payload: .navigate(hub.hubURL)
+                ))
+            for item in hub.items {
+                if let url = item.resolvedURL {
+                    list.append(
+                        Command(
+                            title: item.displayTitle,
+                            subtitle: "\(hub.name) · \(item.displaySubtitle)",
+                            icon: item.symbolName,
+                            shortcut: "",
+                            payload: .navigate(url)
+                        ))
+                }
+            }
+        }
+        for bm in state.settings.bookmarks where bm.isWebLink {
+            if let webURL = bm.resolvedWebURL {
+                let tagSuffix = bm.tags.isEmpty ? "" : " · \(bm.tags.joined(separator: ", "))"
+                list.append(
+                    Command(
+                        title: bm.displayTitle,
+                        subtitle: "\(bm.displaySubtitle ?? webURL.host ?? webURL.absoluteString)\(tagSuffix)",
+                        icon: bm.isStarred ? "star.fill" : "globe",
+                        shortcut: "",
+                        payload: .navigate(webURL)
+                    ))
+            }
+        }
+
         // 2.6 Tailscale / SSH 主机直连（自动排除本机、同机伴生节点与 Colima/Lima 本地 VM）
         let localIdentity = LocalHostIdentity.current(tailscale: state.tailscaleStatus)
         for node in state.tailscaleStatus.onlinePeers where !localIdentity.shouldExcludeFromRemoteDiscovery(tailscaleNode: node) {

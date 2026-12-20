@@ -332,6 +332,11 @@ public enum FileDragDrop {
         [.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
     }
 
+    /// 侧栏收藏与项目集线器可接收的拖拽类型（本地文件/文件夹、网页 URL 与文本链接）。
+    nonisolated public static var acceptedBookmarkAndHubDraggedTypes: [NSPasteboard.PasteboardType] {
+        [.fileURL, .URL, .string]
+    }
+
     /// 应用内拖拽支持的源操作掩码（含 `.link` 以支持拖入侧栏收藏/路径栏）。
     nonisolated public static let localSourceOperationMask: NSDragOperation = [.copy, .move, .link]
 
@@ -509,6 +514,50 @@ public enum FileDragDrop {
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
         ) as? [URL]) ?? []
+    }
+
+    /// 从拖拽信息读取文件、云端、远程以及 `http`/`https` 网页 URL（用于收藏栏与项目集线器）。
+    @MainActor
+    public static func droppedURLsIncludingWeb(from info: NSDraggingInfo) -> [URL] {
+        let pb = info.draggingPasteboard
+        var result: [URL] = []
+        var seen = Set<String>()
+
+        func appendIfUnique(_ url: URL) {
+            let key = url.isFileURL ? url.standardizedFileURL.path : url.absoluteString
+            if seen.insert(key).inserted {
+                result.append(url)
+            }
+        }
+
+        if let fileURLs = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+            for url in fileURLs {
+                appendIfUnique(url)
+            }
+        }
+        if let anyURLs = pb.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] {
+            for url in anyURLs {
+                if url.isFileURL
+                    || LinkMetadataService.isSupportedWebURL(url)
+                    || CloudLocationURL.parse(url) != nil
+                    || RemoteLocationURL.parse(url) != nil
+                {
+                    appendIfUnique(url)
+                }
+            }
+        }
+        if let urlStr = pb.string(forType: .URL),
+            let url = URL(string: urlStr.trimmingCharacters(in: .whitespacesAndNewlines)),
+            LinkMetadataService.isSupportedWebURL(url)
+        {
+            appendIfUnique(url)
+        }
+        if let text = pb.string(forType: .string) {
+            for url in ClipboardService.extractWebURLs(from: text) {
+                appendIfUnique(url)
+            }
+        }
+        return result
     }
 
     /// 从拖拽信息读取 `NSFilePromiseReceiver` 列表（例如从归档窗格拖出）。

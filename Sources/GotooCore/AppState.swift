@@ -947,7 +947,7 @@ public final class AppState {
         for fav in cachedFinderFavorites {
             paths.insert(URL(fileURLWithPath: fav.path).standardizedFileURL.path)
         }
-        for bm in settings.bookmarks {
+        for bm in settings.bookmarks where !bm.isWebLink {
             paths.insert(bm.path)
         }
         for root in cachedCloudProviderRoots {
@@ -2655,21 +2655,118 @@ public final class AppState {
 
     // MARK: - 书签 / 工作区 / 标签页组 / 暂存架
 
-    public func addBookmark(url: URL) {
+    public func addBookmark(url: URL, collectionID: UUID? = nil) {
         if let sharedParent {
-            sharedParent.addBookmark(url: url)
+            sharedParent.addBookmark(url: url, collectionID: collectionID)
             return
         }
+        if LinkMetadataService.isSupportedWebURL(url) {
+            let abs = url.absoluteString
+            guard !settings.bookmarks.contains(where: { $0.isWebLink && ($0.webURL == abs || $0.path == abs) }) else {
+                setStatus(
+                    String(
+                        format: GotooL10n.text("bookmark.status.alreadyExists", defaultValue: "Bookmark already exists: %@"),
+                        url.host ?? abs
+                    ),
+                    severity: .info
+                )
+                return
+            }
+            let fallbackMeta = LinkMetadataService.fallbackMetadata(for: url)
+            let bm = SavedBookmark(
+                title: fallbackMeta.displayTitle,
+                path: abs,
+                iconName: "globe",
+                kind: .webLink,
+                webURL: abs,
+                collectionID: collectionID,
+                linkMetadata: fallbackMeta
+            )
+            updateSettings { $0.bookmarks.append(bm) }
+            rebuildSidebarNodes()
+            setStatus(
+                String(
+                    format: GotooL10n.text("bookmark.status.added", defaultValue: "Added bookmark: %@"),
+                    bm.displayTitle
+                ),
+                severity: .success
+            )
+            enrichWebLinkMetadataAsync(for: url)
+            return
+        }
+
         let path = url.standardizedFileURL.path
-        guard !settings.bookmarks.contains(where: { $0.path == path }) else {
+        guard !settings.bookmarks.contains(where: { !$0.isWebLink && $0.path == path }) else {
             setStatus("书签中已存在：\(url.lastPathComponent)", severity: .info)
             return
         }
-        let bm = SavedBookmark(title: url.lastPathComponent.isEmpty ? path : url.lastPathComponent, path: path)
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
+        let isFolder = exists ? isDir.boolValue : url.hasDirectoryPath
+        let bm = SavedBookmark(
+            title: url.lastPathComponent.isEmpty ? path : url.lastPathComponent,
+            path: path,
+            iconName: isFolder ? "bookmark.fill" : "doc.fill",
+            kind: isFolder ? .localFolder : .localFile,
+            collectionID: collectionID
+        )
         updateSettings { $0.bookmarks.append(bm) }
         rebuildSidebarNodes()
         refreshPathAvailabilityAsync(force: true)
         setStatus("已添加书签：\(bm.title)", severity: .success)
+    }
+
+    public func toggleBookmarkStar(id: UUID) {
+        if let sharedParent {
+            sharedParent.toggleBookmarkStar(id: id)
+            return
+        }
+        updateSettings { s in
+            guard let idx = s.bookmarks.firstIndex(where: { $0.id == id }) else { return }
+            s.bookmarks[idx].isStarred.toggle()
+        }
+        rebuildSidebarNodes()
+    }
+
+    public func setBookmarkTags(id: UUID, tags: [String]) {
+        if let sharedParent {
+            sharedParent.setBookmarkTags(id: id, tags: tags)
+            return
+        }
+        let cleaned = tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        updateSettings { s in
+            guard let idx = s.bookmarks.firstIndex(where: { $0.id == id }) else { return }
+            s.bookmarks[idx].tags = cleaned
+        }
+        rebuildSidebarNodes()
+    }
+
+    @discardableResult
+    public func createBookmarkCollection(name: String, iconName: String = BookmarkCollection.defaultIconName) -> BookmarkCollection {
+        if let sharedParent {
+            return sharedParent.createBookmarkCollection(name: name, iconName: iconName)
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let collection = BookmarkCollection(
+            name: trimmed.isEmpty ? GotooL10n.text("bookmark.collection.untitled", defaultValue: "Untitled Collection") : trimmed,
+            iconName: iconName
+        )
+        updateSettings { $0.bookmarkCollections.append(collection) }
+        return collection
+    }
+
+    public func deleteBookmarkCollection(id: UUID) {
+        if let sharedParent {
+            sharedParent.deleteBookmarkCollection(id: id)
+            return
+        }
+        updateSettings { s in
+            s.bookmarkCollections.removeAll { $0.id == id }
+            for idx in s.bookmarks.indices where s.bookmarks[idx].collectionID == id {
+                s.bookmarks[idx].collectionID = nil
+            }
+        }
+        rebuildSidebarNodes()
     }
 
     public func removeBookmark(id: UUID) {
@@ -2680,6 +2777,207 @@ public final class AppState {
         updateSettings { $0.bookmarks.removeAll { $0.id == id } }
         pruneCachedPathExists()
         rebuildSidebarNodes()
+    }
+
+    // MARK: - 项目集线器 (Project Hubs)
+
+    public func projectHub(id: UUID) -> ProjectHub? {
+        settings.projectHubs.first(where: { $0.id == id })
+    }
+
+    @discardableResult
+    public func createProjectHub(name: String, iconName: String = ProjectHub.defaultIconName) -> ProjectHub {
+        if let sharedParent {
+            return sharedParent.createProjectHub(name: name, iconName: iconName)
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hub = ProjectHub(
+            name: trimmed.isEmpty ? GotooL10n.text("hub.defaultTitle", defaultValue: "Project Hub") : trimmed,
+            iconName: iconName
+        )
+        updateSettings { $0.projectHubs.append(hub) }
+        rebuildSidebarNodes()
+        setStatus(
+            String(
+                format: GotooL10n.text("hub.status.created", defaultValue: "Created project hub: %@"),
+                hub.name
+            ),
+            severity: .success
+        )
+        return hub
+    }
+
+    public func renameProjectHub(id: UUID, name: String, iconName: String? = nil) {
+        if let sharedParent {
+            sharedParent.renameProjectHub(id: id, name: name, iconName: iconName)
+            return
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        updateSettings { s in
+            guard let idx = s.projectHubs.firstIndex(where: { $0.id == id }) else { return }
+            s.projectHubs[idx].name = trimmed
+            if let iconName, !iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                s.projectHubs[idx].iconName = iconName
+            }
+            s.projectHubs[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+    }
+
+    public func deleteProjectHub(id: UUID) {
+        if let sharedParent {
+            sharedParent.deleteProjectHub(id: id)
+            return
+        }
+        updateSettings { s in
+            s.projectHubs.removeAll { $0.id == id }
+            for idx in s.workspaces.indices where s.workspaces[idx].linkedHubID == id {
+                s.workspaces[idx].linkedHubID = nil
+            }
+            for idx in s.bookmarks.indices where s.bookmarks[idx].linkedHubID == id {
+                s.bookmarks[idx].linkedHubID = nil
+            }
+        }
+        rebuildSidebarNodes()
+    }
+
+    @discardableResult
+    public func pinURLs(_ urls: [URL], toHub hubID: UUID) -> [ProjectHubItem] {
+        if let sharedParent {
+            return sharedParent.pinURLs(urls, toHub: hubID)
+        }
+        guard !urls.isEmpty,
+            let hubIndex = settings.projectHubs.firstIndex(where: { $0.id == hubID })
+        else {
+            return []
+        }
+        var existingTargets = Set(settings.projectHubs[hubIndex].items.map(\.target))
+        var added: [ProjectHubItem] = []
+        var webURLsToEnrich: [URL] = []
+
+        for url in urls {
+            guard let item = ProjectHubItem.from(url: url) else { continue }
+            guard existingTargets.insert(item.target).inserted else { continue }
+            added.append(item)
+            if item.kind == .webLink {
+                webURLsToEnrich.append(url)
+            }
+        }
+
+        guard !added.isEmpty else {
+            setStatus(
+                GotooL10n.text("hub.status.alreadyPinned", defaultValue: "Item is already pinned in this project hub"),
+                severity: .info
+            )
+            return []
+        }
+
+        updateSettings { s in
+            guard let idx = s.projectHubs.firstIndex(where: { $0.id == hubID }) else { return }
+            s.projectHubs[idx].items.append(contentsOf: added)
+            s.projectHubs[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+        let hubName = settings.projectHubs.first(where: { $0.id == hubID })?.name ?? GotooL10n.text("hub.defaultTitle", defaultValue: "Project Hub")
+        setStatus(
+            String(
+                format: GotooL10n.text("hub.status.pinnedCount", defaultValue: "Pinned %d item(s) to %@"),
+                added.count,
+                hubName
+            ),
+            severity: .success
+        )
+        for webURL in webURLsToEnrich {
+            enrichWebLinkMetadataAsync(for: webURL)
+        }
+        return added
+    }
+
+    public func removeItem(itemID: UUID, fromHub hubID: UUID) {
+        if let sharedParent {
+            sharedParent.removeItem(itemID: itemID, fromHub: hubID)
+            return
+        }
+        updateSettings { s in
+            guard let idx = s.projectHubs.firstIndex(where: { $0.id == hubID }) else { return }
+            s.projectHubs[idx].items.removeAll { $0.id == itemID }
+            s.projectHubs[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+    }
+
+    public func toggleStar(itemID: UUID, inHub hubID: UUID) {
+        if let sharedParent {
+            sharedParent.toggleStar(itemID: itemID, inHub: hubID)
+            return
+        }
+        updateSettings { s in
+            guard let hubIdx = s.projectHubs.firstIndex(where: { $0.id == hubID }),
+                let itemIdx = s.projectHubs[hubIdx].items.firstIndex(where: { $0.id == itemID })
+            else { return }
+            s.projectHubs[hubIdx].items[itemIdx].isStarred.toggle()
+            s.projectHubs[hubIdx].updatedAt = Date()
+        }
+    }
+
+    public func linkHub(_ hubID: UUID?, toWorkspace workspaceID: UUID) {
+        if let sharedParent {
+            sharedParent.linkHub(hubID, toWorkspace: workspaceID)
+            return
+        }
+        updateSettings { s in
+            guard let idx = s.workspaces.firstIndex(where: { $0.id == workspaceID }) else { return }
+            s.workspaces[idx].linkedHubID = hubID
+            s.workspaces[idx].updatedAt = Date()
+        }
+    }
+
+    public func updateLinkMetadata(_ metadata: WebLinkMetadata, forWebURL urlString: String) {
+        if let sharedParent {
+            sharedParent.updateLinkMetadata(metadata, forWebURL: urlString)
+            return
+        }
+        var didChange = false
+        updateSettings { s in
+            for hIdx in s.projectHubs.indices {
+                for iIdx in s.projectHubs[hIdx].items.indices {
+                    if s.projectHubs[hIdx].items[iIdx].kind == .webLink
+                        && s.projectHubs[hIdx].items[iIdx].target == urlString
+                    {
+                        s.projectHubs[hIdx].items[iIdx].linkMetadata = metadata
+                        if let title = metadata.title, !title.isEmpty {
+                            s.projectHubs[hIdx].items[iIdx].title = title
+                        }
+                        didChange = true
+                    }
+                }
+            }
+            for bIdx in s.bookmarks.indices {
+                if s.bookmarks[bIdx].isWebLink
+                    && (s.bookmarks[bIdx].webURL == urlString || s.bookmarks[bIdx].path == urlString)
+                {
+                    s.bookmarks[bIdx].linkMetadata = metadata
+                    if let title = metadata.title, !title.isEmpty {
+                        s.bookmarks[bIdx].title = title
+                    }
+                    didChange = true
+                }
+            }
+        }
+        if didChange {
+            rebuildSidebarNodes()
+        }
+    }
+
+    private func enrichWebLinkMetadataAsync(for url: URL) {
+        let targetString = url.absoluteString
+        Task { [weak self] in
+            let metadata = await LinkMetadataService.shared.fetchMetadata(for: url)
+            await MainActor.run {
+                self?.updateLinkMetadata(metadata, forWebURL: targetString)
+            }
+        }
     }
 
     // MARK: - 智能文件夹 (Smart Folders)
@@ -3583,7 +3881,7 @@ public final class AppState {
             musicURL.standardizedFileURL.path,
             trashURL.standardizedFileURL.path,
         ])
-        for bm in settings.bookmarks {
+        for bm in settings.bookmarks where !bm.isWebLink {
             seenFavPaths.insert(URL(fileURLWithPath: bm.path).standardizedFileURL.path)
         }
 
@@ -3607,22 +3905,40 @@ public final class AppState {
         }
 
         for bm in settings.bookmarks {
-            let exists = pathExists(bm.path)
+            let unavailable = bm.isWebLink ? false : !pathExists(bm.path)
             favChildren.append(
                 SidebarNode(
                     id: "bm-\(bm.id.uuidString)",
                     kind: .bookmark,
-                    title: bm.title,
+                    title: bm.displayTitle,
                     iconName: bm.iconName,
-                    path: bm.path,
+                    path: bm.isWebLink ? (bm.webURL ?? bm.path) : bm.path,
+                    subtitle: bm.displaySubtitle,
                     bookmarkID: bm.id,
-                    isUnavailable: !exists
+                    bookmark: bm,
+                    isUnavailable: unavailable
                 ))
         }
         favChildren.append(SidebarNode(id: "loc-trash", kind: .trash, title: "废纸篓", iconName: "trash.fill", path: trashURL.path))
         favChildren = favChildren.filter {
             matches($0.title)
+                || ($0.subtitle.map(matches) ?? false)
                 || ($0.path.map { matches(URL(fileURLWithPath: $0).lastPathComponent) } ?? false)
+        }
+
+        // 1.5 项目集线器（可选分节，无项目时不显示）
+        let hubChildren = settings.projectHubs.compactMap { hub -> SidebarNode? in
+            let itemMatch = hub.items.contains { matches($0.displayTitle) || matches($0.displaySubtitle) }
+            guard matches(hub.name) || itemMatch else { return nil }
+            return SidebarNode(
+                id: "hub-\(hub.id.uuidString)",
+                kind: .projectHub,
+                title: hub.name,
+                iconName: hub.iconName,
+                path: hub.hubURL.absoluteString,
+                subtitle: hub.items.isEmpty ? nil : "\(hub.items.count)",
+                projectHubID: hub.id
+            )
         }
 
         // 2. 工作区
@@ -4022,6 +4338,16 @@ public final class AppState {
         var sections: [SidebarNode] = []
         if !favChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-fav", kind: .section, title: "个人收藏", children: favChildren))
+        }
+        if !hubChildren.isEmpty {
+            sections.append(
+                SidebarNode(
+                    id: "sec-hub",
+                    kind: .section,
+                    title: GotooL10n.text("sidebar.section.projects", defaultValue: "Projects"),
+                    children: hubChildren
+                )
+            )
         }
         if !smartChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-smart", kind: .section, title: "智能文件夹", children: smartChildren))

@@ -1870,6 +1870,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.onDeleteSmartFolder = { [weak self] id in self?.state.deleteSmartFolder(id: id) }
         sidebarView.onRemoveBookmark = { [weak self] id in self?.state.removeBookmark(id: id) }
         sidebarView.onAddBookmarkPath = { [weak self] url in self?.state.addBookmark(url: url) }
+        sidebarView.onToggleBookmarkStar = { [weak self] id in self?.state.toggleBookmarkStar(id: id) }
+        sidebarView.onCreateProjectHub = { [weak self] in self?.promptCreateProjectHub() }
+        sidebarView.onRenameProjectHub = { [weak self] id in self?.promptRenameProjectHub(id: id) }
+        sidebarView.onDeleteProjectHub = { [weak self] id in self?.deleteProjectHubAndHandleOpenPanes(id: id) }
+        sidebarView.onDropToProjectHub = { [weak self] hubID, urls in self?.pinURLsToProjectHub(urls, hubID: hubID) }
         sidebarView.onAddServer = { [weak self] in self?.showConnectServer() }
         sidebarView.onConnectServer = { [weak self] id in self?.connectSavedServer(id: id) }
         sidebarView.onConnectServerSFTP = { [weak self] id in
@@ -2090,6 +2095,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         paneProxy.onMovePaneTab = { [weak self] pid, from, to in
             self?.movePaneTab(from: from, to: to, inPane: pid)
+        }
+        paneProxy.onOpenHubItem = { [weak self] pid, item in
+            self?.openProjectHubItem(item, inPane: pid)
+        }
+        paneProxy.onSelectHubItem = { [weak self] pid, item in
+            self?.handleSelectProjectHubItem(item, inPane: pid)
+        }
+        paneProxy.onDropURLsToHub = { [weak self] hubID, urls in
+            self?.pinURLsToProjectHub(urls, hubID: hubID)
+        }
+        paneProxy.onRemoveHubItem = { [weak self] hubID, itemID in
+            self?.state.removeItem(itemID: itemID, fromHub: hubID)
+            self?.syncWorkspace()
+        }
+        paneProxy.onToggleHubItemStar = { [weak self] hubID, itemID in
+            self?.state.toggleStar(itemID: itemID, inHub: hubID)
+            self?.syncWorkspace()
+        }
+        paneProxy.onPasteLinkToHub = { [weak self] hubID in
+            self?.pasteClipboardToProjectHub(hubID: hubID)
         }
         paneProxy.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
             guard let self,
@@ -3516,6 +3541,55 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncBrowseTaskByPane.removeValue(forKey: paneID)
         beginPaneLoad(for: paneID)
 
+        if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            NSWorkspace.shared.open(url)
+            return
+        }
+
+        if let hubID = ProjectHubLocationURL.parse(url) {
+            let hub = state.projectHub(id: hubID)
+            var wasBrowsingArchive = false
+            var hadSearchState = false
+            state.updatePane(id: paneID) { pane in
+                wasBrowsingArchive = pane.activeArchiveURL != nil
+                hadSearchState = Self.hasActiveSearchUIState(pane)
+                if recordHistory && pane.currentURL.absoluteString != url.absoluteString {
+                    pane.backStack.append(pane.currentURL)
+                    pane.forwardStack.removeAll()
+                }
+                pane.currentURL = url
+                pane.resetSearchState()
+                pane.selection = []
+                pane.resolvedSelectedEntries = []
+                pane.entries = []
+                pane.activeServerID = nil
+                pane.remotePath = nil
+                pane.activeCloudAccountID = nil
+                pane.cloudFolderID = nil
+                pane.cloudBreadcrumbs = []
+                pane.activeArchiveURL = nil
+                pane.archiveInternalPath = ""
+                pane.archiveAllEntries = []
+                pane.archiveErrorMessage = nil
+                pane.loadState = .idle
+                if let hubName = hub?.name {
+                    pane.activePaneTab.customTitle = hubName
+                }
+            }
+            if wasBrowsingArchive {
+                ArchivePreviewCache.shared.evictSession(paneID)
+                ArchiveSessionPasswordStore.shared.clearSession(paneID)
+            }
+            if !fromSync {
+                state.setActivePane(id: paneID)
+            }
+            clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+            return
+        }
+
         if let parsed = CloudLocationURL.parse(url) {
             loadCloudDirectory(
                 paneID: paneID,
@@ -3703,6 +3777,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         onLoaded: (@MainActor () -> Void)? = nil
     ) {
         guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
+        if ProjectHubLocationURL.isHubURL(pane.currentURL) {
+            syncWorkspace()
+            syncToolbarAndStatus()
+            onLoaded?()
+            return
+        }
         if let cloudID = pane.activeCloudAccountID {
             let folderID =
                 pane.cloudFolderID
@@ -3909,6 +3989,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func openEntry(_ entry: FileEntry, inPane paneID: UUID, preferredApplicationURL: URL? = nil) {
+        if ProjectHubLocationURL.isHubURL(entry.url) {
+            navigatePane(paneID, to: entry.url)
+            return
+        }
+        if let scheme = entry.url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            NSWorkspace.shared.open(entry.url)
+            return
+        }
         if let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
             let cloudID = pane.activeCloudAccountID ?? CloudLocationURL.parse(entry.url)?.accountID
         {
@@ -6005,8 +6093,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             ) { [weak self] page in
                 guard let self, self.directorySearchToken == token else { return }
                 let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
+                let combined = self.appendProjectHubAndBookmarkSearchMatches(to: page.entries, query: trimmed)
                 let sorted = FileService.sortEntries(
-                    page.entries,
+                    combined,
                     by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
                     ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                     folderPlacement: self.state.settings.folderPlacement
@@ -6139,8 +6228,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !cancelToken.isCancelled, self.directorySearchToken == token else { return }
                     let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
+                    let combined = self.appendProjectHubAndBookmarkSearchMatches(to: page.entries, query: trimmed)
                     let sorted = FileService.sortEntries(
-                        page.entries,
+                        combined,
                         by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
                         ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                         folderPlacement: self.state.settings.folderPlacement
@@ -7211,7 +7301,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func pasteHere(forceMove: Bool = false) {
         guard let pane = state.activePane else { return }
         let destination: PasteDestination
-        if pane.isBrowsingArchive {
+        if let hubID = ProjectHubLocationURL.parse(pane.currentURL) {
+            destination = .projectHub(hubID: hubID)
+        } else if pane.isBrowsingArchive {
             destination = .archive(
                 archiveURL: pane.activeArchiveURL ?? pane.currentURL,
                 internalPath: pane.archiveInternalPath
@@ -7527,6 +7619,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 deleteSourceOnSuccess: deleteSourceOnSuccess,
                 expectedCutPaths: expectedCutPaths
             )
+
+        case .pinURLsToProjectHub(let urls, let hubID):
+            pinURLsToProjectHub(urls, hubID: hubID)
+
+        case .addWebBookmarks(let urls, let collectionID):
+            for url in urls {
+                state.addBookmark(url: url, collectionID: collectionID)
+            }
+            if !urls.isEmpty {
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text("bookmark.status.addedLinksFormat", defaultValue: "Bookmarked %lld web link(s)"),
+                        Int64(urls.count)
+                    ),
+                    severity: .info
+                )
+            }
         }
     }
 
@@ -11423,6 +11532,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if let wid = node.workspaceID {
                 activateWorkspace(id: wid)
             }
+        case .projectHub:
+            if let hubID = node.projectHubID {
+                navigate(to: ProjectHubLocationURL.make(hubID: hubID))
+            }
+        case .bookmark:
+            if let bm = node.bookmark, bm.isWebLink, let webURL = bm.resolvedWebURL {
+                NSWorkspace.shared.open(webURL)
+            } else if let path = node.path {
+                navigate(to: URL(fileURLWithPath: path))
+            }
         case .smartFolder:
             if let sf = node.smartFolder, let pid = state.activePane?.id {
                 openSmartFolder(sf, in: pid)
@@ -14319,6 +14438,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "showTasks": showTaskList()
             case "calcHash": if let f = activeSelection.first { showHashWindow(for: f) }
             case "saveWorkspace": promptSaveWorkspace()
+            case "newProjectHub": promptCreateProjectHub()
             case "openPrefs": showPreferences()
             case "openAIPrefs": showPreferences(page: .ai)
             case "openPluginPrefs": showPreferences(page: .plugins)
@@ -15824,6 +15944,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         pop.onDeleteWorkspace = { [weak self] id in
             self?.state.deleteWorkspace(id: id)
             self?.syncWorkspaceSwitcher()
+        }
+        pop.onOpenLinkedHub = { [weak self] hubID in
+            self?.navigate(to: ProjectHubLocationURL.make(hubID: hubID))
         }
         pop.onLayoutSummaryRequested = { [weak self] in
             self?.currentLayoutSummaryText() ?? ""
@@ -18245,6 +18368,215 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preco
             return false
         }
         return browserView.forwardQuickLookArrowKey(event)
+    }
+}
+
+@MainActor
+// MARK: - Project Hubs & Web Bookmarks
+
+extension MainWindowController {
+    public func promptCreateProjectHub() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let title = GotooL10n.text("hub.prompt.createTitle", defaultValue: "New Project Hub")
+            let message = GotooL10n.text(
+                "hub.prompt.createMessage",
+                defaultValue: "Create a virtual project hub to pin folders, files, and web links without moving them on disk."
+            )
+            let initial = GotooL10n.text("hub.prompt.defaultName", defaultValue: "Project Hub")
+            guard let name = await self.promptTextSheet(title: title, message: message, initial: initial) else { return }
+            let hub = self.state.createProjectHub(name: name)
+            self.navigate(to: hub.hubURL)
+        }
+    }
+
+    public func promptRenameProjectHub(id: UUID) {
+        guard let existing = state.projectHub(id: id) else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let title = GotooL10n.text("hub.prompt.renameTitle", defaultValue: "Rename Project Hub")
+            let message = GotooL10n.text("hub.prompt.renameMessage", defaultValue: "Enter a new name for this project hub.")
+            guard let name = await self.promptTextSheet(title: title, message: message, initial: existing.name) else { return }
+            self.state.renameProjectHub(id: id, name: name)
+            self.syncTabBar()
+            self.syncWorkspace()
+            self.syncToolbarAndStatus()
+        }
+    }
+
+    public func deleteProjectHubAndHandleOpenPanes(id: UUID) {
+        let activePaneIsHub = state.activePane.flatMap { ProjectHubLocationURL.parse($0.currentURL) } == id
+        state.deleteProjectHub(id: id)
+        if activePaneIsHub, let pid = state.activePane?.id {
+            navigatePane(pid, to: FileManager.default.homeDirectoryForCurrentUser)
+        } else {
+            syncWorkspace()
+        }
+    }
+
+    public func pinURLsToProjectHub(_ urls: [URL], hubID: UUID) {
+        let added = state.pinURLs(urls, toHub: hubID)
+        if !added.isEmpty {
+            state.setStatus(
+                String(
+                    format: GotooL10n.text("hub.status.pinnedItemsFormat", defaultValue: "Pinned %lld item(s) to Project Hub"),
+                    Int64(added.count)
+                ),
+                severity: .info
+            )
+        }
+        syncWorkspace()
+    }
+
+    public func pasteClipboardToProjectHub(hubID: UUID) {
+        let payload = state.clipboardService.readPayload()
+        let plan = PasteRoutingService.plan(payload: payload, destination: .projectHub(hubID: hubID), mode: .copy)
+        switch plan {
+        case .blocked:
+            state.setStatus(
+                GotooL10n.text("hub.status.noPasteableLinks", defaultValue: "Copy a web link or file first to paste into this hub"),
+                severity: .info
+            )
+        case .execute(let actions):
+            guard let paneID = state.activePane?.id else { return }
+            for action in actions {
+                executePasteRouteAction(action, paneID: paneID, expectedCutPaths: [])
+            }
+        }
+    }
+
+    public func openProjectHubItem(_ item: ProjectHubItem, inPane paneID: UUID) {
+        guard let targetURL = item.resolvedURL else { return }
+        if item.kind == .webLink {
+            NSWorkspace.shared.open(targetURL)
+            return
+        }
+        if targetURL.isFileURL {
+            var isDir: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDir)
+            if !exists {
+                state.setStatus(
+                    GotooL10n.text("hub.status.itemOffline", defaultValue: "Item is currently offline or unavailable"),
+                    severity: .info
+                )
+                return
+            }
+            if isDir.boolValue {
+                navigatePane(paneID, to: targetURL)
+            } else {
+                NSWorkspace.shared.open(targetURL)
+            }
+            return
+        }
+        navigatePane(paneID, to: targetURL)
+    }
+
+    public func handleSelectProjectHubItem(_ item: ProjectHubItem?, inPane paneID: UUID) {
+        guard let item, let targetURL = item.resolvedURL else {
+            syncPreviewPanel(entries: [], suppressVisualPreviewForGallery: false)
+            return
+        }
+        if item.kind == .webLink {
+            let entry = FileEntry(
+                url: targetURL,
+                name: item.displayTitle,
+                isDirectory: false,
+                fileSize: nil,
+                modificationDate: item.addedAt,
+                creationDate: item.addedAt,
+                localizedKind: GotooL10n.text("preview.webLink.kind", defaultValue: "Web Link"),
+                isRemote: false
+            )
+            syncPreviewPanel(entries: [entry], suppressVisualPreviewForGallery: false)
+            return
+        }
+        if targetURL.isFileURL, FileManager.default.fileExists(atPath: targetURL.path) {
+            let entry = FileService.makeEntry(for: targetURL)
+            syncPreviewPanel(entries: [entry], suppressVisualPreviewForGallery: false)
+            return
+        }
+        syncPreviewPanel(entries: [], suppressVisualPreviewForGallery: false)
+    }
+
+    internal func appendProjectHubAndBookmarkSearchMatches(to entries: [FileEntry], query: String) -> [FileEntry] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return entries }
+
+        var seen = Set(entries.map(\.url.absoluteString))
+        var result = entries
+
+        for hub in state.settings.projectHubs {
+            if hub.name.lowercased().contains(needle), !seen.contains(hub.hubURL.absoluteString) {
+                seen.insert(hub.hubURL.absoluteString)
+                result.append(
+                    FileEntry(
+                        url: hub.hubURL,
+                        name: hub.name,
+                        isDirectory: true,
+                        fileSize: nil,
+                        modificationDate: hub.updatedAt,
+                        creationDate: hub.createdAt,
+                        localizedKind: GotooL10n.text("hub.kind.label", defaultValue: "Project Hub"),
+                        isRemote: false
+                    )
+                )
+            }
+            for item in hub.items {
+                let haystack = [
+                    item.displayTitle,
+                    item.displaySubtitle,
+                    item.target,
+                    item.tags.joined(separator: " "),
+                ].joined(separator: " ").lowercased()
+                guard haystack.contains(needle), let url = item.resolvedURL else { continue }
+                guard !seen.contains(url.absoluteString) else { continue }
+                seen.insert(url.absoluteString)
+                if url.isFileURL, FileManager.default.fileExists(atPath: url.path) {
+                    result.append(FileService.makeEntry(for: url))
+                } else {
+                    result.append(
+                        FileEntry(
+                            url: url,
+                            name: item.displayTitle,
+                            isDirectory: item.kind == .folder,
+                            fileSize: nil,
+                            modificationDate: item.addedAt,
+                            creationDate: item.addedAt,
+                            localizedKind: item.kind == .webLink
+                                ? GotooL10n.text("preview.webLink.kind", defaultValue: "Web Link")
+                                : hub.name,
+                            isRemote: false
+                        )
+                    )
+                }
+            }
+        }
+
+        for bm in state.settings.bookmarks where bm.isWebLink {
+            guard let url = bm.resolvedWebURL else { continue }
+            let haystack = [
+                bm.displayTitle,
+                bm.displaySubtitle ?? "",
+                bm.webURL ?? "",
+                bm.tags.joined(separator: " "),
+            ].joined(separator: " ").lowercased()
+            guard haystack.contains(needle), !seen.contains(url.absoluteString) else { continue }
+            seen.insert(url.absoluteString)
+            result.append(
+                FileEntry(
+                    url: url,
+                    name: bm.displayTitle,
+                    isDirectory: false,
+                    fileSize: nil,
+                    modificationDate: bm.linkMetadata?.fetchedAt,
+                    creationDate: bm.linkMetadata?.fetchedAt,
+                    localizedKind: GotooL10n.text("preview.webLink.kind", defaultValue: "Web Link"),
+                    isRemote: false
+                )
+            )
+        }
+
+        return result
     }
 }
 

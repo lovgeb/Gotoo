@@ -6,6 +6,8 @@ public enum PasteDestination: Equatable, Sendable {
     case remote(serverID: UUID, kind: ServerProtocolKind, remotePath: String)
     case cloud(accountID: UUID, folderID: String)
     case archive(archiveURL: URL, internalPath: String)
+    case projectHub(hubID: UUID)
+    case bookmarkCollection(collectionID: UUID?)
 }
 
 /// 解析自 `gotoo-remote://` 的远程粘贴源项。
@@ -87,6 +89,8 @@ public enum PasteRouteAction: Equatable, Sendable {
         destinationFolderID: String,
         deleteSourceOnSuccess: Bool
     )
+    case pinURLsToProjectHub(hubID: UUID, urls: [URL])
+    case addWebBookmarks(urls: [URL], collectionID: UUID?)
 }
 
 /// 粘贴路由结果：要么返回一组有序动作，要么给出明确的阻止原因。
@@ -132,11 +136,41 @@ public enum PasteRoutingService {
                 return .execute([
                     .materializeAndUploadMediaToCloud(payload: payload, accountID: accountID, folderID: folderID)
                 ])
+            case .projectHub(let hubID):
+                if case .plainText(let text) = payload {
+                    let webURLs = ClipboardService.extractWebURLs(from: text)
+                    if !webURLs.isEmpty {
+                        return .execute([.pinURLsToProjectHub(hubID: hubID, urls: webURLs)])
+                    }
+                }
+                return .blocked(.noSupportedSources)
+            case .bookmarkCollection(let collectionID):
+                if case .plainText(let text) = payload {
+                    let webURLs = ClipboardService.extractWebURLs(from: text)
+                    if !webURLs.isEmpty {
+                        return .execute([.addWebBookmarks(urls: webURLs, collectionID: collectionID)])
+                    }
+                }
+                return .blocked(.noSupportedSources)
             case .archive:
                 return .blocked(.readOnlyArchive)
             }
 
         case .urls(let urls):
+            if case .projectHub(let hubID) = destination {
+                let pinnable = urls.filter { url in
+                    url.isFileURL
+                        || LinkMetadataService.isSupportedWebURL(url)
+                        || CloudLocationURL.parse(url) != nil
+                        || RemoteLocationURL.parse(url) != nil
+                }
+                return pinnable.isEmpty ? .blocked(.noSupportedSources) : .execute([.pinURLsToProjectHub(hubID: hubID, urls: pinnable)])
+            }
+            if case .bookmarkCollection(let collectionID) = destination {
+                let webURLs = urls.filter(LinkMetadataService.isSupportedWebURL)
+                return webURLs.isEmpty ? .blocked(.noSupportedSources) : .execute([.addWebBookmarks(urls: webURLs, collectionID: collectionID)])
+            }
+
             let isMove = (mode == .cut)
             var localURLs: [URL] = []
             var remoteSources: [RemotePasteSource] = []
@@ -276,7 +310,7 @@ public enum PasteRoutingService {
                     )
                 }
 
-            case .archive:
+            case .archive, .projectHub, .bookmarkCollection:
                 return .blocked(.readOnlyArchive)
             }
 
@@ -304,7 +338,7 @@ public enum PasteRoutingService {
         case .plainText(let text):
             baseName = "Clipboard_\(stamp).txt"
             data = Data(text.utf8)
-        case .urls, .empty:
+        case .urls, .webURLs, .empty:
             return .failure(
                 FileOpError(
                     message: GotooL10n.text(

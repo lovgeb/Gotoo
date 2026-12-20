@@ -47,6 +47,11 @@ public final class PreviewPanelView: NSView {
     private let lazyCloudIcon = NSImageView()
     private let lazyStatusLabel = NSTextField(wrappingLabelWithString: "")
     private let downloadPreviewBtn = GotooPillButton(title: "下载并预览 (≤ 8 MB)", symbol: "icloud.and.arrow.down", style: .accent)
+    private let openWebLinkBtn = GotooPillButton(
+        title: GotooL10n.text("preview.webLink.openInBrowser", defaultValue: "Open in Browser"),
+        symbol: "safari",
+        style: .accent
+    )
 
     // 内联文本/代码片段预览卡
     private let codeCard = BackgroundView(frame: .zero)
@@ -260,9 +265,20 @@ public final class PreviewPanelView: NSView {
         downloadPreviewBtn.action = #selector(actDownloadForPreview)
         downloadPreviewBtn.translatesAutoresizingMaskIntoConstraints = false
 
+        openWebLinkBtn.font = DesignTokens.fontSmall(11.5)
+        openWebLinkBtn.cornerRadius = DesignTokens.radiusControl
+        openWebLinkBtn.horizontalPadding = 12
+        openWebLinkBtn.verticalPadding = 5
+        openWebLinkBtn.toolTip = GotooL10n.text("preview.webLink.openInBrowser", defaultValue: "Open in Browser")
+        openWebLinkBtn.target = self
+        openWebLinkBtn.action = #selector(actOpenWebLink)
+        openWebLinkBtn.isHidden = true
+        openWebLinkBtn.translatesAutoresizingMaskIntoConstraints = false
+
         lazyPreviewBox.addSubview(lazyCloudIcon)
         lazyPreviewBox.addSubview(lazyStatusLabel)
         lazyPreviewBox.addSubview(downloadPreviewBtn)
+        lazyPreviewBox.addSubview(openWebLinkBtn)
         quickLookContainer.addSubview(lazyPreviewBox)
 
         codeCard.cornerRadius = DesignTokens.radiusPanel
@@ -338,6 +354,9 @@ public final class PreviewPanelView: NSView {
 
             downloadPreviewBtn.topAnchor.constraint(equalTo: lazyStatusLabel.bottomAnchor, constant: 10),
             downloadPreviewBtn.centerXAnchor.constraint(equalTo: lazyPreviewBox.centerXAnchor),
+
+            openWebLinkBtn.topAnchor.constraint(equalTo: lazyStatusLabel.bottomAnchor, constant: 10),
+            openWebLinkBtn.centerXAnchor.constraint(equalTo: lazyPreviewBox.centerXAnchor),
 
             codeCard.topAnchor.constraint(equalTo: quickLookContainer.topAnchor),
             codeCard.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
@@ -613,6 +632,9 @@ public final class PreviewPanelView: NSView {
         downloadPreviewBtn.font = (tier == .standard) ? DesignTokens.fontSmall(11.5) : btnFont
         downloadPreviewBtn.symbolPointSize = (tier == .standard) ? 11.5 : 11.0
         downloadPreviewBtn.needsDisplay = true
+        openWebLinkBtn.font = (tier == .standard) ? DesignTokens.fontSmall(11.5) : btnFont
+        openWebLinkBtn.symbolPointSize = (tier == .standard) ? 11.5 : 11.0
+        openWebLinkBtn.needsDisplay = true
         clearTagBtn.font = scale.microFont
 
         let symPt: CGFloat = (tier == .standard) ? 11.5 : 11.0
@@ -1029,6 +1051,8 @@ public final class PreviewPanelView: NSView {
 
             downloadPreviewBtn.compactIconOnly = true
             downloadPreviewBtn.horizontalPadding = 8
+            openWebLinkBtn.compactIconOnly = true
+            openWebLinkBtn.horizontalPadding = 8
 
             actionBar.distribution = .fillEqually
             for btn in [hashBtn, similarBtn] {
@@ -1042,6 +1066,8 @@ public final class PreviewPanelView: NSView {
 
             downloadPreviewBtn.compactIconOnly = false
             downloadPreviewBtn.horizontalPadding = 12
+            openWebLinkBtn.compactIconOnly = false
+            openWebLinkBtn.horizontalPadding = 12
 
             actionBar.distribution = .fillEqually
             for btn in [hashBtn, similarBtn] {
@@ -1051,6 +1077,8 @@ public final class PreviewPanelView: NSView {
         }
         downloadPreviewBtn.invalidateIntrinsicContentSize()
         downloadPreviewBtn.needsDisplay = true
+        openWebLinkBtn.invalidateIntrinsicContentSize()
+        openWebLinkBtn.needsDisplay = true
         applyVerticalAdaptiveLayout(availableCardHeight: currentCardHeight())
     }
 
@@ -1094,7 +1122,7 @@ public final class PreviewPanelView: NSView {
         refreshTagButtonsAppearance(compact: isCompactInspector)
         tagTokenField.applyTheme()
         updateTagBarEnabled(!FileService.localFileURLs(from: currentEntries).isEmpty)
-        for btn in [downloadPreviewBtn, clearTagBtn, hashBtn, similarBtn] {
+        for btn in [downloadPreviewBtn, openWebLinkBtn, clearTagBtn, hashBtn, similarBtn] {
             btn.needsDisplay = true
         }
         needsDisplay = true
@@ -1221,6 +1249,52 @@ public final class PreviewPanelView: NSView {
         }
 
         let entry = entries[0]
+        if let scheme = entry.url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            let webTitle = entry.name.isEmpty ? (entry.url.host ?? entry.url.absoluteString) : entry.name
+            titleLabel.stringValue = webTitle
+            titleLabel.toolTip = webTitle
+            subtitleLabel.stringValue = entry.url.host ?? entry.url.absoluteString
+            headerIcon.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+            kindRow.setValue(GotooL10n.text("preview.webLink.kind", defaultValue: "Web Link"))
+            setMetaRow(kindRow, dataVisible: true)
+            setMetaRow(tagsRow, dataVisible: false)
+            setMetaRow(sizeRow, dataVisible: false)
+            setMetaRow(availabilityRow, dataVisible: false)
+            setMetaRow(sizeOnDiskRow, dataVisible: false)
+            setMetaRow(permRow, dataVisible: false)
+            setMetaRow(dimsRow, dataVisible: false)
+            modifiedRow.setValue(entry.formattedDate)
+            setMetaRow(modifiedRow, dataVisible: true)
+            createdRow.setValue(entry.formattedCreatedDate)
+            setMetaRow(createdRow, dataVisible: false)
+            pathRow.setValue(entry.url.absoluteString)
+            setMetaRow(pathRow, dataVisible: true)
+
+            hashBtn.isEnabled = false
+            similarBtn.isEnabled = false
+            codeCard.isHidden = true
+            quickLook?.isHidden = true
+            quickLook?.previewItem = nil
+
+            let cachedPreviewPath = cachedWebPreviewImagePath(for: entry.url)
+            if let imgPath = cachedPreviewPath, let img = NSImage(contentsOfFile: imgPath) {
+                fallbackImageView.image = img
+                fallbackImageView.isHidden = false
+                lazyPreviewBox.isHidden = true
+            } else {
+                fallbackImageView.image = nil
+                fallbackImageView.isHidden = true
+                lazyPreviewBox.isHidden = false
+                lazyCloudIcon.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+                lazyStatusLabel.stringValue = entry.url.host ?? entry.url.absoluteString
+                downloadPreviewBtn.isHidden = true
+                openWebLinkBtn.isHidden = false
+            }
+            refreshAdaptiveVerticalLayout()
+            return
+        }
+
+        openWebLinkBtn.isHidden = true
         titleLabel.stringValue = entry.name
         titleLabel.toolTip = entry.name
         subtitleLabel.stringValue = entry.localizedKind
@@ -1529,6 +1603,32 @@ public final class PreviewPanelView: NSView {
     @objc private func actHash() { if let first = currentEntries.first { onCalculateHash?(first) } }
     @objc private func actSimilar() { if let first = currentEntries.first { onFindSimilar?(first) } }
     @objc private func actDownloadForPreview() { if let first = currentEntries.first { onDownloadForPreview?(first) } }
+    @objc private func actOpenWebLink() {
+        guard let first = currentEntries.first,
+            let scheme = first.url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https"
+        else { return }
+        NSWorkspace.shared.open(first.url)
+    }
+
+    private func cachedWebPreviewImagePath(for url: URL) -> String? {
+        let target = url.absoluteString
+        for hub in AppState.shared.settings.projectHubs {
+            if let item = hub.items.first(where: { $0.target == target }),
+                let path = item.linkMetadata?.previewImagePath,
+                FileManager.default.fileExists(atPath: path)
+            {
+                return path
+            }
+        }
+        if let bm = AppState.shared.settings.bookmarks.first(where: { $0.webURL == target }),
+            let path = bm.linkMetadata?.previewImagePath,
+            FileManager.default.fileExists(atPath: path)
+        {
+            return path
+        }
+        return nil
+    }
 }
 
 @MainActor
