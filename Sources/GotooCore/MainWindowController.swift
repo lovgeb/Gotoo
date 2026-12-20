@@ -6715,7 +6715,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             materializeRemoteSelectionForQuickLook(openPanelWhenReady: true)
             return
         }
-        guard !resolvedQuickLookURLs().isEmpty, let panel = QLPreviewPanel.shared() else { return }
+        let urls = resolvedQuickLookURLs()
+        guard !urls.isEmpty else { return }
+        if let onPanelEvent = onQuickLookPanelEventForTesting {
+            onPanelEvent(.open(itemCount: urls.count))
+            return
+        }
+        guard let panel = QLPreviewPanel.shared() else { return }
         panel.makeKeyAndOrderFront(nil)
     }
 

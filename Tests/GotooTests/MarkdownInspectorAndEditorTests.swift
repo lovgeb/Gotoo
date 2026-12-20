@@ -357,6 +357,7 @@ struct MarkdownInspectorAndEditorTests {
         let controller = MainWindowController()
         controller.previewPanel.disableLiveQuickLookView = true
         defer {
+            controller.onQuickLookPanelEventForTesting = nil
             controller.currentMarkdownPeekPanel?.close()
             controller.currentMarkdownEditorWindow?.close()
             controller.terminalPanel.terminateSession()
@@ -393,12 +394,15 @@ struct MarkdownInspectorAndEditorTests {
         controller.toggleQuickLookPanel()
         #expect(controller.currentMarkdownPeekPanel == nil)
 
-        // Selecting .calc.md must not open MarkdownPeekPanelController
+        // Selecting .calc.md must not open MarkdownPeekPanelController; it falls through to standard Quick Look.
+        var quickLookEvents: [MainWindowController.QuickLookPanelActionForTesting] = []
+        controller.onQuickLookPanelEventForTesting = { quickLookEvents.append($0) }
         state.updatePane(id: paneID) { pane in
             pane.selection = [calcEntry.url]
             pane.resolvedSelectedEntries = [calcEntry]
         }
         controller.toggleQuickLookPanel()
         #expect(controller.currentMarkdownPeekPanel == nil)
+        #expect(quickLookEvents == [.open(itemCount: 1)])
     }
 }
