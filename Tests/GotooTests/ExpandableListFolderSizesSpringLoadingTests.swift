@@ -274,6 +274,252 @@ struct ExpandableListAndSpringLoadingTests {
         #expect(listView.displayRowCountForTesting == 0)
     }
 
+    @MainActor
+    @Test("FileListView clears expansion cache on collapse and reloads fresh disk contents on re-expand")
+    func fileListCollapseAndReexpandReadsFreshDiskContents() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir(prefix: "gotoo-expand-collapse-refresh")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let folderA = root.appendingPathComponent("Alpha", isDirectory: true)
+        let nested = folderA.appendingPathComponent("Nested", isDirectory: true)
+        let oldFile = folderA.appendingPathComponent("old.txt")
+        let deepFile = nested.appendingPathComponent("deep.txt")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try Data("old".utf8).write(to: oldFile)
+        try Data("deep".utf8).write(to: deepFile)
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        listView.currentDirectory = root
+        let entries = FileService.loadEntries(at: root, showHidden: false, sortKey: .name, ascending: true, folderPlacement: .top)
+        listView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+
+        // Recursively expand Alpha so both Alpha and Nested are expanded
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: true)
+        await listView.waitForPendingExpansionsForTesting()
+
+        let initialNames = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(initialNames == ["Alpha", "Nested", "deep.txt", "old.txt"])
+
+        // Collapse Alpha non-recursively, edit disk contents in Alpha and Nested, then re-expand Alpha
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: false)
+        #expect(listView.displayRowCountForTesting == 1)
+
+        try FileManager.default.removeItem(at: oldFile)
+        try Data("added".utf8).write(to: folderA.appendingPathComponent("added.txt"))
+        try Data("deep2".utf8).write(to: nested.appendingPathComponent("deep2.txt"))
+
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: false)
+        await listView.waitForPendingExpansionsForTesting()
+
+        let refreshedNames = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(refreshedNames == ["Alpha", "Nested", "deep.txt", "deep2.txt", "added.txt"])
+
+        // Recursively collapse Alpha, modify Nested, and re-expand Alpha non-recursively -> Nested stays collapsed
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: true)
+        #expect(listView.displayRowCountForTesting == 1)
+
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: false)
+        await listView.waitForPendingExpansionsForTesting()
+
+        let afterRecursiveCollapse = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(afterRecursiveCollapse == ["Alpha", "Nested", "added.txt"])
+    }
+
+    @MainActor
+    @Test("FileListView.reloadExpandedFolders refreshes external edits, prunes deleted subfolders, and prunes dropped roots")
+    func fileListReloadExpandedFoldersHandlesEditsDeletionsAndRootPrune() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir(prefix: "gotoo-expand-reload")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let folderA = root.appendingPathComponent("Alpha", isDirectory: true)
+        let sub = folderA.appendingPathComponent("Sub", isDirectory: true)
+        let stayFile = folderA.appendingPathComponent("stay.txt")
+        let folderB = root.appendingPathComponent("Beta", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
+        try Data("leaf".utf8).write(to: sub.appendingPathComponent("leaf.txt"))
+        try Data("stay".utf8).write(to: stayFile)
+        try Data("beta".utf8).write(to: folderB.appendingPathComponent("beta.txt"))
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        listView.currentDirectory = root
+        let entries = FileService.loadEntries(at: root, showHidden: false, sortKey: .name, ascending: true, folderPlacement: .top)
+        listView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+
+        // Expand Alpha recursively and Beta
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: true)
+        await listView.waitForPendingExpansionsForTesting()
+        let betaRow = try #require(
+            (0..<listView.displayRowCountForTesting).first { listView.displayRowMetadataForTesting(at: $0)?.entry.name == "Beta" }
+        )
+        listView.toggleFolderExpansionForTesting(at: betaRow, recursive: false)
+        await listView.waitForPendingExpansionsForTesting()
+
+        listView.selectURLs([stayFile])
+        #expect(listView.selectedEntries.map(\.name) == ["stay.txt"])
+
+        // Externally add a file to Alpha and delete Alpha/Sub
+        try Data("new".utf8).write(to: folderA.appendingPathComponent("new.txt"))
+        try FileManager.default.removeItem(at: sub)
+
+        listView.reloadExpandedFolders()
+        await listView.waitForPendingExpansionsForTesting()
+
+        let namesAfterReload = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(namesAfterReload == ["Alpha", "new.txt", "stay.txt", "Beta", "beta.txt"])
+        #expect(listView.selectedEntries.map(\.name) == ["stay.txt"])
+
+        // Drop Beta from root entries via setEntries -> prunes Beta's expanded state and cache
+        try FileManager.default.removeItem(at: folderB)
+        let entriesWithoutBeta = FileService.loadEntries(at: root, showHidden: false, sortKey: .name, ascending: true, folderPlacement: .top)
+        listView.setEntries(entriesWithoutBeta, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        let namesWithoutBeta = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(namesWithoutBeta == ["Alpha", "new.txt", "stay.txt"])
+
+        // Recreating Beta and passing it back to setEntries should show Beta collapsed (not auto-expanded from stale state)
+        try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
+        try Data("recreated".utf8).write(to: folderB.appendingPathComponent("recreated.txt"))
+        let entriesWithRecreatedBeta = FileService.loadEntries(at: root, showHidden: false, sortKey: .name, ascending: true, folderPlacement: .top)
+        listView.setEntries(entriesWithRecreatedBeta, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        let namesWithRecreatedBeta = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(namesWithRecreatedBeta == ["Alpha", "new.txt", "stay.txt", "Beta"])
+    }
+
+    @MainActor
+    @Test("MainWindowController.reloadAllVisiblePanes refreshes expanded List View folders when hidden-file settings change")
+    func mainWindowControllerReloadAllVisiblePanesRefreshesExpandedListOnHiddenSettingsToggle() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir(prefix: "gotoo-expand-hidden-toggle")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let folderA = root.appendingPathComponent("Alpha", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        try Data("visible".utf8).write(to: folderA.appendingPathComponent("visible.txt"))
+        try Data("secret".utf8).write(to: folderA.appendingPathComponent(".secret"))
+        try Data("temp".utf8).write(to: folderA.appendingPathComponent("ignored.tmp"))
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+        state.updateSettings {
+            $0.showHiddenFiles = false
+            $0.customHiddenPatterns = []
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        await controller.waitForPendingDirectoryLoads()
+
+        let paneID = try #require(state.activePane?.id)
+        state.updatePane(id: paneID) { $0.viewMode = .list }
+        controller.navigatePane(paneID, to: root)
+        await controller.waitForPendingDirectoryLoads()
+
+        let listView = try #require(controller.workspaceGrid.paneView(for: paneID)?.browserView.listView)
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: false)
+        await listView.waitForPendingExpansionsForTesting()
+
+        let initialNames = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(initialNames == ["Alpha", "ignored.tmp", "visible.txt"])
+
+        // Toggle showHiddenFiles on -> reloadAllVisiblePanes should reveal .secret inside Alpha
+        state.updateSettings { $0.showHiddenFiles = true }
+        controller.reloadAllVisiblePanes()
+        await controller.waitForPendingDirectoryLoads()
+        await listView.waitForPendingExpansionsForTesting()
+
+        let withHiddenNames = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(withHiddenNames.contains(".secret"))
+        #expect(withHiddenNames.contains("ignored.tmp"))
+        #expect(withHiddenNames.contains("visible.txt"))
+
+        // Toggle showHiddenFiles off and add *.tmp custom hidden pattern -> both .secret and ignored.tmp should hide
+        state.updateSettings {
+            $0.showHiddenFiles = false
+            $0.customHiddenPatterns = ["*.tmp"]
+        }
+        controller.reloadAllVisiblePanes()
+        await controller.waitForPendingDirectoryLoads()
+        await listView.waitForPendingExpansionsForTesting()
+
+        let filteredNames = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(filteredNames == ["Alpha", "visible.txt"])
+    }
+
+    @MainActor
+    @Test("MainWindowController.resyncVisibleLocalPanes reloads expanded List View folders even when root entries are unchanged")
+    func mainWindowControllerResyncVisibleLocalPanesRefreshesExpandedListWhenRootUnchanged() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir(prefix: "gotoo-expand-resync")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let folderA = root.appendingPathComponent("Alpha", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        try Data("initial".utf8).write(to: folderA.appendingPathComponent("initial.txt"))
+        try Data("root".utf8).write(to: root.appendingPathComponent("root.txt"))
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+        state.updateSettings {
+            $0.showHiddenFiles = false
+            $0.customHiddenPatterns = []
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        await controller.waitForPendingDirectoryLoads()
+
+        let paneID = try #require(state.activePane?.id)
+        state.updatePane(id: paneID) { $0.viewMode = .list }
+        controller.navigatePane(paneID, to: root)
+        await controller.waitForPendingDirectoryLoads()
+
+        let listView = try #require(controller.workspaceGrid.paneView(for: paneID)?.browserView.listView)
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: false)
+        await listView.waitForPendingExpansionsForTesting()
+
+        let beforeNames = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(beforeNames == ["Alpha", "initial.txt", "root.txt"])
+
+        // Add a file inside expanded Alpha without modifying root entries
+        try Data("external".utf8).write(to: folderA.appendingPathComponent("external.txt"))
+        controller.resyncVisibleLocalPanes()
+        await controller.waitForPendingDirectoryLoads()
+        await listView.waitForPendingExpansionsForTesting()
+
+        let afterNames = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(afterNames == ["Alpha", "external.txt", "initial.txt", "root.txt"])
+    }
+
     // MARK: - 2. Background Folder Sizing (DirectorySizeCache, Sorting, Settings)
 
     @Test("UserSettings.calculateAllFolderSizes defaults to false and round-trips through Codable")

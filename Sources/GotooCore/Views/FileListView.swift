@@ -72,6 +72,9 @@ public final class FileListView: NSView {
     private var loadingFolderIDs: Set<String> = []
     private var expandedChildrenByParentID: [String: [FileEntry]] = [:]
     nonisolated(unsafe) private var childLoadTasks: [String: Task<Void, Never>] = [:]
+    private var childLoadTaskTokens: [String: UUID] = [:]
+    nonisolated(unsafe) private var expandedReloadTask: Task<Void, Never>?
+    private var expandedReloadToken: UUID = UUID()
     private var cachedFolderSizes: [String: Int64] = [:]
     nonisolated(unsafe) private var folderSizeTask: Task<Void, Never>?
     private var springLoadingState = SpringLoadingState<Int>()
@@ -156,6 +159,7 @@ public final class FileListView: NSView {
         for task in childLoadTasks.values {
             task.cancel()
         }
+        expandedReloadTask?.cancel()
         folderSizeTask?.cancel()
     }
 
@@ -444,6 +448,7 @@ public final class FileListView: NSView {
         lastInputEntries = newEntries
         lastEmptyMessage = emptyMessage
         finderCommentCache.removeAll()
+        pruneUnreachableExpansionState()
 
         let prevSelectedIDs = Set(selectedEntries.map(\.id))
         self.sortKey = sortKey
@@ -574,13 +579,153 @@ public final class FileListView: NSView {
     }
 
     private func resetExpansionState() {
+        expandedReloadToken = UUID()
+        expandedReloadTask?.cancel()
+        expandedReloadTask = nil
         for task in childLoadTasks.values {
             task.cancel()
         }
         childLoadTasks.removeAll()
+        childLoadTaskTokens.removeAll()
         expandedFolderIDs.removeAll()
         loadingFolderIDs.removeAll()
         expandedChildrenByParentID.removeAll()
+    }
+
+    private func pruneUnreachableExpansionState() {
+        guard !expandedFolderIDs.isEmpty || !expandedChildrenByParentID.isEmpty || !loadingFolderIDs.isEmpty || !childLoadTasks.isEmpty else {
+            return
+        }
+        var reachableIDs: Set<String> = []
+        var stack: [(entry: FileEntry, depth: Int)] = []
+        for root in lastInputEntries where Self.isExpandableDirectory(root) {
+            stack.append((root, 0))
+        }
+        while let current = stack.popLast() {
+            guard current.depth < Self.maxExpansionDepth, expandedFolderIDs.contains(current.entry.id) else {
+                continue
+            }
+            guard reachableIDs.insert(current.entry.id).inserted else { continue }
+            if let children = expandedChildrenByParentID[current.entry.id] {
+                for child in children where Self.isExpandableDirectory(child) {
+                    stack.append((child, current.depth + 1))
+                }
+            }
+        }
+
+        expandedFolderIDs = expandedFolderIDs.intersection(reachableIDs)
+        loadingFolderIDs = loadingFolderIDs.intersection(reachableIDs)
+        for id in Array(expandedChildrenByParentID.keys) where !reachableIDs.contains(id) {
+            expandedChildrenByParentID.removeValue(forKey: id)
+        }
+        for id in Array(childLoadTasks.keys) where !reachableIDs.contains(id) {
+            childLoadTasks[id]?.cancel()
+            childLoadTasks.removeValue(forKey: id)
+            childLoadTaskTokens.removeValue(forKey: id)
+        }
+    }
+
+    public func reloadExpandedFolders() {
+        expandedReloadToken = UUID()
+        let reloadToken = expandedReloadToken
+        expandedReloadTask?.cancel()
+        expandedReloadTask = nil
+
+        for task in childLoadTasks.values {
+            task.cancel()
+        }
+        childLoadTasks.removeAll()
+        childLoadTaskTokens.removeAll()
+        loadingFolderIDs.removeAll()
+
+        guard !expandedFolderIDs.isEmpty else {
+            expandedChildrenByParentID.removeAll()
+            return
+        }
+
+        let expectedDirectoryKey = currentDirectory.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString }
+        let initialExpandedIDs = expandedFolderIDs
+        let settings = AppState.shared.settings
+        let showHidden = settings.showHiddenFiles
+        let customPatterns = settings.customHiddenPatterns
+        let currentSortKey = sortKey
+        let currentSortAsc = sortAscending
+        let currentPlacement = folderPlacement
+
+        expandedReloadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.expandedReloadToken == reloadToken {
+                    self.expandedReloadTask = nil
+                }
+            }
+
+            var queue: [(entry: FileEntry, depth: Int)] = []
+            var visitedPaths: Set<String> = []
+            for root in self.lastInputEntries where Self.isExpandableDirectory(root) && self.expandedFolderIDs.contains(root.id) {
+                let stdPath = root.url.standardizedFileURL.path
+                if visitedPaths.insert(stdPath).inserted {
+                    queue.append((root, 0))
+                }
+            }
+
+            var updatedChildrenByParentID: [String: [FileEntry]] = [:]
+            var survivingExpandedIDs: Set<String> = []
+            var totalExpandedRows = 0
+
+            while !queue.isEmpty, !Task.isCancelled, totalExpandedRows < Self.maxExpandedRows {
+                let current = queue.removeFirst()
+                guard current.depth < Self.maxExpansionDepth, self.expandedFolderIDs.contains(current.entry.id) else {
+                    continue
+                }
+                let result = await FileService.loadEntriesResultAsync(
+                    at: current.entry.url,
+                    showHidden: showHidden,
+                    sortKey: currentSortKey,
+                    ascending: currentSortAsc,
+                    folderPlacement: currentPlacement,
+                    customHiddenPatterns: customPatterns
+                )
+                guard !Task.isCancelled, self.expandedReloadToken == reloadToken else { return }
+                let currentDirKey = self.currentDirectory.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString }
+                guard currentDirKey == expectedDirectoryKey else { return }
+                guard self.expandedFolderIDs.contains(current.entry.id) else { continue }
+
+                switch result {
+                case .success(let loaded):
+                    survivingExpandedIDs.insert(current.entry.id)
+                    updatedChildrenByParentID[current.entry.id] = loaded
+                    let remainingBudget = max(0, Self.maxExpandedRows - totalExpandedRows)
+                    totalExpandedRows += min(loaded.count, remainingBudget)
+
+                    if current.depth + 1 < Self.maxExpansionDepth, totalExpandedRows < Self.maxExpandedRows {
+                        for child in loaded where Self.isExpandableDirectory(child) && self.expandedFolderIDs.contains(child.id) {
+                            let stdPath = child.url.standardizedFileURL.path
+                            if visitedPaths.insert(stdPath).inserted {
+                                queue.append((child, current.depth + 1))
+                            }
+                        }
+                    }
+                case .failure:
+                    break
+                }
+            }
+
+            guard !Task.isCancelled, self.expandedReloadToken == reloadToken else { return }
+            let currentDirKey = self.currentDirectory.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString }
+            guard currentDirKey == expectedDirectoryKey else { return }
+
+            for staleID in initialExpandedIDs where !survivingExpandedIDs.contains(staleID) {
+                self.expandedFolderIDs.remove(staleID)
+                self.expandedChildrenByParentID.removeValue(forKey: staleID)
+            }
+            for (parentID, children) in updatedChildrenByParentID where self.expandedFolderIDs.contains(parentID) {
+                self.expandedChildrenByParentID[parentID] = children
+            }
+            self.pruneUnreachableExpansionState()
+            self.rebuildDisplayRows(preserveSelection: true)
+            self.syncFolderSizeCalculationsWithSettings()
+        }
     }
 
     private func currentExpandedRowCount() -> Int {
@@ -601,24 +746,22 @@ public final class FileListView: NSView {
     }
 
     private func collapseFolder(_ entry: FileEntry, recursive: Bool) {
-        if recursive {
-            var stack: [String] = [entry.id]
-            while let id = stack.popLast() {
+        var stack: [String] = [entry.id]
+        var visitedIDs: Set<String> = []
+        while let id = stack.popLast() {
+            guard visitedIDs.insert(id).inserted else { continue }
+            if recursive || id == entry.id {
                 expandedFolderIDs.remove(id)
-                loadingFolderIDs.remove(id)
-                childLoadTasks[id]?.cancel()
-                childLoadTasks.removeValue(forKey: id)
-                if let children = expandedChildrenByParentID[id] {
-                    for child in children where Self.isExpandableDirectory(child) {
-                        stack.append(child.id)
-                    }
+            }
+            loadingFolderIDs.remove(id)
+            childLoadTasks[id]?.cancel()
+            childLoadTasks.removeValue(forKey: id)
+            childLoadTaskTokens.removeValue(forKey: id)
+            if let children = expandedChildrenByParentID.removeValue(forKey: id) {
+                for child in children where Self.isExpandableDirectory(child) {
+                    stack.append(child.id)
                 }
             }
-        } else {
-            expandedFolderIDs.remove(entry.id)
-            loadingFolderIDs.remove(entry.id)
-            childLoadTasks[entry.id]?.cancel()
-            childLoadTasks.removeValue(forKey: entry.id)
         }
         rebuildDisplayRows(preserveSelection: true)
     }
@@ -629,13 +772,6 @@ public final class FileListView: NSView {
 
         let targetID = entry.id
         expandedFolderIDs.insert(targetID)
-
-        if !recursive, expandedChildrenByParentID[targetID] != nil {
-            loadingFolderIDs.remove(targetID)
-            rebuildDisplayRows(preserveSelection: true)
-            syncFolderSizeCalculationsWithSettings()
-            return
-        }
 
         let settings = AppState.shared.settings
         let showHidden = settings.showHiddenFiles
@@ -648,28 +784,16 @@ public final class FileListView: NSView {
         rebuildDisplayRows(preserveSelection: true)
 
         childLoadTasks[targetID]?.cancel()
+        let loadToken = UUID()
+        childLoadTaskTokens[targetID] = loadToken
         childLoadTasks[targetID] = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.loadingFolderIDs.remove(targetID)
-                self.childLoadTasks.removeValue(forKey: targetID)
-            }
-
-            if !recursive {
-                let loaded = await FileService.loadEntriesAsync(
-                    at: entry.url,
-                    showHidden: showHidden,
-                    sortKey: currentSortKey,
-                    ascending: currentSortAsc,
-                    folderPlacement: currentPlacement,
-                    customHiddenPatterns: customPatterns
-                )
-                guard !Task.isCancelled, self.expandedFolderIDs.contains(targetID) else { return }
-                self.expandedChildrenByParentID[targetID] = loaded
-                self.loadingFolderIDs.remove(targetID)
-                self.rebuildDisplayRows(preserveSelection: true)
-                self.syncFolderSizeCalculationsWithSettings()
-                return
+                if self.childLoadTaskTokens[targetID] == loadToken {
+                    self.loadingFolderIDs.remove(targetID)
+                    self.childLoadTasks.removeValue(forKey: targetID)
+                    self.childLoadTaskTokens.removeValue(forKey: targetID)
+                }
             }
 
             var queue: [(entry: FileEntry, depth: Int)] = [(entry, depth)]
@@ -679,38 +803,51 @@ public final class FileListView: NSView {
             while !queue.isEmpty, !Task.isCancelled, totalInserted < Self.maxExpandedRows {
                 let current = queue.removeFirst()
                 guard current.depth < Self.maxExpansionDepth else { continue }
-                let loaded: [FileEntry]
-                if let existing = self.expandedChildrenByParentID[current.entry.id] {
-                    loaded = existing
-                } else {
-                    loaded = await FileService.loadEntriesAsync(
-                        at: current.entry.url,
-                        showHidden: showHidden,
-                        sortKey: currentSortKey,
-                        ascending: currentSortAsc,
-                        folderPlacement: currentPlacement,
-                        customHiddenPatterns: customPatterns
-                    )
-                    guard !Task.isCancelled, self.expandedFolderIDs.contains(targetID) else { return }
+                let result = await FileService.loadEntriesResultAsync(
+                    at: current.entry.url,
+                    showHidden: showHidden,
+                    sortKey: currentSortKey,
+                    ascending: currentSortAsc,
+                    folderPlacement: currentPlacement,
+                    customHiddenPatterns: customPatterns
+                )
+                guard !Task.isCancelled, self.childLoadTaskTokens[targetID] == loadToken else { return }
+
+                switch result {
+                case .success(let loaded):
+                    guard self.expandedFolderIDs.contains(targetID) else { return }
                     self.expandedChildrenByParentID[current.entry.id] = loaded
-                }
 
-                let remainingBudget = max(0, Self.maxExpandedRows - totalInserted)
-                let counted = min(loaded.count, remainingBudget)
-                totalInserted += counted
+                    let remainingBudget = max(0, Self.maxExpandedRows - totalInserted)
+                    let counted = min(loaded.count, remainingBudget)
+                    totalInserted += counted
 
-                if current.depth + 1 < Self.maxExpansionDepth, totalInserted < Self.maxExpandedRows {
-                    for child in loaded where Self.isExpandableDirectory(child) {
-                        let stdPath = child.url.standardizedFileURL.path
-                        if visitedPaths.insert(stdPath).inserted {
-                            self.expandedFolderIDs.insert(child.id)
-                            queue.append((child, current.depth + 1))
+                    if current.depth + 1 < Self.maxExpansionDepth, totalInserted < Self.maxExpandedRows {
+                        for child in loaded where Self.isExpandableDirectory(child) {
+                            let shouldExpandChild = recursive || self.expandedFolderIDs.contains(child.id)
+                            guard shouldExpandChild else { continue }
+                            let stdPath = child.url.standardizedFileURL.path
+                            if visitedPaths.insert(stdPath).inserted {
+                                if recursive {
+                                    self.expandedFolderIDs.insert(child.id)
+                                }
+                                queue.append((child, current.depth + 1))
+                            }
                         }
+                    }
+                case .failure:
+                    self.expandedFolderIDs.remove(current.entry.id)
+                    self.expandedChildrenByParentID.removeValue(forKey: current.entry.id)
+                    if current.entry.id == targetID {
+                        self.loadingFolderIDs.remove(targetID)
+                        self.rebuildDisplayRows(preserveSelection: true)
+                        self.syncFolderSizeCalculationsWithSettings()
+                        return
                     }
                 }
             }
 
-            guard !Task.isCancelled, self.expandedFolderIDs.contains(targetID) else { return }
+            guard !Task.isCancelled, self.childLoadTaskTokens[targetID] == loadToken, self.expandedFolderIDs.contains(targetID) else { return }
             self.loadingFolderIDs.remove(targetID)
             self.rebuildDisplayRows(preserveSelection: true)
             self.syncFolderSizeCalculationsWithSettings()
@@ -827,10 +964,14 @@ public final class FileListView: NSView {
     }
 
     internal func waitForPendingExpansionsForTesting() async {
-        while !childLoadTasks.isEmpty {
+        while !childLoadTasks.isEmpty || expandedReloadTask != nil {
             let tasks = Array(childLoadTasks.values)
+            let reloadTask = expandedReloadTask
             for t in tasks {
                 await t.value
+            }
+            if let reloadTask {
+                await reloadTask.value
             }
         }
     }
