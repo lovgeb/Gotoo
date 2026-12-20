@@ -1826,7 +1826,7 @@ extension RemoteRecoveryAndSyncTests {
                 snapshot: nil,
                 isCancelled: { false }
             ) { _ in
-                Issue.record("Symlink escape should be rejected before invoking body")
+                _ = Issue.record("Symlink escape should be rejected before invoking body")
             }
         } catch {
             symlinkRejected = true
