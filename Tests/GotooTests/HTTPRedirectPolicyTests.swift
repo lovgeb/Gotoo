@@ -333,67 +333,58 @@ struct HTTPRedirectPolicyTests {
         #expect(blocked == nil)
     }
 
-    // MARK: - WebDAVSessionDelegate & StreamingTransferDelegate
+    // MARK: - WebDAVSessionDelegate
 
-    @Test("WebDAVSessionDelegate and StreamingTransferDelegate protect Basic Auth across downgrades and cross-origin redirects")
+    @Test("WebDAVSessionDelegate protects Basic Auth across downgrades and cross-origin redirects")
     func webDAVDelegatesRedirectPolicy() async {
-        let webdavDelegate = WebDAVSessionDelegate(host: "dav.example.com", allowInsecureTLS: false)
-        let streamingDelegate = StreamingTransferDelegate(
-            destinationURL: nil,
-            host: "dav.example.com",
-            allowInsecureTLS: false,
-            onProgress: nil
-        )
+        let delegate = WebDAVSessionDelegate(host: "dav.example.com", allowInsecureTLS: false)
 
         var original = URLRequest(url: URL(string: "https://dav.example.com/remote.php/dav/files/alice")!)
         original.setValue("Basic YWxpY2U6c2VjcmV0", forHTTPHeaderField: "Authorization")
 
-        let delegates: [any URLSessionTaskDelegate & Sendable] = [webdavDelegate, streamingDelegate]
-        for delegate in delegates {
-            // Same-origin trailing-slash redirect re-attaches Basic Auth when URLSession omits it
-            let sameOrigin = URLRequest(url: URL(string: "https://dav.example.com:443/remote.php/dav/files/alice/")!)
-            let sameOriginResult = await invokeRedirect(
-                delegate: delegate,
-                originalRequest: original,
-                statusCode: 301,
-                newRequest: sameOrigin
-            )
-            #expect(sameOriginResult?.value(forHTTPHeaderField: "Authorization") == "Basic YWxpY2U6c2VjcmV0")
+        // Same-origin trailing-slash redirect re-attaches Basic Auth when URLSession omits it
+        let sameOrigin = URLRequest(url: URL(string: "https://dav.example.com:443/remote.php/dav/files/alice/")!)
+        let sameOriginResult = await invokeRedirect(
+            delegate: delegate,
+            originalRequest: original,
+            statusCode: 301,
+            newRequest: sameOrigin
+        )
+        #expect(sameOriginResult?.value(forHTTPHeaderField: "Authorization") == "Basic YWxpY2U6c2VjcmV0")
 
-            // Same-host HTTPS -> HTTP downgrade must be rejected (nil)
-            let downgrade = URLRequest(url: URL(string: "http://dav.example.com/remote.php/dav/files/alice/")!)
-            let downgradeResult = await invokeRedirect(
-                delegate: delegate,
-                originalRequest: original,
-                statusCode: 302,
-                newRequest: downgrade
-            )
-            #expect(downgradeResult == nil)
+        // Same-host HTTPS -> HTTP downgrade must be rejected (nil)
+        let downgrade = URLRequest(url: URL(string: "http://dav.example.com/remote.php/dav/files/alice/")!)
+        let downgradeResult = await invokeRedirect(
+            delegate: delegate,
+            originalRequest: original,
+            statusCode: 302,
+            newRequest: downgrade
+        )
+        #expect(downgradeResult == nil)
 
-            // Same-host cross-port redirect must strip Authorization and not re-attach it
-            var crossPort = URLRequest(url: URL(string: "https://dav.example.com:8443/remote.php/dav/files/alice/")!)
-            crossPort.setValue("Basic YWxpY2U6c2VjcmV0", forHTTPHeaderField: "Authorization")
-            let crossPortResult = await invokeRedirect(
-                delegate: delegate,
-                originalRequest: original,
-                statusCode: 302,
-                newRequest: crossPort
-            )
-            #expect(crossPortResult != nil)
-            #expect(crossPortResult?.value(forHTTPHeaderField: "Authorization") == nil)
+        // Same-host cross-port redirect must strip Authorization and not re-attach it
+        var crossPort = URLRequest(url: URL(string: "https://dav.example.com:8443/remote.php/dav/files/alice/")!)
+        crossPort.setValue("Basic YWxpY2U6c2VjcmV0", forHTTPHeaderField: "Authorization")
+        let crossPortResult = await invokeRedirect(
+            delegate: delegate,
+            originalRequest: original,
+            statusCode: 302,
+            newRequest: crossPort
+        )
+        #expect(crossPortResult != nil)
+        #expect(crossPortResult?.value(forHTTPHeaderField: "Authorization") == nil)
 
-            // Cross-host redirect must strip Authorization and not re-attach it
-            var crossHost = URLRequest(url: URL(string: "https://evil.example.com/steal")!)
-            crossHost.setValue("Basic YWxpY2U6c2VjcmV0", forHTTPHeaderField: "Authorization")
-            let crossHostResult = await invokeRedirect(
-                delegate: delegate,
-                originalRequest: original,
-                statusCode: 302,
-                newRequest: crossHost
-            )
-            #expect(crossHostResult != nil)
-            #expect(crossHostResult?.value(forHTTPHeaderField: "Authorization") == nil)
-        }
+        // Cross-host redirect must strip Authorization and not re-attach it
+        var crossHost = URLRequest(url: URL(string: "https://evil.example.com/steal")!)
+        crossHost.setValue("Basic YWxpY2U6c2VjcmV0", forHTTPHeaderField: "Authorization")
+        let crossHostResult = await invokeRedirect(
+            delegate: delegate,
+            originalRequest: original,
+            statusCode: 302,
+            newRequest: crossHost
+        )
+        #expect(crossHostResult != nil)
+        #expect(crossHostResult?.value(forHTTPHeaderField: "Authorization") == nil)
     }
 
     // MARK: - Transport Session Delegate Wiring

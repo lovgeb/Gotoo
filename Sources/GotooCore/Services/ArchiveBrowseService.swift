@@ -67,8 +67,6 @@ public enum ArchiveKind: String, CaseIterable, Equatable, Hashable, Sendable {
             return false
         }
     }
-
-    public var usesTarBackend: Bool { isTarFamily || self == .sevenZ }
 }
 
 /// 仅驻留内存的会话级归档密码缓存（按窗口/窗格会话隔离，绝不落盘或写入日志）。
@@ -1012,65 +1010,6 @@ public enum ArchiveBrowseService {
             destination: destination,
             moveErrorAction: nil
         )
-    }
-
-    public static func extractAllAsync(
-        from archiveURL: URL,
-        to destination: URL,
-        password: String? = nil
-    ) async -> OpResult {
-        if Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
-        }
-        let context: ArchiveInputContext
-        switch prepareArchiveContext(for: archiveURL, password: password) {
-        case .success(let ctx):
-            context = ctx
-        case .failure(let err):
-            return .failure(err)
-        }
-
-        if case .failure(let safetyErr) = await validateSafeExtractionAsync(of: archiveURL, to: destination, password: context.password) {
-            return .failure(safetyErr)
-        }
-        if Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
-        }
-
-        let stagingResult: Result<URL, FileOpError> = await BlockingIOExecutor.run(qos: .userInitiated) {
-            prepareExtractionStaging(destination: destination, destinationErrorAction: "创建解压目标目录")
-        }
-        let stagingDir: URL
-        switch stagingResult {
-        case .success(let dir):
-            stagingDir = dir
-        case .failure(let err):
-            return .failure(err)
-        }
-        defer { try? FileManager.default.removeItem(at: stagingDir) }
-
-        let command: ArchiveCommandSpec
-        switch buildFullExtractCommand(archiveURL: archiveURL, stagingDir: stagingDir, password: context.password) {
-        case .success(let spec):
-            command = spec
-        case .failure(let err):
-            return .failure(err)
-        }
-
-        let output = await executeAsync(command)
-        if case .failure(let err) = decodeExtractAllOutput(
-            output,
-            archiveURL: archiveURL,
-            kind: context.kind,
-            passwordProvided: context.password != nil,
-            mapLaunchErrorWithFileOpError: false
-        ) {
-            return .failure(err)
-        }
-
-        return await BlockingIOExecutor.run(qos: .userInitiated) {
-            finalizeExtraction(stagingDir: stagingDir, archiveURL: archiveURL, destination: destination)
-        }
     }
 
     public static func children(of directoryPath: String, in allEntries: [ArchiveEntry]) -> [ArchiveEntry] {

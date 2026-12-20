@@ -204,12 +204,6 @@ public enum DiffToolService {
         return found
     }
 
-    public static func defaultTool(
-        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
-    ) -> DetectedDiffTool? {
-        detectInstalledTools(isExecutable: isExecutable).first
-    }
-
     public static func tokenizeCommandTemplate(_ template: String) -> Result<[String], DiffToolError> {
         var tokens: [String] = []
         var current = ""
