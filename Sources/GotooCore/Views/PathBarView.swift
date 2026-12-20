@@ -295,6 +295,8 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
                     onNavigate?(remoteURL)
                 } else if raw.hasPrefix("\(ArchiveLocationURL.scheme)://"), let archiveURL = URL(string: raw) {
                     onNavigate?(archiveURL)
+                } else if raw.hasPrefix("\(HomeLocationURL.scheme)://"), let homeURL = URL(string: raw) {
+                    onNavigate?(homeURL)
                 } else {
                     let expanded = (raw as NSString).expandingTildeInPath
                     if !expanded.isEmpty {
@@ -535,6 +537,23 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
                 scrollContainer.addSubview(btn)
                 segmentViews.append(btn)
             }
+            layoutSegments()
+            return
+        }
+
+        if HomeLocationURL.isHomeURL(url) {
+            let btn = SegmentButton(
+                title: HomeLocationURL.localizedTitle,
+                url: HomeLocationURL.startURL,
+                isLast: true,
+                hasSiblingMenu: false,
+                leadingSymbol: "sparkles.rectangle.stack",
+                leadingSymbolTint: AppState.shared.resolvedTheme.accent
+            )
+            btn.typographyTier = typographyTier
+            btn.onClick = { [weak self] target in self?.onNavigate?(target) }
+            scrollContainer.addSubview(btn)
+            segmentViews.append(btn)
             layoutSegments()
             return
         }

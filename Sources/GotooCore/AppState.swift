@@ -1799,7 +1799,11 @@ public final class AppState {
     @discardableResult
     public func addTab(url: URL? = nil, layout: PaneLayout = .single, activate: Bool = true) -> WindowTab {
         performBatch {
-            let targetURL = url ?? settings.panePath(at: 0, fallback: FileManager.default.homeDirectoryForCurrentUser)
+            let defaultURL =
+                settings.openHomeOnNewTab
+                ? HomeLocationURL.startURL
+                : settings.panePath(at: 0, fallback: FileManager.default.homeDirectoryForCurrentUser)
+            let targetURL = url ?? defaultURL
             var panes: [PaneState] = []
             for idx in 0..<layout.paneCount {
                 let pURL = idx == 0 ? targetURL : settings.panePath(at: idx, fallback: targetURL)
@@ -2069,10 +2073,12 @@ public final class AppState {
         for tIdx in tabs.indices {
             if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
                 let sourcePane = tabs[tIdx].panes[pIdx]
-                let targetURL = url ?? sourcePane.currentURL
+                let targetURL = url ?? (settings.openHomeOnNewTab ? HomeLocationURL.startURL : sourcePane.currentURL)
                 let newItem: PaneTabItem
                 if let url {
                     newItem = PaneTabItem(currentURL: url)
+                } else if settings.openHomeOnNewTab {
+                    newItem = PaneTabItem(currentURL: HomeLocationURL.startURL)
                 } else {
                     newItem = PaneTabItem(
                         currentURL: targetURL,
@@ -3561,7 +3567,19 @@ public final class AppState {
         let musicURL = home.appendingPathComponent("Music")
         let trashURL = home.appendingPathComponent(".Trash")
 
-        var favChildren: [SidebarNode] = [
+        var favChildren: [SidebarNode] = []
+        if settings.openHomeOnNewWindow || settings.openHomeOnNewTab {
+            favChildren.append(
+                SidebarNode(
+                    id: "loc-home-start",
+                    kind: .location,
+                    title: HomeLocationURL.localizedTitle,
+                    iconName: "sparkles.rectangle.stack",
+                    path: HomeLocationURL.startURL.absoluteString
+                )
+            )
+        }
+        favChildren.append(contentsOf: [
             SidebarNode(id: "loc-home", kind: .location, title: "主目录", iconName: "house.fill", path: home.path),
             SidebarNode(id: "loc-desktop", kind: .location, title: "桌面", iconName: "menubar.dock.rectangle", path: desktopURL.path),
             SidebarNode(id: "loc-docs", kind: .location, title: "文稿", iconName: "doc.fill", path: docsURL.path),
@@ -3570,7 +3588,7 @@ public final class AppState {
             SidebarNode(id: "loc-pictures", kind: .location, title: "图片", iconName: "photo.fill", path: picturesURL.path),
             SidebarNode(id: "loc-movies", kind: .location, title: "影片", iconName: "film.fill", path: moviesURL.path),
             SidebarNode(id: "loc-music", kind: .location, title: "音乐", iconName: "music.note", path: musicURL.path),
-        ]
+        ])
 
         var seenFavPaths = Set<String>([
             home.standardizedFileURL.path,

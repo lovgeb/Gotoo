@@ -969,6 +969,40 @@ public enum ArchiveLocationURL {
     }
 }
 
+public enum HomeLocationURL {
+    public static let scheme = "gotoo-home"
+    public static let startHost = "start"
+
+    public static let startURL: URL = make()
+
+    public static func make(section: String = startHost) -> URL {
+        let cleaned = section.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let host = cleaned.isEmpty ? startHost : cleaned
+        var comps = URLComponents()
+        comps.scheme = scheme
+        comps.host = host
+        if let url = comps.url {
+            return url
+        }
+        return URL(string: "\(scheme)://\(host)") ?? URL(fileURLWithPath: "/")
+    }
+
+    public static func parse(_ url: URL) -> String? {
+        guard url.scheme?.lowercased() == scheme else { return nil }
+        let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        guard !host.isEmpty else { return nil }
+        return host
+    }
+
+    public static func isHomeURL(_ url: URL) -> Bool {
+        parse(url) != nil
+    }
+
+    public static var localizedTitle: String {
+        GotooL10n.text("home.title", defaultValue: "Home")
+    }
+}
+
 public enum VolumeSpaceDisplayMode: String, CaseIterable, LegacyRawValueDecodable {
     case inline
     case usageBar
@@ -2201,6 +2235,9 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
 
     public var displayTitle: String {
         if let customTitle, !customTitle.isEmpty { return customTitle }
+        if HomeLocationURL.isHomeURL(currentURL) {
+            return HomeLocationURL.localizedTitle
+        }
         if activeCloudAccountID != nil {
             return cloudBreadcrumbs.last?.name ?? currentURL.lastPathComponent
         }
@@ -2352,6 +2389,10 @@ public struct PaneState: Identifiable, Sendable {
 
     public var isBrowsingArchive: Bool {
         activeArchiveURL != nil || ArchiveLocationURL.isArchiveURL(currentURL)
+    }
+
+    public var isShowingHome: Bool {
+        HomeLocationURL.isHomeURL(currentURL)
     }
 
     public var searchBackend: PaneSearchBackend {
@@ -2783,6 +2824,9 @@ public struct WindowTab: Identifiable, Sendable {
         }
         if active.isSearching && !active.searchQuery.isEmpty {
             return "搜索: \(active.searchQuery)"
+        }
+        if HomeLocationURL.isHomeURL(active.currentURL) {
+            return HomeLocationURL.localizedTitle
         }
         if active.activeCloudAccountID != nil {
             return active.cloudBreadcrumbs.last?.name ?? active.currentURL.lastPathComponent

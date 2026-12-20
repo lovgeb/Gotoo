@@ -410,6 +410,8 @@ public struct UserSettings: Codable, Sendable {
     public var tailscaleEmbeddedOutbound: Bool = true
 
     public var defaultViewMode: ViewMode = .list
+    public var openHomeOnNewWindow: Bool = false
+    public var openHomeOnNewTab: Bool = false
     public var sidebarWidth: Double = Double(DesignTokens.sidebarDefaultWidth)
     public var sidebarCompactRail: Bool = false
     public var previewWidth: Double = Double(DesignTokens.previewDefaultWidth)
@@ -478,7 +480,7 @@ public struct UserSettings: Codable, Sendable {
         case showTailscaleInSidebar, showSSHConfigHosts, sshDefaultUsername, sshPreferredUsernames, customTailscaleCLIPath
         case tailscaleConnectionMode, tailscaleEmbeddedEnabled, tailscaleEmbeddedHostname, tailscaleEmbeddedControlURL, tailscaleEmbeddedTags,
             tailscaleEmbeddedOutbound
-        case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, previewCompactWidth, showSidebar, showPreview, alwaysShowPaneHeaders,
+        case defaultViewMode, openHomeOnNewWindow, openHomeOnNewTab, sidebarWidth, sidebarCompactRail, previewWidth, previewCompactWidth, showSidebar, showPreview, alwaysShowPaneHeaders,
             bottomAIPanelHeight,
             bottomAIPanelMode
         case bookmarks, smartFolders, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths, savedServers, shortcutPreset,
@@ -598,6 +600,8 @@ public struct UserSettings: Codable, Sendable {
         tailscaleEmbeddedOutbound = try c.decodeIfPresent(Bool.self, forKey: .tailscaleEmbeddedOutbound) ?? true
 
         defaultViewMode = try c.decodeIfPresent(ViewMode.self, forKey: .defaultViewMode) ?? .list
+        openHomeOnNewWindow = try c.decodeIfPresent(Bool.self, forKey: .openHomeOnNewWindow) ?? false
+        openHomeOnNewTab = try c.decodeIfPresent(Bool.self, forKey: .openHomeOnNewTab) ?? false
         sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? Double(DesignTokens.sidebarDefaultWidth)
         sidebarCompactRail = try c.decodeIfPresent(Bool.self, forKey: .sidebarCompactRail) ?? false
         previewWidth = try c.decodeIfPresent(Double.self, forKey: .previewWidth) ?? Double(DesignTokens.previewDefaultWidth)

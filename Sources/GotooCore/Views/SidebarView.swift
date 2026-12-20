@@ -1490,7 +1490,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public func highlightMatching(path: String) {
         hasTemporaryFocusSelection = false
         selectedPath = path
-        let isVirtual = path.hasPrefix("\(CloudLocationURL.scheme)://")
+        let isVirtual =
+            path.hasPrefix("\(CloudLocationURL.scheme)://")
+            || path.hasPrefix("\(HomeLocationURL.scheme)://")
         let normalizedTarget = isVirtual ? path : URL(fileURLWithPath: path).standardizedFileURL.path
         isSuppressingSelectionCallback = true
         defer { isSuppressingSelectionCallback = false }
@@ -1499,8 +1501,11 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 node.kind != .section,
                 let p = node.path
             {
-                let candidate =
+                let isCandidateVirtual =
                     p.hasPrefix("\(CloudLocationURL.scheme)://")
+                    || p.hasPrefix("\(HomeLocationURL.scheme)://")
+                let candidate =
+                    isCandidateVirtual
                     ? p
                     : URL(fileURLWithPath: p).standardizedFileURL.path
                 if candidate == normalizedTarget {

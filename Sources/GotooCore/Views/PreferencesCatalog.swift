@@ -262,6 +262,36 @@ public enum PreferenceSearchIndex {
         ),
         PreferenceSearchEntry(
             pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.startup", defaultValue: "Home Start View"),
+            itemTitle: GotooL10n.text("prefs.general.startup.openHomeWindowTitle", defaultValue: "Open Home in New Windows"),
+            subtitle: GotooL10n.text(
+                "prefs.general.startup.openHomeWindowSub",
+                defaultValue: "Start new windows on the Home surface when no workspace is active (disabled by default to keep folder startup)"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.homeStart.keywords",
+                    defaultValue: "home,start,startup,new window,new tab,downloads,recents,disk"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.startup", defaultValue: "Home Start View"),
+            itemTitle: GotooL10n.text("prefs.general.startup.openHomeTabTitle", defaultValue: "Open Home in New Tabs"),
+            subtitle: GotooL10n.text(
+                "prefs.general.startup.openHomeTabSub",
+                defaultValue: "Open new tabs on the Home surface for quick search, recents, Downloads triage, and disk status"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.homeStart.keywords",
+                    defaultValue: "home,start,startup,new window,new tab,downloads,recents,disk"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
             sectionTitle: GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"),
             itemTitle: GotooL10n.text("prefs.search.general.inlineArchive.title", defaultValue: "Browse Archives Inline on Double-Click"),
             subtitle: GotooL10n.text(

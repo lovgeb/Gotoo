@@ -832,6 +832,8 @@ public final class ToolbarView: NSView {
                 upBtn.isEnabled = (pane.remotePath ?? "/") != "/"
             } else if pane.isBrowsingArchive {
                 upBtn.isEnabled = true
+            } else if pane.isShowingHome {
+                upBtn.isEnabled = false
             } else {
                 upBtn.isEnabled = pane.currentURL.path != "/"
             }

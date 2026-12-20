@@ -322,6 +322,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
             onNavigate?(remoteURL)
         } else if raw.hasPrefix("\(ArchiveLocationURL.scheme)://"), let archiveURL = URL(string: raw) {
             onNavigate?(archiveURL)
+        } else if raw.hasPrefix("\(HomeLocationURL.scheme)://"), let homeURL = URL(string: raw) {
+            onNavigate?(homeURL)
         } else if let serverID = activeServerID, raw.hasPrefix("/") {
             onNavigate?(RemoteLocationURL.make(serverID: serverID, remotePath: raw))
         } else {
