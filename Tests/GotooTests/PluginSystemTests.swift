@@ -3562,4 +3562,261 @@ struct PluginSystemTests {
         #expect(stoppedTask.receivedErrors.isEmpty)
         #expect(handler.pendingTaskCountForTesting == 0)
     }
+
+    @MainActor
+    @Test("PluginWebViewHost shows localized error overlay on missing entry URL and scheme errors, ignoring NSURLErrorCancelled")
+    func pluginHostOverlayMissingEntryAndSchemeErrors() throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-host-overlay-errors")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        // 1) Missing entry URL immediately displays localized error overlay with Reload button
+        let missingManifest = PluginManifest(
+            id: "com.gotoo.missingentry",
+            name: "Missing Entry",
+            version: "1.0.0",
+            kind: [.widget],
+            slots: [.rightPanelTab],
+            widget: nil
+        )
+        let missingPlugin = LoadedPlugin(
+            manifest: missingManifest,
+            rootURL: workspace,
+            source: .builtIn,
+            isEnabled: true
+        )
+        let missingHost = PluginWebViewHost(
+            plugin: missingPlugin,
+            hostContext: nil,
+            locale: "en",
+            frame: NSRect(x: 0, y: 0, width: 320, height: 480)
+        )
+        defer { missingHost.teardown() }
+
+        #expect(missingHost.loadState == .loadFailed(reason: .missingEntryURL))
+        let missingOverlay = missingHost.stateOverlayViewForTesting
+        #expect(!missingOverlay.isHidden)
+        #expect(missingOverlay.displayedTitle == GotooL10n.text("plugin.host.error.title", localeIdentifier: "en"))
+        #expect(missingOverlay.displayedMessage == GotooL10n.text("plugin.host.error.missingEntry.message", localeIdentifier: "en"))
+        #expect(!missingOverlay.reloadButtonForTesting.isHidden)
+
+        // 2) Valid plugin ignores NSURLErrorCancelled and WebKit frame load interrupted (102), but displays PluginSchemeHandler errors
+        let pluginDir = workspace.appendingPathComponent("valid-plugin", isDirectory: true)
+        try Self.writePluginFixture(at: pluginDir, id: "com.gotoo.overlayerrors", permissions: ["theme.read"])
+        let validManifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let validPlugin = LoadedPlugin(manifest: validManifest, rootURL: pluginDir, source: .builtIn, isEnabled: true)
+
+        let host = PluginWebViewHost(
+            plugin: validPlugin,
+            hostContext: nil,
+            locale: "en",
+            frame: NSRect(x: 0, y: 0, width: 320, height: 480)
+        )
+        defer { host.teardown() }
+        host.markInitialLoadFinishedForTesting()
+        #expect(host.loadState == .ready)
+        #expect(host.stateOverlayViewForTesting.isHidden)
+
+        let cancelledError = NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled, userInfo: nil)
+        host.webView(host.webView, didFailProvisionalNavigation: nil, withError: cancelledError)
+        #expect(host.loadState == .ready)
+        #expect(host.stateOverlayViewForTesting.isHidden)
+
+        let interruptedError = NSError(domain: "WebKitErrorDomain", code: 102, userInfo: nil)
+        host.webView(host.webView, didFailProvisionalNavigation: nil, withError: interruptedError)
+        #expect(host.loadState == .ready)
+        #expect(host.stateOverlayViewForTesting.isHidden)
+
+        let schemeError = NSError(
+            domain: PluginSchemeHandler.errorDomain,
+            code: 404,
+            userInfo: [NSLocalizedDescriptionKey: PluginSchemeError.resourceNotFound("ui/missing.html").localizedDescription]
+        )
+        host.webView(host.webView, didFailProvisionalNavigation: nil, withError: schemeError)
+        #expect(
+            host.loadState
+                == .loadFailed(
+                    reason: .schemeResourceFailure(
+                        localizedDetail: PluginSchemeError.resourceNotFound("ui/missing.html").localizedDescription
+                    )
+                )
+        )
+        #expect(!host.stateOverlayViewForTesting.isHidden)
+        #expect(host.stateOverlayViewForTesting.displayedMessage.contains("ui/missing.html"))
+
+        // 3) Raw sandbox paths or internal error domains are sanitized to generic localized copy
+        let leakingError = NSError(
+            domain: PluginSchemeHandler.errorDomain,
+            code: 500,
+            userInfo: [NSLocalizedDescriptionKey: "Failed to read /Users/test/Library/Application Support/plugin/index.html"]
+        )
+        host.webView(host.webView, didFail: nil, withError: leakingError)
+        #expect(host.loadState == .loadFailed(reason: .schemeResourceFailure(localizedDetail: nil)))
+        #expect(!host.stateOverlayViewForTesting.displayedMessage.contains("/Users/"))
+        #expect(host.stateOverlayViewForTesting.displayedMessage == GotooL10n.text("plugin.host.error.loadFailed.message", localeIdentifier: "en"))
+    }
+
+    @MainActor
+    @Test("PluginWebViewHost transitions to crash recovery on third termination within 10s and resets on Reload")
+    func pluginHostCrashRecoveryAndReloadRouting() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-host-crash-recovery")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let pluginDir = workspace.appendingPathComponent("calc", isDirectory: true)
+        try Self.writePluginFixture(at: pluginDir, id: "com.gotoo.crashrecovery", permissions: ["theme.read"])
+        let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let loaded = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .builtIn, isEnabled: true)
+
+        let previewPanel = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 320, height: 480))
+        let terminalPanel = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 320, height: 480))
+        let container = RightPanelContainerView(
+            previewPanel: previewPanel,
+            terminalPanel: terminalPanel,
+            frame: NSRect(x: 0, y: 0, width: 320, height: 480)
+        )
+        defer {
+            WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = nil
+            container.teardownAllPluginHosts()
+        }
+
+        container.syncPlugins([loaded], pluginSystemSettings: PluginSystemSettings(), notifyOnFallback: false)
+        #expect(container.showPlugin(id: loaded.id, notify: false))
+        let host = try #require(container.activePluginWebViewHost)
+        host.loadingOverlayDelayNanosecondsForTesting = 0
+
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+        host.currentDateProviderForTesting = { fixedNow }
+
+        // Crash 1 & 2 within 10s -> auto-reload with crash-recovery loading state
+        host.webViewWebContentProcessDidTerminate(host.webView)
+        #expect(host.crashReloadTimestampCountForTesting == 1)
+        #expect(host.loadState == .loading(isCrashRecovery: true))
+        #expect(!host.stateOverlayViewForTesting.isHidden)
+
+        host.webViewWebContentProcessDidTerminate(host.webView)
+        #expect(host.crashReloadTimestampCountForTesting == 2)
+        #expect(host.loadState == .loading(isCrashRecovery: true))
+
+        // Crash 3 within 10s -> pauses auto-reload and displays crash recovery overlay
+        host.webViewWebContentProcessDidTerminate(host.webView)
+        #expect(host.crashReloadTimestampCountForTesting == 2)
+        #expect(host.loadState == .crashedRepeatedly)
+        #expect(!host.stateOverlayViewForTesting.isHidden)
+        #expect(!host.stateOverlayViewForTesting.reloadButtonForTesting.isHidden)
+
+        // When unsaved bound file edits exist, clicking Reload routes through RightPanelContainerView.reloadActivePluginIfNeeded()
+        host.bridgeHandler.updateDirtyState(
+            PluginDirtyState(
+                isDirty: true,
+                dirtyFiles: ["/tmp/budget.calc.md"],
+                activeFilePath: "/tmp/budget.calc.md",
+                activeFileName: "budget.calc.md"
+            )
+        )
+        var dirtyGuardPrompted = false
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, _, _, _, _ in
+            dirtyGuardPrompted = true
+            return .cancel
+        }
+        host.stateOverlayViewForTesting.triggerReloadForTesting()
+        await container.pendingDirtyPluginGuardTaskForTesting?.value
+        #expect(dirtyGuardPrompted)
+        #expect(host.loadState == .crashedRepeatedly)
+        #expect(host.crashReloadTimestampCountForTesting == 2)
+
+        // Clicking Reload when clean resets crashReloadTimestamps, hides crash card, and reloads
+        host.bridgeHandler.updateDirtyState(PluginDirtyState())
+        host.loadingOverlayDelayNanosecondsForTesting = 150_000_000
+        host.stateOverlayViewForTesting.triggerReloadForTesting()
+        #expect(host.crashReloadTimestampCountForTesting == 0)
+        #expect(host.loadState == .loading(isCrashRecovery: false))
+        #expect(host.stateOverlayViewForTesting.isHidden)
+    }
+
+    @MainActor
+    @Test("PluginHostStateOverlayView adapts narrow widths (<246pt), strokes, themes, locales, and keyboard focus")
+    func pluginHostOverlayNarrowLayoutThemeLocaleAndFocus() throws {
+        _ = NSApplication.shared
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-host-overlay-layout")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let missingManifest = PluginManifest(
+            id: "com.gotoo.narrowoverlay",
+            name: "Narrow Overlay",
+            version: "1.0.0",
+            kind: [.widget],
+            slots: [.rightPanelTab],
+            widget: nil
+        )
+        let plugin = LoadedPlugin(manifest: missingManifest, rootURL: workspace, source: .builtIn, isEnabled: true)
+        let defaultTheme = ResolvedTheme.resolve(preset: .classic, isDark: false, increasedContrast: false)
+        let increasedContrastTheme = ResolvedTheme.resolve(preset: .classic, isDark: true, increasedContrast: true)
+
+        let host = PluginWebViewHost(
+            plugin: plugin,
+            hostContext: nil,
+            theme: defaultTheme,
+            locale: "en",
+            frame: NSRect(x: 0, y: 0, width: DesignTokens.previewCompactMinWidth, height: 480)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: -2000, y: -2000, width: DesignTokens.previewCompactMinWidth, height: 480),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        defer {
+            host.teardown()
+            window.orderOut(nil)
+        }
+
+        let overlay = host.stateOverlayViewForTesting
+        let card = overlay.cardViewForTesting
+        let reloadBtn = overlay.reloadButtonForTesting
+
+        // 1) Narrow 208pt and 220pt widths switch Reload button to icon-only with tooltip & zero horizontal overflow
+        for narrowWidth in [DesignTokens.previewCompactMinWidth, DesignTokens.previewMinWidth] {
+            window.setContentSize(NSSize(width: narrowWidth, height: 480))
+            host.frame = NSRect(x: 0, y: 0, width: narrowWidth, height: 480)
+            host.layoutSubtreeIfNeeded()
+
+            #expect(overlay.isReloadButtonCompactIconOnly == true)
+            #expect(reloadBtn.toolTip == GotooL10n.text("plugin.host.action.reloadTooltip", localeIdentifier: "en"))
+            #expect(card.frame.minX >= 0)
+            #expect(card.frame.maxX <= overlay.bounds.width)
+            #expect(reloadBtn.frame.minX >= 0)
+            #expect(reloadBtn.frame.maxX <= card.bounds.width)
+        }
+
+        // 2) Wide 320pt restores full-text Reload pill button
+        window.setContentSize(NSSize(width: 320, height: 480))
+        host.frame = NSRect(x: 0, y: 0, width: 320, height: 480)
+        host.layoutSubtreeIfNeeded()
+        #expect(overlay.isReloadButtonCompactIconOnly == false)
+        #expect(card.frame.maxX <= overlay.bounds.width)
+        #expect(reloadBtn.frame.maxX <= card.bounds.width)
+
+        // 3) Guardrail #5 stroke widths: error card uses strokeRegular (1.0pt); loading card uses strokeHairline (0.5pt) in default contrast and strokeRegular in increased contrast
+        #expect(card.borderWidth == DesignTokens.strokeRegular)
+
+        overlay.update(state: .loading(isCrashRecovery: false))
+        #expect(card.borderWidth == DesignTokens.strokeHairline)
+        host.applyTheme(increasedContrastTheme, settings: AppState.shared.settings)
+        #expect(card.borderWidth == DesignTokens.strokeRegular)
+
+        // Restore error state and verify dynamic locale & theme updates without reopening
+        overlay.update(state: .loadFailed(reason: .missingEntryURL))
+        host.applyLocale("zh-Hans")
+        #expect(overlay.displayedTitle == GotooL10n.text("plugin.host.error.title", localeIdentifier: "zh-Hans"))
+        #expect(overlay.displayedMessage == GotooL10n.text("plugin.host.error.missingEntry.message", localeIdentifier: "zh-Hans"))
+        #expect(reloadBtn.title == GotooL10n.text("plugin.host.action.reload", localeIdentifier: "zh-Hans"))
+        #expect(reloadBtn.toolTip == GotooL10n.text("plugin.host.action.reloadTooltip", localeIdentifier: "zh-Hans"))
+
+        host.applyLocale("en")
+        #expect(overlay.displayedTitle == GotooL10n.text("plugin.host.error.title", localeIdentifier: "en"))
+
+        // 4) Keyboard focus routes to the primary Reload button when overlay is visible
+        host.focusWebView()
+        #expect(window.firstResponder === reloadBtn)
+    }
 }
