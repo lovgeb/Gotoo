@@ -427,6 +427,266 @@ struct ExpandableListAndSpringLoadingTests {
             cachedDirectorySizes: cachedSizes
         )
         #expect(desc.map(\.name) == ["Big", "Small", "Uncalculated"])
+
+        // Empty cachedDirectorySizes skips dictionary lookups and falls back to tie-break order
+        let emptyCacheSorted = FileService.sortEntries(
+            [bigEntry, smallEntry],
+            by: .size,
+            ascending: true,
+            folderPlacement: .top,
+            cachedDirectorySizes: [:]
+        )
+        #expect(emptyCacheSorted.map(\.name) == ["Big", "Small"])
+    }
+
+    @Test("DirectorySizeCache.cachedSizes returns valid warm hits, invalidates modified folders, and skips misses")
+    func directorySizeCacheBatchLookup() async throws {
+        let root = try makeTempDir(prefix: "gotoo-size-batch-cache")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dirA = root.appendingPathComponent("A", isDirectory: true)
+        let dirB = root.appendingPathComponent("B", isDirectory: true)
+        let dirC = root.appendingPathComponent("C", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirC, withIntermediateDirectories: true)
+        try Data(repeating: 0x41, count: 128).write(to: dirA.appendingPathComponent("a.bin"))
+        try Data(repeating: 0x42, count: 256).write(to: dirB.appendingPathComponent("b.bin"))
+        try Data(repeating: 0x43, count: 512).write(to: dirC.appendingPathComponent("c.bin"))
+
+        let tracker = ConcurrencyTracker()
+        let cache = DirectorySizeCache(maxConcurrentScans: 2, maxCachedEntries: 16) { url, isCancelled in
+            tracker.enter()
+            defer { tracker.exit() }
+            return FileService.calculateDirectorySize(at: url, isCancelled: isCancelled)
+        }
+
+        _ = await cache.size(for: dirA)
+        _ = await cache.size(for: dirB)
+        #expect(tracker.callCount == 2)
+
+        // Mutating dirB's modification date must invalidate it during batch lookup
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(60)],
+            ofItemAtPath: dirB.path
+        )
+
+        let hits = await cache.cachedSizes(for: [dirA, dirB, dirC, dirA])
+        #expect(hits.count == 1)
+        #expect(hits[dirA.standardizedFileURL.path]?.bytes == 128)
+        #expect(hits[dirB.standardizedFileURL.path] == nil)
+        #expect(hits[dirC.standardizedFileURL.path] == nil)
+        #expect(tracker.callCount == 2)
+    }
+
+    @MainActor
+    @Test("FileListView prefills warm DirectorySizeCache hits in a single table update")
+    func fileListWarmCacheHitsUseSingleBatchUpdate() async throws {
+        _ = NSApplication.shared
+        let previousSetting = AppState.shared.settings.calculateAllFolderSizes
+        AppState.shared.updateSettings { $0.calculateAllFolderSizes = true }
+        defer {
+            AppState.shared.updateSettings { $0.calculateAllFolderSizes = previousSetting }
+        }
+
+        let root = try makeTempDir(prefix: "gotoo-warm-batch")
+        let other = try makeTempDir(prefix: "gotoo-warm-other")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: other)
+        }
+
+        let folderCount = 8
+        var folderURLs: [URL] = []
+        for idx in 0..<folderCount {
+            let folder = root.appendingPathComponent(String(format: "Folder%02d", idx), isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(repeating: 0x55, count: (idx + 1) * 1024).write(to: folder.appendingPathComponent("payload.bin"))
+            folderURLs.append(folder)
+        }
+
+        let tracker = ConcurrencyTracker()
+        let cache = DirectorySizeCache(maxConcurrentScans: 2, maxCachedEntries: 64) { url, isCancelled in
+            tracker.enter()
+            defer { tracker.exit() }
+            return FileService.calculateDirectorySize(at: url, isCancelled: isCancelled)
+        }
+        for url in folderURLs {
+            _ = await cache.size(for: url)
+        }
+        #expect(tracker.callCount == folderCount)
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 720, height: 420))
+        listView.folderSizeCacheForTesting = cache
+        listView.currentDirectory = root
+        let entries = FileService.loadEntries(at: root, showHidden: false, sortKey: .size, ascending: false, folderPlacement: .top)
+        listView.setEntries(entries, sortKey: .size, ascending: false, groupBy: .none, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+
+        let rebuildsBeforeSizeSort = listView.rebuildDisplayRowsCountForTesting
+        await listView.waitForPendingFolderSizesForTesting()
+        let rebuildsForWarmSizeSort = listView.rebuildDisplayRowsCountForTesting - rebuildsBeforeSizeSort
+
+        #expect(rebuildsForWarmSizeSort == 1)
+        #expect(tracker.callCount == folderCount)
+        #expect(listView.displayRowMetadataForTesting(at: 0)?.entry.name == "Folder07")
+        #expect(listView.displayRowMetadataForTesting(at: folderCount - 1)?.entry.name == "Folder00")
+        for row in 0..<folderCount {
+            #expect(listView.formattedSizeTextForTesting(at: row) != "—")
+        }
+
+        // Revisit the same directory under .name sort -> single batched size-column reload, zero full rebuilds
+        listView.currentDirectory = other
+        listView.currentDirectory = root
+        let nameEntries = FileService.loadEntries(at: root, showHidden: false, sortKey: .name, ascending: true, folderPlacement: .top)
+        listView.setEntries(nameEntries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        let rebuildsBeforeNameSort = listView.rebuildDisplayRowsCountForTesting
+        let reloadsBeforeNameSort = listView.sizeColumnReloadCountForTesting
+        await listView.waitForPendingFolderSizesForTesting()
+
+        #expect(listView.rebuildDisplayRowsCountForTesting == rebuildsBeforeNameSort)
+        #expect(listView.sizeColumnReloadCountForTesting - reloadsBeforeNameSort == 1)
+        #expect(tracker.callCount == folderCount)
+        for row in 0..<folderCount {
+            #expect(listView.formattedSizeTextForTesting(at: row) != "—")
+        }
+    }
+
+    @MainActor
+    @Test("FileListView coalesces streaming folder size updates into bounded batches with deterministic final flush")
+    func fileListCoalescesStreamingFolderSizeUpdates() async throws {
+        _ = NSApplication.shared
+        let previousSetting = AppState.shared.settings.calculateAllFolderSizes
+        AppState.shared.updateSettings { $0.calculateAllFolderSizes = true }
+        defer {
+            AppState.shared.updateSettings { $0.calculateAllFolderSizes = previousSetting }
+        }
+
+        let root = try makeTempDir(prefix: "gotoo-stream-batch")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let folderCount = 10
+        for idx in 0..<folderCount {
+            let folder = root.appendingPathComponent(String(format: "Dir%02d", idx), isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let byteCount = (folderCount - idx) * 2048
+            try Data(repeating: 0x33, count: byteCount).write(to: folder.appendingPathComponent("data.bin"))
+        }
+
+        let cache = DirectorySizeCache(maxConcurrentScans: 2, maxCachedEntries: 64) { url, isCancelled in
+            if !isCancelled() {
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+            return FileService.calculateDirectorySize(at: url, isCancelled: isCancelled)
+        }
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 720, height: 420))
+        listView.folderSizeCacheForTesting = cache
+        listView.folderSizeFlushIntervalNanosecondsForTesting = 150_000_000
+        listView.currentDirectory = root
+        let entries = FileService.loadEntries(at: root, showHidden: false, sortKey: .size, ascending: true, folderPlacement: .top)
+        listView.setEntries(entries, sortKey: .size, ascending: true, groupBy: .none, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+
+        let rebuildsBeforeStreaming = listView.rebuildDisplayRowsCountForTesting
+        await listView.waitForPendingFolderSizesForTesting()
+        let streamingRebuilds = listView.rebuildDisplayRowsCountForTesting - rebuildsBeforeStreaming
+
+        // Unbatched baseline would trigger 1 rebuild per folder (10); coalescing must keep this strictly lower
+        #expect(streamingRebuilds >= 1)
+        #expect(streamingRebuilds < folderCount)
+
+        // Final flush must deterministically leave all rows populated and sorted ascending by size
+        #expect(listView.displayRowMetadataForTesting(at: 0)?.entry.name == "Dir09")
+        #expect(listView.displayRowMetadataForTesting(at: folderCount - 1)?.entry.name == "Dir00")
+        for row in 0..<folderCount {
+            #expect(listView.formattedSizeTextForTesting(at: row) != "—")
+        }
+    }
+
+    @MainActor
+    @Test("FileListView preserves selection and expanded child rows under size sort and cancels stale updates on directory switch")
+    func fileListPreservesSelectionExpansionAndCancelsOnDirectorySwitch() async throws {
+        _ = NSApplication.shared
+        let previousSetting = AppState.shared.settings.calculateAllFolderSizes
+        AppState.shared.updateSettings { $0.calculateAllFolderSizes = false }
+        defer {
+            AppState.shared.updateSettings { $0.calculateAllFolderSizes = previousSetting }
+        }
+
+        let root = try makeTempDir(prefix: "gotoo-size-preserve")
+        let other = try makeTempDir(prefix: "gotoo-size-other")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: other)
+        }
+
+        let smallDir = root.appendingPathComponent("ASmall", isDirectory: true)
+        let mediumDir = root.appendingPathComponent("BMedium", isDirectory: true)
+        let largeDir = root.appendingPathComponent("CLarge", isDirectory: true)
+        try FileManager.default.createDirectory(at: smallDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: mediumDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: largeDir, withIntermediateDirectories: true)
+        try Data(repeating: 0x01, count: 512).write(to: smallDir.appendingPathComponent("s.bin"))
+        let nestedFile = mediumDir.appendingPathComponent("nested.txt")
+        try Data(repeating: 0x02, count: 4096).write(to: nestedFile)
+        try Data(repeating: 0x03, count: 16_384).write(to: largeDir.appendingPathComponent("l.bin"))
+
+        let cache = DirectorySizeCache(maxConcurrentScans: 2, maxCachedEntries: 32) { url, isCancelled in
+            if !isCancelled() {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            return FileService.calculateDirectorySize(at: url, isCancelled: isCancelled)
+        }
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 720, height: 420))
+        listView.folderSizeCacheForTesting = cache
+        listView.currentDirectory = root
+        let entries = FileService.loadEntries(at: root, showHidden: false, sortKey: .name, ascending: true, folderPlacement: .top)
+        listView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+
+        // Expand BMedium (row 1) and select its nested child before enabling folder size calculations
+        listView.toggleFolderExpansionForTesting(at: 1, recursive: false)
+        await listView.waitForPendingExpansionsForTesting()
+        listView.selectURLs([nestedFile])
+        #expect(listView.selectedEntries.map(\.name) == ["nested.txt"])
+
+        AppState.shared.updateSettings { $0.calculateAllFolderSizes = true }
+        let sizeEntries = FileService.loadEntries(at: root, showHidden: false, sortKey: .size, ascending: false, folderPlacement: .top)
+        listView.setEntries(sizeEntries, sortKey: .size, ascending: false, groupBy: .none, folderPlacement: .top)
+        await listView.waitForPendingFolderSizesForTesting()
+
+        // Descending size order: CLarge (0), BMedium (1, expanded), nested.txt (2, depth 1), ASmall (3)
+        #expect(listView.displayRowCountForTesting == 4)
+        #expect(listView.displayRowMetadataForTesting(at: 0)?.entry.name == "CLarge")
+        let mediumMeta = try #require(listView.displayRowMetadataForTesting(at: 1))
+        #expect(mediumMeta.entry.name == "BMedium")
+        #expect(mediumMeta.isExpanded == true)
+        let nestedMeta = try #require(listView.displayRowMetadataForTesting(at: 2))
+        #expect(nestedMeta.entry.name == "nested.txt")
+        #expect(nestedMeta.depth == 1)
+        #expect(listView.displayRowMetadataForTesting(at: 3)?.entry.name == "ASmall")
+        #expect(listView.selectedEntries.map(\.name) == ["nested.txt"])
+
+        // Switching directory cancels in-flight size calculations and pending flushes
+        let slowCache = DirectorySizeCache(maxConcurrentScans: 2, maxCachedEntries: 32) { url, isCancelled in
+            if !isCancelled() {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            return FileService.calculateDirectorySize(at: url, isCancelled: isCancelled)
+        }
+        listView.folderSizeCacheForTesting = slowCache
+        listView.currentDirectory = other
+        listView.setEntries([], sortKey: .size, ascending: false, groupBy: .none, folderPlacement: .top)
+        listView.currentDirectory = root
+        listView.setEntries(sizeEntries, sortKey: .size, ascending: false, groupBy: .none, folderPlacement: .top)
+        listView.currentDirectory = other
+        listView.setEntries([], sortKey: .size, ascending: false, groupBy: .none, folderPlacement: .top)
+        let rebuildsAfterSwitch = listView.rebuildDisplayRowsCountForTesting
+        await listView.waitForPendingFolderSizesForTesting()
+        #expect(listView.displayRowCountForTesting == 0)
+        #expect(listView.rebuildDisplayRowsCountForTesting == rebuildsAfterSwitch)
     }
 
     // MARK: - 3. System-Native Spring-Loading
