@@ -965,14 +965,21 @@ public final class FileContextMenu: NSObject {
             permSub.autoenablesItems = false
             let aiSettings = AppState.shared.settings.ai
             let explicitRule = aiSettings.explicitPathPermissionRule(forPath: targetFolderURL.path)
-            let globalDefaultTitle =
-                (aiSettings.privacyMode == .hybridOptIn)
-                ? GotooL10n.text("prefs.ai.privacyAuthorizedCloud", defaultValue: "Authorized Cloud")
-                : GotooL10n.text("prefs.ai.privacyLocalOnly", defaultValue: "Local Only")
+            let effectiveDetails = AIPathPermissionFormatter.resolve(for: targetFolderURL, settings: aiSettings)
+            let fallbackDetails = AIPathPermissionFormatter.fallback(for: targetFolderURL, settings: aiSettings)
+
+            let summaryItem = NSMenuItem(
+                title: AIPathPermissionFormatter.effectiveMenuHeaderTitle(for: effectiveDetails),
+                action: nil,
+                keyEquivalent: ""
+            )
+            summaryItem.isEnabled = false
+            permSub.addItem(summaryItem)
+            permSub.addItem(.separator())
 
             let allowCloudItem = add(
                 permSub,
-                GotooL10n.text("contextMenu.aiPathPermission.allowCloud", defaultValue: "Allow Cloud AI"),
+                AIPathPermissionFormatter.policyTitle(for: .allowCloud),
                 #selector(actSetAIPathAllowCloud(_:)),
                 enabled: enabled
             )
@@ -981,24 +988,21 @@ public final class FileContextMenu: NSObject {
 
             let localOnlyItem = add(
                 permSub,
-                GotooL10n.text("contextMenu.aiPathPermission.localOnly", defaultValue: "Local AI Only"),
+                AIPathPermissionFormatter.policyTitle(for: .localOnly),
                 #selector(actSetAIPathLocalOnly(_:)),
                 enabled: enabled
             )
             localOnlyItem.representedObject = targetFolderURL
             localOnlyItem.state = (explicitRule?.permission == .localOnly) ? .on : .off
 
-            let followGlobalItem = add(
+            let fallbackItem = add(
                 permSub,
-                String(
-                    format: GotooL10n.text("contextMenu.aiPathPermission.followGlobal", defaultValue: "Follow Global Policy (%@)"),
-                    globalDefaultTitle
-                ),
+                AIPathPermissionFormatter.fallbackMenuItemTitle(for: fallbackDetails),
                 #selector(actClearAIPathPermission(_:)),
                 enabled: enabled
             )
-            followGlobalItem.representedObject = targetFolderURL
-            followGlobalItem.state = (explicitRule == nil) ? .on : .off
+            fallbackItem.representedObject = targetFolderURL
+            fallbackItem.state = (explicitRule == nil) ? .on : .off
 
             permSub.addItem(.separator())
             add(
