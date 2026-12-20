@@ -760,9 +760,11 @@ struct SyncedBrowsingAndFolderSyncTests {
 
         // Mid-scan predicate cancellation
         let counter = AtomicCheckCounter()
-        let midCancelled = try await endpoint.listSnapshots(options: options, isCancelled: {
-            counter.incrementAndGet() > 3
-        })
+        let midCancelled = try await endpoint.listSnapshots(
+            options: options,
+            isCancelled: {
+                counter.incrementAndGet() > 3
+            })
         #expect(midCancelled.isEmpty)
 
         // Pre-cancelled Swift Task returns empty without scanning
@@ -782,9 +784,11 @@ struct SyncedBrowsingAndFolderSyncTests {
         let (readyStream, readyContinuation) = AsyncStream<Void>.makeStream()
         let midCancelTask = Task {
             for await _ in readyStream { break }
-            return try await endpoint.listSnapshots(options: options, isCancelled: {
-                trigger.onCheck()
-            })
+            return try await endpoint.listSnapshots(
+                options: options,
+                isCancelled: {
+                    trigger.onCheck()
+                })
         }
         trigger.attach(midCancelTask)
         readyContinuation.yield()
