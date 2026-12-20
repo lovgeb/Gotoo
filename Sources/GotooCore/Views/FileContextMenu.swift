@@ -73,6 +73,7 @@ public final class FileContextMenu: NSObject {
         case emptyTrash
         case refresh
         case addBookmark
+        case editFolderNote
         case sortBy(SortKey)
         case setSortAscending(Bool)
         case setGroupBy(GroupByKey)
@@ -571,6 +572,12 @@ public final class FileContextMenu: NSObject {
                 GotooL10n.text("contextMenu.addBookmark", defaultValue: "Add Current Folder to Bookmarks"),
                 #selector(actAddBookmark),
                 enabled: directory != nil
+            )
+            add(
+                menu,
+                GotooL10n.text("contextMenu.folderNote", defaultValue: "Folder Note…"),
+                #selector(actEditFolderNote),
+                enabled: directory?.isFileURL == true
             )
 
             menu.addItem(.separator())
@@ -1506,6 +1513,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actNewFile() { onAction?(.newFile) }
     @objc private func actRefresh() { onAction?(.refresh) }
     @objc private func actAddBookmark() { onAction?(.addBookmark) }
+    @objc private func actEditFolderNote() { onAction?(.editFolderNote) }
     @objc private func actToggleDualPane() { onAction?(.toggleDualPane) }
     @objc private func actDetachPaneToTab() { onAction?(.detachPaneToTab) }
     @objc private func actDetachPaneToNewWindow() { onAction?(.detachPaneToNewWindow) }

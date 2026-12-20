@@ -1949,6 +1949,7 @@ public final class AppState {
                     backStack: preserveHistory ? item.backStack : [],
                     forwardStack: preserveHistory ? item.forwardStack : [],
                     customTitle: item.customTitle,
+                    tintColor: item.tintColor,
                     activeServerID: item.activeServerID,
                     remotePath: item.remotePath,
                     activeCloudAccountID: item.activeCloudAccountID,
@@ -1986,6 +1987,7 @@ public final class AppState {
         let copiedActivePaneID = idMap[src.activePaneID] ?? copiedPanes.first?.id
         return WindowTab(
             customTitle: src.customTitle,
+            tintColor: src.tintColor,
             isPinned: clearPin ? false : src.isPinned,
             layout: src.layout,
             panes: copiedPanes,
@@ -2355,6 +2357,54 @@ public final class AppState {
                 let curIdx = paneTabs.firstIndex(where: { $0.id == tabs[tIdx].panes[pIdx].activePaneTabID }) ?? 0
                 let nextIdx = (curIdx + step + paneTabs.count) % paneTabs.count
                 return selectPaneTab(id: paneTabs[nextIdx].id, inPane: targetPaneID)
+            }
+        }
+        return false
+    }
+
+    public func renameTab(id: UUID, title: String?) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let normalized = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved: String? = (normalized?.isEmpty == false) ? normalized : nil
+        guard tabs[idx].customTitle != resolved else { return }
+        tabs[idx].customTitle = resolved
+        emit(.tabs)
+    }
+
+    public func setTabTint(id: UUID, tintColor: TabTintColor?) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        guard tabs[idx].tintColor != tintColor else { return }
+        tabs[idx].tintColor = tintColor
+        emit(.tabs)
+    }
+
+    @discardableResult
+    public func renamePaneTab(id paneTabID: UUID, inPane paneID: UUID, title: String?) -> Bool {
+        let normalized = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved: String? = (normalized?.isEmpty == false) ? normalized : nil
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }),
+                let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID })
+            {
+                guard tabs[tIdx].panes[pIdx].paneTabs[itemIdx].customTitle != resolved else { return true }
+                tabs[tIdx].panes[pIdx].paneTabs[itemIdx].customTitle = resolved
+                emit(.tabs)
+                return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func setPaneTabTint(id paneTabID: UUID, inPane paneID: UUID, tintColor: TabTintColor?) -> Bool {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }),
+                let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID })
+            {
+                guard tabs[tIdx].panes[pIdx].paneTabs[itemIdx].tintColor != tintColor else { return true }
+                tabs[tIdx].panes[pIdx].paneTabs[itemIdx].tintColor = tintColor
+                emit(.tabs)
+                return true
             }
         }
         return false
@@ -2949,7 +2999,8 @@ public final class AppState {
                     pane.paneTabs.map { item in
                         SavedPaneTab(
                             path: item.currentURL.isFileURL ? item.currentURL.path : item.currentURL.absoluteString,
-                            customTitle: item.customTitle
+                            customTitle: item.customTitle,
+                            tintColor: item.tintColor
                         )
                     }
                 }
@@ -2964,6 +3015,7 @@ public final class AppState {
                 layout: tab.effectiveSplitTree.matchingPresetLayout() ?? tab.layout,
                 panePaths: activePanes.map { $0.currentURL.isFileURL ? $0.currentURL.path : $0.currentURL.absoluteString },
                 customTitle: tab.customTitle,
+                tintColor: tab.tintColor,
                 viewModes: activePanes.map(\.viewMode),
                 isPinned: tab.isPinned,
                 syncBrowsing: tab.syncBrowsing,
@@ -3148,6 +3200,7 @@ public final class AppState {
             }
             if cur.panePaths.map(normalizedPath) != sav.panePaths.map(normalizedPath)
                 || cur.customTitle != sav.customTitle
+                || cur.tintColor != sav.tintColor
                 || cur.paneTabs != sav.paneTabs
                 || cur.activePaneTabIndices != sav.activePaneTabIndices
             {
@@ -3254,6 +3307,7 @@ public final class AppState {
             return PaneTabItem(
                 currentURL: cloudURL,
                 customTitle: saved.customTitle,
+                tintColor: saved.tintColor,
                 activeCloudAccountID: parsed.accountID,
                 cloudFolderID: parsed.remoteID,
                 cloudBreadcrumbs: breadcrumbs
@@ -3261,7 +3315,7 @@ public final class AppState {
         }
         let url = URL(fileURLWithPath: saved.path)
         let resolvedURL = FileManager.default.fileExists(atPath: url.path) ? url : home
-        return PaneTabItem(currentURL: resolvedURL, customTitle: saved.customTitle)
+        return PaneTabItem(currentURL: resolvedURL, customTitle: saved.customTitle, tintColor: saved.tintColor)
     }
 
     private func restoreTabs(from saved: [SavedWorkspaceTab], activeTabIndex: Int = 0) {
@@ -3298,6 +3352,7 @@ public final class AppState {
                 restored.append(
                     WindowTab(
                         customTitle: item.customTitle,
+                        tintColor: item.tintColor,
                         isPinned: item.isPinned,
                         layout: item.layout,
                         panes: panes,

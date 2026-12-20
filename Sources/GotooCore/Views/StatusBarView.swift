@@ -760,6 +760,7 @@ public final class StatusBarView: NSView {
     public var onPathEditingEnded: (() -> Void)? {
         didSet { pathBarView.onPathEditingEnded = onPathEditingEnded }
     }
+    public var onOpenFolderNote: ((NSView) -> Void)?
     public var onOpenTasks: (() -> Void)?
     public var onOpenTaskError: ((UUID) -> Void)?
     public var onOpenAIInbox: (() -> Void)?
@@ -824,6 +825,10 @@ public final class StatusBarView: NSView {
     }
     private let summaryLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11))
     private let pathBarView = StatusBarPathView(frame: .zero)
+    private let folderNoteChip = FolderNoteChipButton(frame: .zero)
+    private var currentFolderNoteURL: URL?
+    private var lastFolderNotePath: String = ""
+    private var isCurrentLocationLocalNoteEligible = false
     private let messageIconView = NSImageView(frame: .zero)
     private let messageLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .center)
     private let messageActionButton = GotooPillButton(title: "", style: .neutral)
@@ -910,6 +915,7 @@ public final class StatusBarView: NSView {
         }
         compactSearchHost.setTypographyTier(tier)
         pathBarView.setTypographyTier(tier)
+        folderNoteChip.setTypographyTier(tier)
         messageActionButton.needsDisplay = true
         taskButton.needsDisplay = true
         updateMessageAppearance()
@@ -919,6 +925,8 @@ public final class StatusBarView: NSView {
 
     public var visibleSummaryFrame: NSRect { .zero }
     public var pathBarViewForTesting: StatusBarPathView { pathBarView }
+    public var folderNoteChipForTesting: FolderNoteChipButton { folderNoteChip }
+    public var visibleFolderNoteChipFrame: NSRect { folderNoteChip.isHidden ? .zero : folderNoteChip.frame }
     public var visiblePathBarFrame: NSRect { pathBarView.isHidden ? .zero : pathBarView.frame }
     public var currentDisplayPath: String { pathBarView.currentDisplayPath }
     public var pathTooltipTextForTesting: String { pathBarView.pathTooltipTextForTesting }
@@ -1105,10 +1113,16 @@ public final class StatusBarView: NSView {
             self?.exitSearchFromStatusBar()
         }
 
+        folderNoteChip.isHidden = true
+        folderNoteChip.onClick = { [weak self] in
+            guard let self else { return }
+            self.onOpenFolderNote?(self.folderNoteChip)
+        }
+
         aiClusterSep.isHidden = true
         for v: NSView in [
             searchTriggerBtn, searchClearBtn,
-            summaryLabel, pathBarView, messageIconView, messageLabel, messageActionButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn,
+            summaryLabel, pathBarView, folderNoteChip, messageIconView, messageLabel, messageActionButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn,
             aiClusterSep, taskProgress, taskButton, freeSpaceLabel,
         ] {
             addSubview(v)
@@ -1215,6 +1229,7 @@ public final class StatusBarView: NSView {
         freeSpaceLabel.textColor = theme.inkSecondary
         aiClusterSep.lineColor = theme.hairline
         pathBarView.applyTheme()
+        folderNoteChip.applyTheme()
         compactSearchHost.applyThemeAndRefreshFonts()
         searchTriggerBtn.needsDisplay = true
         searchClearBtn.needsDisplay = true
@@ -1487,6 +1502,11 @@ public final class StatusBarView: NSView {
             messageActionButton.frame = .zero
         }
 
+        func hideFolderNoteChip() {
+            folderNoteChip.isHidden = true
+            folderNoteChip.frame = .zero
+        }
+
         func layoutCenterContent(leftEdge: CGFloat, rightEdge: CGFloat) {
             // AI 三纯图标按钮右对齐至中栏右端，从左到右保持 收件箱 → 去重 → 时间轴
             aiTimelineBtn.frame = NSRect(x: rightEdge - iconBtnW, y: btnY, width: iconBtnW, height: itemH)
@@ -1498,6 +1518,7 @@ public final class StatusBarView: NSView {
 
             if pathBarView.isEditingPath {
                 hideStatusMessage()
+                hideFolderNoteChip()
                 pathBarView.isHidden = false
                 pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: max(80, availW), height: pathH)
                 return
@@ -1510,16 +1531,42 @@ public final class StatusBarView: NSView {
             let actionGap: CGFloat = hasAction ? 6 : 0
             let hasText = !messageLabel.stringValue.isEmpty
             let hasMsgContent = hasText || hasInlineAction
+            let hasFolderNote = isCurrentLocationLocalNoteEligible && (folderNoteChip.note?.isEmpty == false)
+            let noteGap: CGFloat = 6
+            let minNoteW: CGFloat = 64
 
             if !pathBarView.hasConfiguredPath {
                 pathBarView.isHidden = true
                 pathBarView.frame = .zero
+                hideFolderNoteChip()
                 layoutStatusMessage(msgX: leftEdge, msgMaxW: availW, btnY: btnY)
                 return
             }
 
             if !hasMsgContent {
                 hideStatusMessage()
+                if hasFolderNote {
+                    let idealPathW = pathBarView.idealDisplayWidth(maxWidth: availW)
+                    let idealNoteW = folderNoteChip.idealWidth(maxWidth: max(0, availW - noteGap - 68))
+                    if idealNoteW >= minNoteW && idealPathW + noteGap + idealNoteW <= availW {
+                        pathBarView.isHidden = false
+                        pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: idealPathW, height: pathH)
+                        folderNoteChip.isHidden = false
+                        folderNoteChip.frame = NSRect(x: pathBarView.frame.maxX + noteGap, y: pathY, width: idealNoteW, height: pathH)
+                        return
+                    } else if availW >= 96 + noteGap + minNoteW {
+                        let noteAllocW = min(idealNoteW, max(minNoteW, floor((availW - noteGap) * 0.36)))
+                        let pathAllocW = pathBarView.idealDisplayWidth(maxWidth: availW - noteGap - noteAllocW)
+                        if pathAllocW > 0 && noteAllocW >= minNoteW {
+                            pathBarView.isHidden = false
+                            pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: pathAllocW, height: pathH)
+                            folderNoteChip.isHidden = false
+                            folderNoteChip.frame = NSRect(x: pathBarView.frame.maxX + noteGap, y: pathY, width: noteAllocW, height: pathH)
+                            return
+                        }
+                    }
+                }
+                hideFolderNoteChip()
                 let pathW = pathBarView.idealDisplayWidth(maxWidth: availW)
                 if availW >= 40 && pathW > 0 {
                     pathBarView.isHidden = false
@@ -1545,6 +1592,20 @@ public final class StatusBarView: NSView {
             }
 
             let idealPathW = pathBarView.idealDisplayWidth(maxWidth: availW)
+            if hasFolderNote {
+                let remainingForNote = availW - idealPathW - noteGap - 8 - desiredMsgW
+                let idealNoteW = folderNoteChip.idealWidth(maxWidth: remainingForNote)
+                if idealNoteW >= minNoteW && idealPathW + noteGap + idealNoteW + 8 + desiredMsgW <= availW {
+                    pathBarView.isHidden = false
+                    pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: idealPathW, height: pathH)
+                    folderNoteChip.isHidden = false
+                    folderNoteChip.frame = NSRect(x: pathBarView.frame.maxX + noteGap, y: pathY, width: idealNoteW, height: pathH)
+                    let msgX = folderNoteChip.frame.maxX + 8
+                    layoutStatusMessage(msgX: msgX, msgMaxW: contentMaxX - msgX, btnY: btnY)
+                    return
+                }
+            }
+            hideFolderNoteChip()
             if idealPathW + 8 + desiredMsgW <= availW {
                 pathBarView.isHidden = false
                 pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: idealPathW, height: pathH)
@@ -1653,6 +1714,37 @@ public final class StatusBarView: NSView {
         layoutCenterContent(leftEdge: effectiveLeftEdge, rightEdge: clusterRightEdge)
     }
 
+    public func setFolderNote(_ note: FolderNote?, for url: URL?) {
+        currentFolderNoteURL = url
+        lastFolderNotePath = url?.path ?? ""
+        isCurrentLocationLocalNoteEligible = (url?.isFileURL == true) && !(url.map(ArchiveLocationURL.isArchiveURL) ?? false)
+        folderNoteChip.configure(note: isCurrentLocationLocalNoteEligible ? note : nil)
+        needsLayout = true
+    }
+
+    public func refreshFolderNote(for pane: PaneState?) {
+        guard let pane,
+            pane.activeCloudAccountID == nil,
+            pane.activeServerID == nil,
+            !pane.isBrowsingArchive,
+            pane.currentURL.isFileURL
+        else {
+            currentFolderNoteURL = nil
+            lastFolderNotePath = ""
+            isCurrentLocationLocalNoteEligible = false
+            folderNoteChip.configure(note: nil)
+            needsLayout = true
+            return
+        }
+        let targetURL = pane.currentURL
+        isCurrentLocationLocalNoteEligible = true
+        currentFolderNoteURL = targetURL
+        lastFolderNotePath = targetURL.path
+        let note = FileService.readFolderNote(for: targetURL)
+        folderNoteChip.configure(note: note)
+        needsLayout = true
+    }
+
     public func update(
         pane: PaneState?,
         statusText: String,
@@ -1663,6 +1755,19 @@ public final class StatusBarView: NSView {
     ) {
         if let pane {
             pathBarView.configure(with: PanePathDisplayInfo.resolve(for: pane, state: windowState))
+            let isLocalEligible =
+                pane.activeCloudAccountID == nil
+                && pane.activeServerID == nil
+                && !pane.isBrowsingArchive
+                && pane.currentURL.isFileURL
+            if isLocalEligible {
+                let notePath = pane.currentURL.path
+                if !isCurrentLocationLocalNoteEligible || notePath != lastFolderNotePath {
+                    refreshFolderNote(for: pane)
+                }
+            } else if isCurrentLocationLocalNoteEligible || folderNoteChip.note != nil {
+                refreshFolderNote(for: nil)
+            }
             if let readError = pane.localLoadError {
                 lastPaneSummaryText = readError.shortReason
             } else {
@@ -1721,6 +1826,7 @@ public final class StatusBarView: NSView {
             }
         } else {
             pathBarView.clearPath()
+            refreshFolderNote(for: nil)
         }
         let isRedundantSummary = AccessibilityAnnouncementService.isRedundantItemCountSummary(
             statusText,

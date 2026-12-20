@@ -35,6 +35,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private let workspaceContainer = NSView(frame: .zero)
     private let contextMenuHelper = FileContextMenu()
     private var tagEditorPopover: NSPopover?
+    private var folderNotePopover: NSPopover?
     private let spotlightSession = SpotlightSearchSession()
     private var directorySearchToken = UUID()
     private var directorySearchCancellation: CancellationToken?
@@ -1788,6 +1789,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self.restoreActivePaneFirstResponder()
         }
         tabBarView.onPinTab = { [weak self] id in self?.state.togglePinTab(id: id) }
+        tabBarView.onRenameTab = { [weak self] id, title in
+            self?.state.renameTab(id: id, title: title)
+        }
+        tabBarView.onRequestRenameTab = { [weak self] id in
+            self?.promptRenameTab(id: id)
+        }
+        tabBarView.onSetTabTint = { [weak self] id, tintColor in
+            self?.state.setTabTint(id: id, tintColor: tintColor)
+        }
         tabBarView.onCloseOtherTabs = { [weak self] id in
             guard let self else { return }
             self.state.performBatch {
@@ -2092,6 +2102,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         paneProxy.onMovePaneTab = { [weak self] pid, from, to in
             self?.movePaneTab(from: from, to: to, inPane: pid)
+        }
+        paneProxy.onRenamePaneTab = { [weak self] pid, tabID, title in
+            self?.renamePaneTab(id: tabID, inPane: pid, title: title)
+        }
+        paneProxy.onRequestRenamePaneTab = { [weak self] pid, tabID in
+            self?.promptRenamePaneTab(id: tabID, inPane: pid)
+        }
+        paneProxy.onSetPaneTabTint = { [weak self] pid, tabID, tintColor in
+            self?.setPaneTabTint(id: tabID, inPane: pid, tintColor: tintColor)
         }
         paneProxy.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
             guard let self,
@@ -2400,6 +2419,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         statusBar.onPathEditingEnded = { [weak self] in
             guard let self else { return }
             self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView.focusContentView()
+        }
+        statusBar.onOpenFolderNote = { [weak self] anchor in
+            self?.showFolderNotePopoverForActivePane(anchorView: anchor)
         }
         statusBar.onOpenTasks = { [weak self] in self?.showTaskList() }
         statusBar.onOpenTaskError = { [weak self] taskID in self?.showTaskList(selecting: taskID) }
@@ -6895,6 +6917,113 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func movePaneTab(from sourceIndex: Int, to destinationIndex: Int, inPane paneID: UUID) {
         guard state.movePaneTab(from: sourceIndex, to: destinationIndex, inPane: paneID) else { return }
         syncWorkspace()
+    }
+
+    public func renamePaneTab(id paneTabID: UUID, inPane paneID: UUID, title: String?) {
+        guard state.renamePaneTab(id: paneTabID, inPane: paneID, title: title) else { return }
+        syncWorkspace()
+    }
+
+    public func setPaneTabTint(id paneTabID: UUID, inPane paneID: UUID, tintColor: TabTintColor?) {
+        guard state.setPaneTabTint(id: paneTabID, inPane: paneID, tintColor: tintColor) else { return }
+        syncWorkspace()
+    }
+
+    public func promptRenameTab(id tabID: UUID) {
+        guard let tab = state.tabs.first(where: { $0.id == tabID }) else { return }
+        let initial = tab.customTitle ?? tab.displayTitle
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let title = GotooL10n.text("tabBar.renameSheet.title", defaultValue: "Rename Tab")
+            let message = GotooL10n.text("tabBar.renameSheet.message", defaultValue: "Enter a custom name for this tab (leave blank to reset).")
+            let confirm = GotooL10n.text("tabBar.renameSheet.confirm", defaultValue: "Rename")
+            guard let name = await self.promptTextSheet(title: title, message: message, initial: initial, confirmTitle: confirm) else { return }
+            self.state.renameTab(id: tabID, title: name)
+        }
+    }
+
+    public func promptRenamePaneTab(id paneTabID: UUID, inPane paneID: UUID) {
+        guard let pane = state.tabs.flatMap(\.panes).first(where: { $0.id == paneID }),
+            let paneTab = pane.paneTabs.first(where: { $0.id == paneTabID })
+        else { return }
+        let initial = paneTab.customTitle ?? paneTab.displayTitle
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let title = GotooL10n.text("tabBar.renameSheet.title", defaultValue: "Rename Tab")
+            let message = GotooL10n.text("tabBar.renameSheet.message", defaultValue: "Enter a custom name for this tab (leave blank to reset).")
+            let confirm = GotooL10n.text("tabBar.renameSheet.confirm", defaultValue: "Rename")
+            guard let name = await self.promptTextSheet(title: title, message: message, initial: initial, confirmTitle: confirm) else { return }
+            self.renamePaneTab(id: paneTabID, inPane: paneID, title: name)
+        }
+    }
+
+    public func showFolderNotePopoverForActivePane(anchorView: NSView? = nil) {
+        guard let pane = state.activePane,
+            pane.activeCloudAccountID == nil,
+            pane.activeServerID == nil,
+            !pane.isBrowsingArchive,
+            pane.currentURL.isFileURL
+        else {
+            state.setStatus(
+                GotooL10n.text("folderNote.error.localOnly", defaultValue: "Folder notes are only supported on local folders"),
+                severity: .info
+            )
+            return
+        }
+        let anchor: NSView
+        if let anchorView, !anchorView.isHidden, anchorView.window != nil {
+            anchor = anchorView
+        } else if !statusBar.folderNoteChipForTesting.isHidden, statusBar.folderNoteChipForTesting.window != nil {
+            anchor = statusBar.folderNoteChipForTesting
+        } else if !statusBar.pathBarViewForTesting.isHidden, statusBar.pathBarViewForTesting.window != nil {
+            anchor = statusBar.pathBarViewForTesting
+        } else {
+            anchor = workspaceContainer
+        }
+        showFolderNotePopover(for: pane.currentURL, anchorView: anchor)
+    }
+
+    public func showFolderNotePopover(for url: URL, anchorView: NSView) {
+        guard url.isFileURL, !ArchiveLocationURL.isArchiveURL(url) else { return }
+        folderNotePopover?.close()
+
+        let existingNote = FileService.readFolderNote(for: url)
+        let controller = FolderNotePopoverController(folderURL: url, note: existingNote)
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        popover.contentViewController = controller
+
+        controller.onSave = { [weak self] updatedNote in
+            guard let self else { return }
+            switch FileService.writeFolderNote(updatedNote, for: url) {
+            case .success:
+                if self.state.activePane?.currentURL.standardizedFileURL == url.standardizedFileURL {
+                    self.statusBar.setFolderNote(updatedNote, for: url)
+                }
+            case .failure(let err):
+                self.state.setStatus(err.message, severity: .error)
+            }
+        }
+        controller.onRequestClose = { [weak popover] in
+            popover?.performClose(nil)
+        }
+        folderNotePopover = popover
+
+        let preferredEdge: NSRectEdge = (anchorView === workspaceContainer) ? .minY : .maxY
+        let anchorRect: NSRect
+        if anchorView === workspaceContainer, let win = window {
+            let ptInWin = win.mouseLocationOutsideOfEventStream
+            let ptInView = anchorView.convert(ptInWin, from: nil)
+            if anchorView.bounds.contains(ptInView) {
+                anchorRect = NSRect(x: ptInView.x - 4, y: ptInView.y - 4, width: 8, height: 8)
+            } else {
+                anchorRect = NSRect(x: anchorView.bounds.midX - 4, y: anchorView.bounds.midY - 4, width: 8, height: 8)
+            }
+        } else {
+            anchorRect = anchorView.bounds
+        }
+        popover.show(relativeTo: anchorRect, of: anchorView, preferredEdge: preferredEdge)
     }
 
     public func closeWindowWithConfirmation() {
@@ -13688,6 +13817,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .refresh: refresh()
         case .addBookmark:
             if let dir = state.activePane?.currentURL { state.addBookmark(url: dir) }
+        case .editFolderNote:
+            showFolderNotePopoverForActivePane()
         case .sortBy(let key): sortBy(key)
         case .setSortAscending(let asc): setSortAscending(asc)
         case .setGroupBy(let grp): setGroupBy(grp)

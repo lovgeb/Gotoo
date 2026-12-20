@@ -3,13 +3,16 @@ import AppKit
 /// 顶部标签栏（30pt 高）。
 /// 顶部标签栏（32pt 高），包含胶囊标签轨道与标签页组上下文菜单。
 @MainActor
-public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
+public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination, NSTextFieldDelegate {
 
     public weak var stateOverride: AppState?
     public var onSelectTab: ((UUID) -> Void)?
     public var onCloseTab: ((UUID) -> Void)?
     public var onDuplicateTab: ((UUID) -> Void)?
     public var onPinTab: ((UUID) -> Void)?
+    public var onRenameTab: ((UUID, String?) -> Void)?
+    public var onRequestRenameTab: ((UUID) -> Void)?
+    public var onSetTabTint: ((UUID, TabTintColor?) -> Void)?
     public var onCloseOtherTabs: ((UUID) -> Void)?
     public var onCloseTabsToRight: ((UUID) -> Void)?
     public var onSaveTabGroup: (() -> Void)?
@@ -36,6 +39,15 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
         let tabID: UUID
         let edge: PaneDropEdge
     }
+
+    private struct TabTintMenuPayload {
+        let tabID: UUID
+        let tintColor: TabTintColor?
+    }
+
+    private var inlineRenameField: NSTextField?
+    private var inlineRenameTabID: UUID?
+    private var isEndingInlineRename = false
 
     private var tabs: [WindowTab] = []
     private var activeID: UUID?
@@ -253,6 +265,9 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
     }
 
     public func setTabs(_ newTabs: [WindowTab], activeID newActiveID: UUID?) {
+        if let editingID = inlineRenameTabID, !newTabs.contains(where: { $0.id == editingID }) {
+            endInlineRename(commit: false)
+        }
         let tabsChanged = tabs.map(\.id) != newTabs.map(\.id)
         let activeChanged = activeID != newActiveID
         tabs = newTabs
@@ -478,8 +493,20 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
                 theme.surfaceRaised.setFill()
                 pill.fill()
                 NSGraphicsContext.restoreGraphicsState()
-                theme.tabActiveBorder.setStroke()
-                pill.lineWidth = DesignTokens.strokeHairline
+                if let tint = tab.tintColor {
+                    tint.pillFillColor(for: theme, isActive: true, isHovered: isHovered).setFill()
+                    pill.fill()
+                    tint.pillBorderColor(for: theme, isActive: true).setStroke()
+                } else {
+                    theme.tabActiveBorder.setStroke()
+                }
+                pill.lineWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+                pill.stroke()
+            } else if let tint = tab.tintColor {
+                tint.pillFillColor(for: theme, isActive: false, isHovered: isHovered).setFill()
+                pill.fill()
+                tint.pillBorderColor(for: theme, isActive: false).setStroke()
+                pill.lineWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
                 pill.stroke()
             } else if isHovered {
                 theme.controlHover.setFill()
@@ -507,6 +534,13 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
                 textStartX += layoutIconW + 5
             }
 
+            let dotDiameter: CGFloat = 6
+            let dotGap: CGFloat = 5
+            let dotX: CGFloat? = tab.tintColor != nil ? textStartX : nil
+            if dotX != nil {
+                textStartX += dotDiameter + dotGap
+            }
+
             let showClose = (isActive || isHovered) && !tab.isPinned && tabs.count > 1 && !isDraggingSource
             let trailingReserve: CGFloat = showClose ? DesignTokens.minPointerTarget : 8
             let textEndX = rect.maxX - trailingReserve
@@ -523,13 +557,26 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
                 .font: isActive ? typeScale.chromeTabMediumFont : typeScale.chromeTabRegularFont,
                 .foregroundColor: textColor,
             ]
-            let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
-                tab.displayTitle,
-                attributes: attrs,
-                in: NSRect(x: textStartX, y: rect.minY, width: max(16, textEndX - textStartX), height: rect.height),
-                isFlipped: false,
-                backingScale: scale
-            )
+            let isEditingThisTab = inlineRenameTabID == tab.id
+            let textMidY: CGFloat
+            if isEditingThisTab {
+                textMidY = rect.midY
+            } else {
+                textMidY = GotooTextMetrics.drawOpticallyCenteredText(
+                    tab.displayTitle,
+                    attributes: attrs,
+                    in: NSRect(x: textStartX, y: rect.minY, width: max(16, textEndX - textStartX), height: rect.height),
+                    isFlipped: false,
+                    backingScale: scale
+                )
+            }
+
+            if let tint = tab.tintColor, let dotX {
+                let dotY = floor((textMidY - dotDiameter * 0.5) * scale) / scale
+                let dotRect = NSRect(x: dotX, y: dotY, width: dotDiameter, height: dotDiameter)
+                tint.dotColor(for: theme).setFill()
+                NSBezierPath(ovalIn: dotRect).fill()
+            }
 
             if tab.isPinned {
                 let pinRect = NSRect(x: iconLeadingX - 1, y: textMidY - 6, width: 11, height: 12)
@@ -640,6 +687,14 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
             let closeRect = closeHitRect(for: item.rect)
             if closeRect.contains(pt) && !tab.isPinned && tabs.count > 1 {
                 onCloseTab?(tab.id)
+                return
+            }
+            if event.clickCount == 2 {
+                dragStartIndex = nil
+                pendingDragTabID = nil
+                pendingDragTabIndex = nil
+                isInteractiveTabDragging = false
+                beginInlineRename(for: tab.id)
                 return
             }
             dragStartIndex = index
@@ -862,11 +917,122 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
         return buildContextMenu(for: targetTab)
     }
 
+    public func contextMenuForTesting(for targetTab: WindowTab?) -> NSMenu {
+        buildContextMenu(for: targetTab)
+    }
+
+    public func beginInlineRename(for tabID: UUID) {
+        endInlineRename(commit: false)
+        recomputeRects()
+        guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
+        guard let tabRect = tabRects.first(where: { $0.id == tabID })?.rect, window != nil else {
+            onRequestRenameTab?(tabID)
+            return
+        }
+        let field = NSTextField(frame: tabRect.insetBy(dx: 8, dy: 1))
+        field.cell = VerticallyCenteredTextFieldCell(textCell: "")
+        field.isEditable = true
+        field.isSelectable = true
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = DesignTokens.typography(for: typographyTier).chromeTabMediumFont
+        field.textColor = AppState.shared.resolvedTheme.inkPrimary
+        field.stringValue = tab.customTitle ?? tab.displayTitle
+        field.delegate = self
+        field.setAccessibilityLabel(GotooL10n.text("tabBar.inlineRename.a11y", defaultValue: "Rename Tab"))
+        addSubview(field)
+        inlineRenameField = field
+        inlineRenameTabID = tabID
+        needsDisplay = true
+        window?.makeFirstResponder(field)
+        field.currentEditor()?.selectAll(nil)
+    }
+
+    public func endInlineRename(commit: Bool) {
+        guard !isEndingInlineRename else { return }
+        guard let field = inlineRenameField, let tabID = inlineRenameTabID else { return }
+        isEndingInlineRename = true
+        defer { isEndingInlineRename = false }
+
+        let submittedText = field.stringValue
+        inlineRenameField = nil
+        inlineRenameTabID = nil
+        field.delegate = nil
+        field.removeFromSuperview()
+        needsDisplay = true
+
+        if commit {
+            onRenameTab?(tabID, submittedText)
+        }
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            endInlineRename(commit: true)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            endInlineRename(commit: false)
+            return true
+        }
+        return false
+    }
+
+    public func controlTextDidEndEditing(_ obj: Notification) {
+        guard inlineRenameField != nil else { return }
+        endInlineRename(commit: true)
+    }
+
     private func buildContextMenu(for targetTab: WindowTab?) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.addItem(makeItem("新建标签页", #selector(actNewTab), targetID: nil, actionID: .newTab))
         if let tab = targetTab {
+            menu.addItem(.separator())
+            let renameItem = makeItem(
+                GotooL10n.text("tabBar.contextMenu.renameTab", defaultValue: "Rename Tab…"),
+                #selector(actRenameTab(_:)),
+                targetID: tab.id
+            )
+            renameItem.toolTip = GotooL10n.text("tabBar.contextMenu.renameTabTooltip", defaultValue: "Set a custom label for this tab")
+            menu.addItem(renameItem)
+            if let customTitle = tab.customTitle, !customTitle.isEmpty {
+                let resetItem = makeItem(
+                    GotooL10n.text("tabBar.contextMenu.resetTabName", defaultValue: "Reset Tab Name"),
+                    #selector(actResetTabName(_:)),
+                    targetID: tab.id
+                )
+                resetItem.toolTip = GotooL10n.text("tabBar.contextMenu.resetTabNameTooltip", defaultValue: "Restore the folder name for this tab")
+                menu.addItem(resetItem)
+            }
+            let colorMenuItem = NSMenuItem(
+                title: GotooL10n.text("tabBar.contextMenu.tabColor", defaultValue: "Tab Color"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            let colorSubmenu = NSMenu()
+            colorSubmenu.autoenablesItems = false
+            let noneItem = NSMenuItem(
+                title: GotooL10n.text("tabBar.contextMenu.tabColorNone", defaultValue: "None"),
+                action: #selector(actSetTabTint(_:)),
+                keyEquivalent: ""
+            )
+            noneItem.target = self
+            noneItem.representedObject = TabTintMenuPayload(tabID: tab.id, tintColor: nil)
+            noneItem.state = tab.tintColor == nil ? .on : .off
+            colorSubmenu.addItem(noneItem)
+            colorSubmenu.addItem(.separator())
+            for color in TabTintColor.allCases {
+                let item = NSMenuItem(title: color.localizedName, action: #selector(actSetTabTint(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = TabTintMenuPayload(tabID: tab.id, tintColor: color)
+                item.image = color.menuSwatchImage()
+                item.state = tab.tintColor == color ? .on : .off
+                colorSubmenu.addItem(item)
+            }
+            colorMenuItem.submenu = colorSubmenu
+            menu.addItem(colorMenuItem)
             menu.addItem(.separator())
             menu.addItem(makeItem("复制标签页", #selector(actDuplicate(_:)), targetID: tab.id))
             menu.addItem(makeItem(tab.isPinned ? "取消固定标签页" : "固定标签页", #selector(actPin(_:)), targetID: tab.id))
@@ -994,6 +1160,20 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
     }
 
     @objc private func actNewTab() { onNewTab?() }
+    @objc private func actRenameTab(_ s: NSMenuItem) {
+        if let id = s.representedObject as? UUID {
+            beginInlineRename(for: id)
+        }
+    }
+    @objc private func actResetTabName(_ s: NSMenuItem) {
+        if let id = s.representedObject as? UUID {
+            onRenameTab?(id, nil)
+        }
+    }
+    @objc private func actSetTabTint(_ s: NSMenuItem) {
+        guard let payload = s.representedObject as? TabTintMenuPayload else { return }
+        onSetTabTint?(payload.tabID, payload.tintColor)
+    }
     @objc private func actDuplicate(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDuplicateTab?(id) } }
     @objc private func actPin(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onPinTab?(id) } }
     @objc private func actDetachToNewWindow(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDetachTabToNewWindow?(id) } }

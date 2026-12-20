@@ -397,6 +397,9 @@ public final class PaneView: GotooFocusableView {
     public var onClosePaneTab: ((UUID, UUID) -> Void)?
     public var onCloseOtherPaneTabs: ((UUID, UUID) -> Void)?
     public var onMovePaneTab: ((UUID, Int, Int) -> Void)?
+    public var onRenamePaneTab: ((UUID, UUID, String?) -> Void)?
+    public var onRequestRenamePaneTab: ((UUID, UUID) -> Void)?
+    public var onSetPaneTabTint: ((UUID, UUID, TabTintColor?) -> Void)?
 
     public let paneTabStrip = PaneTabStripView(frame: .zero)
     public let header = PaneHeaderBar(frame: .zero)
@@ -690,6 +693,18 @@ public final class PaneView: GotooFocusableView {
         paneTabStrip.onMovePaneTab = { [weak self] from, to in
             guard let self else { return }
             self.onMovePaneTab?(self.paneID, from, to)
+        }
+        paneTabStrip.onRenamePaneTab = { [weak self] tabID, title in
+            guard let self else { return }
+            self.onRenamePaneTab?(self.paneID, tabID, title)
+        }
+        paneTabStrip.onRequestRenamePaneTab = { [weak self] tabID in
+            guard let self else { return }
+            self.onRequestRenamePaneTab?(self.paneID, tabID)
+        }
+        paneTabStrip.onSetPaneTabTint = { [weak self] tabID, tintColor in
+            guard let self else { return }
+            self.onSetPaneTabTint?(self.paneID, tabID, tintColor)
         }
 
         addSubview(shadowHost)
@@ -2794,6 +2809,9 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onClosePaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onClosePaneTab?(pid, tid) }
         pv.onCloseOtherPaneTabs = { [weak self] pid, tid in self?.paneActionProxy?.onCloseOtherPaneTabs?(pid, tid) }
         pv.onMovePaneTab = { [weak self] pid, from, to in self?.paneActionProxy?.onMovePaneTab?(pid, from, to) }
+        pv.onRenamePaneTab = { [weak self] pid, tid, title in self?.paneActionProxy?.onRenamePaneTab?(pid, tid, title) }
+        pv.onRequestRenamePaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onRequestRenamePaneTab?(pid, tid) }
+        pv.onSetPaneTabTint = { [weak self] pid, tid, tint in self?.paneActionProxy?.onSetPaneTabTint?(pid, tid, tint) }
         pv.setTypographyTier(typographyTier)
         return pv
     }
@@ -2860,6 +2878,9 @@ public final class PaneViewActionProxy {
     public var onClosePaneTab: ((UUID, UUID) -> Void)?
     public var onCloseOtherPaneTabs: ((UUID, UUID) -> Void)?
     public var onMovePaneTab: ((UUID, Int, Int) -> Void)?
+    public var onRenamePaneTab: ((UUID, UUID, String?) -> Void)?
+    public var onRequestRenamePaneTab: ((UUID, UUID) -> Void)?
+    public var onSetPaneTabTint: ((UUID, UUID, TabTintColor?) -> Void)?
 
     public init() {}
 }
