@@ -157,12 +157,14 @@ struct InlineArchiveBrowsingTests {
         bar.setURL(virtualURL)
         bar.layoutSubtreeIfNeeded()
 
-        #expect(bar.isShowingReadOnlyArchiveBadge)
+        #expect(bar.isShowingWritableArchiveBadge)
+        #expect(!bar.isShowingReadOnlyArchiveBadge)
         #expect(bar.visibleSegmentTitles.contains("release-assets.zip"))
         #expect(bar.visibleSegmentTitles.contains("docs"))
 
         bar.setURL(URL(fileURLWithPath: "/Users/demo/Downloads"))
         bar.layoutSubtreeIfNeeded()
+        #expect(!bar.isShowingWritableArchiveBadge)
         #expect(!bar.isShowingReadOnlyArchiveBadge)
     }
 
@@ -1279,7 +1281,7 @@ struct InlineArchiveBrowsingTests {
         }
         await controller.addLocalFilesToArchive([droppedCancelledFile], archiveURL: zipURL, internalDirectory: "", paneID: paneID).value
         #expect(promptCalls == 1)
-        if case .success(let entriesAfterCancel) = ArchiveBrowseService.listEntries(in: zipURL) {
+        if case .success(let entriesAfterCancel) = ArchiveBrowseService.listEntries(in: zipURL, password: secretPassword) {
             #expect(!entriesAfterCancel.contains(where: { $0.path == "should-not-exist.txt" }))
         } else {
             Issue.record("Expected listEntries to succeed after cancelled add")

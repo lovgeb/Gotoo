@@ -916,7 +916,9 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
                 gitStatusChip.frame = .zero
             }
         }
-        if !isEditing, readOnlyArchiveBadge.isHidden, writableArchiveBadge.isHidden, isCurrentLocationLocalNoteEligible, folderNoteChip.note?.isEmpty == false, bounds.width >= 220 {
+        if !isEditing, readOnlyArchiveBadge.isHidden, writableArchiveBadge.isHidden, isCurrentLocationLocalNoteEligible,
+            folderNoteChip.note?.isEmpty == false, bounds.width >= 220
+        {
             let maxChipW = min(180, max(0, bounds.width - 140))
             let chipW = folderNoteChip.idealWidth(maxWidth: maxChipW)
             if chipW >= 54 {

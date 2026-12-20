@@ -102,7 +102,7 @@ struct RemoteDirectoryLoadLifecycleTests {
             p.isSearching = true
             p.searchQuery = "invoice"
             p.searchScope = .currentFolder
-            p.selection = [existingEntry.id]
+            p.selection = [existingEntry.url]
             p.resolvedSelectedEntries = [existingEntry]
             p.entries = [existingEntry]
             p.activeCloudAccountID = cloudID
@@ -248,7 +248,12 @@ struct RemoteDirectoryLoadLifecycleTests {
         state.updatePane(id: paneID) { p in
             p.activeArchiveURL = archiveURL
             p.archiveInternalPath = "nested/"
-            p.archiveErrorMessage = "archive error"
+            p.loadState = .failed(
+                source: .archiveDirectory(archiveURL: archiveURL, internalPath: "nested/"),
+                title: "Archive failed",
+                message: "archive error",
+                actions: [.retry]
+            )
             p.localLoadError = .notFound(path: "/nonexistent")
         }
         #expect(state.activePane?.localLoadError != nil)
@@ -298,7 +303,6 @@ struct RemoteDirectoryLoadLifecycleTests {
         #expect(pane.activeArchiveURL == nil)
         #expect(pane.archiveInternalPath.isEmpty)
         #expect(pane.archiveAllEntries.isEmpty)
-        #expect(pane.archiveErrorMessage == nil)
         #expect(pane.loadState == .idle)
         #expect(pane.localLoadError == nil)
         #expect(!FileManager.default.fileExists(atPath: sessionCacheDir.path))

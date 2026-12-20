@@ -71,6 +71,7 @@ struct TabRenameTintAndFolderNoteTests {
     @Test("AppState renameTab, setTabTint, renamePaneTab, and setPaneTabTint persist across clone, reopen, and tab groups")
     func appStateTabAndPaneTabRenameTintPersistence() throws {
         let state = makeIsolatedState()
+        _ = state.addTab(url: URL(fileURLWithPath: "/tmp"), layout: .single, activate: true)
         let firstTab = try #require(state.activeTab)
         let firstPane = try #require(firstTab.activePane)
 

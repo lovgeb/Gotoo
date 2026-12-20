@@ -12394,7 +12394,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.activeArchiveURL = nil
             p.archiveInternalPath = ""
             p.archiveAllEntries = []
-            p.archiveErrorMessage = nil
             p.loadState = .idle
             if state.settings.rememberFolderSort {
                 let pref = state.settings.resolvedSortPreference(for: resolvedURL)

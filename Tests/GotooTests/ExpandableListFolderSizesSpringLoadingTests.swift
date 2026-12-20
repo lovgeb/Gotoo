@@ -415,6 +415,11 @@ struct ExpandableListAndSpringLoadingTests {
         state.updateSettings {
             $0.showHiddenFiles = false
             $0.customHiddenPatterns = []
+            $0.folderPlacement = .top
+            $0.defaultSortKey = .name
+            $0.defaultSortAscending = true
+            $0.defaultGroupBy = .none
+            $0.rememberFolderSort = false
         }
 
         let controller = MainWindowController()
@@ -427,7 +432,12 @@ struct ExpandableListAndSpringLoadingTests {
         await controller.waitForPendingDirectoryLoads()
 
         let paneID = try #require(state.activePane?.id)
-        state.updatePane(id: paneID) { $0.viewMode = .list }
+        state.updatePane(id: paneID) {
+            $0.viewMode = .list
+            $0.sortKey = .name
+            $0.sortAscending = true
+            $0.groupBy = .none
+        }
         controller.navigatePane(paneID, to: root)
         await controller.waitForPendingDirectoryLoads()
 
@@ -487,6 +497,11 @@ struct ExpandableListAndSpringLoadingTests {
         state.updateSettings {
             $0.showHiddenFiles = false
             $0.customHiddenPatterns = []
+            $0.folderPlacement = .top
+            $0.defaultSortKey = .name
+            $0.defaultSortAscending = true
+            $0.defaultGroupBy = .none
+            $0.rememberFolderSort = false
         }
 
         let controller = MainWindowController()
@@ -499,7 +514,12 @@ struct ExpandableListAndSpringLoadingTests {
         await controller.waitForPendingDirectoryLoads()
 
         let paneID = try #require(state.activePane?.id)
-        state.updatePane(id: paneID) { $0.viewMode = .list }
+        state.updatePane(id: paneID) {
+            $0.viewMode = .list
+            $0.sortKey = .name
+            $0.sortAscending = true
+            $0.groupBy = .none
+        }
         controller.navigatePane(paneID, to: root)
         await controller.waitForPendingDirectoryLoads()
 

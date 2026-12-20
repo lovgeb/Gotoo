@@ -172,7 +172,7 @@ struct PaneHeaderLocationTests {
         #expect(cloudView.header.locationSymbolForTesting == "icloud.fill")
         #expect(cloudView.header.locationTooltipForTesting == "Google Drive / Projects / Q4")
 
-        // 4. Read-only archive pane
+        // 4. Writable ZIP archive pane
         let archiveFile = URL(fileURLWithPath: "/tmp/release.zip")
         let archivePane = PaneState(
             currentURL: ArchiveLocationURL.make(archiveURL: archiveFile, internalPath: "docs/assets"),
@@ -186,7 +186,8 @@ struct PaneHeaderLocationTests {
         #expect(archiveView.header.visibleLocationTextForTesting == "assets")
         #expect(archiveView.header.locationSymbolForTesting == "doc.zipper")
         #expect(archiveView.header.locationTooltipForTesting == "release.zip / docs/assets")
-        #expect(archiveView.header.isShowingReadOnlyArchiveBadge == true)
+        #expect(archiveView.header.isShowingWritableArchiveBadge == true)
+        #expect(archiveView.header.isShowingReadOnlyArchiveBadge == false)
     }
 
     @Test("Multi-pane narrow-width layout prevents overlaps and keeps location label visible as stats and organize collapse")

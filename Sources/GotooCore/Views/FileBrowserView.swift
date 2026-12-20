@@ -70,7 +70,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var remoteReconnectButtonTitle: String {
         guard case .failed(let source, _, _, _) = loadStateOverlay.loadState else { return "" }
         switch source {
-        case .localDirectory:
+        case .localDirectory, .archiveDirectory, .archiveSearch:
             return ""
         case .cloudDirectory, .cloudSearch:
             return "重新授权"
