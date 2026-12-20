@@ -72,7 +72,18 @@ public final class FileIconsView: NSView {
     private var hasLoadedOnce: Bool = false
     private var dropHighlightIndexPath: IndexPath?
     private var dropHighlightAll: Bool = false
-    private var springLoadingState = SpringLoadingState<IndexPath>()
+    private lazy var springLoadingBridge = SpringLoadingBridge<IndexPath>(
+        resolveTarget: { [weak self] info in
+            self?.springLoadingTargetIndexPath(for: info)
+        },
+        onRefresh: { [weak self] in
+            self?.refreshDropHighlights()
+        },
+        onActivate: { [weak self] ip in
+            guard let self, let entry = self.entry(at: ip) else { return }
+            self.onOpen?(entry)
+        }
+    )
     private weak var activeRenameField: InlineRenameOverlayField?
     private let typeAheadMatcher = TypeAheadMatcher()
 
@@ -194,21 +205,7 @@ public final class FileIconsView: NSView {
         collection.onEmptyDropPerform = { [weak self] info in
             self?.performEmptyDrop(info) ?? false
         }
-        collection.onSpringLoadingEntered = { [weak self] info in
-            self?.handleSpringLoadingEntered(info) ?? []
-        }
-        collection.onSpringLoadingUpdated = { [weak self] info in
-            self?.handleSpringLoadingUpdated(info) ?? []
-        }
-        collection.onSpringLoadingHighlightChanged = { [weak self] info in
-            self?.handleSpringLoadingHighlightChanged(info)
-        }
-        collection.onSpringLoadingActivated = { [weak self] activated, info in
-            self?.handleSpringLoadingActivated(activated, draggingInfo: info)
-        }
-        collection.onSpringLoadingExited = { [weak self] info in
-            self?.handleSpringLoadingExited(info)
-        }
+        collection.springLoadingDestination = springLoadingBridge
 
         let menu = NSMenu()
         menu.delegate = self
@@ -758,7 +755,7 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
         for ip in collection.indexPathsForVisibleItems() {
             if let item = collection.item(at: ip) as? FileIconGridItem, let entry = entry(at: ip) {
                 let springHighlight: NSSpringLoadingHighlight =
-                    (springLoadingState.target == ip) ? springLoadingState.highlight : .none
+                    (springLoadingBridge.target == ip) ? springLoadingBridge.highlight : .none
                 item.setDropTarget(
                     dropHighlightIndexPath == ip,
                     selected: sel.contains(ip),
@@ -776,8 +773,8 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
     }
 
     private func clearDropHighlights() {
-        let hadSpring = springLoadingState.target != nil || springLoadingState.highlight != .none
-        springLoadingState.exit()
+        let hadSpring = springLoadingBridge.target != nil || springLoadingBridge.highlight != .none
+        springLoadingBridge.exit()
         if dropHighlightIndexPath != nil || dropHighlightAll || hadSpring {
             dropHighlightIndexPath = nil
             dropHighlightAll = false
@@ -808,148 +805,30 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
         let promises = FileDragDrop.filePromiseReceivers(from: draggingInfo)
         return promises.isEmpty ? nil : ip
     }
-
-    private func handleSpringLoadingEntered(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
-        let target = springLoadingTargetIndexPath(for: draggingInfo)
-        let options = springLoadingState.enter(target: target)
-        refreshDropHighlights()
-        return options
-    }
-
-    private func handleSpringLoadingUpdated(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
-        let target = springLoadingTargetIndexPath(for: draggingInfo)
-        let (options, targetChanged) = springLoadingState.update(target: target)
-        if targetChanged {
-            draggingInfo.resetSpringLoading()
-            refreshDropHighlights()
-        }
-        return options
-    }
-
-    private func handleSpringLoadingHighlightChanged(_ draggingInfo: NSDraggingInfo) {
-        if springLoadingState.updateHighlight(draggingInfo.springLoadingHighlight) {
-            refreshDropHighlights()
-        }
-    }
-
-    private func handleSpringLoadingActivated(_ activated: Bool, draggingInfo: NSDraggingInfo) {
-        let target = springLoadingState.activate(activated)
-        refreshDropHighlights()
-        if let ip = target, let entry = entry(at: ip) {
-            onOpen?(entry)
-        }
-    }
-
-    private func handleSpringLoadingExited(_ draggingInfo: NSDraggingInfo) {
-        springLoadingState.exit()
-        refreshDropHighlights()
-    }
 }
 
-private final class FileIconCollectionView: NSCollectionView, NSSpringLoadingDestination {
-    var onDoubleClickItem: ((IndexPath) -> Void)?
+private final class FileIconCollectionView: FileBrowserCollectionView, NSSpringLoadingDestination {
     var onKeyAction: ((NSEvent) -> Bool)?
-    var onFocused: (() -> Void)?
-    var onSelectionDidChangeAfterMouse: (() -> Void)?
-    var onDropEnded: (() -> Void)?
-    var onEmptyDropValidate: ((NSDraggingInfo) -> NSDragOperation)?
-    var onEmptyDropPerform: ((NSDraggingInfo) -> Bool)?
-    var onSpringLoadingEntered: ((NSDraggingInfo) -> NSSpringLoadingOptions)?
-    var onSpringLoadingUpdated: ((NSDraggingInfo) -> NSSpringLoadingOptions)?
-    var onSpringLoadingHighlightChanged: ((NSDraggingInfo) -> Void)?
-    var onSpringLoadingActivated: ((Bool, NSDraggingInfo) -> Void)?
-    var onSpringLoadingExited: ((NSDraggingInfo) -> Void)?
+    weak var springLoadingDestination: (any NSSpringLoadingDestination)?
 
     func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        onSpringLoadingEntered?(draggingInfo) ?? []
+        springLoadingDestination?.springLoadingEntered(draggingInfo) ?? []
     }
 
     func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        onSpringLoadingUpdated?(draggingInfo) ?? []
+        springLoadingDestination?.springLoadingUpdated(draggingInfo) ?? []
     }
 
     func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingHighlightChanged?(draggingInfo)
+        springLoadingDestination?.springLoadingHighlightChanged(draggingInfo)
     }
 
     func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingActivated?(activated, draggingInfo)
+        springLoadingDestination?.springLoadingActivated(activated, draggingInfo: draggingInfo)
     }
 
     func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingExited?(draggingInfo)
-    }
-
-    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        if numberOfSections == 0 {
-            return onEmptyDropValidate?(sender) ?? []
-        }
-        return super.draggingEntered(sender)
-    }
-
-    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        if numberOfSections == 0 {
-            return onEmptyDropValidate?(sender) ?? []
-        }
-        return super.draggingUpdated(sender)
-    }
-
-    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        if numberOfSections == 0 {
-            return onEmptyDropPerform?(sender) ?? false
-        }
-        return super.performDragOperation(sender)
-    }
-
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingExited(_:))) == true {
-            super.draggingExited(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func draggingEnded(_ sender: any NSDraggingInfo) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:))) == true {
-            super.draggingEnded(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.concludeDragOperation(_:))) == true {
-            super.concludeDragOperation(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        onFocused?()
-        let before = selectionIndexPaths
-        super.mouseDown(with: event)
-        if selectionIndexPaths != before {
-            onSelectionDidChangeAfterMouse?()
-        }
-        if event.clickCount == 2 {
-            let pt = convert(event.locationInWindow, from: nil)
-            if let ip = indexPathForItem(at: pt) {
-                onDoubleClickItem?(ip)
-            }
-        }
-    }
-
-    override func menu(for event: NSEvent) -> NSMenu? {
-        onFocused?()
-        let pt = convert(event.locationInWindow, from: nil)
-        if let ip = indexPathForItem(at: pt) {
-            if !selectionIndexPaths.contains(ip) {
-                selectionIndexPaths = [ip]
-                delegate?.collectionView?(self, didSelectItemsAt: [ip])
-            }
-        } else {
-            deselectAll(nil)
-            delegate?.collectionView?(self, didDeselectItemsAt: selectionIndexPaths)
-        }
-        return super.menu(for: event)
+        springLoadingDestination?.springLoadingExited(draggingInfo)
     }
 
     override func keyDown(with event: NSEvent) {

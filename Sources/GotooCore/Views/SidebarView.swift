@@ -161,7 +161,27 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private var pendingHoverExpandSectionID: String?
     private var hoverExpandTask: Task<Void, Never>?
     private var hoverCollapseTask: Task<Void, Never>?
-    private var springLoadingState = SpringLoadingState<String>()
+    private lazy var springLoadingBridge = SpringLoadingBridge<String>(
+        resolveTarget: { [weak self] info in
+            self?.springLoadingTargetNode(for: info)?.id
+        },
+        onRefresh: { [weak self] in
+            self?.updateSpringLoadingRowHighlights()
+        },
+        onActivate: { [weak self] targetID in
+            guard let self else { return }
+            for row in 0..<self.outline.numberOfRows {
+                guard let node = self.outline.item(atRow: row) as? SidebarNode, node.id == targetID else { continue }
+                if node.kind == .section {
+                    self.collapsedSectionIDs.remove(node.id)
+                    self.outline.expandItem(node)
+                } else {
+                    self.activateNode(node)
+                }
+                break
+            }
+        }
+    )
     private let searchDebouncer = SearchQueryDebouncer()
     internal var searchDebounceInterval: TimeInterval {
         get { searchDebouncer.interval }
@@ -398,21 +418,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             self.activateNode(node)
         }
         outline.registerForDraggedTypes([.fileURL])
-        outline.onSpringLoadingEntered = { [weak self] info in
-            self?.handleSpringLoadingEntered(info) ?? []
-        }
-        outline.onSpringLoadingUpdated = { [weak self] info in
-            self?.handleSpringLoadingUpdated(info) ?? []
-        }
-        outline.onSpringLoadingHighlightChanged = { [weak self] info in
-            self?.handleSpringLoadingHighlightChanged(info)
-        }
-        outline.onSpringLoadingActivated = { [weak self] activated, info in
-            self?.handleSpringLoadingActivated(activated, draggingInfo: info)
-        }
-        outline.onSpringLoadingExited = { [weak self] info in
-            self?.handleSpringLoadingExited(info)
-        }
+        outline.springLoadingDestination = springLoadingBridge
         outline.menu = NSMenu()
         outline.menu?.delegate = self
         outline.onPrepareContextMenuForRow = { [weak self] targetRow in
@@ -1901,8 +1907,8 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
     }
 
     private func updateSpringLoadingRowHighlights() {
-        let targetID = springLoadingState.target
-        let highlight = springLoadingState.highlight
+        let targetID = springLoadingBridge.target
+        let highlight = springLoadingBridge.highlight
         let rowCount = outline.numberOfRows
         guard rowCount > 0 else { return }
         for row in 0..<rowCount {
@@ -1918,50 +1924,6 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
                 rowView.springLoadingHighlight = .none
             }
         }
-    }
-
-    private func handleSpringLoadingEntered(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
-        let target = springLoadingTargetNode(for: draggingInfo)?.id
-        let options = springLoadingState.enter(target: target)
-        updateSpringLoadingRowHighlights()
-        return options
-    }
-
-    private func handleSpringLoadingUpdated(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
-        let target = springLoadingTargetNode(for: draggingInfo)?.id
-        let (options, targetChanged) = springLoadingState.update(target: target)
-        if targetChanged {
-            draggingInfo.resetSpringLoading()
-            updateSpringLoadingRowHighlights()
-        }
-        return options
-    }
-
-    private func handleSpringLoadingHighlightChanged(_ draggingInfo: NSDraggingInfo) {
-        if springLoadingState.updateHighlight(draggingInfo.springLoadingHighlight) {
-            updateSpringLoadingRowHighlights()
-        }
-    }
-
-    private func handleSpringLoadingActivated(_ activated: Bool, draggingInfo: NSDraggingInfo) {
-        let targetID = springLoadingState.activate(activated)
-        updateSpringLoadingRowHighlights()
-        guard let targetID else { return }
-        for row in 0..<outline.numberOfRows {
-            guard let node = outline.item(atRow: row) as? SidebarNode, node.id == targetID else { continue }
-            if node.kind == .section {
-                collapsedSectionIDs.remove(node.id)
-                outline.expandItem(node)
-            } else {
-                activateNode(node)
-            }
-            break
-        }
-    }
-
-    private func handleSpringLoadingExited(_ draggingInfo: NSDraggingInfo) {
-        springLoadingState.exit()
-        updateSpringLoadingRowHighlights()
     }
 
     // MARK: - 拖放接收（拖拽文件到目录/废纸篓/云端账号，或拖拽文件夹添加到个人收藏）
@@ -4095,182 +4057,115 @@ private final class SidebarIndicatorBadgeView: NSView {
     }
 }
 
+extension SidebarRowView: HoverableRowView {}
+
 @MainActor
 private final class SidebarOutlineView: NSOutlineView, NSSpringLoadingDestination {
     var isCompactRail: Bool = false
     var onToggleSection: ((SidebarNode) -> Void)?
     var onActivateEmptySection: ((SidebarNode) -> Void)?
     var onCompactCollapsedSectionClick: ((SidebarNode) -> Void)?
-    var onHoverRowChanged: ((Int) -> Void)?
-    var onHoverExited: (() -> Void)?
     var onReselectNode: ((SidebarNode) -> Void)?
     var onNavigateRight: (() -> Void)?
     var onFocusChanged: ((Bool) -> Void)?
     var onActivateSelected: (() -> Void)?
     var onPrepareContextMenuForRow: ((Int) -> Void)?
-    var onSpringLoadingEntered: ((NSDraggingInfo) -> NSSpringLoadingOptions)?
-    var onSpringLoadingUpdated: ((NSDraggingInfo) -> NSSpringLoadingOptions)?
-    var onSpringLoadingHighlightChanged: ((NSDraggingInfo) -> Void)?
-    var onSpringLoadingActivated: ((Bool, NSDraggingInfo) -> Void)?
-    var onSpringLoadingExited: ((NSDraggingInfo) -> Void)?
+    weak var springLoadingDestination: (any NSSpringLoadingDestination)?
+
+    private lazy var hoverController: TableRowHoverController = {
+        let controller = TableRowHoverController(tableView: self)
+        controller.resolveHover = { [weak self] tableView, candidate, pt in
+            guard let self,
+                candidate >= 0,
+                let rv = tableView.rowView(atRow: candidate, makeIfNecessary: false) as? SidebarRowView
+            else {
+                return .none
+            }
+            if self.isCompactRail && rv.isSectionRow {
+                if rv.isSectionExpanded {
+                    return TableRowHoverResolution(hoveredRow: -1, notifiedRow: candidate)
+                }
+                if !rv.isFirstSectionRow {
+                    let rowRect = tableView.rect(ofRow: candidate)
+                    if pt.y < rowRect.minY + 11 {
+                        return .none
+                    }
+                }
+            }
+            return TableRowHoverResolution(hoveredRow: candidate)
+        }
+        return controller
+    }()
+
+    var onHoverRowChanged: ((Int) -> Void)? {
+        get { hoverController.onHoverRowChanged }
+        set { hoverController.onHoverRowChanged = newValue }
+    }
+
+    var onHoverExited: (() -> Void)? {
+        get { hoverController.onHoverExited }
+        set { hoverController.onHoverExited = newValue }
+    }
+
+    var hoveredRow: Int { hoverController.hoveredRow }
 
     func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        onSpringLoadingEntered?(draggingInfo) ?? []
+        springLoadingDestination?.springLoadingEntered(draggingInfo) ?? []
     }
 
     func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        onSpringLoadingUpdated?(draggingInfo) ?? []
+        springLoadingDestination?.springLoadingUpdated(draggingInfo) ?? []
     }
 
     func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingHighlightChanged?(draggingInfo)
+        springLoadingDestination?.springLoadingHighlightChanged(draggingInfo)
     }
 
     func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingActivated?(activated, draggingInfo)
+        springLoadingDestination?.springLoadingActivated(activated, draggingInfo: draggingInfo)
     }
 
     func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingExited?(draggingInfo)
-    }
-    private(set) var hoveredRow: Int = -1
-    private var hoverTrackingArea: NSTrackingArea?
-    private weak var observedWindow: NSWindow?
-    private weak var observedClipView: NSClipView?
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
+        springLoadingDestination?.springLoadingExited(draggingInfo)
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let existing = hoverTrackingArea {
-            removeTrackingArea(existing)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        hoverTrackingArea = area
+        hoverController.updateTrackingAreas()
     }
 
     override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
-        if let oldClip = observedClipView {
-            NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: oldClip)
-            observedClipView = nil
-        }
-        if let clip = superview as? NSClipView {
-            clip.postsBoundsChangedNotifications = true
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleScrollHoverInvalidation(_:)),
-                name: NSView.boundsDidChangeNotification,
-                object: clip
-            )
-            observedClipView = clip
-        }
-        clearHover()
+        hoverController.handleSuperviewChanged()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if let oldWin = observedWindow {
-            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: oldWin)
-            observedWindow = nil
-        }
-        if let newWindow {
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleWindowResignHoverInvalidation(_:)),
-                name: NSWindow.didResignKeyNotification,
-                object: newWindow
-            )
-            observedWindow = newWindow
-        }
-        clearHover()
+        hoverController.handleWindowWillChange(to: newWindow)
     }
 
     override func reloadData() {
-        clearHover()
+        hoverController.clearHover()
         super.reloadData()
     }
 
     override func mouseEntered(with event: NSEvent) {
-        updateHover(with: event)
+        hoverController.handleMouseEvent(event)
         super.mouseEntered(with: event)
     }
 
     override func mouseMoved(with event: NSEvent) {
-        updateHover(with: event)
+        hoverController.handleMouseEvent(event)
         super.mouseMoved(with: event)
     }
 
     override func mouseExited(with event: NSEvent) {
-        clearHover()
-        onHoverExited?()
+        hoverController.handleMouseExited()
         super.mouseExited(with: event)
     }
 
-    @objc private func handleScrollHoverInvalidation(_ notification: Notification) {
-        clearHover()
-    }
-
-    @objc private func handleWindowResignHoverInvalidation(_ notification: Notification) {
-        clearHover()
-        onHoverExited?()
-    }
-
-    private func updateHover(with event: NSEvent) {
-        let pt = convert(event.locationInWindow, from: nil)
-        let candidate = row(at: pt)
-        if candidate >= 0,
-            let rv = rowView(atRow: candidate, makeIfNecessary: false) as? SidebarRowView
-        {
-            if isCompactRail && rv.isSectionRow {
-                if rv.isSectionExpanded {
-                    setHoveredRow(-1)
-                    onHoverRowChanged?(candidate)
-                    return
-                }
-                if !rv.isFirstSectionRow {
-                    let rowRect = rect(ofRow: candidate)
-                    if pt.y < rowRect.minY + 11 {
-                        setHoveredRow(-1)
-                        onHoverRowChanged?(-1)
-                        return
-                    }
-                }
-            }
-            setHoveredRow(candidate)
-            onHoverRowChanged?(candidate)
-        } else {
-            setHoveredRow(-1)
-            onHoverRowChanged?(-1)
-        }
-    }
-
-    func setHoveredRow(_ newRow: Int) {
-        guard hoveredRow != newRow else { return }
-        let oldRow = hoveredRow
-        hoveredRow = newRow
-        if oldRow >= 0, oldRow < numberOfRows,
-            let oldRV = rowView(atRow: oldRow, makeIfNecessary: false) as? SidebarRowView
-        {
-            oldRV.isHovered = false
-        }
-        if newRow >= 0, newRow < numberOfRows,
-            let newRV = rowView(atRow: newRow, makeIfNecessary: false) as? SidebarRowView
-        {
-            newRV.isHovered = true
-        }
-    }
-
     func clearHover() {
-        setHoveredRow(-1)
+        hoverController.clearHover()
     }
 
     override func frameOfOutlineCell(atRow row: Int) -> NSRect {

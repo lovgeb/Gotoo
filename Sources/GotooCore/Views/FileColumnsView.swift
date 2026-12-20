@@ -1024,99 +1024,6 @@ private final class VerticalPassthroughScrollView: GotooScrollView {
     }
 }
 
-private final class MillerTableView: NSTableView, NSSpringLoadingDestination {
-    var onKeyAction: ((NSEvent) -> Bool)?
-    var onBecameFirstResponder: (() -> Void)?
-    var onDropEnded: (() -> Void)?
-    var isBlankRowPoint: ((Int, NSPoint) -> Bool)?
-    var onSpringLoadingEntered: ((NSDraggingInfo) -> NSSpringLoadingOptions)?
-    var onSpringLoadingUpdated: ((NSDraggingInfo) -> NSSpringLoadingOptions)?
-    var onSpringLoadingHighlightChanged: ((NSDraggingInfo) -> Void)?
-    var onSpringLoadingActivated: ((Bool, NSDraggingInfo) -> Void)?
-    var onSpringLoadingExited: ((NSDraggingInfo) -> Void)?
-    let marqueeController = TableMarqueeSelectionController()
-
-    func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        onSpringLoadingEntered?(draggingInfo) ?? []
-    }
-
-    func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        onSpringLoadingUpdated?(draggingInfo) ?? []
-    }
-
-    func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingHighlightChanged?(draggingInfo)
-    }
-
-    func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingActivated?(activated, draggingInfo)
-    }
-
-    func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingExited?(draggingInfo)
-    }
-
-    override func reloadData() {
-        super.reloadData()
-        if selectedRowIndexes.isEmpty {
-            marqueeController.resetAnchor()
-        }
-    }
-
-    override func becomeFirstResponder() -> Bool {
-        let ok = super.becomeFirstResponder()
-        if ok { onBecameFirstResponder?() }
-        return ok
-    }
-
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingExited(_:))) == true {
-            super.draggingExited(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func draggingEnded(_ sender: any NSDraggingInfo) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:))) == true {
-            super.draggingEnded(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.concludeDragOperation(_:))) == true {
-            super.concludeDragOperation(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        if window?.firstResponder !== self {
-            window?.makeFirstResponder(self)
-        }
-        onBecameFirstResponder?()
-        if marqueeController.handleMouseDown(
-            in: self, event: event,
-            isBlankRowPoint: { [weak self] row, pt in
-                self?.isBlankRowPoint?(row, pt) ?? false
-            })
-        {
-            return
-        }
-        super.mouseDown(with: event)
-        if selectedRowIndexes.count == 1, let single = selectedRowIndexes.first {
-            marqueeController.noteSingleRowSelection(single)
-        } else if selectedRowIndexes.isEmpty {
-            marqueeController.resetAnchor()
-        }
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if onKeyAction?(event) == true { return }
-        super.keyDown(with: event)
-    }
-}
-
 @MainActor
 private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     var onSelectionChanged: (([FileEntry], Int) -> Void)?
@@ -1198,7 +1105,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     private var groupBy: GroupByKey
     private var folderPlacement: FolderPlacement
     private let scrollView = VerticalPassthroughScrollView()
-    private let table = MillerTableView()
+    private let table = FileBrowserTableView()
     private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
     private let rightHairline = HairlineView(frame: .zero)
     private let errorOverlay = DirectoryErrorOverlayView(frame: .zero, compact: true)
@@ -1207,7 +1114,24 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     private var isSuppressingSelectCallback = false
     private var dropHighlightRow: Int?
     private var dropHighlightColumn: Bool = false
-    private var springLoadingState = SpringLoadingState<Int>()
+    private lazy var springLoadingBridge = SpringLoadingBridge<Int>(
+        resolveTarget: { [weak self] info in
+            self?.springLoadingTargetRow(for: info)
+        },
+        onRefresh: { [weak self] in
+            self?.refreshRowHighlights()
+        },
+        onActivate: { [weak self] row in
+            guard let self, row >= 0, row < self.displayRows.count, self.entryAtRow(row) != nil else {
+                return
+            }
+            let idxSet = IndexSet(integer: row)
+            if self.table.selectedRowIndexes != idxSet {
+                self.table.selectRowIndexes(idxSet, byExtendingSelection: false)
+                self.table.scrollRowToVisible(row)
+            }
+        }
+    )
     private var lastHighlightedSpringLoadingRow: Int?
     private weak var activeRenameField: InlineRenameOverlayField?
     private var cachedIdealWidth: CGFloat?
@@ -1396,21 +1320,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         table.onDropEnded = { [weak self] in
             self?.clearDropHighlights()
         }
-        table.onSpringLoadingEntered = { [weak self] info in
-            self?.handleSpringLoadingEntered(info) ?? []
-        }
-        table.onSpringLoadingUpdated = { [weak self] info in
-            self?.handleSpringLoadingUpdated(info) ?? []
-        }
-        table.onSpringLoadingHighlightChanged = { [weak self] info in
-            self?.handleSpringLoadingHighlightChanged(info)
-        }
-        table.onSpringLoadingActivated = { [weak self] activated, info in
-            self?.handleSpringLoadingActivated(activated, draggingInfo: info)
-        }
-        table.onSpringLoadingExited = { [weak self] info in
-            self?.handleSpringLoadingExited(info)
-        }
+        table.springLoadingDestination = springLoadingBridge
         table.isBlankRowPoint = { [weak self] row, pt in
             guard let self,
                 let cell = self.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? MillerCellView
@@ -1795,7 +1705,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         if let prevSpring = lastHighlightedSpringLoadingRow {
             rowsToRefresh.insert(prevSpring)
         }
-        if let curSpring = springLoadingState.target {
+        if let curSpring = springLoadingBridge.target {
             rowsToRefresh.insert(curSpring)
         }
 
@@ -1806,7 +1716,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             refreshedCount += 1
             let selected = currentSelectedRows.contains(r)
             let springHighlight: NSSpringLoadingHighlight =
-                (springLoadingState.target == r) ? springLoadingState.highlight : .none
+                (springLoadingBridge.target == r) ? springLoadingBridge.highlight : .none
             if let rv = table.rowView(atRow: r, makeIfNecessary: false) as? FileListRowView {
                 // 活跃列使用强高亮，祖先选中列使用次级持久胶囊高亮
                 rv.isRowFocused = isActiveColumn
@@ -1827,7 +1737,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
         lastHighlightedSelectedRows = currentSelectedRows
         lastHighlightedDropRow = dropHighlightRow
-        lastHighlightedSpringLoadingRow = springLoadingState.target
+        lastHighlightedSpringLoadingRow = springLoadingBridge.target
         lastRefreshedRowCount = refreshedCount
         updateColumnDropBorder()
     }
@@ -1852,8 +1762,8 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     }
 
     private func clearDropHighlights() {
-        let hadSpring = springLoadingState.target != nil || springLoadingState.highlight != .none
-        springLoadingState.exit()
+        let hadSpring = springLoadingBridge.target != nil || springLoadingBridge.highlight != .none
+        springLoadingBridge.exit()
         if dropHighlightRow != nil || dropHighlightColumn || hadSpring {
             dropHighlightRow = nil
             dropHighlightColumn = false
@@ -1884,46 +1794,6 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
         let promises = FileDragDrop.filePromiseReceivers(from: draggingInfo)
         return promises.isEmpty ? nil : row
-    }
-
-    private func handleSpringLoadingEntered(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
-        let target = springLoadingTargetRow(for: draggingInfo)
-        let options = springLoadingState.enter(target: target)
-        refreshRowHighlights()
-        return options
-    }
-
-    private func handleSpringLoadingUpdated(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
-        let target = springLoadingTargetRow(for: draggingInfo)
-        let (options, targetChanged) = springLoadingState.update(target: target)
-        if targetChanged {
-            draggingInfo.resetSpringLoading()
-            refreshRowHighlights()
-        }
-        return options
-    }
-
-    private func handleSpringLoadingHighlightChanged(_ draggingInfo: NSDraggingInfo) {
-        if springLoadingState.updateHighlight(draggingInfo.springLoadingHighlight) {
-            refreshRowHighlights()
-        }
-    }
-
-    private func handleSpringLoadingActivated(_ activated: Bool, draggingInfo: NSDraggingInfo) {
-        let target = springLoadingState.activate(activated)
-        refreshRowHighlights()
-        if let row = target, row >= 0, row < displayRows.count, entryAtRow(row) != nil {
-            let idxSet = IndexSet(integer: row)
-            if table.selectedRowIndexes != idxSet {
-                table.selectRowIndexes(idxSet, byExtendingSelection: false)
-                table.scrollRowToVisible(row)
-            }
-        }
-    }
-
-    private func handleSpringLoadingExited(_ draggingInfo: NSDraggingInfo) {
-        springLoadingState.exit()
-        refreshRowHighlights()
     }
 
     func handleKeyEvent(_ event: NSEvent) -> Bool {
