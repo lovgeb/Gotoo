@@ -1567,10 +1567,34 @@ public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
 public struct SavedPaneTab: Codable, Hashable, Sendable {
     public var path: String
     public var customTitle: String?
+    public var isPinned: Bool
+    public var isLocked: Bool
 
-    public init(path: String, customTitle: String? = nil) {
+    public init(
+        path: String,
+        customTitle: String? = nil,
+        isPinned: Bool = false,
+        isLocked: Bool = false
+    ) {
         self.path = path
         self.customTitle = customTitle
+        self.isPinned = isPinned
+        self.isLocked = isLocked
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path
+        case customTitle
+        case isPinned
+        case isLocked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
     }
 }
 
@@ -2170,6 +2194,12 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
     public var cloudBreadcrumbs: [CloudBreadcrumb]
     public var activeArchiveURL: URL?
     public var archiveInternalPath: String
+    public var isPinned: Bool
+    public var isLocked: Bool
+
+    public var isProtected: Bool {
+        isPinned || isLocked
+    }
 
     public init(
         id: UUID = UUID(),
@@ -2183,7 +2213,9 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
         cloudFolderID: String? = nil,
         cloudBreadcrumbs: [CloudBreadcrumb] = [],
         activeArchiveURL: URL? = nil,
-        archiveInternalPath: String = ""
+        archiveInternalPath: String = "",
+        isPinned: Bool = false,
+        isLocked: Bool = false
     ) {
         self.id = id
         self.currentURL = currentURL
@@ -2197,6 +2229,8 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
         self.cloudBreadcrumbs = cloudBreadcrumbs
         self.activeArchiveURL = activeArchiveURL
         self.archiveInternalPath = archiveInternalPath
+        self.isPinned = isPinned
+        self.isLocked = isLocked
     }
 
     public var displayTitle: String {

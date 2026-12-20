@@ -10,9 +10,18 @@ public final class PaneTabStripView: NSView {
     public var onSelectPaneTab: ((UUID) -> Void)?
     public var onClosePaneTab: ((UUID) -> Void)?
     public var onCloseOtherPaneTabs: ((UUID) -> Void)?
+    public var onClosePaneTabsToRight: ((UUID) -> Void)?
     public var onNewPaneTab: (() -> Void)?
+    public var onDuplicatePaneTab: ((UUID) -> Void)?
+    public var onTogglePinPaneTab: ((UUID) -> Void)?
+    public var onToggleLockPaneTab: ((UUID) -> Void)?
+    public var onDetachPaneTabToNewWindow: ((UUID) -> Void)?
     public var onMovePaneTab: ((Int, Int) -> Void)?
     public var onActivatePane: (() -> Void)?
+    public var onBeginPaneTabDrag: ((UUID, Int, NSRect, NSPoint, NSPoint) -> Void)?
+    public var onUpdatePaneTabDrag: ((NSPoint) -> Void)?
+    public var onEndPaneTabDrag: ((NSPoint) -> Void)?
+    public var canDetachSingleTab: Bool = false
 
     private var tabs: [PaneTabItem] = []
     private var activeID: UUID?
@@ -26,7 +35,68 @@ public final class PaneTabStripView: NSView {
     private var pendingDragIndex: Int?
     private var pendingDragDownPoint: NSPoint = .zero
     private var isDraggingTab = false
+    private var isExternalDragSession = false
     private var dropInsertionIndex: Int?
+    private var externalDraggedTabID: UUID?
+    private var externalDropInsertionIndex: Int?
+
+    public static func shouldShowStrip(for tabs: [PaneTabItem]) -> Bool {
+        tabs.count > 1 || tabs.contains(where: \.isProtected)
+    }
+
+    public static func allowedMoveRange(forIndex index: Int, in tabs: [PaneTabItem]) -> ClosedRange<Int>? {
+        guard tabs.indices.contains(index) else { return nil }
+        let pinned = tabs[index].isPinned
+        var lower = index
+        while lower > 0 && tabs[lower - 1].isPinned == pinned {
+            lower -= 1
+        }
+        var upper = index
+        while upper + 1 < tabs.count && tabs[upper + 1].isPinned == pinned {
+            upper += 1
+        }
+        return lower...upper
+    }
+
+    public func setExternalDragFeedback(draggingTabID: UUID?, insertionIndex: Int?) {
+        let clamped = insertionIndex.map { min(max(0, $0), tabs.count) }
+        if externalDraggedTabID != draggingTabID || externalDropInsertionIndex != clamped {
+            externalDraggedTabID = draggingTabID
+            externalDropInsertionIndex = clamped
+            needsDisplay = true
+        }
+    }
+
+    public func clearExternalDragFeedback() {
+        setExternalDragFeedback(draggingTabID: nil, insertionIndex: nil)
+    }
+
+    public func hitTestInsertionIndex(
+        at point: NSPoint,
+        movingTab: PaneTabItem,
+        samePane: Bool
+    ) -> Int {
+        recomputeRects()
+        guard !tabs.isEmpty, !tabRects.isEmpty else { return 0 }
+        let pinnedCount = tabs.prefix(while: \.isPinned).count
+        let minIdx: Int
+        let maxIdx: Int
+        if samePane, let currentIdx = tabs.firstIndex(where: { $0.id == movingTab.id }),
+            let range = Self.allowedMoveRange(forIndex: currentIdx, in: tabs)
+        {
+            minIdx = range.lowerBound
+            maxIdx = range.upperBound + 1
+        } else {
+            minIdx = movingTab.isPinned ? 0 : pinnedCount
+            maxIdx = movingTab.isPinned ? pinnedCount : tabs.count
+        }
+        for k in minIdx..<maxIdx {
+            if let rect = tabRects[safe: k]?.rect, point.x < rect.midX {
+                return k
+            }
+        }
+        return maxIdx
+    }
 
     public var renderedTabIDsForTesting: [UUID] { tabs.map(\.id) }
     public var renderedActiveTabIDForTesting: UUID? { activeID }
@@ -54,7 +124,7 @@ public final class PaneTabStripView: NSView {
     public func update(tabs: [PaneTabItem], activeID: UUID?) {
         self.tabs = tabs
         self.activeID = activeID
-        isHidden = tabs.count <= 1
+        isHidden = !Self.shouldShowStrip(for: tabs)
         recomputeRects()
         needsDisplay = true
     }
@@ -157,7 +227,8 @@ public final class PaneTabStripView: NSView {
             let rect = item.rect
             let isActive = tab.id == activeID
             let isHovered = hoverPoint.map { rect.contains($0) } ?? false
-            let isDraggingSource = isDraggingTab && pendingDragTabID == tab.id
+            let isDraggingSource =
+                (isDraggingTab && pendingDragTabID == tab.id) || (externalDraggedTabID == tab.id)
 
             let pill = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
             if isDraggingSource {
@@ -174,8 +245,13 @@ public final class PaneTabStripView: NSView {
                 pill.fill()
             }
 
-            let showClose = (isActive || isHovered) && tabs.count > 1 && !isDraggingSource
-            let textStartX = rect.minX + 8
+            let showClose = (isActive || isHovered) && tabs.count > 1 && !tab.isProtected && !isDraggingSource
+            let badgeStartX = rect.minX + 7
+            var leadingReserve: CGFloat = 8
+            if tab.isPinned { leadingReserve += 12 }
+            if tab.isLocked { leadingReserve += 12 }
+            if tab.isPinned && tab.isLocked { leadingReserve += 2 }
+            let textStartX = rect.minX + leadingReserve
             let trailingReserve: CGFloat = showClose ? 20 : 8
             let textEndX = rect.maxX - trailingReserve
             let textColor: NSColor = isActive ? theme.inkPrimary : theme.inkSecondary
@@ -190,6 +266,36 @@ public final class PaneTabStripView: NSView {
                 isFlipped: false,
                 backingScale: scale
             )
+
+            var badgeX = badgeStartX
+            if tab.isPinned {
+                let pinRect = NSRect(x: badgeX, y: textMidY - 5.5, width: 11, height: 11)
+                GotooSymbolMetrics.drawCenteredSymbol(
+                    "pin.fill",
+                    pointSize: 8.0,
+                    weight: .semibold,
+                    tint: theme.accent,
+                    in: pinRect,
+                    accessibilityDescription: GotooL10n.text("paneTab.badge.pinned", defaultValue: "Pinned"),
+                    backingScale: scale,
+                    isFlipped: false
+                )
+                badgeX += 12
+            }
+            if tab.isLocked {
+                if tab.isPinned { badgeX += 2 }
+                let lockRect = NSRect(x: badgeX, y: textMidY - 5.5, width: 11, height: 11)
+                GotooSymbolMetrics.drawCenteredSymbol(
+                    "lock.fill",
+                    pointSize: 8.0,
+                    weight: .semibold,
+                    tint: isActive ? theme.accent : theme.inkSecondary,
+                    in: lockRect,
+                    accessibilityDescription: GotooL10n.text("paneTab.badge.locked", defaultValue: "Locked"),
+                    backingScale: scale,
+                    isFlipped: false
+                )
+            }
 
             if showClose {
                 let closeHit = closeHitRect(for: rect)
@@ -228,7 +334,8 @@ public final class PaneTabStripView: NSView {
             isFlipped: false
         )
 
-        if isDraggingTab, let insertIdx = dropInsertionIndex {
+        let activeInsertIdx: Int? = externalDropInsertionIndex ?? (isDraggingTab ? dropInsertionIndex : nil)
+        if let insertIdx = activeInsertIdx {
             let insertX: CGFloat
             if tabRects.isEmpty || insertIdx <= 0 {
                 insertX = (tabRects.first?.rect.minX ?? 6) - 1.5
@@ -262,7 +369,7 @@ public final class PaneTabStripView: NSView {
         }
         for (idx, item) in tabRects.enumerated() where item.rect.contains(pt) {
             guard let tab = tabs[safe: idx] else { return }
-            if tabs.count > 1 && closeHitRect(for: item.rect).contains(pt) {
+            if tabs.count > 1 && !tab.isProtected && closeHitRect(for: item.rect).contains(pt) {
                 onClosePaneTab?(tab.id)
                 return
             }
@@ -270,20 +377,39 @@ public final class PaneTabStripView: NSView {
             pendingDragIndex = idx
             pendingDragDownPoint = pt
             isDraggingTab = false
+            isExternalDragSession = false
             dropInsertionIndex = nil
             return
         }
     }
 
     public override func mouseDragged(with event: NSEvent) {
-        guard pendingDragTabID != nil, pendingDragIndex != nil else { return }
+        guard let tabID = pendingDragTabID, let fromIdx = pendingDragIndex else { return }
         let pt = convert(event.locationInWindow, from: nil)
         if !isDraggingTab {
             let dist = hypot(pt.x - pendingDragDownPoint.x, pt.y - pendingDragDownPoint.y)
             guard dist >= TabDragGeometry.dragThreshold else { return }
             isDraggingTab = true
+            if let beginHandler = onBeginPaneTabDrag {
+                isExternalDragSession = true
+                let tabRect = tabRects.first(where: { $0.id == tabID })?.rect ?? bounds
+                let tabRectInWindow = convert(tabRect, to: nil)
+                let screenPt = window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+                beginHandler(tabID, fromIdx, tabRectInWindow, event.locationInWindow, screenPt)
+                return
+            }
         }
-        let nextInsert = insertionIndex(forLocalPoint: pt)
+        if isExternalDragSession {
+            let screenPt = window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+            onUpdatePaneTabDrag?(screenPt)
+            return
+        }
+        let nextInsert: Int
+        if let movingTab = tabs[safe: fromIdx] {
+            nextInsert = hitTestInsertionIndex(at: pt, movingTab: movingTab, samePane: true)
+        } else {
+            nextInsert = insertionIndex(forLocalPoint: pt)
+        }
         if dropInsertionIndex != nextInsert {
             dropInsertionIndex = nextInsert
             needsDisplay = true
@@ -292,6 +418,7 @@ public final class PaneTabStripView: NSView {
 
     public override func mouseUp(with event: NSEvent) {
         let wasDragging = isDraggingTab
+        let wasExternalDrag = isExternalDragSession
         let clickedID = pendingDragTabID
         let fromIdx = pendingDragIndex
         let insertIdx = dropInsertionIndex
@@ -299,8 +426,15 @@ public final class PaneTabStripView: NSView {
         pendingDragTabID = nil
         pendingDragIndex = nil
         isDraggingTab = false
+        isExternalDragSession = false
         dropInsertionIndex = nil
         needsDisplay = true
+
+        if wasExternalDrag {
+            let screenPt = window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+            onEndPaneTabDrag?(screenPt)
+            return
+        }
 
         if wasDragging, let fromIdx, let insertIdx {
             let targetIdx = insertIdx > fromIdx ? insertIdx - 1 : insertIdx
@@ -322,6 +456,10 @@ public final class PaneTabStripView: NSView {
         let targetTab = tabRects.first(where: { $0.rect.contains(pt) }).flatMap { item in
             tabs.first(where: { $0.id == item.id })
         }
+        return buildContextMenu(for: targetTab)
+    }
+
+    public func buildContextMenu(for targetTab: PaneTabItem?) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -331,23 +469,117 @@ public final class PaneTabStripView: NSView {
 
         if let tab = targetTab {
             menu.addItem(.separator())
+
+            let dupItem = makeMenuItem(
+                GotooL10n.text("paneTab.menu.duplicate", defaultValue: "Duplicate Pane Tab"),
+                action: #selector(actDuplicatePaneTab(_:)),
+                tabID: tab.id,
+                shortcut: .duplicatePaneTab
+            )
+            menu.addItem(dupItem)
+
+            let pinTitle =
+                tab.isPinned
+                ? GotooL10n.text("paneTab.menu.unpin", defaultValue: "Unpin Pane Tab")
+                : GotooL10n.text("paneTab.menu.pin", defaultValue: "Pin Pane Tab")
+            let pinItem = makeMenuItem(
+                pinTitle,
+                action: #selector(actTogglePinPaneTab(_:)),
+                tabID: tab.id,
+                shortcut: .togglePinPaneTab
+            )
+            menu.addItem(pinItem)
+
+            let lockTitle =
+                tab.isLocked
+                ? GotooL10n.text("paneTab.menu.unlock", defaultValue: "Unlock Pane Tab")
+                : GotooL10n.text("paneTab.menu.lock", defaultValue: "Lock Pane Tab")
+            let lockItem = makeMenuItem(
+                lockTitle,
+                action: #selector(actToggleLockPaneTab(_:)),
+                tabID: tab.id,
+                shortcut: .toggleLockPaneTab
+            )
+            menu.addItem(lockItem)
+
+            let detachItem = makeMenuItem(
+                GotooL10n.text("paneTab.menu.detachToNewWindow", defaultValue: "Detach to New Window"),
+                action: #selector(actDetachPaneTabToNewWindow(_:)),
+                tabID: tab.id
+            )
+            detachItem.isEnabled = tabs.count > 1 || canDetachSingleTab
+            menu.addItem(detachItem)
+
+            menu.addItem(.separator())
+
             let closeItem = NSMenuItem(title: "关闭此窗格标签页", action: #selector(actClosePaneTab(_:)), keyEquivalent: "")
             closeItem.target = self
             closeItem.representedObject = tab.id
-            closeItem.isEnabled = tabs.count > 1
+            closeItem.isEnabled = tabs.count > 1 && !tab.isProtected
             menu.addItem(closeItem)
 
             let closeOthersItem = NSMenuItem(title: "关闭此窗格其他标签页", action: #selector(actCloseOtherPaneTabs(_:)), keyEquivalent: "")
             closeOthersItem.target = self
             closeOthersItem.representedObject = tab.id
-            closeOthersItem.isEnabled = tabs.count > 1
+            closeOthersItem.isEnabled = tabs.contains(where: { $0.id != tab.id && !$0.isProtected })
             menu.addItem(closeOthersItem)
+
+            let closeRightItem = makeMenuItem(
+                GotooL10n.text("paneTab.menu.closeToRight", defaultValue: "Close Tabs to Right"),
+                action: #selector(actClosePaneTabsToRight(_:)),
+                tabID: tab.id
+            )
+            if let tabIndex = tabs.firstIndex(where: { $0.id == tab.id }) {
+                closeRightItem.isEnabled = tabs.dropFirst(tabIndex + 1).contains(where: { !$0.isProtected })
+            } else {
+                closeRightItem.isEnabled = false
+            }
+            menu.addItem(closeRightItem)
         }
         return menu
     }
 
+    private func makeMenuItem(
+        _ title: String,
+        action: Selector,
+        tabID: UUID,
+        shortcut: ShortcutActionID? = nil
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.representedObject = tabID
+        if let shortcut {
+            item.applyShortcut(shortcut)
+        }
+        return item
+    }
+
     @objc private func actNewPaneTab() {
         onNewPaneTab?()
+    }
+
+    @objc private func actDuplicatePaneTab(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID {
+            onDuplicatePaneTab?(id)
+        }
+    }
+
+    @objc private func actTogglePinPaneTab(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID {
+            onTogglePinPaneTab?(id)
+        }
+    }
+
+    @objc private func actToggleLockPaneTab(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID {
+            onToggleLockPaneTab?(id)
+        }
+    }
+
+    @objc private func actDetachPaneTabToNewWindow(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID {
+            onDetachPaneTabToNewWindow?(id)
+        }
     }
 
     @objc private func actClosePaneTab(_ sender: NSMenuItem) {
@@ -359,6 +591,12 @@ public final class PaneTabStripView: NSView {
     @objc private func actCloseOtherPaneTabs(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? UUID {
             onCloseOtherPaneTabs?(id)
+        }
+    }
+
+    @objc private func actClosePaneTabsToRight(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID {
+            onClosePaneTabsToRight?(id)
         }
     }
 }

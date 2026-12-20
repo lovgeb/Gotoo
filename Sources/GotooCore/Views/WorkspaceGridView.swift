@@ -396,7 +396,15 @@ public final class PaneView: GotooFocusableView {
     public var onSelectPaneTab: ((UUID, UUID) -> Void)?
     public var onClosePaneTab: ((UUID, UUID) -> Void)?
     public var onCloseOtherPaneTabs: ((UUID, UUID) -> Void)?
+    public var onClosePaneTabsToRight: ((UUID, UUID) -> Void)?
+    public var onDuplicatePaneTab: ((UUID, UUID) -> Void)?
+    public var onTogglePinPaneTab: ((UUID, UUID) -> Void)?
+    public var onToggleLockPaneTab: ((UUID, UUID) -> Void)?
+    public var onDetachPaneTabToNewWindow: ((UUID, UUID) -> Void)?
     public var onMovePaneTab: ((UUID, Int, Int) -> Void)?
+    public var onBeginPaneTabDrag: ((UUID, UUID, Int, NSRect, NSPoint, NSPoint) -> Void)?
+    public var onUpdatePaneTabDrag: ((NSPoint) -> Void)?
+    public var onEndPaneTabDrag: ((NSPoint) -> Void)?
 
     public let paneTabStrip = PaneTabStripView(frame: .zero)
     public let header = PaneHeaderBar(frame: .zero)
@@ -684,9 +692,39 @@ public final class PaneView: GotooFocusableView {
             guard let self else { return }
             self.onCloseOtherPaneTabs?(self.paneID, tabID)
         }
+        paneTabStrip.onClosePaneTabsToRight = { [weak self] tabID in
+            guard let self else { return }
+            self.onClosePaneTabsToRight?(self.paneID, tabID)
+        }
+        paneTabStrip.onDuplicatePaneTab = { [weak self] tabID in
+            guard let self else { return }
+            self.onDuplicatePaneTab?(self.paneID, tabID)
+        }
+        paneTabStrip.onTogglePinPaneTab = { [weak self] tabID in
+            guard let self else { return }
+            self.onTogglePinPaneTab?(self.paneID, tabID)
+        }
+        paneTabStrip.onToggleLockPaneTab = { [weak self] tabID in
+            guard let self else { return }
+            self.onToggleLockPaneTab?(self.paneID, tabID)
+        }
+        paneTabStrip.onDetachPaneTabToNewWindow = { [weak self] tabID in
+            guard let self else { return }
+            self.onDetachPaneTabToNewWindow?(self.paneID, tabID)
+        }
         paneTabStrip.onMovePaneTab = { [weak self] from, to in
             guard let self else { return }
             self.onMovePaneTab?(self.paneID, from, to)
+        }
+        paneTabStrip.onBeginPaneTabDrag = { [weak self] tabID, index, rectInWin, winPt, screenPt in
+            guard let self else { return }
+            self.onBeginPaneTabDrag?(self.paneID, tabID, index, rectInWin, winPt, screenPt)
+        }
+        paneTabStrip.onUpdatePaneTabDrag = { [weak self] screenPt in
+            self?.onUpdatePaneTabDrag?(screenPt)
+        }
+        paneTabStrip.onEndPaneTabDrag = { [weak self] screenPt in
+            self?.onEndPaneTabDrag?(screenPt)
         }
 
         addSubview(shadowHost)
@@ -759,7 +797,8 @@ public final class PaneView: GotooFocusableView {
     ) {
         self.isActivePane = isActive
         self.headerVisible = true
-        self.paneTabStripVisible = pane.paneTabs.count > 1
+        self.paneTabStripVisible = PaneTabStripView.shouldShowStrip(for: pane.paneTabs)
+        paneTabStrip.canDetachSingleTab = isMultiPane || AppState.activeWindowState.tabs.count > 1
         paneTabStrip.update(tabs: pane.paneTabs, activeID: pane.activePaneTabID)
 
         let state = AppState.shared
@@ -2399,7 +2438,21 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onSelectPaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onSelectPaneTab?(pid, tid) }
         pv.onClosePaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onClosePaneTab?(pid, tid) }
         pv.onCloseOtherPaneTabs = { [weak self] pid, tid in self?.paneActionProxy?.onCloseOtherPaneTabs?(pid, tid) }
+        pv.onClosePaneTabsToRight = { [weak self] pid, tid in self?.paneActionProxy?.onClosePaneTabsToRight?(pid, tid) }
+        pv.onDuplicatePaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onDuplicatePaneTab?(pid, tid) }
+        pv.onTogglePinPaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onTogglePinPaneTab?(pid, tid) }
+        pv.onToggleLockPaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onToggleLockPaneTab?(pid, tid) }
+        pv.onDetachPaneTabToNewWindow = { [weak self] pid, tid in self?.paneActionProxy?.onDetachPaneTabToNewWindow?(pid, tid) }
         pv.onMovePaneTab = { [weak self] pid, from, to in self?.paneActionProxy?.onMovePaneTab?(pid, from, to) }
+        pv.onBeginPaneTabDrag = { [weak self] pid, tid, idx, rectInWin, winPt, screenPt in
+            self?.paneActionProxy?.onBeginPaneTabDrag?(pid, tid, idx, rectInWin, winPt, screenPt)
+        }
+        pv.onUpdatePaneTabDrag = { [weak self] screenPt in
+            self?.paneActionProxy?.onUpdatePaneTabDrag?(screenPt)
+        }
+        pv.onEndPaneTabDrag = { [weak self] screenPt in
+            self?.paneActionProxy?.onEndPaneTabDrag?(screenPt)
+        }
         pv.setTypographyTier(typographyTier)
         return pv
     }
@@ -2465,7 +2518,15 @@ public final class PaneViewActionProxy {
     public var onSelectPaneTab: ((UUID, UUID) -> Void)?
     public var onClosePaneTab: ((UUID, UUID) -> Void)?
     public var onCloseOtherPaneTabs: ((UUID, UUID) -> Void)?
+    public var onClosePaneTabsToRight: ((UUID, UUID) -> Void)?
+    public var onDuplicatePaneTab: ((UUID, UUID) -> Void)?
+    public var onTogglePinPaneTab: ((UUID, UUID) -> Void)?
+    public var onToggleLockPaneTab: ((UUID, UUID) -> Void)?
+    public var onDetachPaneTabToNewWindow: ((UUID, UUID) -> Void)?
     public var onMovePaneTab: ((UUID, Int, Int) -> Void)?
+    public var onBeginPaneTabDrag: ((UUID, UUID, Int, NSRect, NSPoint, NSPoint) -> Void)?
+    public var onUpdatePaneTabDrag: ((NSPoint) -> Void)?
+    public var onEndPaneTabDrag: ((NSPoint) -> Void)?
 
     public init() {}
 }

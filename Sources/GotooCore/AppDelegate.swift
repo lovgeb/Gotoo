@@ -1120,6 +1120,64 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         winMenu.addItem(.separator())
         winMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.window.duplicatePaneTab", defaultValue: "Duplicate Pane Tab", comment: "Duplicate active pane tab menu item"),
+                #selector(duplicateActivePaneTab), key: "t", mods: [.control, .option], actionID: .duplicatePaneTab))
+        winMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.togglePinPaneTab", defaultValue: "Pin / Unpin Pane Tab", comment: "Toggle pin on active pane tab menu item"),
+                #selector(togglePinActivePaneTab), key: "p", mods: [.control, .option], actionID: .togglePinPaneTab))
+        winMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.toggleLockPaneTab", defaultValue: "Lock / Unlock Pane Tab", comment: "Toggle lock on active pane tab menu item"),
+                #selector(toggleLockActivePaneTab), key: "l", mods: [.control, .option], actionID: .toggleLockPaneTab))
+        winMenu.addItem(.separator())
+        let workspaceMenuItem = NSMenuItem(
+            title: GotooL10n.text("menu.window.workspaces", defaultValue: "Workspaces", comment: "Workspaces submenu title"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        let workspaceSubmenu = NSMenu(title: workspaceMenuItem.title)
+        workspaceSubmenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.previousWorkspace", defaultValue: "Previous Workspace", comment: "Previous workspace menu item"),
+                #selector(previousWorkspace), key: "[", mods: [.control, .option], actionID: .previousWorkspace))
+        workspaceSubmenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.nextWorkspace", defaultValue: "Next Workspace", comment: "Next workspace menu item"),
+                #selector(nextWorkspace), key: "]", mods: [.control, .option], actionID: .nextWorkspace))
+        workspaceSubmenu.addItem(.separator())
+        let switchWorkspaceActions: [ShortcutActionID] = [
+            .switchWorkspace1,
+            .switchWorkspace2,
+            .switchWorkspace3,
+            .switchWorkspace4,
+            .switchWorkspace5,
+            .switchWorkspace6,
+            .switchWorkspace7,
+            .switchWorkspace8,
+            .switchWorkspace9,
+        ]
+        let switchWorkspaceFormat = GotooL10n.text(
+            "menu.window.switchWorkspaceSlotFormat",
+            defaultValue: "Switch to Workspace %d",
+            comment: "Switch to saved workspace slot menu item format"
+        )
+        for (idx, actionID) in switchWorkspaceActions.enumerated() {
+            let item = makeItem(
+                String(format: switchWorkspaceFormat, idx + 1),
+                #selector(switchWorkspaceBySlot(_:)),
+                key: "\(idx + 1)",
+                mods: [.control, .option],
+                actionID: actionID
+            )
+            item.tag = idx
+            workspaceSubmenu.addItem(item)
+        }
+        workspaceMenuItem.submenu = workspaceSubmenu
+        winMenu.addItem(workspaceMenuItem)
+        winMenu.addItem(.separator())
+        winMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.window.bringAllToFront", defaultValue: "Bring All to Front", comment: "Bring all to front menu item"),
                 #selector(NSApplication.arrangeInFront(_:)), target: app))
         winMenuItem.submenu = winMenu
@@ -1517,6 +1575,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return currentState.activeTab?.isMultiPane == true
         case #selector(nextTab), #selector(previousTab):
             return currentState.tabs.count > 1
+        case #selector(duplicateActivePaneTab), #selector(togglePinActivePaneTab), #selector(toggleLockActivePaneTab):
+            return pane != nil
+        case #selector(nextWorkspace), #selector(previousWorkspace):
+            return !currentState.settings.workspaces.isEmpty
+        case #selector(switchWorkspaceBySlot(_:)):
+            return currentState.settings.workspaces.indices.contains(menuItem.tag)
         case #selector(closeTerminalSession):
             return activeController?.canCloseEmbeddedTerminalTab == true
         case #selector(zoomInIcons), #selector(zoomOutIcons), #selector(resetIconZoom):
@@ -1599,6 +1663,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func closeWholeTab() { activeController?.closeCurrentTab() }
     @objc private func nextTab() { activeController?.selectNextTab() }
     @objc private func previousTab() { activeController?.selectPreviousTab() }
+    @objc private func duplicateActivePaneTab() { activeController?.duplicateActivePaneTab() }
+    @objc private func togglePinActivePaneTab() { activeController?.togglePinActivePaneTab() }
+    @objc private func toggleLockActivePaneTab() { activeController?.toggleLockActivePaneTab() }
+    @objc private func nextWorkspace() { activeController?.switchToNextWorkspace() }
+    @objc private func previousWorkspace() { activeController?.switchToPreviousWorkspace() }
+    @objc private func switchWorkspaceBySlot(_ sender: NSMenuItem) {
+        activeController?.switchToWorkspace(atIndex: sender.tag)
+    }
     @objc private func newFolder() { activeController?.newFolder() }
     @objc private func newFile() { activeController?.newFile() }
     @objc private func newFolderWithSelection() { activeController?.newFolderWithSelection() }
