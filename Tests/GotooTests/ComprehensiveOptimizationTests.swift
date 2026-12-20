@@ -811,8 +811,11 @@ struct ComprehensiveOptimizationTests {
         #expect(bar.searchTriggerButtonForTesting.isHidden == true)
         #expect(!pillBtns.contains { ($0.toolTip ?? "").contains("隐藏文件") })
         let iconOnlyBtns = pillBtns
-        let inboxBtn = try #require(iconOnlyBtns.first { ($0.toolTip ?? "").contains("AI 智能收件箱") })
-        #expect((inboxBtn.toolTip ?? "").contains("3 待审"))
+        let expectedInboxPending = String(
+            format: GotooL10n.text("statusBar.aiInbox.pendingTooltip", defaultValue: "AI Smart Inbox (%d pending)"),
+            3
+        )
+        let inboxBtn = try #require(iconOnlyBtns.first { ($0.toolTip ?? "").contains(expectedInboxPending) })
         #expect((inboxBtn.toolTip ?? "").contains("⌥⌘J"))
         #expect(iconOnlyBtns.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
         #expect(bar.visiblePathBarFrame.width > 0)
@@ -850,7 +853,14 @@ struct ComprehensiveOptimizationTests {
         )
         paneHeader.updateFolderBrief(sampleBrief)
         paneHeader.layoutSubtreeIfNeeded()
-        #expect(paneHeader.visibleStatsTextForTesting == "12 项 · 近 7 天 4 项")
+        #expect(
+            paneHeader.visibleStatsTextForTesting
+                == String(
+                    format: GotooL10n.text("statusBar.brief.recent7Days", defaultValue: "%d items · %d in last 7 days"),
+                    12,
+                    4
+                )
+        )
         #expect(paneHeader.visibleAIOrganizeButtonFrame.width >= 60)
         #expect(paneHeader.visibleStatsLabelFrame.maxX < paneHeader.visibleAIOrganizeButtonFrame.minX)
 
@@ -4765,8 +4775,15 @@ struct ComprehensiveOptimizationTests {
         #expect(palette.isAIStatusBannerVisibleForTesting == true)
         #expect(!palette.aiStatusBannerTextForTesting.isEmpty)
         #expect(palette.filteredCount > 0)
-        #expect(palette.filteredTitlesForTesting.contains("配置本地 / 云端模型与路径 AI 权限…"))
-        #expect(palette.aiStatusConfigureButtonForTesting.title == "配置模型…")
+        #expect(
+            palette.filteredTitlesForTesting.contains(
+                GotooL10n.text("commandPalette.aiStarter.configure.title", defaultValue: "Configure Local / Cloud Models & Path AI Permissions…")
+            )
+        )
+        #expect(
+            palette.aiStatusConfigureButtonForTesting.title
+                == GotooL10n.text("commandPalette.aiStatus.configureButton", defaultValue: "Configure Model…")
+        )
 
         let localReadiness = AIWorkspaceCoordinator.quickOrganizeReadiness(for: dir, settings: state.settings.ai, cloudAPIKey: nil)
         #expect(localReadiness.effectivePermission == .localOnly)

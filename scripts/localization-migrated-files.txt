@@ -23,3 +23,12 @@ Sources/GotooCore/Plugins/PluginManager.swift
 Sources/GotooCore/Plugins/PluginSchemeHandler.swift
 Sources/GotooCore/Plugins/PluginBridgeHandler.swift
 Sources/GotooCore/Plugins/PluginWebViewHost.swift
+
+# Wave 4 migrated files: primary chrome and AI workflow views.
+Sources/GotooCore/Views/DirectoryErrorOverlayView.swift
+Sources/GotooCore/Views/BottomAIPanelView.swift
+Sources/GotooCore/Views/AutoInboxRulesWindow.swift
+Sources/GotooCore/Views/GhostDiffWindow.swift
+Sources/GotooCore/Views/ToolbarView.swift
+Sources/GotooCore/Views/StatusBarView.swift
+Sources/GotooCore/Views/CommandPaletteView.swift
