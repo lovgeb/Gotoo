@@ -86,6 +86,12 @@ public enum RemotePromiseSource: Sendable {
         password: String?,
         tailscaleRoute: TailscaleDialRoute?
     )
+    case ftp(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?
+    )
     case cloud(account: CloudDriveAccount, entry: FileEntry)
 }
 
@@ -238,6 +244,49 @@ public final class RemoteFilePromiseProviderDelegate: NSObject, NSFilePromisePro
                 }
                 return res
             }
+        case .ftp(let config, let remotePath, let password, let tailscaleRoute):
+            taskItem = TaskQueue.shared.enqueueRemoteTransfer(
+                kind: .download,
+                title: title,
+                destination: destination
+            ) { item, onProgress in
+                let res = NetworkService.downloadFTP(
+                    config: config,
+                    remotePath: remotePath,
+                    to: destination,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    isCancelled: { item.isCancelled },
+                    isPaused: { item.isPaused },
+                    waitIfPaused: { item.pauseGate.waitIfPaused() },
+                    onProgress: onProgress,
+                    onProcessCreated: { proc in
+                        item.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                    }
+                )
+                let finalResult: OpResult
+                if case .success = res {
+                    let sourceURL = NetworkService.buildFTPURL(config: config, remotePath: remotePath)
+                    if case .failure(let quarantineError) = FileQuarantine.ensureQuarantined(at: destination, sourceURL: sourceURL) {
+                        finalResult = .failure(quarantineError)
+                    } else {
+                        finalResult = res
+                    }
+                } else {
+                    finalResult = res
+                }
+                Task { @MainActor in
+                    listenerHandle.clear()
+                    Self.completePromisedDownload(
+                        result: finalResult,
+                        isCancelled: item.isCancelled,
+                        fileName: payload.fileName,
+                        destination: destination,
+                        completionBox: completionBox
+                    )
+                }
+                return finalResult
+            }
         case .cloud(let account, let entry):
             let service = AppState.shared.cloudDriveService
             let remoteID = entry.remoteID ?? entry.url.lastPathComponent
@@ -386,12 +435,24 @@ public enum FileDragDrop {
         case "http":
             targetKind = .webdav
             expectedTLS = false
+        case "ftp":
+            targetKind = .ftp
+            expectedTLS = nil
+        case "ftps":
+            targetKind = .ftp
+            expectedTLS = true
         default:
             return nil
         }
         let defaultPort: Int = {
-            if targetKind == .sftp { return ServerProtocolKind.sftp.defaultPort }
-            return (expectedTLS == false) ? 80 : 443
+            switch targetKind {
+            case .sftp:
+                return ServerProtocolKind.sftp.defaultPort
+            case .ftp:
+                return (scheme == "ftps") ? 990 : ServerProtocolKind.ftp.defaultPort
+            default:
+                return (expectedTLS == false) ? 80 : 443
+            }
         }()
         let entryPort = entry.url.port ?? defaultPort
         let entryUser = entry.url.user ?? ""
@@ -465,6 +526,13 @@ public enum FileDragDrop {
                 )
             case .webdav:
                 source = .webdav(
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+            case .ftp:
+                source = .ftp(
                     config: config,
                     remotePath: remotePath,
                     password: password,

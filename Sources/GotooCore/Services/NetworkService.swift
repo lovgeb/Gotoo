@@ -1747,6 +1747,34 @@ public enum NetworkService {
         )
     }
 
+    public static func downloadFTPDirectory(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        to destinationDir: URL,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        inactivityTimeout: TimeInterval = 60,
+        isCancelled: @Sendable () -> Bool = { false },
+        isPaused: @Sendable () -> Bool = { false },
+        waitIfPaused: @Sendable () -> Bool = { true },
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        FTPService.downloadFTPDirectory(
+            config: config,
+            remotePath: remotePath,
+            to: destinationDir,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            inactivityTimeout: inactivityTimeout,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            waitIfPaused: waitIfPaused,
+            onProgress: onProgress,
+            onProcessCreated: onProcessCreated
+        )
+    }
+
     public static func uploadFTP(
         localURL: URL,
         config: ServerConnectionConfig,

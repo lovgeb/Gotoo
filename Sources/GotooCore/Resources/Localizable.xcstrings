@@ -10789,6 +10789,38 @@
         }
       }
     },
+    "folderSync.endpoint.remoteServersHeader": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Servers (SFTP / WebDAV / FTP)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程服务器 (SFTP / WebDAV / FTP)"
+          }
+        }
+      }
+    },
+    "folderSync.error.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步已取消"
+          }
+        }
+      }
+    },
     "folderSync.journal.transactionTitle": {
       "localizations": {
         "en": {
@@ -10933,6 +10965,38 @@
         }
       }
     },
+    "ftp.error.directoryDownloadCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP folder download cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP 目录下载已取消"
+          }
+        }
+      }
+    },
+    "ftp.error.directoryTransferUnsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target is a directory and cannot be transferred as a single file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标为目录，无法按单个文件传输"
+          }
+        }
+      }
+    },
     "ftp.error.invalidChildPath": {
       "localizations": {
         "en": {
@@ -10993,6 +11057,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地文件不存在：%@"
+          }
+        }
+      }
+    },
+    "ftp.error.operationTimedOut": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP connection or transfer timed out"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP 连接或传输超时，请检查网络连接或服务器响应"
+          }
+        }
+      }
+    },
+    "ftp.error.pathNotFound": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote FTP file or folder does not exist"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程 FTP 文件或目录不存在"
+          }
+        }
+      }
+    },
+    "ftp.error.permissionDenied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP permission denied for this path or operation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有权限访问或操作该 FTP 路径"
           }
         }
       }
@@ -33049,6 +33161,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "创建本地目录"
+          }
+        }
+      }
+    },
+    "transfer.downloadFolderTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download folder %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载目录 %@"
+          }
+        }
+      }
+    },
+    "transfer.downloadRemoteFolderFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to download remote folder: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载远程目录失败：%@"
+          }
+        }
+      }
+    },
+    "transfer.downloadedRemoteFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloaded remote folder: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已下载远程目录：%@"
           }
         }
       }

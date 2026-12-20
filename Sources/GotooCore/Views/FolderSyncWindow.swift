@@ -933,6 +933,8 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 return WebDAVSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
             case .sftp:
                 return SFTPSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
+            case .ftp:
+                return FTPSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
             default:
                 break
             }
@@ -983,14 +985,31 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             }
         }
 
-        let remoteServers = appState.settings.savedServers.filter { $0.kind == .sftp || $0.kind == .webdav }
+        let remoteServers = appState.settings.savedServers.filter { $0.kind == .sftp || $0.kind == .webdav || $0.kind == .ftp }
         if !remoteServers.isEmpty {
             menu.addItem(.separator())
-            let header = NSMenuItem(title: "远程服务器 (SFTP / WebDAV)", action: nil, keyEquivalent: "")
+            let header = NSMenuItem(
+                title: GotooL10n.text(
+                    "folderSync.endpoint.remoteServersHeader",
+                    defaultValue: "Remote Servers (SFTP / WebDAV / FTP)"
+                ),
+                action: nil,
+                keyEquivalent: ""
+            )
             header.isEnabled = false
             menu.addItem(header)
             for cfg in remoteServers {
-                let proto = cfg.kind == .sftp ? "SFTP" : "WebDAV"
+                let proto: String
+                switch cfg.kind {
+                case .sftp:
+                    proto = "SFTP"
+                case .webdav:
+                    proto = "WebDAV"
+                case .ftp:
+                    proto = cfg.useTLS ? "FTPS" : "FTP"
+                default:
+                    proto = cfg.kind.rawValue.uppercased()
+                }
                 let item = NSMenuItem(title: "\(cfg.name) (\(proto) · \(cfg.basePath))", action: #selector(handleEndpointMenuPick(_:)), keyEquivalent: "")
                 item.target = self
                 item.image = NSImage(systemSymbolName: "server.rack", accessibilityDescription: nil)
@@ -998,10 +1017,15 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                     guard let self else { return }
                     let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
                     let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: self.appState.tailscaleStatus)
-                    let endpoint: any SyncEndpoint =
-                        (cfg.kind == .sftp)
-                        ? SFTPSyncEndpoint(config: cfg, basePath: cfg.basePath, password: pwd, tailscaleRoute: route)
-                        : WebDAVSyncEndpoint(config: cfg, basePath: cfg.basePath, password: pwd, tailscaleRoute: route)
+                    let endpoint: any SyncEndpoint
+                    switch cfg.kind {
+                    case .sftp:
+                        endpoint = SFTPSyncEndpoint(config: cfg, basePath: cfg.basePath, password: pwd, tailscaleRoute: route)
+                    case .ftp:
+                        endpoint = FTPSyncEndpoint(config: cfg, basePath: cfg.basePath, password: pwd, tailscaleRoute: route)
+                    default:
+                        endpoint = WebDAVSyncEndpoint(config: cfg, basePath: cfg.basePath, password: pwd, tailscaleRoute: route)
+                    }
                     self.setEndpoint(endpoint, isLeft: isLeft)
                 }
                 menu.addItem(item)
