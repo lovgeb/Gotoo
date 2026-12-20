@@ -560,7 +560,7 @@ public final class MarkdownEditorWindowController:
             renderPreviewNow()
         } else {
             liveRenderTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 100_000_000)
+                try? await Task.sleep(for: .milliseconds(100))
                 guard let self, !Task.isCancelled else { return }
                 self.renderPreviewNow()
             }

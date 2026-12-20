@@ -375,7 +375,7 @@ struct MarkdownInspectorAndEditorTests {
         state.updatePane(id: paneID) { pane in
             pane.currentURL = dir
             pane.entries = [mdEntry, calcEntry]
-            pane.selection = [mdEntry.id]
+            pane.selection = [mdEntry.url]
             pane.resolvedSelectedEntries = [mdEntry]
         }
 
@@ -395,7 +395,7 @@ struct MarkdownInspectorAndEditorTests {
 
         // Selecting .calc.md must not open MarkdownPeekPanelController
         state.updatePane(id: paneID) { pane in
-            pane.selection = [calcEntry.id]
+            pane.selection = [calcEntry.url]
             pane.resolvedSelectedEntries = [calcEntry]
         }
         controller.toggleQuickLookPanel()

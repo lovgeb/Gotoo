@@ -540,7 +540,7 @@ struct RemoteTransferMultiplexingTests {
         let quoteArgs = try FTPService.buildCurlFTPArguments(
             config: cfg,
             remotePath: "/pub",
-            operation: .quote(commands: ["MKD /pub/new"]),
+            operation: .quote(["MKD /pub/new"]),
             bandwidthLimitKBps: 256
         ).get()
         #expect(!quoteArgs.contains("--limit-rate"))
