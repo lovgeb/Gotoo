@@ -9,6 +9,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     public var onOpenCloudDriveManager: (() -> Void)?
     public var onOpenConnectServer: (() -> Void)?
+    public var onOpenImportBookmarks: (() -> Void)?
+    private var bookmarkImportController: BookmarkImportWindowController?
     public var onOpenSSHQuickConnect: (() -> Void)?
     public var onRebuildSemanticIndex: (() -> Void)?
     public var onOpenRightPanelPlugin: ((String) -> Void)?
@@ -2476,6 +2478,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         srvBtn.target = self
         srvBtn.action = #selector(openConnectServerClicked)
 
+        let importBookmarksBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.locations.importBookmarksBtn", defaultValue: "Import Bookmarks…"),
+            symbol: "square.and.arrow.down",
+            style: .neutral
+        )
+        importBookmarksBtn.controlSize = .small
+        importBookmarksBtn.target = self
+        importBookmarksBtn.action = #selector(openImportBookmarksClicked)
+
         let tsSummary = AppState.shared.tailscaleStatus
         let tsLocSub: String
         if tsSummary.state.isRunning {
@@ -2502,7 +2513,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             [
                 .action(
                     title: GotooL10n.text("prefs.locations.cloudAccountsTitle", defaultValue: "Cloud Drive Accounts"), subtitle: cloudSub, buttons: [cloudBtn]),
-                .action(title: GotooL10n.text("prefs.locations.remoteServersTitle", defaultValue: "Remote File Servers"), subtitle: srvSub, buttons: [srvBtn]),
+                .action(
+                    title: GotooL10n.text("prefs.locations.remoteServersTitle", defaultValue: "Remote File Servers"), subtitle: srvSub,
+                    buttons: [srvBtn, importBookmarksBtn]),
                 .action(
                     title: GotooL10n.text("prefs.locations.tailscaleRowTitle", defaultValue: "Tailscale Networking & Local Host Detection"), subtitle: tsLocSub,
                     buttons: [tsCfgBtn]),
@@ -7107,6 +7120,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             onOpenConnectServer()
         } else {
             let ctrl = ConnectServerWindowController()
+            ctrl.showWindow(nil)
+            ctrl.window?.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    @objc private func openImportBookmarksClicked() {
+        if let onOpenImportBookmarks {
+            onOpenImportBookmarks()
+        } else {
+            let ctrl = BookmarkImportWindowController()
+            ctrl.onImportCompleted = { [weak self] _ in
+                self?.showPage(.locations, preserveScroll: true)
+            }
+            bookmarkImportController = ctrl
             ctrl.showWindow(nil)
             ctrl.window?.makeKeyAndOrderFront(nil)
         }

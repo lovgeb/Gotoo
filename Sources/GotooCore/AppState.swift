@@ -3623,6 +3623,122 @@ public final class AppState {
         emit(.tabs)
     }
 
+    @discardableResult
+    public func importServers(
+        _ candidates: [ImportedServerCandidate],
+        duplicatePolicy: BookmarkDuplicatePolicy,
+        savePasswords: Bool,
+        targetGroupPrefix: [String] = []
+    ) -> BookmarkImportPlanResult {
+        if let sharedParent {
+            return sharedParent.importServers(
+                candidates,
+                duplicatePolicy: duplicatePolicy,
+                savePasswords: savePasswords,
+                targetGroupPrefix: targetGroupPrefix
+            )
+        }
+        let plan = ServerBookmarkImporter.applyImport(
+            existing: settings.savedServers,
+            candidates: candidates,
+            policy: duplicatePolicy,
+            savePasswords: savePasswords,
+            targetGroupPrefix: targetGroupPrefix
+        )
+        let previousWebDAV = settings.savedServers.filter { $0.kind == .webdav }
+        updateSettings { s in
+            s.savedServers = plan.mergedServers
+        }
+        for srv in previousWebDAV {
+            NetworkService.invalidateWebDAVSessions(for: srv)
+        }
+        if savePasswords {
+            for item in plan.passwordsToSave where !item.password.isEmpty {
+                KeychainHelper.savePassword(item.password, account: item.serverID.uuidString)
+            }
+        }
+        rebuildSidebarNodes()
+        emit(.tabs)
+        return plan
+    }
+
+    public static func buildGroupedServerSidebarNodes(
+        items: [(server: ServerConnectionConfig, node: SidebarNode)]
+    ) -> [SidebarNode] {
+        final class GroupBucket {
+            let name: String
+            let path: [String]
+            var subGroups: [String: GroupBucket] = [:]
+            var servers: [SidebarNode] = []
+
+            init(name: String, path: [String]) {
+                self.name = name
+                self.path = path
+            }
+
+            func totalServerCount() -> Int {
+                servers.count + subGroups.values.reduce(0) { $0 + $1.totalServerCount() }
+            }
+
+            func toSidebarNode() -> SidebarNode {
+                let sortedSubGroupNodes = subGroups.values
+                    .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                    .map { $0.toSidebarNode() }
+                let count = totalServerCount()
+                let groupID = "srvgrp-\(path.map { $0.lowercased() }.joined(separator: "/"))"
+                return SidebarNode(
+                    id: groupID,
+                    kind: .serverGroup,
+                    title: name,
+                    iconName: "folder",
+                    subtitle: "\(count)",
+                    serverGroupPath: path,
+                    children: sortedSubGroupNodes + servers
+                )
+            }
+        }
+
+        var rootBuckets: [String: GroupBucket] = [:]
+        var ungroupedNodes: [SidebarNode] = []
+
+        for item in items {
+            let normalizedPath = ServerConnectionConfig.normalizeGroupPath(item.server.groupPath)
+            guard !normalizedPath.isEmpty else {
+                ungroupedNodes.append(item.node)
+                continue
+            }
+            var currentBucket: GroupBucket?
+            var prefix: [String] = []
+            for (depth, segment) in normalizedPath.enumerated() {
+                prefix.append(segment)
+                let key = segment.lowercased()
+                if depth == 0 {
+                    if let existing = rootBuckets[key] {
+                        currentBucket = existing
+                    } else {
+                        let created = GroupBucket(name: segment, path: prefix)
+                        rootBuckets[key] = created
+                        currentBucket = created
+                    }
+                } else if let parent = currentBucket {
+                    if let existing = parent.subGroups[key] {
+                        currentBucket = existing
+                    } else {
+                        let created = GroupBucket(name: segment, path: prefix)
+                        parent.subGroups[key] = created
+                        currentBucket = created
+                    }
+                }
+            }
+            currentBucket?.servers.append(item.node)
+        }
+
+        let sortedGroupNodes = rootBuckets.values
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .map { $0.toSidebarNode() }
+        return sortedGroupNodes + ungroupedNodes
+    }
+
     // MARK: - 快捷键自定义
 
     public func binding(for action: ShortcutActionID) -> KeyBinding {
@@ -3948,7 +4064,9 @@ public final class AppState {
         var connectedServerCount = 0
         var failedServerCount = 0
         if settings.showRemoteLocations {
-            for srv in settings.savedServers where matches(srv.name) || matches(srv.host) {
+            var matchedServers: [(server: ServerConnectionConfig, node: SidebarNode)] = []
+            for srv in settings.savedServers
+            where matches(srv.name) || matches(srv.host) || srv.groupPath.contains(where: { matches($0) }) {
                 let hideKey = SidebarNode.serverHideKey(id: srv.id)
                 let isHidden = hiddenItemSet.contains(hideKey)
                 if isHidden && !showHiddenItems { continue }
@@ -3982,23 +4100,24 @@ public final class AppState {
                     srvSymbol = "circle.fill"
                     srvTip = "已连接"
                 }
-                serverChildren.append(
-                    SidebarNode(
-                        id: "srv-\(srv.id.uuidString)",
-                        kind: .server,
-                        title: srv.name,
-                        iconName: icon,
-                        subtitle: subtitle,
-                        serverID: srv.id,
-                        locationKey: locKey,
-                        locationColorHex: locationColorHex(forLocationKey: locKey),
-                        isLocalMachine: isLocal,
-                        isHiddenItem: isHidden,
-                        statusIndicatorTone: srvTone,
-                        statusSymbolName: srvSymbol,
-                        statusTooltip: srvTip
-                    ))
+                let node = SidebarNode(
+                    id: "srv-\(srv.id.uuidString)",
+                    kind: .server,
+                    title: srv.name,
+                    iconName: icon,
+                    subtitle: subtitle,
+                    serverID: srv.id,
+                    locationKey: locKey,
+                    locationColorHex: locationColorHex(forLocationKey: locKey),
+                    isLocalMachine: isLocal,
+                    isHiddenItem: isHidden,
+                    statusIndicatorTone: srvTone,
+                    statusSymbolName: srvSymbol,
+                    statusTooltip: srvTip
+                )
+                matchedServers.append((server: srv, node: node))
             }
+            serverChildren.append(contentsOf: Self.buildGroupedServerSidebarNodes(items: matchedServers))
             if settings.showSSHConfigHosts {
                 let savedAliases = Set(settings.savedServers.map { $0.name.lowercased() })
                 for hostEntry in sshConfigHosts where !savedAliases.contains(hostEntry.alias.lowercased()) {
