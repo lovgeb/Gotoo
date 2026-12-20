@@ -392,7 +392,7 @@ struct LocalFileOperations: Sendable {
     )
 }
 
-struct LocalSyncTrashRecord: Sendable {
+struct LocalSyncTrashRecord: Sendable, Equatable {
     let srcPath: String
     let trashedPath: String
     let replacedByOverwrite: Bool
