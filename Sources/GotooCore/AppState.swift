@@ -2269,7 +2269,8 @@ public final class AppState {
         for tIdx in tabs.indices {
             if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
                 guard tabs[tIdx].panes[pIdx].paneTabs.count > 1,
-                    let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID })
+                    let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID }),
+                    !tabs[tIdx].panes[pIdx].paneTabs[itemIdx].isProtected
                 else {
                     return false
                 }
@@ -2296,14 +2297,19 @@ public final class AppState {
     public func closeOtherPaneTabs(keeping paneTabID: UUID, inPane paneID: UUID) -> Bool {
         for tIdx in tabs.indices {
             if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
-                guard tabs[tIdx].panes[pIdx].paneTabs.count > 1,
-                    let target = tabs[tIdx].panes[pIdx].paneTabs.first(where: { $0.id == paneTabID })
+                let existing = tabs[tIdx].panes[pIdx].paneTabs
+                guard existing.count > 1,
+                    existing.contains(where: { $0.id == paneTabID })
                 else {
                     return false
                 }
-                let changedActive = tabs[tIdx].panes[pIdx].activePaneTabID != paneTabID
-                tabs[tIdx].panes[pIdx].paneTabs = [target]
-                tabs[tIdx].panes[pIdx].activePaneTabID = target.id
+                let kept = existing.filter { $0.id == paneTabID || $0.isProtected }
+                guard kept.count < existing.count else { return false }
+                let oldActiveID = tabs[tIdx].panes[pIdx].activePaneTabID
+                tabs[tIdx].panes[pIdx].paneTabs = kept
+                let nextActiveID = kept.contains(where: { $0.id == oldActiveID }) ? oldActiveID : paneTabID
+                let changedActive = nextActiveID != oldActiveID
+                tabs[tIdx].panes[pIdx].activePaneTabID = nextActiveID
                 if changedActive {
                     tabs[tIdx].panes[pIdx].resetSearchState()
                     tabs[tIdx].panes[pIdx].entries = []
@@ -2319,13 +2325,124 @@ public final class AppState {
     }
 
     @discardableResult
+    public func closePaneTabsToRight(of paneTabID: UUID, inPane paneID: UUID) -> Bool {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                let existing = tabs[tIdx].panes[pIdx].paneTabs
+                guard let idx = existing.firstIndex(where: { $0.id == paneTabID }) else {
+                    return false
+                }
+                var kept: [PaneTabItem] = []
+                for (i, item) in existing.enumerated() {
+                    if i <= idx || item.isProtected {
+                        kept.append(item)
+                    }
+                }
+                guard kept.count < existing.count else { return false }
+                let oldActiveID = tabs[tIdx].panes[pIdx].activePaneTabID
+                tabs[tIdx].panes[pIdx].paneTabs = kept
+                let nextActiveID = kept.contains(where: { $0.id == oldActiveID }) ? oldActiveID : (kept.last?.id ?? paneTabID)
+                let changedActive = nextActiveID != oldActiveID
+                tabs[tIdx].panes[pIdx].activePaneTabID = nextActiveID
+                if changedActive {
+                    tabs[tIdx].panes[pIdx].resetSearchState()
+                    tabs[tIdx].panes[pIdx].entries = []
+                    tabs[tIdx].panes[pIdx].selection = []
+                    tabs[tIdx].panes[pIdx].resolvedSelectedEntries = []
+                    tabs[tIdx].panes[pIdx].loadState = .idle
+                }
+                emit(.tabs)
+                return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func togglePinPaneTab(id paneTabID: UUID, inPane paneID: UUID) -> Bool {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                guard let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID }) else {
+                    return false
+                }
+                var item = tabs[tIdx].panes[pIdx].paneTabs.remove(at: itemIdx)
+                item.isPinned.toggle()
+                let pinnedCount = tabs[tIdx].panes[pIdx].paneTabs.prefix(while: \.isPinned).count
+                tabs[tIdx].panes[pIdx].paneTabs.insert(item, at: pinnedCount)
+                emit(.tabs)
+                return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func toggleLockPaneTab(id paneTabID: UUID, inPane paneID: UUID) -> Bool {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                guard let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID }) else {
+                    return false
+                }
+                tabs[tIdx].panes[pIdx].paneTabs[itemIdx].isLocked.toggle()
+                emit(.tabs)
+                return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func duplicatePaneTab(id paneTabID: UUID, inPane paneID: UUID, activate: Bool = true) -> PaneTabItem? {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                guard let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID }) else {
+                    return nil
+                }
+                let src = tabs[tIdx].panes[pIdx].paneTabs[itemIdx]
+                let dup = PaneTabItem(
+                    currentURL: src.currentURL,
+                    backStack: [],
+                    forwardStack: [],
+                    customTitle: src.customTitle,
+                    activeServerID: src.activeServerID,
+                    remotePath: src.remotePath,
+                    activeCloudAccountID: src.activeCloudAccountID,
+                    cloudFolderID: src.cloudFolderID,
+                    cloudBreadcrumbs: src.cloudBreadcrumbs,
+                    activeArchiveURL: src.activeArchiveURL,
+                    archiveInternalPath: src.archiveInternalPath,
+                    isPinned: false,
+                    isLocked: false
+                )
+                let pinnedCount = tabs[tIdx].panes[pIdx].paneTabs.prefix(while: \.isPinned).count
+                let insertIdx = min(max(itemIdx + 1, pinnedCount), tabs[tIdx].panes[pIdx].paneTabs.count)
+                tabs[tIdx].panes[pIdx].paneTabs.insert(dup, at: insertIdx)
+                if activate {
+                    tabs[tIdx].panes[pIdx].activePaneTabID = dup.id
+                    tabs[tIdx].panes[pIdx].resetSearchState()
+                    tabs[tIdx].panes[pIdx].entries = []
+                    tabs[tIdx].panes[pIdx].selection = []
+                    tabs[tIdx].panes[pIdx].resolvedSelectedEntries = []
+                    tabs[tIdx].panes[pIdx].loadState = .idle
+                }
+                emit(.tabs)
+                return dup
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
     public func movePaneTab(from sourceIndex: Int, to destinationIndex: Int, inPane paneID: UUID) -> Bool {
         for tIdx in tabs.indices {
             if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
-                let count = tabs[tIdx].panes[pIdx].paneTabs.count
+                let paneTabs = tabs[tIdx].panes[pIdx].paneTabs
+                let count = paneTabs.count
                 guard sourceIndex != destinationIndex,
                     sourceIndex >= 0, sourceIndex < count,
-                    destinationIndex >= 0, destinationIndex < count
+                    destinationIndex >= 0, destinationIndex < count,
+                    let allowedRange = PaneTabStripView.allowedMoveRange(forIndex: sourceIndex, in: paneTabs),
+                    allowedRange.contains(destinationIndex)
                 else {
                     return false
                 }
@@ -2408,6 +2525,170 @@ public final class AppState {
             }
         }
         return false
+    }
+
+    @discardableResult
+    public func transferPaneTab(
+        id paneTabID: UUID,
+        fromPane sourcePaneID: UUID,
+        toPane targetPaneID: UUID,
+        at insertionIndex: Int? = nil,
+        activate: Bool = true
+    ) -> Bool {
+        if sourcePaneID == targetPaneID {
+            for tIdx in tabs.indices {
+                if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == sourcePaneID }) {
+                    guard let fromIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID }) else {
+                        return false
+                    }
+                    let rawTarget = insertionIndex ?? (tabs[tIdx].panes[pIdx].paneTabs.count - 1)
+                    let adjusted = rawTarget > fromIdx ? rawTarget - 1 : rawTarget
+                    let clamped = min(max(0, adjusted), max(0, tabs[tIdx].panes[pIdx].paneTabs.count - 1))
+                    return movePaneTab(from: fromIdx, to: clamped, inPane: sourcePaneID)
+                }
+            }
+            return false
+        }
+
+        return performBatch {
+            guard findPaneLocation(paneID: targetPaneID) != nil,
+                let extracted = extractPaneTab(id: paneTabID, fromPane: sourcePaneID, allowClosingPane: true)
+            else {
+                return false
+            }
+            return insertPaneTab(extracted.tab, intoPane: targetPaneID, at: insertionIndex, activate: activate)
+        }
+    }
+
+    @discardableResult
+    public func extractPaneTab(
+        id paneTabID: UUID,
+        fromPane paneID: UUID,
+        allowClosingPane: Bool = true
+    ) -> (tab: PaneTabItem, viewMode: ViewMode)? {
+        guard let loc = findPaneLocation(paneID: paneID) else { return nil }
+        let tIdx = loc.tabIndex
+        let pIdx = loc.paneIndex
+        guard let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID }) else {
+            return nil
+        }
+        let item = tabs[tIdx].panes[pIdx].paneTabs[itemIdx]
+        let viewMode = tabs[tIdx].panes[pIdx].viewMode
+
+        if tabs[tIdx].panes[pIdx].paneTabs.count > 1 {
+            return performBatch {
+                let wasActive = tabs[tIdx].panes[pIdx].activePaneTabID == paneTabID
+                tabs[tIdx].panes[pIdx].paneTabs.remove(at: itemIdx)
+                if wasActive {
+                    let nextIdx = min(itemIdx, tabs[tIdx].panes[pIdx].paneTabs.count - 1)
+                    tabs[tIdx].panes[pIdx].activePaneTabID = tabs[tIdx].panes[pIdx].paneTabs[nextIdx].id
+                    tabs[tIdx].panes[pIdx].resetSearchState()
+                    tabs[tIdx].panes[pIdx].entries = []
+                    tabs[tIdx].panes[pIdx].selection = []
+                    tabs[tIdx].panes[pIdx].resolvedSelectedEntries = []
+                    tabs[tIdx].panes[pIdx].loadState = .idle
+                }
+                emit(.tabs)
+                return (item, viewMode)
+            }
+        }
+
+        guard allowClosingPane else { return nil }
+        let sourceWindowTabID = tabs[tIdx].id
+        if tabs[tIdx].visiblePaneCount > 1 {
+            guard closePane(id: paneID, inTab: sourceWindowTabID) else { return nil }
+            return (item, viewMode)
+        }
+        if tabs.count > 1 {
+            guard extractTab(id: sourceWindowTabID) != nil else { return nil }
+            return (item, viewMode)
+        }
+        return nil
+    }
+
+    @discardableResult
+    public func insertPaneTab(
+        _ item: PaneTabItem,
+        intoPane targetPaneID: UUID,
+        at insertionIndex: Int? = nil,
+        activate: Bool = true
+    ) -> Bool {
+        guard let loc = findPaneLocation(paneID: targetPaneID) else { return false }
+        let tIdx = loc.tabIndex
+        let pIdx = loc.paneIndex
+        return performBatch {
+            var normalized = item
+            if tabs[tIdx].panes[pIdx].paneTabs.contains(where: { $0.id == normalized.id }) {
+                normalized = PaneTabItem(
+                    currentURL: item.currentURL,
+                    backStack: item.backStack,
+                    forwardStack: item.forwardStack,
+                    customTitle: item.customTitle,
+                    tintColor: item.tintColor,
+                    activeServerID: item.activeServerID,
+                    remotePath: item.remotePath,
+                    activeCloudAccountID: item.activeCloudAccountID,
+                    cloudFolderID: item.cloudFolderID,
+                    cloudBreadcrumbs: item.cloudBreadcrumbs,
+                    activeArchiveURL: item.activeArchiveURL,
+                    archiveInternalPath: item.archiveInternalPath,
+                    isPinned: item.isPinned,
+                    isLocked: item.isLocked
+                )
+            }
+            let pinnedCount = tabs[tIdx].panes[pIdx].paneTabs.prefix(while: \.isPinned).count
+            let minIdx = normalized.isPinned ? 0 : pinnedCount
+            let maxIdx = normalized.isPinned ? pinnedCount : tabs[tIdx].panes[pIdx].paneTabs.count
+            let targetIndex: Int
+            if let insertionIndex {
+                targetIndex = min(max(insertionIndex, minIdx), max(minIdx, maxIdx))
+            } else {
+                targetIndex = maxIdx
+            }
+            tabs[tIdx].panes[pIdx].paneTabs.insert(normalized, at: targetIndex)
+            if activate {
+                tabs[tIdx].panes[pIdx].activePaneTabID = normalized.id
+                tabs[tIdx].panes[pIdx].resetSearchState()
+                tabs[tIdx].panes[pIdx].entries = []
+                tabs[tIdx].panes[pIdx].selection = []
+                tabs[tIdx].panes[pIdx].resolvedSelectedEntries = []
+                tabs[tIdx].panes[pIdx].loadState = .idle
+                let updated = tabs[tIdx].panes[pIdx]
+                if updated.activeServerID == nil && updated.activeCloudAccountID == nil && updated.currentURL.isFileURL {
+                    settings.setPanePath(updated.currentURL.path, at: pIdx)
+                    sharedParent?.settings.setPanePath(updated.currentURL.path, at: pIdx)
+                }
+            }
+            emit(.tabs)
+            return true
+        }
+    }
+
+    public func makeWindowTab(from paneTab: PaneTabItem, viewMode: ViewMode? = nil) -> WindowTab {
+        var pane = PaneState(
+            currentURL: paneTab.currentURL,
+            viewMode: viewMode ?? settings.defaultViewMode,
+            paneTabs: [paneTab],
+            activePaneTabID: paneTab.id
+        )
+        pane.loadState = .idle
+        return WindowTab(
+            customTitle: paneTab.customTitle,
+            tintColor: paneTab.tintColor,
+            isPinned: false,
+            layout: .single,
+            panes: [pane],
+            activePaneID: pane.id
+        )
+    }
+
+    private func findPaneLocation(paneID: UUID) -> (tabIndex: Int, paneIndex: Int)? {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                return (tIdx, pIdx)
+            }
+        }
+        return nil
     }
 
     /// 切换多窗格布局：保留已有各格的独立目录路径，新增格位从记住的 lastPanePaths 初始化！
@@ -2992,21 +3273,25 @@ public final class AppState {
         tabs.map { tab -> SavedWorkspaceTab in
             let activePanes = tab.visiblePanes
             let activeIdx = activePanes.firstIndex(where: { $0.id == tab.activePaneID }) ?? 0
-            let hasMultiPaneTabs = activePanes.contains { $0.paneTabs.count > 1 }
+            let shouldSavePaneTabs = activePanes.contains { pane in
+                pane.paneTabs.count > 1 || pane.paneTabs.contains(where: \.isProtected)
+            }
             let savedPaneTabs: [[SavedPaneTab]]? =
-                hasMultiPaneTabs
+                shouldSavePaneTabs
                 ? activePanes.map { pane in
                     pane.paneTabs.map { item in
                         SavedPaneTab(
                             path: item.currentURL.isFileURL ? item.currentURL.path : item.currentURL.absoluteString,
                             customTitle: item.customTitle,
-                            tintColor: item.tintColor
+                            tintColor: item.tintColor,
+                            isPinned: item.isPinned,
+                            isLocked: item.isLocked
                         )
                     }
                 }
                 : nil
             let activePaneTabIndices: [Int]? =
-                hasMultiPaneTabs
+                shouldSavePaneTabs
                 ? activePanes.map { pane in
                     pane.paneTabs.firstIndex(where: { $0.id == pane.activePaneTabID }) ?? 0
                 }
@@ -3310,12 +3595,20 @@ public final class AppState {
                 tintColor: saved.tintColor,
                 activeCloudAccountID: parsed.accountID,
                 cloudFolderID: parsed.remoteID,
-                cloudBreadcrumbs: breadcrumbs
+                cloudBreadcrumbs: breadcrumbs,
+                isPinned: saved.isPinned,
+                isLocked: saved.isLocked
             )
         }
         let url = URL(fileURLWithPath: saved.path)
         let resolvedURL = FileManager.default.fileExists(atPath: url.path) ? url : home
-        return PaneTabItem(currentURL: resolvedURL, customTitle: saved.customTitle, tintColor: saved.tintColor)
+        return PaneTabItem(
+            currentURL: resolvedURL,
+            customTitle: saved.customTitle,
+            tintColor: saved.tintColor,
+            isPinned: saved.isPinned,
+            isLocked: saved.isLocked
+        )
     }
 
     private func restoreTabs(from saved: [SavedWorkspaceTab], activeTabIndex: Int = 0) {

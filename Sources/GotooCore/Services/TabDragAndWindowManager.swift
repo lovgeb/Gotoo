@@ -5,6 +5,7 @@ import GotooAI
 public enum TabDragDestination: Equatable, Sendable {
     case none
     case tabBar(windowControllerID: ObjectIdentifier, insertionIndex: Int)
+    case paneTabStrip(windowControllerID: ObjectIdentifier, paneID: UUID, insertionIndex: Int)
     case splitPane(windowControllerID: ObjectIdentifier, paneID: UUID, edge: PaneDropEdge, previewRect: NSRect)
     case wrapRoot(windowControllerID: ObjectIdentifier, edge: PaneDropEdge, previewRect: NSRect)
     case newWindow(screenPoint: NSPoint)
@@ -15,6 +16,8 @@ public enum TabDragDestination: Equatable, Sendable {
             return nil
         case .tabBar:
             return "松开移动标签页"
+        case .paneTabStrip:
+            return GotooL10n.text("drag.paneTab.moveToStrip", defaultValue: "Release to Move Tab to Pane")
         case .splitPane(_, _, let edge, _):
             return "松开 · \(edge.displayName)"
         case .wrapRoot(_, let edge, _):
@@ -24,7 +27,10 @@ public enum TabDragDestination: Equatable, Sendable {
         }
     }
 
-    public func actionLabel(forPaneDrag: Bool) -> String? {
+    public func actionLabel(forPaneDrag: Bool, forPaneTabDrag: Bool = false) -> String? {
+        if forPaneTabDrag, case .tabBar = self {
+            return GotooL10n.text("drag.paneTab.promoteToWindowTab", defaultValue: "Release to Promote to Window Tab")
+        }
         if forPaneDrag, case .tabBar = self {
             return "松开拆分为独立标签页"
         }
@@ -37,6 +43,8 @@ public enum TabDragDestination: Equatable, Sendable {
             return nil
         case .tabBar:
             return "arrow.left.arrow.right"
+        case .paneTabStrip:
+            return "rectangle.stack.badge.plus"
         case .splitPane(_, _, let edge, _), .wrapRoot(_, let edge, _):
             switch edge {
             case .left:
@@ -407,12 +415,13 @@ public final class TabDragGhostWindow: NSPanel {
         symbolName: String,
         destination: TabDragDestination,
         isPaneDrag: Bool = false,
+        isPaneTabDrag: Bool = false,
         previewImage: NSImage?,
         theme: ResolvedTheme,
         screenPoint: NSPoint,
         anchorOffset: NSPoint
     ) {
-        let actionText = destination.actionLabel(forPaneDrag: isPaneDrag)
+        let actionText = destination.actionLabel(forPaneDrag: isPaneDrag, forPaneTabDrag: isPaneTabDrag)
         let hasPreview = previewImage != nil
         let width: CGFloat = hasPreview ? 224 : 256
         let height: CGFloat
@@ -889,12 +898,21 @@ public final class TabDragCoordinator {
             paneID: UUID,
             paneSnapshot: PaneState
         )
+        case paneTab(
+            tabID: UUID,
+            paneID: UUID,
+            paneTabID: UUID,
+            paneTabSnapshot: PaneTabItem,
+            originalIndex: Int,
+            sourceViewMode: ViewMode
+        )
     }
 
     private struct DragSession {
         weak var sourceController: MainWindowController?
         weak var sourceTabBar: TabBarView?
         weak var sourcePaneView: PaneView?
+        weak var sourcePaneTabStrip: PaneTabStripView?
         let sourceState: AppState
         let kind: DragKind
         var isPreviewingSiblingForDock: Bool = false
@@ -905,15 +923,21 @@ public final class TabDragCoordinator {
         var currentDestination: TabDragDestination = .none
         weak var highlightedGridController: MainWindowController?
         weak var highlightedTabBarController: MainWindowController?
+        weak var highlightedPaneTabStrip: PaneTabStripView?
 
         var isPaneDrag: Bool {
             if case .pane = kind { return true }
             return false
         }
 
+        var isPaneTabDrag: Bool {
+            if case .paneTab = kind { return true }
+            return false
+        }
+
         var sourceTabID: UUID {
             switch kind {
-            case .tab(let tabID, _, _, _, _, _), .pane(let tabID, _, _):
+            case .tab(let tabID, _, _, _, _, _), .pane(let tabID, _, _), .paneTab(let tabID, _, _, _, _, _):
                 return tabID
             }
         }
@@ -967,6 +991,7 @@ public final class TabDragCoordinator {
             sourceController: resolvedController,
             sourceTabBar: sourceTabBar,
             sourcePaneView: nil,
+            sourcePaneTabStrip: nil,
             sourceState: sourceState,
             kind: .tab(
                 tabID: tab.id,
@@ -1010,6 +1035,7 @@ public final class TabDragCoordinator {
             sourceController: resolvedController,
             sourceTabBar: nil,
             sourcePaneView: sourcePaneView,
+            sourcePaneTabStrip: nil,
             sourceState: sourceState,
             kind: .pane(tabID: tabID, paneID: pane.id, paneSnapshot: pane),
             isPreviewingSiblingForDock: false,
@@ -1020,6 +1046,53 @@ public final class TabDragCoordinator {
         )
 
         sourcePaneView.setDragSourceDimmed(true)
+        installEscapeMonitor()
+        updateDrag(atScreenPoint: screenPoint)
+    }
+
+    public func beginPaneTabDrag(
+        paneTab: PaneTabItem,
+        originalIndex: Int,
+        inPaneID paneID: UUID,
+        inTabID tabID: UUID,
+        sourceViewMode: ViewMode,
+        tabTitle: String,
+        tabSymbolName: String,
+        sourceStrip: PaneTabStripView,
+        sourceState: AppState,
+        tabRectInWindow: NSRect,
+        windowPoint: NSPoint,
+        screenPoint: NSPoint,
+        sourceController: MainWindowController?
+    ) {
+        cancelDrag()
+
+        let resolvedController = sourceController ?? GotooWindowManager.shared.controller(for: sourceState)
+        let offsetX = min(max(windowPoint.x - tabRectInWindow.minX + 8, 20), 204)
+        let anchor = NSPoint(x: offsetX, y: 20)
+
+        session = DragSession(
+            sourceController: resolvedController,
+            sourceTabBar: nil,
+            sourcePaneView: nil,
+            sourcePaneTabStrip: sourceStrip,
+            sourceState: sourceState,
+            kind: .paneTab(
+                tabID: tabID,
+                paneID: paneID,
+                paneTabID: paneTab.id,
+                paneTabSnapshot: paneTab,
+                originalIndex: originalIndex,
+                sourceViewMode: sourceViewMode
+            ),
+            isPreviewingSiblingForDock: false,
+            dragTitle: tabTitle,
+            dragSymbolName: tabSymbolName,
+            previewSnapshotImage: nil,
+            anchorOffsetInGhost: anchor
+        )
+
+        sourceStrip.setExternalDragFeedback(draggingTabID: paneTab.id, insertionIndex: nil)
         installEscapeMonitor()
         updateDrag(atScreenPoint: screenPoint)
     }
@@ -1101,6 +1174,15 @@ public final class TabDragCoordinator {
                 sourceTabID: sourceTabID,
                 sourcePaneID: sourcePaneID,
                 paneSnapshot: paneSnapshot
+            )
+        case .paneTab(let sourceTabID, let sourcePaneID, _, let paneTabSnapshot, _, let sourceViewMode):
+            return resolvePaneTabDestination(
+                atScreenPoint: screenPoint,
+                session: &session,
+                sourceTabID: sourceTabID,
+                sourcePaneID: sourcePaneID,
+                paneTabSnapshot: paneTabSnapshot,
+                sourceViewMode: sourceViewMode
             )
         }
     }
@@ -1289,6 +1371,142 @@ public final class TabDragCoordinator {
         return .none
     }
 
+    private func resolvePaneTabDestination(
+        atScreenPoint screenPoint: NSPoint,
+        session: inout DragSession,
+        sourceTabID: UUID,
+        sourcePaneID: UUID,
+        paneTabSnapshot: PaneTabItem,
+        sourceViewMode: ViewMode
+    ) -> TabDragDestination {
+        let controllers = GotooWindowManager.shared.allControllers
+        let sourcePaneTabCount =
+            session.sourceState.tabs
+            .first(where: { $0.id == sourceTabID })?
+            .panes.first(where: { $0.id == sourcePaneID })?
+            .paneTabs.count ?? 1
+
+        for controller in controllers {
+            guard let window = controller.window, window.isVisible else { continue }
+            let hitFrame = NSRect(
+                x: window.frame.minX - 8,
+                y: window.frame.minY - TabDragGeometry.tabBarBottomGrace,
+                width: window.frame.width + 16,
+                height: window.frame.height + TabDragGeometry.tabBarBottomGrace + TabDragGeometry.tabBarTopGrace
+            )
+            guard hitFrame.contains(screenPoint) else { continue }
+
+            let windowPoint = window.convertPoint(fromScreen: screenPoint)
+            let tabBar = controller.tabBarView
+            let controllerID = ObjectIdentifier(controller)
+
+            if let expandedTabBarRect = expandedTabBarHitRect(for: tabBar),
+                expandedTabBarRect.contains(windowPoint)
+            {
+                let syntheticTab = session.sourceState.makeWindowTab(from: paneTabSnapshot, viewMode: sourceViewMode)
+                let pointInTabBar = tabBar.convert(windowPoint, from: nil)
+                let targetIndex = tabBar.hitTestInsertionIndex(
+                    at: pointInTabBar,
+                    movingTab: syntheticTab,
+                    sameWindow: false
+                )
+                return .tabBar(windowControllerID: controllerID, insertionIndex: targetIndex)
+            }
+
+            guard window.frame.contains(screenPoint) else { continue }
+
+            let grid = controller.workspaceGrid
+            let gridPoint = grid.convert(windowPoint, from: nil)
+            let dropBounds = grid.contentDropBounds()
+            if dropBounds.contains(gridPoint), let activeTargetTab = controller.state.activeTab {
+                let allRects = grid.visiblePaneRectsInGrid()
+
+                // 1. Hit-test any visible pane's tab strip (or top 26pt strip band for single-tab panes)
+                for entry in allRects {
+                    guard let paneView = grid.paneView(for: entry.paneID) else { continue }
+                    let strip = paneView.paneTabStrip
+                    let isSamePane = controller.state === session.sourceState && entry.paneID == sourcePaneID
+                    let stripHitInWindow: NSRect
+                    if !strip.isHidden, strip.bounds.height > 0 {
+                        let rectInWin = strip.convert(strip.bounds, to: nil)
+                        stripHitInWindow = NSRect(
+                            x: rectInWin.minX - 4,
+                            y: rectInWin.minY - 6,
+                            width: rectInWin.width + 8,
+                            height: rectInWin.height + 12
+                        )
+                    } else if !isSamePane {
+                        let paneRectInWin = paneView.convert(paneView.bounds, to: nil)
+                        let stripH = PaneTabStripView.preferredHeight
+                        stripHitInWindow = NSRect(
+                            x: paneRectInWin.minX,
+                            y: paneRectInWin.maxY - stripH,
+                            width: paneRectInWin.width,
+                            height: stripH
+                        )
+                    } else {
+                        continue
+                    }
+
+                    if stripHitInWindow.contains(windowPoint) {
+                        let pointInStrip = strip.convert(windowPoint, from: nil)
+                        let insertionIdx: Int
+                        if !strip.isHidden, strip.bounds.height > 0 {
+                            insertionIdx = strip.hitTestInsertionIndex(
+                                at: pointInStrip,
+                                movingTab: paneTabSnapshot,
+                                samePane: isSamePane
+                            )
+                        } else {
+                            let targetPaneTabs = activeTargetTab.panes.first(where: { $0.id == entry.paneID })?.paneTabs ?? []
+                            let pinnedCount = targetPaneTabs.prefix(while: \.isPinned).count
+                            insertionIdx = paneTabSnapshot.isPinned ? pinnedCount : targetPaneTabs.count
+                        }
+                        return .paneTabStrip(
+                            windowControllerID: controllerID,
+                            paneID: entry.paneID,
+                            insertionIndex: insertionIdx
+                        )
+                    }
+                }
+
+                // 2. Hit-test pane edge split / outer wrap
+                let willRemoveSourcePane =
+                    controller.state === session.sourceState
+                    && activeTargetTab.id == sourceTabID
+                    && sourcePaneTabCount <= 1
+                let canFit = willRemoveSourcePane || (activeTargetTab.visiblePaneCount + 1 <= WindowTab.maxFreeLayoutPaneCount)
+                if canFit {
+                    let candidateRects =
+                        willRemoveSourcePane
+                        ? allRects.filter { $0.paneID != sourcePaneID }
+                        : allRects
+                    if !candidateRects.isEmpty,
+                        let dock = TabDragGeometry.dockTarget(
+                            at: gridPoint,
+                            inWorkspaceBounds: dropBounds,
+                            paneRects: candidateRects,
+                            isFlipped: grid.isFlipped
+                        )
+                    {
+                        return makeDockDestination(controllerID: controllerID, dock: dock)
+                    }
+                }
+            }
+
+            if controller.state === session.sourceState {
+                return .none
+            }
+            break
+        }
+
+        let sourcePaneCount = session.sourceState.tabs.first(where: { $0.id == sourceTabID })?.visiblePaneCount ?? 0
+        if sourcePaneTabCount > 1 || sourcePaneCount > 1 || session.sourceState.tabs.count > 1 {
+            return .newWindow(screenPoint: screenPoint)
+        }
+        return .none
+    }
+
     private func makeDockDestination(
         controllerID: ObjectIdentifier,
         dock: (paneID: UUID?, edge: PaneDropEdge, wrapRoot: Bool, previewRect: NSRect)
@@ -1338,7 +1556,7 @@ public final class TabDragCoordinator {
                 stillTargetsSameTabBar = false
             }
             if !stillTargetsSameTabBar {
-                if !session.isPaneDrag && prevTabController.state === session.sourceState {
+                if !session.isPaneDrag && !session.isPaneTabDrag && prevTabController.state === session.sourceState {
                     prevTabController.tabBarView.setTabDragFeedback(draggingTabID: session.sourceTabID, insertionIndex: nil)
                 } else {
                     prevTabController.tabBarView.clearTabDragFeedback()
@@ -1347,10 +1565,32 @@ public final class TabDragCoordinator {
             }
         }
 
+        if let prevStrip = session.highlightedPaneTabStrip {
+            let stillTargetsSameStrip: Bool
+            if case .paneTabStrip(let wcID, let paneID, _) = destination,
+                let targetController = controller(forID: wcID),
+                targetController.workspaceGrid.paneView(for: paneID)?.paneTabStrip === prevStrip
+            {
+                stillTargetsSameStrip = true
+            } else {
+                stillTargetsSameStrip = false
+            }
+            if !stillTargetsSameStrip {
+                if prevStrip === session.sourcePaneTabStrip,
+                    case .paneTab(_, _, let paneTabID, _, _, _) = session.kind
+                {
+                    prevStrip.setExternalDragFeedback(draggingTabID: paneTabID, insertionIndex: nil)
+                } else {
+                    prevStrip.clearExternalDragFeedback()
+                }
+                session.highlightedPaneTabStrip = nil
+            }
+        }
+
         switch destination {
         case .tabBar(let wcID, let insertionIndex):
             if let targetController = controller(forID: wcID) {
-                if !session.isPaneDrag && targetController.state === session.sourceState {
+                if !session.isPaneDrag && !session.isPaneTabDrag && targetController.state === session.sourceState {
                     if let currentIdx = session.sourceState.tabs.firstIndex(where: { $0.id == session.sourceTabID }),
                         currentIdx != insertionIndex
                     {
@@ -1367,6 +1607,40 @@ public final class TabDragCoordinator {
                     )
                 }
                 session.highlightedTabBarController = targetController
+            }
+
+        case .paneTabStrip(let wcID, let paneID, let insertionIndex):
+            if let targetController = controller(forID: wcID),
+                let paneView = targetController.workspaceGrid.paneView(for: paneID)
+            {
+                let strip = paneView.paneTabStrip
+                if !strip.isHidden, strip.bounds.height > 0 {
+                    let draggedID: UUID?
+                    if strip === session.sourcePaneTabStrip,
+                        case .paneTab(_, _, let paneTabID, _, _, _) = session.kind
+                    {
+                        draggedID = paneTabID
+                    } else {
+                        draggedID = nil
+                    }
+                    strip.setExternalDragFeedback(draggingTabID: draggedID, insertionIndex: insertionIndex)
+                    session.highlightedPaneTabStrip = strip
+                } else if let paneRect = targetController.workspaceGrid.visiblePaneRectsInGrid().first(where: { $0.paneID == paneID })?.rect {
+                    let stripH = PaneTabStripView.preferredHeight
+                    let previewRect = NSRect(
+                        x: paneRect.minX,
+                        y: paneRect.maxY - stripH,
+                        width: paneRect.width,
+                        height: stripH
+                    )
+                    targetController.workspaceGrid.updateDockPreview(
+                        rect: previewRect,
+                        edge: .top,
+                        isOuterWrap: false,
+                        theme: targetController.state.resolvedTheme
+                    )
+                    session.highlightedGridController = targetController
+                }
             }
 
         case .splitPane(let wcID, _, let edge, let previewRect):
@@ -1397,7 +1671,7 @@ public final class TabDragCoordinator {
 
         let showPreviewImage: NSImage?
         switch destination {
-        case .tabBar:
+        case .tabBar, .paneTabStrip:
             showPreviewImage = nil
         case .splitPane, .wrapRoot, .newWindow, .none:
             showPreviewImage = session.previewSnapshotImage
@@ -1407,6 +1681,7 @@ public final class TabDragCoordinator {
             symbolName: session.dragSymbolName,
             destination: destination,
             isPaneDrag: session.isPaneDrag,
+            isPaneTabDrag: session.isPaneTabDrag,
             previewImage: showPreviewImage,
             theme: session.sourceState.resolvedTheme,
             screenPoint: screenPoint,
@@ -1431,6 +1706,16 @@ public final class TabDragCoordinator {
                 sourceTabID: sourceTabID,
                 sourcePaneID: sourcePaneID
             )
+        case .paneTab(let sourceTabID, let sourcePaneID, let paneTabID, _, let originalIndex, let sourceViewMode):
+            executePaneTabDrop(
+                destination: destination,
+                session: session,
+                sourceTabID: sourceTabID,
+                sourcePaneID: sourcePaneID,
+                paneTabID: paneTabID,
+                originalIndex: originalIndex,
+                sourceViewMode: sourceViewMode
+            )
         }
     }
 
@@ -1442,7 +1727,7 @@ public final class TabDragCoordinator {
         originalActiveTabID: UUID?
     ) {
         switch destination {
-        case .none:
+        case .none, .paneTabStrip:
             if session.isPreviewingSiblingForDock, let origActive = originalActiveTabID {
                 session.sourceState.selectTab(id: origActive)
             }
@@ -1545,7 +1830,7 @@ public final class TabDragCoordinator {
         sourcePaneID: UUID
     ) {
         switch destination {
-        case .none:
+        case .none, .paneTabStrip:
             break
 
         case .tabBar(let wcID, let insertionIndex):
@@ -1631,13 +1916,147 @@ public final class TabDragCoordinator {
         }
     }
 
+    private func executePaneTabDrop(
+        destination: TabDragDestination,
+        session: DragSession,
+        sourceTabID _: UUID,
+        sourcePaneID: UUID,
+        paneTabID: UUID,
+        originalIndex _: Int,
+        sourceViewMode: ViewMode
+    ) {
+        switch destination {
+        case .none:
+            break
+
+        case .paneTabStrip(let wcID, let targetPaneID, let insertionIndex):
+            guard let targetController = controller(forID: wcID) else { break }
+            if targetController.state === session.sourceState {
+                let moved = session.sourceState.transferPaneTab(
+                    id: paneTabID,
+                    fromPane: sourcePaneID,
+                    toPane: targetPaneID,
+                    at: insertionIndex,
+                    activate: true
+                )
+                if moved {
+                    let reloadIDs = targetPaneID == sourcePaneID ? [] : [targetPaneID, sourcePaneID]
+                    targetController.refreshAfterPaneTabMutation(reloadingPaneIDs: reloadIDs)
+                }
+            } else {
+                guard let extracted = session.sourceState.extractPaneTab(id: paneTabID, fromPane: sourcePaneID) else { break }
+                if targetController.state.insertPaneTab(extracted.tab, intoPane: targetPaneID, at: insertionIndex, activate: true) {
+                    targetController.refreshAfterPaneTabMutation(reloadingPaneIDs: [targetPaneID])
+                    targetController.window?.makeKeyAndOrderFront(nil)
+                    if let sourceController = session.sourceController {
+                        sourceController.refreshAfterPaneTabMutation(reloadingPaneIDs: [sourcePaneID])
+                        GotooWindowManager.shared.closeEmptyWindowIfNeeded(sourceController)
+                    }
+                } else {
+                    _ = session.sourceState.insertPaneTab(extracted.tab, intoPane: sourcePaneID, activate: true)
+                }
+            }
+
+        case .tabBar(let wcID, let insertionIndex):
+            guard let targetController = controller(forID: wcID),
+                let extracted = session.sourceState.extractPaneTab(id: paneTabID, fromPane: sourcePaneID)
+            else { break }
+            let promotedTab = targetController.state.makeWindowTab(from: extracted.tab, viewMode: extracted.viewMode)
+            targetController.state.insertTab(promotedTab, at: insertionIndex, activate: true)
+            let newPaneIDs = promotedTab.activePaneID.map { [$0] } ?? []
+            targetController.refreshAfterPaneTabMutation(reloadingPaneIDs: newPaneIDs)
+            if targetController.state !== session.sourceState {
+                targetController.window?.makeKeyAndOrderFront(nil)
+                if let sourceController = session.sourceController {
+                    sourceController.refreshAfterPaneTabMutation(reloadingPaneIDs: [sourcePaneID])
+                    GotooWindowManager.shared.closeEmptyWindowIfNeeded(sourceController)
+                }
+            }
+
+        case .splitPane(let wcID, let targetPaneID, let edge, _):
+            guard let targetController = controller(forID: wcID),
+                let targetTab = targetController.state.activeTab,
+                let extracted = session.sourceState.extractPaneTab(id: paneTabID, fromPane: sourcePaneID)
+            else { break }
+            let newWindowTab = targetController.state.makeWindowTab(from: extracted.tab, viewMode: extracted.viewMode)
+            if targetController.state.combineExternalTab(
+                newWindowTab,
+                into: targetTab.id,
+                targetPaneID: targetPaneID,
+                edge: edge,
+                wrapRoot: false
+            ) {
+                var reloadIDs = newWindowTab.activePaneID.map { [$0] } ?? []
+                if targetController.state === session.sourceState {
+                    reloadIDs.append(sourcePaneID)
+                }
+                targetController.refreshAfterPaneTabMutation(reloadingPaneIDs: reloadIDs)
+                if targetController.state !== session.sourceState {
+                    targetController.window?.makeKeyAndOrderFront(nil)
+                    if let sourceController = session.sourceController {
+                        sourceController.refreshAfterPaneTabMutation(reloadingPaneIDs: [sourcePaneID])
+                        GotooWindowManager.shared.closeEmptyWindowIfNeeded(sourceController)
+                    }
+                }
+            } else {
+                _ = session.sourceState.insertPaneTab(extracted.tab, intoPane: sourcePaneID, activate: true)
+            }
+
+        case .wrapRoot(let wcID, let edge, _):
+            guard let targetController = controller(forID: wcID),
+                let targetTab = targetController.state.activeTab,
+                let extracted = session.sourceState.extractPaneTab(id: paneTabID, fromPane: sourcePaneID)
+            else { break }
+            let newWindowTab = targetController.state.makeWindowTab(from: extracted.tab, viewMode: extracted.viewMode)
+            if targetController.state.combineExternalTab(
+                newWindowTab,
+                into: targetTab.id,
+                targetPaneID: nil,
+                edge: edge,
+                wrapRoot: true
+            ) {
+                var reloadIDs = newWindowTab.activePaneID.map { [$0] } ?? []
+                if targetController.state === session.sourceState {
+                    reloadIDs.append(sourcePaneID)
+                }
+                targetController.refreshAfterPaneTabMutation(reloadingPaneIDs: reloadIDs)
+                if targetController.state !== session.sourceState {
+                    targetController.window?.makeKeyAndOrderFront(nil)
+                    if let sourceController = session.sourceController {
+                        sourceController.refreshAfterPaneTabMutation(reloadingPaneIDs: [sourcePaneID])
+                        GotooWindowManager.shared.closeEmptyWindowIfNeeded(sourceController)
+                    }
+                }
+            } else {
+                _ = session.sourceState.insertPaneTab(extracted.tab, intoPane: sourcePaneID, activate: true)
+            }
+
+        case .newWindow(let screenPoint):
+            guard let extracted = session.sourceState.extractPaneTab(id: paneTabID, fromPane: sourcePaneID) else { break }
+            let newWindowTab = session.sourceState.makeWindowTab(from: extracted.tab, viewMode: sourceViewMode)
+            let parentRoot = session.sourceState.sharedParent ?? session.sourceState
+            _ = GotooWindowManager.shared.createWindow(
+                withExtractedTab: newWindowTab,
+                nearScreenPoint: screenPoint,
+                sourceFrame: session.sourceController?.window?.frame,
+                parent: parentRoot
+            )
+            if let sourceController = session.sourceController {
+                sourceController.refreshAfterPaneTabMutation(reloadingPaneIDs: [sourcePaneID])
+                GotooWindowManager.shared.closeEmptyWindowIfNeeded(sourceController)
+            }
+        }
+    }
+
     private func cleanupVisualFeedbackAndMonitor() {
         removeEscapeMonitor()
         ghostWindow.orderOut(nil)
         session?.sourceTabBar?.clearTabDragFeedback()
         session?.sourcePaneView?.setDragSourceDimmed(false)
         session?.sourcePaneView?.resetTopDragHandleAfterDrag()
+        session?.sourcePaneTabStrip?.clearExternalDragFeedback()
         session?.highlightedTabBarController?.tabBarView.clearTabDragFeedback()
+        session?.highlightedPaneTabStrip?.clearExternalDragFeedback()
         session?.highlightedGridController?.workspaceGrid.clearDockPreview()
     }
 

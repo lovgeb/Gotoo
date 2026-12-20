@@ -14,6 +14,20 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case previousTab
     case nextPaneTab
     case previousPaneTab
+    case togglePinPaneTab
+    case toggleLockPaneTab
+    case duplicatePaneTab
+    case nextWorkspace
+    case previousWorkspace
+    case switchWorkspace1
+    case switchWorkspace2
+    case switchWorkspace3
+    case switchWorkspace4
+    case switchWorkspace5
+    case switchWorkspace6
+    case switchWorkspace7
+    case switchWorkspace8
+    case switchWorkspace9
     case newFolder
     case newFile
     case newFolderWithSelection
@@ -650,6 +664,90 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.previousPaneTab", defaultValue: "Previous Pane Tab"),
             category: catPanes,
             defaultBinding: KeyBinding(key: "[", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .togglePinPaneTab,
+            title: GotooL10n.text("shortcuts.action.togglePinPaneTab", defaultValue: "Pin / Unpin Active Pane Tab"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "p", modifiers: [.control, .option])
+        ),
+        ShortcutDescriptor(
+            action: .toggleLockPaneTab,
+            title: GotooL10n.text("shortcuts.action.toggleLockPaneTab", defaultValue: "Lock / Unlock Active Pane Tab"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "l", modifiers: [.control, .option])
+        ),
+        ShortcutDescriptor(
+            action: .duplicatePaneTab,
+            title: GotooL10n.text("shortcuts.action.duplicatePaneTab", defaultValue: "Duplicate Active Pane Tab"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "t", modifiers: [.control, .option])
+        ),
+        ShortcutDescriptor(
+            action: .previousWorkspace,
+            title: GotooL10n.text("shortcuts.action.previousWorkspace", defaultValue: "Previous Workspace"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "[", modifiers: [.control, .option])
+        ),
+        ShortcutDescriptor(
+            action: .nextWorkspace,
+            title: GotooL10n.text("shortcuts.action.nextWorkspace", defaultValue: "Next Workspace"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "]", modifiers: [.control, .option])
+        ),
+        ShortcutDescriptor(
+            action: .switchWorkspace1,
+            title: GotooL10n.text("shortcuts.action.switchWorkspace1", defaultValue: "Switch to Workspace 1"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "1", modifiers: [.control, .option])
+        ),
+        ShortcutDescriptor(
+            action: .switchWorkspace2,
+            title: GotooL10n.text("shortcuts.action.switchWorkspace2", defaultValue: "Switch to Workspace 2"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "2", modifiers: [.control, .option])
+        ),
+        ShortcutDescriptor(
+            action: .switchWorkspace3,
+            title: GotooL10n.text("shortcuts.action.switchWorkspace3", defaultValue: "Switch to Workspace 3"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "3", modifiers: [.control, .option])
+        ),
+        ShortcutDescriptor(
+            action: .switchWorkspace4,
+            title: GotooL10n.text("shortcuts.action.switchWorkspace4", defaultValue: "Switch to Workspace 4"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "4", modifiers: [.control, .option])
+        ),
+        ShortcutDescriptor(
+            action: .switchWorkspace5,
+            title: GotooL10n.text("shortcuts.action.switchWorkspace5", defaultValue: "Switch to Workspace 5"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "5", modifiers: [.control, .option])
+        ),
+        ShortcutDescriptor(
+            action: .switchWorkspace6,
+            title: GotooL10n.text("shortcuts.action.switchWorkspace6", defaultValue: "Switch to Workspace 6"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "6", modifiers: [.control, .option])
+        ),
+        ShortcutDescriptor(
+            action: .switchWorkspace7,
+            title: GotooL10n.text("shortcuts.action.switchWorkspace7", defaultValue: "Switch to Workspace 7"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "7", modifiers: [.control, .option])
+        ),
+        ShortcutDescriptor(
+            action: .switchWorkspace8,
+            title: GotooL10n.text("shortcuts.action.switchWorkspace8", defaultValue: "Switch to Workspace 8"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "8", modifiers: [.control, .option])
+        ),
+        ShortcutDescriptor(
+            action: .switchWorkspace9,
+            title: GotooL10n.text("shortcuts.action.switchWorkspace9", defaultValue: "Switch to Workspace 9"),
+            category: catPanes,
+            defaultBinding: KeyBinding(key: "9", modifiers: [.control, .option])
         ),
         ShortcutDescriptor(
             action: .toggleSidebar,

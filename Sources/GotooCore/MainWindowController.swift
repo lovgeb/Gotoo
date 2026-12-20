@@ -2102,6 +2102,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onCloseOtherPaneTabs = { [weak self] pid, tabID in
             self?.closeOtherPaneTabs(keeping: tabID, inPane: pid)
         }
+        paneProxy.onClosePaneTabsToRight = { [weak self] pid, tabID in
+            self?.closePaneTabsToRight(of: tabID, inPane: pid)
+        }
+        paneProxy.onDuplicatePaneTab = { [weak self] pid, tabID in
+            self?.duplicatePaneTab(id: tabID, inPane: pid)
+        }
+        paneProxy.onTogglePinPaneTab = { [weak self] pid, tabID in
+            self?.togglePinPaneTab(id: tabID, inPane: pid)
+        }
+        paneProxy.onToggleLockPaneTab = { [weak self] pid, tabID in
+            self?.toggleLockPaneTab(id: tabID, inPane: pid)
+        }
+        paneProxy.onDetachPaneTabToNewWindow = { [weak self] pid, tabID in
+            self?.detachPaneTabToNewWindow(id: tabID, inPane: pid)
+        }
         paneProxy.onMovePaneTab = { [weak self] pid, from, to in
             self?.movePaneTab(from: from, to: to, inPane: pid)
         }
@@ -2113,6 +2128,45 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         paneProxy.onSetPaneTabTint = { [weak self] pid, tabID, tintColor in
             self?.setPaneTabTint(id: tabID, inPane: pid, tintColor: tintColor)
+        }
+        paneProxy.onBeginPaneTabDrag = { [weak self] pid, tabID, index, tabRectInWindow, winPt, screenPt in
+            guard let self,
+                let activeTab = self.state.activeTab,
+                let pane = activeTab.panes.first(where: { $0.id == pid }),
+                let paneTab = pane.paneTabs.first(where: { $0.id == tabID }),
+                let paneView = self.workspaceGrid.paneView(for: pid)
+            else { return }
+            let tabSymbol: String
+            if let cloudID = paneTab.activeCloudAccountID {
+                tabSymbol = self.state.cloudAccount(id: cloudID)?.provider.symbolName ?? "icloud.fill"
+            } else if paneTab.activeServerID != nil {
+                tabSymbol = "server.rack"
+            } else if paneTab.activeArchiveURL != nil {
+                tabSymbol = "doc.zipper"
+            } else {
+                tabSymbol = "folder.fill"
+            }
+            TabDragCoordinator.shared.beginPaneTabDrag(
+                paneTab: paneTab,
+                originalIndex: index,
+                inPaneID: pid,
+                inTabID: activeTab.id,
+                sourceViewMode: pane.viewMode,
+                tabTitle: paneTab.displayTitle,
+                tabSymbolName: tabSymbol,
+                sourceStrip: paneView.paneTabStrip,
+                sourceState: self.state,
+                tabRectInWindow: tabRectInWindow,
+                windowPoint: winPt,
+                screenPoint: screenPt,
+                sourceController: self
+            )
+        }
+        paneProxy.onUpdatePaneTabDrag = { screenPt in
+            TabDragCoordinator.shared.updateDrag(atScreenPoint: screenPt)
+        }
+        paneProxy.onEndPaneTabDrag = { screenPt in
+            TabDragCoordinator.shared.endDrag(atScreenPoint: screenPt)
         }
         paneProxy.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
             guard let self,
@@ -3646,6 +3700,40 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         fromSync: Bool = false,
         selecting pendingSelection: Set<URL>? = nil
     ) {
+        var effectiveRecordHistory = recordHistory
+        if let pane = state.activeTab?.panes.first(where: { $0.id == paneID })
+            ?? state.tabs.lazy.flatMap(\.panes).first(where: { $0.id == paneID }),
+            pane.activePaneTab.isLocked
+        {
+            let anchorURL = pane.activePaneTab.currentURL
+            let sameLocation: Bool
+            if anchorURL.isFileURL && url.isFileURL {
+                sameLocation = anchorURL.standardizedFileURL.path == url.standardizedFileURL.path
+            } else {
+                sameLocation = anchorURL.absoluteString == url.absoluteString
+            }
+            if !sameLocation {
+                if url.isFileURL {
+                    let stdCheck = url.standardizedFileURL
+                    var isDir: ObjCBool = false
+                    let exists = FileManager.default.fileExists(atPath: stdCheck.path, isDirectory: &isDir)
+                    if !exists && !FileService.isPathPermissionDenied(stdCheck.path) {
+                        state.setStatus("路径不存在：\(stdCheck.path)", severity: .error)
+                        return
+                    }
+                    if exists && !isDir.boolValue {
+                        NSWorkspace.shared.open(stdCheck)
+                        return
+                    }
+                }
+                if state.addPaneTab(inPane: paneID, url: url, activate: true) != nil {
+                    effectiveRecordHistory = false
+                    syncWorkspace()
+                    syncTabBar()
+                }
+            }
+        }
+
         spotlightSession.stop()
         directorySearchCancellation?.cancel()
         directorySearchToken = UUID()
@@ -3659,7 +3747,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 accountID: parsed.accountID,
                 folderID: parsed.remoteID,
                 folderName: nil,
-                recordHistory: recordHistory,
+                recordHistory: effectiveRecordHistory,
                 propagateSync: propagateSync,
                 fromSync: fromSync
             )
@@ -3673,7 +3761,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 config: cfg,
                 path: parsedRemote.remotePath,
                 into: paneID,
-                recordHistory: recordHistory,
+                recordHistory: effectiveRecordHistory,
                 propagateSync: propagateSync,
                 fromSync: fromSync
             )
@@ -3685,7 +3773,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 paneID: paneID,
                 archiveURL: parsedArchive.archiveURL,
                 internalPath: parsedArchive.internalPath,
-                recordHistory: recordHistory,
+                recordHistory: effectiveRecordHistory,
                 fromSync: fromSync
             )
             return
@@ -3714,7 +3802,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let nextPath = std.isFileURL ? std.standardizedFileURL.path : std.absoluteString
             wasBrowsingArchive = pane.activeArchiveURL != nil
             hadSearchState = Self.hasActiveSearchUIState(pane)
-            if recordHistory && pane.currentURL.absoluteString != std.absoluteString {
+            if effectiveRecordHistory && pane.currentURL.absoluteString != std.absoluteString {
                 pane.backStack.append(pane.currentURL)
                 pane.forwardStack.removeAll()
             }
@@ -7066,14 +7154,98 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         popover.show(relativeTo: anchorRect, of: anchorView, preferredEdge: preferredEdge)
     }
 
+    public func closePaneTabsToRight(of paneTabID: UUID, inPane paneID: UUID) {
+        guard let paneBefore = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
+        let oldActiveID = paneBefore.activePaneTabID
+        guard state.closePaneTabsToRight(of: paneTabID, inPane: paneID) else { return }
+        let newActiveID = state.activeTab?.panes.first(where: { $0.id == paneID })?.activePaneTabID
+        syncWorkspace()
+        syncTabBar()
+        syncToolbarAndStatus()
+        if newActiveID != oldActiveID {
+            reloadPane(paneID)
+        }
+    }
+
+    public func togglePinPaneTab(id paneTabID: UUID, inPane paneID: UUID) {
+        guard state.togglePinPaneTab(id: paneTabID, inPane: paneID) else { return }
+        syncWorkspace()
+        syncTabBar()
+        syncToolbarAndStatus()
+    }
+
+    public func toggleLockPaneTab(id paneTabID: UUID, inPane paneID: UUID) {
+        guard state.toggleLockPaneTab(id: paneTabID, inPane: paneID) else { return }
+        syncWorkspace()
+        syncTabBar()
+        syncToolbarAndStatus()
+    }
+
+    public func duplicatePaneTab(id paneTabID: UUID, inPane paneID: UUID) {
+        state.setActivePane(id: paneID)
+        guard state.duplicatePaneTab(id: paneTabID, inPane: paneID, activate: true) != nil else { return }
+        syncWorkspace()
+        syncTabBar()
+        syncToolbarAndStatus()
+        reloadPane(paneID)
+    }
+
+    public func detachPaneTabToNewWindow(id paneTabID: UUID, inPane paneID: UUID) {
+        guard let extracted = state.extractPaneTab(id: paneTabID, fromPane: paneID) else { return }
+        let newTab = state.makeWindowTab(from: extracted.tab, viewMode: extracted.viewMode)
+        let parentRoot = state.sharedParent ?? state
+        _ = GotooWindowManager.shared.createWindow(
+            withExtractedTab: newTab,
+            sourceFrame: window?.frame,
+            parent: parentRoot
+        )
+        refreshAfterPaneTabMutation(reloadingPaneIDs: [paneID])
+        GotooWindowManager.shared.closeEmptyWindowIfNeeded(self)
+    }
+
+    public func togglePinActivePaneTab() {
+        guard let pane = state.activePane else { return }
+        togglePinPaneTab(id: pane.activePaneTabID, inPane: pane.id)
+    }
+
+    public func toggleLockActivePaneTab() {
+        guard let pane = state.activePane else { return }
+        toggleLockPaneTab(id: pane.activePaneTabID, inPane: pane.id)
+    }
+
+    public func duplicateActivePaneTab() {
+        guard let pane = state.activePane else { return }
+        duplicatePaneTab(id: pane.activePaneTabID, inPane: pane.id)
+    }
+
+    internal func refreshAfterPaneTabMutation(reloadingPaneIDs: [UUID]) {
+        syncWorkspace()
+        syncTabBar()
+        syncToolbarAndStatus()
+        for paneID in reloadingPaneIDs where state.activeTab?.panes.contains(where: { $0.id == paneID }) == true {
+            reloadPane(paneID)
+        }
+    }
     public func closeWindowWithConfirmation() {
         requestConfirmedWindowClose(terminatingApp: false)
     }
 
     public func closeCurrentPaneOrTab() {
-        if let activePane = state.activePane, activePane.paneTabs.count > 1 {
-            closePaneTab(id: activePane.activePaneTabID, inPane: activePane.id)
-            return
+        if let activePane = state.activePane {
+            if activePane.activePaneTab.isProtected {
+                state.setStatus(
+                    GotooL10n.text(
+                        "paneTab.status.protectedCannotClose",
+                        defaultValue: "Current pane tab is pinned or locked. Unpin and unlock it before closing."
+                    ),
+                    severity: .info
+                )
+                return
+            }
+            if activePane.paneTabs.count > 1 {
+                closePaneTab(id: activePane.activePaneTabID, inPane: activePane.id)
+                return
+            }
         }
         if let activeTab = state.activeTab, activeTab.isMultiPane {
             _ = closePane(id: activeTab.activePaneID)
@@ -16167,6 +16339,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 applyWorkspaceWindowLayout(wl)
             }
         }
+    }
+
+    public func switchToNextWorkspace() {
+        let workspaces = state.settings.workspaces
+        guard !workspaces.isEmpty else { return }
+        if let activeID = state.settings.activeWorkspaceID,
+            let idx = workspaces.firstIndex(where: { $0.id == activeID })
+        {
+            let nextIdx = (idx + 1) % workspaces.count
+            activateWorkspace(id: workspaces[nextIdx].id)
+        } else {
+            activateWorkspace(id: workspaces[0].id)
+        }
+    }
+
+    public func switchToPreviousWorkspace() {
+        let workspaces = state.settings.workspaces
+        guard !workspaces.isEmpty else { return }
+        if let activeID = state.settings.activeWorkspaceID,
+            let idx = workspaces.firstIndex(where: { $0.id == activeID })
+        {
+            let prevIdx = (idx - 1 + workspaces.count) % workspaces.count
+            activateWorkspace(id: workspaces[prevIdx].id)
+        } else {
+            activateWorkspace(id: workspaces[workspaces.count - 1].id)
+        }
+    }
+
+    public func switchToWorkspace(atIndex index: Int) {
+        let workspaces = state.settings.workspaces
+        guard workspaces.indices.contains(index) else { return }
+        activateWorkspace(id: workspaces[index].id)
     }
 
     @discardableResult
