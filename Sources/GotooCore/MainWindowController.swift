@@ -6755,9 +6755,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return true
     }
 
+    public func newPaneTabInActivePane(url: URL? = nil) {
+        guard let paneID = state.activePane?.id else { return }
+        newPaneTab(inPane: paneID, url: url)
+    }
+
     public func newPaneTab(inPane paneID: UUID, url: URL? = nil) {
         state.setActivePane(id: paneID)
         guard state.addPaneTab(inPane: paneID, url: url, activate: true) != nil else { return }
+        syncWorkspace()
+        syncTabBar()
+        syncToolbarAndStatus()
+        reloadPane(paneID)
+    }
+
+    public func selectNextPaneTab() {
+        guard let paneID = state.activePane?.id else { return }
+        guard state.selectNextPaneTab(inPane: paneID) else { return }
+        syncWorkspace()
+        syncTabBar()
+        syncToolbarAndStatus()
+        reloadPane(paneID)
+    }
+
+    public func selectPreviousPaneTab() {
+        guard let paneID = state.activePane?.id else { return }
+        guard state.selectPreviousPaneTab(inPane: paneID) else { return }
         syncWorkspace()
         syncTabBar()
         syncToolbarAndStatus()
@@ -6965,6 +6988,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.setStatus("没有可恢复的已关闭标签页", severity: .info)
                 return
             }
+            syncWorkspace()
+            syncTabBar()
+            syncToolbarAndStatus()
             reloadAllVisiblePanes()
         }
     }
@@ -13256,6 +13282,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 syncTabBar(); syncWorkspace(); syncToolbarAndStatus()
             }
+        case .openInNewPaneTab:
+            if let first = sel.first {
+                let targetPaneID = pid ?? state.activePane?.id
+                if let targetPaneID {
+                    state.setActivePane(id: targetPaneID)
+                    if state.addPaneTab(inPane: targetPaneID, url: first.url, activate: true) != nil {
+                        if let parsed = CloudLocationURL.parse(first.url) {
+                            loadCloudDirectory(
+                                paneID: targetPaneID,
+                                accountID: parsed.accountID,
+                                folderID: parsed.remoteID,
+                                folderName: first.name,
+                                recordHistory: false
+                            )
+                        } else {
+                            reloadPane(targetPaneID)
+                        }
+                        syncTabBar(); syncWorkspace(); syncToolbarAndStatus()
+                    }
+                }
+            }
         case .openInTerminal:
             if let dir = sel.first?.isDirectory == true ? sel.first?.url : state.activePane?.currentURL {
                 openInTerminal(dir)
@@ -14259,6 +14306,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "aiInbox": showAutoInbox()
             case "aiTimeline": showTransactionTimeline()
             case "cycleLayout": cyclePaneLayout()
+            case "newPaneTab": newPaneTabInActivePane()
+            case "nextPaneTab": selectNextPaneTab()
+            case "previousPaneTab": selectPreviousPaneTab()
             case "cyclePane": cycleActivePane()
             case "swapPanes": swapDualPanes()
             case "syncPaneFolder": syncFolderToOtherPane()

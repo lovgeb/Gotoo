@@ -22,6 +22,9 @@ public final class PaneTabStripView: GotooFocusableView {
     private var tabs: [PaneTabItem] = []
     private var activeID: UUID?
     private var tabRects: [(id: UUID, rect: NSRect)] = []
+    private var visibleWindowStart: Int = 0
+    private var overflowRect: NSRect = .zero
+    private var hiddenTabCount: Int = 0
     private var plusRect: NSRect = .zero
     private var hoverPoint: NSPoint?
     private var trackingArea: NSTrackingArea?
@@ -51,6 +54,17 @@ public final class PaneTabStripView: GotooFocusableView {
         guard let item = tabRects[safe: index] else { return nil }
         return closeHitRect(for: item.rect)
     }
+    public var overflowRectForTesting: NSRect {
+        recomputeRects()
+        return overflowRect
+    }
+    public var hiddenTabCountForTesting: Int {
+        recomputeRects()
+        return hiddenTabCount
+    }
+    public func overflowMenuForTesting() -> NSMenu {
+        buildOverflowMenu()
+    }
 
     public override var isFlipped: Bool { false }
     public override var isKeyboardFocusable: Bool { !isHidden && tabs.count > 1 }
@@ -61,7 +75,7 @@ public final class PaneTabStripView: GotooFocusableView {
         wantsLayer = true
         setAccessibilityElement(true)
         setAccessibilityRole(.tabGroup)
-        setAccessibilityLabel("窗格标签栏")
+        setAccessibilityLabel(GotooL10n.text("paneTab.strip.accessibility", defaultValue: "Pane Tab Bar"))
     }
 
     public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -208,9 +222,12 @@ public final class PaneTabStripView: GotooFocusableView {
 
     private func recomputeRects() {
         tabRects.removeAll()
+        overflowRect = .zero
+        hiddenTabCount = 0
         let h = bounds.height
         guard h > 0, bounds.width > 0 else {
             plusRect = .zero
+            visibleWindowStart = 0
             return
         }
         let target = max(
@@ -220,28 +237,65 @@ public final class PaneTabStripView: GotooFocusableView {
         let sidePad: CGFloat = 6
         let plusSize: CGFloat = target
         let gap: CGFloat = 3
-        let count = max(1, tabs.count)
-        let maxTabsRight = bounds.width - sidePad - plusSize - gap
-        let availableW = max(DesignTokens.minPointerTarget, maxTabsRight - sidePad)
-        let rawW = (availableW - CGFloat(max(0, count - 1)) * gap) / CGFloat(count)
-        let maxTabW = DesignTokens.scaledDimension(176)
-        let tabW = max(DesignTokens.minPointerTarget, min(maxTabW, floor(rawW)))
+        let minTabW: CGFloat = max(DesignTokens.minPointerTarget, 56)
+        let maxTabW: CGFloat = DesignTokens.scaledDimension(176)
         let pillH = max(target, h - 4)
         let pillY = floor((h - pillH) * 0.5)
-        var x = sidePad
-        for tab in tabs {
-            let remaining = maxTabsRight - x
-            if !tabRects.isEmpty && remaining < DesignTokens.minPointerTarget {
-                break
+
+        guard !tabs.isEmpty else {
+            visibleWindowStart = 0
+            plusRect = NSRect(x: sidePad, y: floor((h - plusSize) * 0.5), width: plusSize, height: plusSize)
+            return
+        }
+
+        let availableWithoutOverflow = max(24, bounds.width - sidePad * 2 - plusSize - gap)
+        let minTotalWithoutOverflow = CGFloat(tabs.count) * minTabW + CGFloat(max(0, tabs.count - 1)) * gap
+
+        if availableWithoutOverflow >= minTotalWithoutOverflow {
+            visibleWindowStart = 0
+            let rawW = (availableWithoutOverflow - CGFloat(max(0, tabs.count - 1)) * gap) / CGFloat(tabs.count)
+            let tabW = max(minTabW, min(maxTabW, rawW))
+            var x = sidePad
+            for tab in tabs {
+                let maxAllowedW = max(24, bounds.width - sidePad - plusSize - gap - x)
+                let w = min(tabW, maxAllowedW)
+                tabRects.append((tab.id, NSRect(x: x, y: pillY, width: w, height: pillH)))
+                x += w + gap
             }
-            let w = min(tabW, max(DesignTokens.minPointerTarget, remaining))
+            let plusX = min(x + 1, bounds.width - sidePad - plusSize)
+            plusRect = NSRect(x: max(sidePad, plusX), y: floor((h - plusSize) * 0.5), width: plusSize, height: plusSize)
+            return
+        }
+
+        let overflowW: CGFloat = tabs.count > 10 ? 38 : 34
+        let availableWithOverflow = max(24, bounds.width - sidePad * 2 - plusSize - gap - overflowW - gap)
+        let maxVisibleSlots = max(1, Int(floor((availableWithOverflow + gap) / (minTabW + gap))))
+        let visibleCount = min(tabs.count, maxVisibleSlots)
+        hiddenTabCount = max(0, tabs.count - visibleCount)
+
+        let activeIdx = tabs.firstIndex(where: { $0.id == activeID }) ?? 0
+        var start = min(max(0, visibleWindowStart), max(0, tabs.count - visibleCount))
+        if activeIdx < start {
+            start = activeIdx
+        } else if activeIdx >= start + visibleCount {
+            start = activeIdx - visibleCount + 1
+        }
+        visibleWindowStart = min(max(0, start), max(0, tabs.count - visibleCount))
+
+        let visibleSlice = tabs[visibleWindowStart..<(visibleWindowStart + visibleCount)]
+        let rawW = (availableWithOverflow - CGFloat(max(0, visibleCount - 1)) * gap) / CGFloat(visibleCount)
+        let tabW = max(min(minTabW, availableWithOverflow), min(maxTabW, rawW))
+
+        let plusX = max(sidePad, bounds.width - sidePad - plusSize)
+        let overflowX = max(sidePad, plusX - gap - overflowW)
+        var x = sidePad
+        for tab in visibleSlice {
+            let remaining = max(DesignTokens.minPointerTarget, overflowX - gap - x)
+            let w = min(tabW, remaining)
             tabRects.append((tab.id, NSRect(x: x, y: pillY, width: w, height: pillH)))
             x += w + gap
-            if x >= maxTabsRight {
-                break
-            }
         }
-        let plusX = max(sidePad, min(x, bounds.width - sidePad - plusSize))
+        overflowRect = NSRect(x: overflowX, y: pillY, width: overflowW, height: pillH)
         plusRect = NSRect(x: plusX, y: floor((h - plusSize) * 0.5), width: plusSize, height: plusSize)
     }
 
@@ -281,8 +335,8 @@ public final class PaneTabStripView: GotooFocusableView {
         NSRect(x: 0, y: 0, width: bounds.width, height: DesignTokens.strokeHairline).fill()
 
         let typeScale = DesignTokens.typography(for: typographyTier)
-        for (idx, item) in tabRects.enumerated() {
-            guard let tab = tabs[safe: idx] else { continue }
+        for item in tabRects {
+            guard let tab = tabs.first(where: { $0.id == item.id }) else { continue }
             let rect = item.rect
             let isActive = tab.id == activeID
             let isHovered = hoverPoint.map { rect.contains($0) } ?? false
@@ -334,11 +388,41 @@ public final class PaneTabStripView: GotooFocusableView {
                     weight: .semibold,
                     tint: theme.inkSecondary,
                     in: closeVisual,
-                    accessibilityDescription: "关闭窗格标签",
+                    accessibilityDescription: GotooL10n.text("paneTab.close.accessibility", defaultValue: "Close Pane Tab"),
                     backingScale: scale,
                     isFlipped: false
                 )
             }
+        }
+
+        if !overflowRect.isEmpty && hiddenTabCount > 0 {
+            let overflowHovered = hoverPoint.map { overflowRect.contains($0) } ?? false
+            let overflowPill = NSBezierPath(roundedRect: overflowRect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
+            (overflowHovered ? theme.controlHover : theme.controlBg).setFill()
+            overflowPill.fill()
+            theme.hairline.setStroke()
+            overflowPill.lineWidth = DesignTokens.strokeHairline
+            overflowPill.stroke()
+
+            let overflowAttrs: [NSAttributedString.Key: Any] = [
+                .font: DesignTokens.fontMonoDigits(10.0),
+                .foregroundColor: theme.inkSecondary,
+            ]
+            GotooTextMetrics.drawOpticallyCenteredIconAndText(
+                symbolName: "chevron.down",
+                symbolPointSize: 8.0,
+                symbolWeight: .semibold,
+                title: "+\(hiddenTabCount)",
+                attributes: overflowAttrs,
+                tint: theme.inkSecondary,
+                in: overflowRect,
+                horizontalInset: 3,
+                spacing: 2,
+                symbolTrailing: true,
+                accessibilityDescription: GotooL10n.text("paneTab.overflow.accessibility", defaultValue: "Show All Pane Tabs"),
+                isFlipped: false,
+                backingScale: scale
+            )
         }
 
         let plusHovered = hoverPoint.map { plusRect.contains($0) } ?? false
@@ -352,7 +436,7 @@ public final class PaneTabStripView: GotooFocusableView {
             weight: .medium,
             tint: theme.inkSecondary,
             in: plusRect,
-            accessibilityDescription: "在此窗格新建标签页",
+            accessibilityDescription: GotooL10n.text("paneTab.new.accessibility", defaultValue: "New Tab in This Pane"),
             backingScale: scale,
             isFlipped: false
         )
@@ -398,18 +482,24 @@ public final class PaneTabStripView: GotooFocusableView {
         clearKeyboardFocusRing()
         onActivatePane?()
         let pt = convert(event.locationInWindow, from: nil)
+        if !overflowRect.isEmpty && overflowRect.contains(pt) {
+            let menu = buildOverflowMenu()
+            menu.popUp(positioning: nil, at: NSPoint(x: overflowRect.minX, y: overflowRect.minY), in: self)
+            return
+        }
         if plusRect.contains(pt) {
             onNewPaneTab?()
             return
         }
-        for (idx, item) in tabRects.enumerated() where item.rect.contains(pt) {
-            guard let tab = tabs[safe: idx] else { return }
+        for item in tabRects where item.rect.contains(pt) {
+            guard let modelIdx = tabs.firstIndex(where: { $0.id == item.id }) else { return }
+            let tab = tabs[modelIdx]
             if tabs.count > 1 && closeHitRect(for: item.rect).contains(pt) {
                 onClosePaneTab?(tab.id)
                 return
             }
             pendingDragTabID = tab.id
-            pendingDragIndex = idx
+            pendingDragIndex = modelIdx
             pendingDragDownPoint = pt
             isDraggingTab = false
             dropInsertionIndex = nil
@@ -445,7 +535,8 @@ public final class PaneTabStripView: GotooFocusableView {
         needsDisplay = true
 
         if wasDragging, let fromIdx, let insertIdx {
-            let targetIdx = insertIdx > fromIdx ? insertIdx - 1 : insertIdx
+            let modelInsertIdx = visibleWindowStart + insertIdx
+            let targetIdx = modelInsertIdx > fromIdx ? modelInsertIdx - 1 : modelInsertIdx
             let clamped = min(max(0, targetIdx), max(0, tabs.count - 1))
             if clamped != fromIdx {
                 onMovePaneTab?(fromIdx, clamped)
@@ -471,8 +562,13 @@ public final class PaneTabStripView: GotooFocusableView {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
-        let newItem = NSMenuItem(title: "在此窗格新建标签页", action: #selector(actNewPaneTab), keyEquivalent: "")
+        let newItem = NSMenuItem(
+            title: GotooL10n.text("paneTab.menu.new", defaultValue: "New Tab in This Pane"),
+            action: #selector(actNewPaneTab),
+            keyEquivalent: ""
+        )
         newItem.target = self
+        newItem.applyShortcut(.newPaneTab)
         menu.addItem(newItem)
 
         if let tab = targetTab {
@@ -481,13 +577,21 @@ public final class PaneTabStripView: GotooFocusableView {
                 addReorderMenuItems(to: menu, forTabAt: tabIndex)
             }
             menu.addItem(.separator())
-            let closeItem = NSMenuItem(title: "关闭此窗格标签页", action: #selector(actClosePaneTab(_:)), keyEquivalent: "")
+            let closeItem = NSMenuItem(
+                title: GotooL10n.text("paneTab.menu.close", defaultValue: "Close This Pane Tab"),
+                action: #selector(actClosePaneTab(_:)),
+                keyEquivalent: ""
+            )
             closeItem.target = self
             closeItem.representedObject = tab.id
             closeItem.isEnabled = tabs.count > 1
             menu.addItem(closeItem)
 
-            let closeOthersItem = NSMenuItem(title: "关闭此窗格其他标签页", action: #selector(actCloseOtherPaneTabs(_:)), keyEquivalent: "")
+            let closeOthersItem = NSMenuItem(
+                title: GotooL10n.text("paneTab.menu.closeOthers", defaultValue: "Close Other Pane Tabs"),
+                action: #selector(actCloseOtherPaneTabs(_:)),
+                keyEquivalent: ""
+            )
             closeOthersItem.target = self
             closeOthersItem.representedObject = tab.id
             closeOthersItem.isEnabled = tabs.count > 1
@@ -552,6 +656,32 @@ public final class PaneTabStripView: GotooFocusableView {
         switch action {
         case .move(let from, let to):
             onMovePaneTab?(from, to)
+        }
+    }
+
+    private func buildOverflowMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for tab in tabs {
+            let item = NSMenuItem(
+                title: tab.displayTitle,
+                action: #selector(actSelectOverflowPaneTab(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = tab.id
+            item.state = tab.id == activeID ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func actSelectOverflowPaneTab(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID {
+            onActivatePane?()
+            if id != activeID {
+                onSelectPaneTab?(id)
+            }
         }
     }
 

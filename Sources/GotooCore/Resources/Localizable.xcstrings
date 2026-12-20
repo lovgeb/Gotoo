@@ -34245,6 +34245,380 @@
           }
         }
       }
+    },
+    "shortcuts.action.newPaneTab": {
+      "comment": "New tab in active pane shortcut title",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Tab in Active Pane"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在当前窗格新建标签页"
+          }
+        }
+      }
+    },
+    "shortcuts.action.nextPaneTab": {
+      "comment": "Next pane tab shortcut title",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next Pane Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一个窗格标签页"
+          }
+        }
+      }
+    },
+    "shortcuts.action.previousPaneTab": {
+      "comment": "Previous pane tab shortcut title",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous Pane Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一个窗格标签页"
+          }
+        }
+      }
+    },
+    "menu.file.newPaneTab": {
+      "comment": "New tab in active pane menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Tab in Active Pane"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在当前窗格新建标签页"
+          }
+        }
+      }
+    },
+    "menu.window.nextPaneTab": {
+      "comment": "Next pane tab menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next Pane Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一个窗格标签页"
+          }
+        }
+      }
+    },
+    "menu.window.previousPaneTab": {
+      "comment": "Previous pane tab menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous Pane Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一个窗格标签页"
+          }
+        }
+      }
+    },
+    "contextMenu.openInNewPaneTab": {
+      "comment": "Open folder in new pane tab context menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in New Pane Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在当前窗格的新标签页中打开"
+          }
+        }
+      }
+    },
+    "commandPalette.action.newPaneTab.title": {
+      "comment": "Command palette action title for new pane tab",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Tab in Active Pane"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在当前窗格新建标签页"
+          }
+        }
+      }
+    },
+    "commandPalette.action.newPaneTab.subtitle": {
+      "comment": "Command palette action subtitle for new pane tab",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open a new independent tab inside the active pane"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在当前活动窗格内新建独立标签页"
+          }
+        }
+      }
+    },
+    "commandPalette.action.nextPaneTab.title": {
+      "comment": "Command palette action title for next pane tab",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next Pane Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一个窗格标签页"
+          }
+        }
+      }
+    },
+    "commandPalette.action.nextPaneTab.subtitle": {
+      "comment": "Command palette action subtitle for next pane tab",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch to the next tab in the active pane"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换到当前窗格的下一个标签页"
+          }
+        }
+      }
+    },
+    "commandPalette.action.previousPaneTab.title": {
+      "comment": "Command palette action title for previous pane tab",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous Pane Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一个窗格标签页"
+          }
+        }
+      }
+    },
+    "commandPalette.action.previousPaneTab.subtitle": {
+      "comment": "Command palette action subtitle for previous pane tab",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch to the previous tab in the active pane"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换到当前窗格的上一个标签页"
+          }
+        }
+      }
+    },
+    "paneTab.strip.accessibility": {
+      "comment": "Pane tab bar accessibility label",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pane Tab Bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "窗格标签栏"
+          }
+        }
+      }
+    },
+    "paneTab.close.accessibility": {
+      "comment": "Close pane tab button accessibility label",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Pane Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭窗格标签"
+          }
+        }
+      }
+    },
+    "paneTab.new.accessibility": {
+      "comment": "New pane tab button accessibility label",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Tab in This Pane"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此窗格新建标签页"
+          }
+        }
+      }
+    },
+    "paneTab.new.title": {
+      "comment": "New pane tab button tooltip title",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Tab in This Pane"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此窗格新建标签页"
+          }
+        }
+      }
+    },
+    "paneTab.overflow.accessibility": {
+      "comment": "Pane tab overflow menu button accessibility label",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show All Pane Tabs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示全部窗格标签页"
+          }
+        }
+      }
+    },
+    "paneTab.menu.new": {
+      "comment": "New pane tab menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Tab in This Pane"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此窗格新建标签页"
+          }
+        }
+      }
+    },
+    "paneTab.menu.new.tooltip": {
+      "comment": "New pane tab menu item tooltip",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open an independent tab inside this pane without affecting other panes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在此窗格内新建独立标签页，不影响其他分栏"
+          }
+        }
+      }
+    },
+    "paneTab.menu.close": {
+      "comment": "Close this pane tab menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close This Pane Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭此窗格标签页"
+          }
+        }
+      }
+    },
+    "paneTab.menu.closeOthers": {
+      "comment": "Close other pane tabs menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Other Pane Tabs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭此窗格其他标签页"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

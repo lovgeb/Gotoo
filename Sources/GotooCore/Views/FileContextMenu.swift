@@ -9,6 +9,7 @@ public final class FileContextMenu: NSObject {
     public enum ContextAction {
         case open
         case openInNewTab
+        case openInNewPaneTab
         case showPackageContents
         case showOriginal
         case installToApplications
@@ -419,6 +420,12 @@ public final class FileContextMenu: NSObject {
             }
             if single && entries[0].isDirectory {
                 add(menu, GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"), #selector(actOpenNewTab), enabled: true)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.openInNewPaneTab", defaultValue: "Open in New Pane Tab"),
+                    #selector(actOpenNewPaneTab),
+                    enabled: true
+                )
             }
             add(menu, GotooL10n.text("contextMenu.quickLook", defaultValue: "Quick Look"), #selector(actQuickLook), enabled: true, actionID: .quickLook)
 
@@ -1396,6 +1403,7 @@ public final class FileContextMenu: NSObject {
 
     @objc private func actOpen() { onAction?(.open) }
     @objc private func actOpenNewTab() { onAction?(.openInNewTab) }
+    @objc private func actOpenNewPaneTab() { onAction?(.openInNewPaneTab) }
     @objc private func actShowPackageContents() { onAction?(.showPackageContents) }
     @objc private func actShowOriginal() { onAction?(.showOriginal) }
     @objc private func actInstallToApplications() { onAction?(.installToApplications) }

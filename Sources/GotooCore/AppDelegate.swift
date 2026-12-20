@@ -427,6 +427,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 actionID: .newTab))
         fileMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.file.newPaneTab", defaultValue: "New Tab in Active Pane", comment: "New tab in active pane menu item"),
+                #selector(newPaneTab), key: "t", mods: [.control, .command], actionID: .newPaneTab))
+        fileMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.file.reopenClosedTab", defaultValue: "Reopen Closed Tab", comment: "Reopen closed tab menu item"),
                 #selector(reopenClosedTab), key: "t", mods: [.command, .shift], actionID: .reopenClosedTab))
         fileMenu.addItem(
@@ -1117,6 +1121,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.window.previousTab", defaultValue: "Previous Tab", comment: "Previous tab menu item"), #selector(previousTab), key: "[",
                 mods: [.command, .shift], actionID: .previousTab))
+        winMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.nextPaneTab", defaultValue: "Next Pane Tab", comment: "Next pane tab menu item"), #selector(nextPaneTab),
+                key: "]", mods: [.command, .option], actionID: .nextPaneTab))
+        winMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.previousPaneTab", defaultValue: "Previous Pane Tab", comment: "Previous pane tab menu item"),
+                #selector(previousPaneTab), key: "[", mods: [.command, .option], actionID: .previousPaneTab))
         winMenu.addItem(.separator())
         winMenu.addItem(
             makeItem(
@@ -1486,7 +1498,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             if pane.activeServerID != nil { return (pane.remotePath ?? "/") != "/" }
             return pane.currentURL.path != "/"
         case #selector(reopenClosedTab):
-            return !currentState.closedTabs.isEmpty
+            return currentState.hasClosedTabsToReopen
+        case #selector(newPaneTab):
+            return currentState.activePane != nil
         case #selector(closeTab):
             if let keyWin = NSApp.keyWindow,
                 GotooWindowManager.shared.controller(for: keyWin) == nil,
@@ -1517,6 +1531,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return currentState.activeTab?.isMultiPane == true
         case #selector(nextTab), #selector(previousTab):
             return currentState.tabs.count > 1
+        case #selector(nextPaneTab), #selector(previousPaneTab):
+            return (currentState.activePane?.paneTabs.count ?? 0) > 1
         case #selector(closeTerminalSession):
             return activeController?.canCloseEmbeddedTerminalTab == true
         case #selector(zoomInIcons), #selector(zoomOutIcons), #selector(resetIconZoom):
@@ -1572,6 +1588,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
     }
     @objc private func newTab() { activeController?.newTab() }
+    @objc private func newPaneTab() { activeController?.newPaneTabInActivePane() }
     @objc private func reopenClosedTab() { activeController?.reopenClosedTab() }
     @objc private func closeTab() {
         if let keyWin = NSApp.keyWindow,
@@ -1599,6 +1616,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func closeWholeTab() { activeController?.closeCurrentTab() }
     @objc private func nextTab() { activeController?.selectNextTab() }
     @objc private func previousTab() { activeController?.selectPreviousTab() }
+    @objc private func nextPaneTab() { activeController?.selectNextPaneTab() }
+    @objc private func previousPaneTab() { activeController?.selectPreviousPaneTab() }
     @objc private func newFolder() { activeController?.newFolder() }
     @objc private func newFile() { activeController?.newFile() }
     @objc private func newFolderWithSelection() { activeController?.newFolderWithSelection() }
