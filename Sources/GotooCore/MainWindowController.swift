@@ -8930,7 +8930,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 case .cancel:
                     state.setStatus("已取消传输", severity: .info)
                     return []
-                case .overwrite: chosen = .overwrite
+                case .overwrite, .resume: chosen = .overwrite
                 case .keepBoth: chosen = .keepBoth
                 case .skip: chosen = .skip
                 case .merge: chosen = .merge
@@ -9217,7 +9217,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         case .cancel:
                             self.state.setStatus("已取消放回原处", severity: .info)
                             return
-                        case .overwrite: chosen = .overwrite
+                        case .overwrite, .resume: chosen = .overwrite
                         case .keepBoth: chosen = .keepBoth
                         case .skip: chosen = .skip
                         case .merge: chosen = .merge
@@ -12432,6 +12432,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 guard let self else { return }
                 let destDir = rawDestURL.deletingLastPathComponent()
                 let existingByName = self.localExistingEntriesByName(in: destDir)
+                let supportsResume = (cfg.kind == .sftp || cfg.kind == .ftp)
                 guard
                     let planned = await RemoteTransferConflictPlanner.resolveAsync(
                         in: self.window,
@@ -12439,7 +12440,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         nameForItem: { _ in rawDestURL.lastPathComponent },
                         entryForItem: { $0 },
                         existingByName: existingByName,
-                        policyOption: policyOption
+                        policyOption: policyOption,
+                        allowResume: supportsResume
                     )
                 else {
                     self.state.setStatus("已取消下载", severity: .info)
@@ -12457,6 +12459,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     remotePath: remotePath,
                     password: pwd,
                     destination: destURL,
+                    resumeExisting: firstPlan.policy == .resume,
                     title: "下载 \(entry.name)"
                 ) { [weak self] res in
                     guard let self else { return }
@@ -12629,6 +12632,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         isDirectory: Bool = false,
         password: String?,
         destination: URL,
+        resumeExisting: Bool = false,
         title: String,
         onComplete: @MainActor @Sendable @escaping (OpResult) -> Void
     ) {
@@ -12660,6 +12664,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     isDirectory: isDirectory,
                     password: password,
                     tailscaleRoute: tailscaleRoute,
+                    resumeExisting: resumeExisting && !isDirectory,
                     isCancelled: { taskItem.isCancelled },
                     isPaused: { taskItem.isPaused },
                     waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
@@ -12675,6 +12680,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     to: destination,
                     password: password,
                     tailscaleRoute: tailscaleRoute,
+                    resumeExisting: resumeExisting,
                     isCancelled: { taskItem.isCancelled },
                     isPaused: { taskItem.isPaused },
                     waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
@@ -12751,6 +12757,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     return
                 }
                 let existingByName = Dictionary(existingEntries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+                let supportsResume = (cfg.kind == .sftp || cfg.kind == .ftp)
                 guard
                     let planned = await RemoteTransferConflictPlanner.resolveAsync(
                         in: self.window,
@@ -12758,7 +12765,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         nameForItem: { $0.lastPathComponent },
                         entryForItem: { FileService.makeEntry(for: $0) },
                         existingByName: existingByName,
-                        policyOption: policyOption
+                        policyOption: policyOption,
+                        allowResume: supportsResume
                     )
                 else {
                     PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir)
@@ -12770,7 +12778,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.state.setStatus("已跳过所有冲突上传项目", severity: .info)
                     return
                 }
-                let targets = planned.map { ($0.item, self.joinedRemotePath(parent: parentPath, child: $0.resolvedName)) }
+                let targets = planned.map {
+                    (
+                        localURL: $0.item,
+                        remoteTarget: self.joinedRemotePath(parent: parentPath, child: $0.resolvedName),
+                        resumeExisting: $0.policy == .resume
+                    )
+                }
                 self.state.setStatus("已加入任务队列上传 \(targets.count) 个项目…", severity: .info)
 
                 if cfg.kind == .webdav {
@@ -12784,7 +12798,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         var seenDirectories: Set<String> = []
                         var uploadItems: [NetworkService.WebDAVUploadItem] = []
 
-                        for (localURL, remoteTarget) in targets {
+                        for (localURL, remoteTarget, _) in targets {
                             if case .success(let plan) = LocalDirectoryUploadPlanner.plan(localURL: localURL, remoteRootPath: remoteTarget) {
                                 for dir in plan.directories where seenDirectories.insert(dir).inserted {
                                     directoriesToCreate.append(dir)
@@ -12845,7 +12859,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         switch res {
                         case .success:
                             if deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
-                                for (localURL, _) in targets {
+                                for (localURL, _, _) in targets {
                                     try? FileManager.default.removeItem(at: localURL)
                                 }
                             }
@@ -12883,21 +12897,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     destination: FileManager.default.temporaryDirectory
                 ) { [weak self] taskItem, onProgress in
                     defer { PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir) }
-                    var uploadPlans: [(localURL: URL, remoteTarget: String, plan: LocalDirectoryUploadPlanner.UploadPlan?)] = []
+                    var uploadPlans: [(localURL: URL, remoteTarget: String, resumeExisting: Bool, plan: LocalDirectoryUploadPlanner.UploadPlan?)] = []
                     var totalBytesAll: Int64 = 0
-                    for (localURL, remoteTarget) in targets {
+                    for (localURL, remoteTarget, resumeExisting) in targets {
                         if cfg.kind == .ftp {
                             if case .success(let plan) = LocalDirectoryUploadPlanner.plan(localURL: localURL, remoteRootPath: remoteTarget) {
-                                uploadPlans.append((localURL, remoteTarget, plan))
+                                uploadPlans.append((localURL, remoteTarget, resumeExisting, plan))
                                 totalBytesAll += plan.totalBytes
                             } else {
                                 let sz = FileService.totalByteSize(of: [localURL])
-                                uploadPlans.append((localURL, remoteTarget, nil))
+                                uploadPlans.append((localURL, remoteTarget, resumeExisting, nil))
                                 totalBytesAll += max(0, sz)
                             }
                         } else {
                             let sz = FileService.totalByteSize(of: [localURL])
-                            uploadPlans.append((localURL, remoteTarget, nil))
+                            uploadPlans.append((localURL, remoteTarget, resumeExisting, nil))
                             totalBytesAll += max(0, sz)
                         }
                     }
@@ -12909,18 +12923,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     if cfg.kind == .ftp {
                         var allDirectories: [String] = []
                         var uploadItems: [FTPService.FTPUploadItem] = []
-                        for (localURL, remoteTarget, maybePlan) in uploadPlans {
+                        for (localURL, remoteTarget, resumeExisting, maybePlan) in uploadPlans {
                             if let plan = maybePlan {
                                 allDirectories.append(contentsOf: plan.directories)
                                 uploadItems.append(
                                     contentsOf: plan.files.map {
-                                        FTPService.FTPUploadItem(localURL: $0.localURL, remotePath: $0.remotePath, byteSize: $0.size)
+                                        FTPService.FTPUploadItem(
+                                            localURL: $0.localURL,
+                                            remotePath: $0.remotePath,
+                                            byteSize: $0.size,
+                                            resumeExisting: resumeExisting && plan.directories.isEmpty
+                                        )
                                     }
                                 )
                             } else {
                                 let itemSize = max(0, FileService.totalByteSize(of: [localURL]))
                                 uploadItems.append(
-                                    FTPService.FTPUploadItem(localURL: localURL, remotePath: remoteTarget, byteSize: itemSize)
+                                    FTPService.FTPUploadItem(
+                                        localURL: localURL,
+                                        remotePath: remoteTarget,
+                                        byteSize: itemSize,
+                                        resumeExisting: resumeExisting
+                                    )
                                 )
                             }
                         }
@@ -12983,7 +13007,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             return .failure(FileOpError(message: failureMessages.joined(separator: "\n")))
                         }
                     } else {
-                        for (localURL, remoteTarget, _) in uploadPlans {
+                        for (localURL, remoteTarget, resumeExisting, _) in uploadPlans {
                             if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
                                 return .failure(FileOpError(message: "任务已取消"))
                             }
@@ -13002,6 +13026,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                     remotePath: remoteTarget,
                                     password: pwd,
                                     tailscaleRoute: tailscaleRoute,
+                                    resumeExisting: resumeExisting,
                                     isCancelled: { taskItem.isCancelled },
                                     isPaused: { taskItem.isPaused },
                                     waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
@@ -13030,7 +13055,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         }
                     }
                     if deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
-                        for (localURL, _) in targets {
+                        for (localURL, _, _) in targets {
                             try? FileManager.default.removeItem(at: localURL)
                         }
                     }

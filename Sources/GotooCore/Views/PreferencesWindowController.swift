@@ -188,6 +188,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var customTerminalCommandDebounce: DispatchWorkItem?
     private var customDiffCommandField: GotooCapsuleTextField?
     private var customDiffCommandDebounce: DispatchWorkItem?
+    private var uploadBandwidthLimitField: GotooCapsuleTextField?
+    private var uploadBandwidthLimitDebounce: DispatchWorkItem?
+    private var downloadBandwidthLimitField: GotooCapsuleTextField?
+    private var downloadBandwidthLimitDebounce: DispatchWorkItem?
     private var sshDefaultUsernameField: GotooCapsuleTextField?
     private var sshDefaultUsernameDebounce: DispatchWorkItem?
     private var newColorRuleExtField: GotooCapsuleTextField?
@@ -1010,6 +1014,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         customTerminalCommandDebounce = nil
         customDiffCommandDebounce?.cancel()
         customDiffCommandDebounce = nil
+        uploadBandwidthLimitDebounce?.cancel()
+        uploadBandwidthLimitDebounce = nil
+        downloadBandwidthLimitDebounce?.cancel()
+        downloadBandwidthLimitDebounce = nil
         sshDefaultUsernameDebounce?.cancel()
         sshDefaultUsernameDebounce = nil
         aiIgnoreDebounce?.cancel()
@@ -1017,6 +1025,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         hiddenPatternsField = nil
         customTerminalCommandField = nil
         customDiffCommandField = nil
+        uploadBandwidthLimitField = nil
+        downloadBandwidthLimitField = nil
         sshDefaultUsernameField = nil
         ollamaURLField = nil
         ollamaModelField = nil
@@ -2045,6 +2055,31 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         self.customDiffCommandField = diffCmdField
 
+        let bandwidthPlaceholder = GotooL10n.text("prefs.general.tasks.bandwidthLimitPlaceholder", defaultValue: "0 (Unlimited)")
+        let uploadLimitField = GotooCapsuleTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
+        uploadLimitField.placeholderString = bandwidthPlaceholder
+        uploadLimitField.stringValue = settings.uploadBandwidthLimitKBps > 0 ? "\(settings.uploadBandwidthLimitKBps)" : ""
+        uploadLimitField.onTextChanged = { [weak self] _ in
+            self?.scheduleCommitUploadBandwidthLimit()
+        }
+        uploadLimitField.onEndEditing = { [weak self] _ in
+            self?.uploadBandwidthLimitDebounce?.cancel()
+            self?.commitUploadBandwidthLimit()
+        }
+        self.uploadBandwidthLimitField = uploadLimitField
+
+        let downloadLimitField = GotooCapsuleTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
+        downloadLimitField.placeholderString = bandwidthPlaceholder
+        downloadLimitField.stringValue = settings.downloadBandwidthLimitKBps > 0 ? "\(settings.downloadBandwidthLimitKBps)" : ""
+        downloadLimitField.onTextChanged = { [weak self] _ in
+            self?.scheduleCommitDownloadBandwidthLimit()
+        }
+        downloadLimitField.onEndEditing = { [weak self] _ in
+            self?.downloadBandwidthLimitDebounce?.cancel()
+            self?.commitDownloadBandwidthLimit()
+        }
+        self.downloadBandwidthLimitField = downloadLimitField
+
         y = addSettingGroup(
             [
                 .segmented(
@@ -2058,6 +2093,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.maxConcurrentTasks = n }
                     TaskQueue.shared.maxConcurrent = n
                 },
+                .textField(
+                    title: GotooL10n.text("prefs.general.tasks.uploadLimitTitle", defaultValue: "Upload Speed Limit (KB/s)"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.tasks.uploadLimitSub",
+                        defaultValue: "Maximum SFTP and FTP upload bandwidth in KB/s; set 0 or leave blank for unlimited"
+                    ),
+                    field: uploadLimitField
+                ),
+                .textField(
+                    title: GotooL10n.text("prefs.general.tasks.downloadLimitTitle", defaultValue: "Download Speed Limit (KB/s)"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.tasks.downloadLimitSub",
+                        defaultValue: "Maximum SFTP and FTP download bandwidth in KB/s; set 0 or leave blank for unlimited"
+                    ),
+                    field: downloadLimitField
+                ),
                 .popup(
                     title: GotooL10n.text("prefs.general.editor.defaultAppTitle", defaultValue: "Default App for \"Open in Editor\""),
                     subtitle: abbreviatedEditorPath,
@@ -6750,6 +6801,44 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 $0.diffToolPreset = DiffToolPreset.custom.rawValue
             }
         }
+    }
+
+    private static func parsedBandwidthLimitKBps(from rawText: String) -> Int {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let parsed = Int(trimmed) else { return 0 }
+        return max(0, parsed)
+    }
+
+    private func scheduleCommitUploadBandwidthLimit() {
+        uploadBandwidthLimitDebounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.commitUploadBandwidthLimit()
+        }
+        uploadBandwidthLimitDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: item)
+    }
+
+    private func commitUploadBandwidthLimit() {
+        guard let uploadBandwidthLimitField else { return }
+        let limit = Self.parsedBandwidthLimitKBps(from: uploadBandwidthLimitField.stringValue)
+        AppState.shared.updateSettings { $0.uploadBandwidthLimitKBps = limit }
+        TaskQueue.shared.uploadBandwidthLimitKBps = limit
+    }
+
+    private func scheduleCommitDownloadBandwidthLimit() {
+        downloadBandwidthLimitDebounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.commitDownloadBandwidthLimit()
+        }
+        downloadBandwidthLimitDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: item)
+    }
+
+    private func commitDownloadBandwidthLimit() {
+        guard let downloadBandwidthLimitField else { return }
+        let limit = Self.parsedBandwidthLimitKBps(from: downloadBandwidthLimitField.stringValue)
+        AppState.shared.updateSettings { $0.downloadBandwidthLimitKBps = limit }
+        TaskQueue.shared.downloadBandwidthLimitKBps = limit
     }
 
     @objc private func setAsDefaultFileManagerClicked() {

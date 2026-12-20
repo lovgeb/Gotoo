@@ -1057,6 +1057,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
 public enum ConflictDecision: Sendable {
     case overwrite
+    case resume
     case keepBoth
     case skip
     case merge
@@ -1098,14 +1099,17 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         sourceEntry: FileEntry,
         existingEntry: FileEntry,
         remainingCount: Int,
-        allowMerge: Bool? = nil
+        allowMerge: Bool? = nil,
+        allowResume: Bool = false
     ) async -> (decision: ConflictDecision, applyToAll: Bool) {
         let canMerge = allowMerge ?? (sourceEntry.isDirectory && existingEntry.isDirectory)
+        let canResume = allowResume && !sourceEntry.isDirectory && !existingEntry.isDirectory
         let ctrl = ConflictResolutionWindowController(
             sourceEntry: sourceEntry,
             existingEntry: existingEntry,
             remainingCount: remainingCount,
-            allowMerge: canMerge
+            allowMerge: canMerge,
+            allowResume: canResume
         )
         if let win = ctrl.window {
             let response = await WindowSheetCoordinator.presentCustomSheet(win, in: hostWindow)
@@ -1120,7 +1124,8 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         source: URL,
         existing: URL,
         remainingCount: Int,
-        allowMerge: Bool? = nil
+        allowMerge: Bool? = nil,
+        allowResume: Bool = false
     ) {
         let srcEntry = FileService.makeEntry(for: source)
         let dstEntry = FileService.makeEntry(for: existing)
@@ -1128,12 +1133,14 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             sourceEntry: srcEntry,
             existingEntry: dstEntry,
             remainingCount: remainingCount,
-            allowMerge: allowMerge ?? (srcEntry.isDirectory && dstEntry.isDirectory)
+            allowMerge: allowMerge ?? (srcEntry.isDirectory && dstEntry.isDirectory),
+            allowResume: allowResume && !srcEntry.isDirectory && !dstEntry.isDirectory
         )
     }
 
-    private init(sourceEntry: FileEntry, existingEntry: FileEntry, remainingCount: Int, allowMerge: Bool) {
-        let width: CGFloat = allowMerge ? 560 : 500
+    private init(sourceEntry: FileEntry, existingEntry: FileEntry, remainingCount: Int, allowMerge: Bool, allowResume: Bool) {
+        let canResume = allowResume && !allowMerge && !sourceEntry.isDirectory && !existingEntry.isDirectory
+        let width: CGFloat = (allowMerge || canResume) ? 560 : 500
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: width, height: 270),
             styleMask: [.titled],
@@ -1143,7 +1150,13 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         win.title = "存在同名项目"
         win.isReleasedWhenClosed = false
         super.init(window: win)
-        buildUI(sourceEntry: sourceEntry, existingEntry: existingEntry, remainingCount: remainingCount, allowMerge: allowMerge)
+        buildUI(
+            sourceEntry: sourceEntry,
+            existingEntry: existingEntry,
+            remainingCount: remainingCount,
+            allowMerge: allowMerge,
+            allowResume: canResume
+        )
         registerForThemeUpdates()
         applyTheme()
         rebuildKeyViewLoop()
@@ -1176,7 +1189,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         }
     }
 
-    private func buildUI(sourceEntry: FileEntry, existingEntry: FileEntry, remainingCount: Int, allowMerge: Bool) {
+    private func buildUI(sourceEntry: FileEntry, existingEntry: FileEntry, remainingCount: Int, allowMerge: Bool, allowResume: Bool) {
         guard let win = window, let content = win.contentView else { return }
         let theme = AppState.shared.resolvedTheme
         win.appearance = theme.appearance
@@ -1244,21 +1257,29 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         applyAllCheck.frame = NSRect(x: 20, y: 54, width: W - 40, height: 20)
         content.addSubview(applyAllCheck)
 
+        let cancelTitle = "取消"
+        let skipTitle = "跳过"
+        let keepBothTitle = "保留两者"
+        let overwriteTitle = "覆盖已有"
         let buttons: [(String, Selector, CGFloat, CGFloat, GotooPillButton.Style, String)]
-        if allowMerge {
+        if allowMerge || allowResume {
+            let primaryAction: (String, Selector) =
+                allowMerge
+                ? ("合并", #selector(actMerge))
+                : (GotooL10n.text("conflict.action.resume", defaultValue: "Resume"), #selector(actResume))
             buttons = [
-                ("取消", #selector(actCancel), 20, 74, .neutral, "\u{1b}"),
-                ("跳过", #selector(actSkip), 160, 76, .neutral, ""),
-                ("保留两者", #selector(actKeepBoth), 244, 88, .neutral, ""),
-                ("合并", #selector(actMerge), 340, 88, .accent, "\r"),
-                ("覆盖已有", #selector(actOverwrite), 436, 104, .destructive, ""),
+                (cancelTitle, #selector(actCancel), 20, 74, .neutral, "\u{1b}"),
+                (skipTitle, #selector(actSkip), 160, 76, .neutral, ""),
+                (keepBothTitle, #selector(actKeepBoth), 244, 88, .neutral, ""),
+                (primaryAction.0, primaryAction.1, 340, 88, .accent, "\r"),
+                (overwriteTitle, #selector(actOverwrite), 436, 104, .destructive, ""),
             ]
         } else {
             buttons = [
-                ("取消", #selector(actCancel), 20, 88, .neutral, "\u{1b}"),
-                ("跳过", #selector(actSkip), 202, 88, .neutral, ""),
-                ("保留两者", #selector(actKeepBoth), 292, 88, .accent, "\r"),
-                ("覆盖已有", #selector(actOverwrite), 392, 88, .destructive, ""),
+                (cancelTitle, #selector(actCancel), 20, 88, .neutral, "\u{1b}"),
+                (skipTitle, #selector(actSkip), 202, 88, .neutral, ""),
+                (keepBothTitle, #selector(actKeepBoth), 292, 88, .accent, "\r"),
+                (overwriteTitle, #selector(actOverwrite), 392, 88, .destructive, ""),
             ]
         }
         for (title, sel, x, width, style, keyEq) in buttons {
@@ -1287,6 +1308,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
     @objc private func actSkip() { finish(with: .skip, returnCode: .OK) }
     @objc private func actKeepBoth() { finish(with: .keepBoth, returnCode: .OK) }
     @objc private func actMerge() { finish(with: .merge, returnCode: .OK) }
+    @objc private func actResume() { finish(with: .resume, returnCode: .OK) }
     @objc private func actOverwrite() { finish(with: .overwrite, returnCode: .OK) }
 }
 

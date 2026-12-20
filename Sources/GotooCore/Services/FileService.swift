@@ -266,6 +266,7 @@ public typealias OpResult = Result<Void, FileOpError>
 public enum ConflictPolicy: Sendable {
     case keepBoth
     case overwrite
+    case resume
     case skip
     case merge
 }
@@ -2411,7 +2412,7 @@ public enum FileService {
                         switch effectiveFilePolicy {
                         case .skip:
                             continue
-                        case .overwrite:
+                        case .overwrite, .resume:
                             try fm.removeItem(at: candidate)
                             let sub = copyItemWithProgress(
                                 from: child,
@@ -4666,7 +4667,7 @@ public enum FileService {
         switch policy {
         case .keepBoth:
             return uniqueTarget(destination, name, fm)
-        case .overwrite:
+        case .overwrite, .resume:
             return candidate
         case .skip:
             return nil

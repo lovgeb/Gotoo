@@ -10361,6 +10361,37 @@ struct GotooTests {
         #expect(decoded.textScale == 1.75)
     }
 
+    @Test("UserSettings decodes, clamps, sanitizes, and persists upload and download bandwidth limits")
+    func userSettingsBandwidthLimitDecodingAndSanitization() throws {
+        let legacy = try JSONDecoder().decode(UserSettings.self, from: Data("{}".utf8))
+        #expect(legacy.uploadBandwidthLimitKBps == 0)
+        #expect(legacy.downloadBandwidthLimitKBps == 0)
+
+        let negativeJSON = #"{"uploadBandwidthLimitKBps": -128, "downloadBandwidthLimitKBps": -1}"#
+        let clamped = try JSONDecoder().decode(UserSettings.self, from: Data(negativeJSON.utf8))
+        #expect(clamped.uploadBandwidthLimitKBps == 0)
+        #expect(clamped.downloadBandwidthLimitKBps == 0)
+
+        var custom = UserSettings()
+        custom.uploadBandwidthLimitKBps = 512
+        custom.downloadBandwidthLimitKBps = 2048
+        let encoded = try JSONEncoder().encode(custom)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: encoded)
+        #expect(decoded.uploadBandwidthLimitKBps == 512)
+        #expect(decoded.downloadBandwidthLimitKBps == 2048)
+
+        var imported = UserSettings()
+        imported.uploadBandwidthLimitKBps = -40
+        imported.downloadBandwidthLimitKBps = -99
+        let sanitizedNegative = SettingsStore.sanitizeImportedSettings(imported)
+        #expect(sanitizedNegative.uploadBandwidthLimitKBps == 0)
+        #expect(sanitizedNegative.downloadBandwidthLimitKBps == 0)
+
+        let sanitizedPositive = SettingsStore.sanitizeImportedSettings(custom)
+        #expect(sanitizedPositive.uploadBandwidthLimitKBps == 512)
+        #expect(sanitizedPositive.downloadBandwidthLimitKBps == 2048)
+    }
+
     @MainActor
     @Test("DesignTokens scales all UI font helpers and bar/row metrics at 100%, 150%, and 200%")
     func designTokensFontAndMetricScaling() {

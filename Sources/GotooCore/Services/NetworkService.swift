@@ -777,7 +777,8 @@ public enum NetworkService {
         for config: ServerConnectionConfig,
         usePasswordAuth: Bool = false,
         tailscaleRoute: TailscaleDialRoute? = nil,
-        controlSocketPath: String? = nil
+        controlSocketPath: String? = nil,
+        bandwidthLimitKBps: Int? = nil
     ) -> Result<[String], FileOpError> {
         let targetSpec: String
         switch validateSSHHostAndUser(config: config) {
@@ -823,6 +824,10 @@ public enum NetworkService {
         }
         if let controlSocketPath, !controlSocketPath.isEmpty {
             args.append(contentsOf: SSHControlMasterPool.controlMasterArguments(socketPath: controlSocketPath))
+        }
+        if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
+            let limitKbps = limitKBps <= (Int.max / 8) ? (limitKBps * 8) : Int.max
+            args.append(contentsOf: ["-l", "\(limitKbps)"])
         }
         args.append(contentsOf: ["--", targetSpec])
         return .success(args)
@@ -905,6 +910,7 @@ public enum NetworkService {
         commands: [String],
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil,
         timeoutSeconds: TimeInterval = 25,
         executableURL: URL = URL(fileURLWithPath: "/usr/bin/sftp"),
         ignoreExitStatus: Bool = false,
@@ -929,7 +935,8 @@ public enum NetworkService {
             for: config,
             usePasswordAuth: hasPassword,
             tailscaleRoute: tailscaleRoute,
-            controlSocketPath: controlSocketPath
+            controlSocketPath: controlSocketPath,
+            bandwidthLimitKBps: bandwidthLimitKBps
         ) {
         case .success(let built): args = built
         case .failure(let err): return .failure(err)
@@ -992,6 +999,7 @@ public enum NetworkService {
                         commands: commands,
                         password: password,
                         tailscaleRoute: tailscaleRoute,
+                        bandwidthLimitKBps: bandwidthLimitKBps,
                         timeoutSeconds: timeoutSeconds,
                         executableURL: executableURL,
                         ignoreExitStatus: ignoreExitStatus,
@@ -1020,12 +1028,14 @@ public enum NetworkService {
 
     private static func runSFTPTransferWithPTY(
         config: ServerConnectionConfig,
-        command: String,
+        initialCommand: String,
+        resumeCommand: String,
         localURL: URL,
         isUpload: Bool,
         knownTotalBytes: Int64,
         password: String?,
         tailscaleRoute: TailscaleDialRoute?,
+        bandwidthLimitKBps: Int?,
         inactivityTimeout: TimeInterval,
         isCancelled: @Sendable () -> Bool,
         isPaused: @Sendable () -> Bool,
@@ -1040,6 +1050,7 @@ public enum NetworkService {
         }
 
         let staleRetryGate = LockedOneShotFlag()
+        let firstAttemptGate = LockedOneShotFlag()
         let runnerConfig = ResumablePTYTransferRunner.Configuration(
             localDownloadURL: isUpload ? nil : localURL,
             inactivityTimeout: inactivityTimeout,
@@ -1066,18 +1077,23 @@ public enum NetworkService {
                 tailscaleRoute: tailscaleRoute
             )
             let hasPassword = (password?.isEmpty == false)
+            let effectiveLimitKBps =
+                bandwidthLimitKBps
+                ?? (isUpload ? TaskQueue.currentUploadBandwidthLimitKBps : TaskQueue.currentDownloadBandwidthLimitKBps)
             let args: [String]
             switch buildSFTPArguments(
                 for: config,
                 usePasswordAuth: hasPassword,
                 tailscaleRoute: tailscaleRoute,
-                controlSocketPath: controlSocketPath
+                controlSocketPath: controlSocketPath,
+                bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil
             ) {
             case .success(let built): args = built
             case .failure(let err): return .failure(err)
             }
 
             let (env, askpassDir) = makeAskpassEnvironment(password: password)
+            let command = firstAttemptGate.consumeIfAvailable() ? initialCommand : resumeCommand
             let script = "\(command)\nbye\n"
             return .success(
                 ResumablePTYTransferRunner.Attempt(
@@ -1244,6 +1260,8 @@ public enum NetworkService {
         isDirectory: Bool = false,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        resumeExisting: Bool = false,
+        bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
@@ -1261,15 +1279,19 @@ public enum NetworkService {
         } catch {
             return .failure(FileOpError.from(error, action: "创建下载目标目录"))
         }
-        let command = isDirectory ? "reget -r \(escRemote) \(escLocal)" : "reget \(escRemote) \(escLocal)"
+        let initialVerb = resumeExisting ? "reget" : "get"
+        let initialCommand = isDirectory ? "\(initialVerb) -r \(escRemote) \(escLocal)" : "\(initialVerb) \(escRemote) \(escLocal)"
+        let resumeCommand = isDirectory ? "reget -r \(escRemote) \(escLocal)" : "reget \(escRemote) \(escLocal)"
         let res = runSFTPTransferWithPTY(
             config: config,
-            command: command,
+            initialCommand: initialCommand,
+            resumeCommand: resumeCommand,
             localURL: localURL,
             isUpload: false,
             knownTotalBytes: 0,
             password: password,
             tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             inactivityTimeout: inactivityTimeout,
             isCancelled: isCancelled,
             isPaused: isPaused,
@@ -1342,6 +1364,8 @@ public enum NetworkService {
         remotePath: String,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        resumeExisting: Bool = false,
+        bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
@@ -1364,15 +1388,19 @@ public enum NetworkService {
         } else {
             total = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
         }
-        let command = isLocalDir.boolValue ? "reput -r \(escLocal) \(escRemote)" : "reput \(escLocal) \(escRemote)"
+        let initialVerb = resumeExisting ? "reput" : "put"
+        let initialCommand = isLocalDir.boolValue ? "\(initialVerb) -r \(escLocal) \(escRemote)" : "\(initialVerb) \(escLocal) \(escRemote)"
+        let resumeCommand = isLocalDir.boolValue ? "reput -r \(escLocal) \(escRemote)" : "reput \(escLocal) \(escRemote)"
         let res = runSFTPTransferWithPTY(
             config: config,
-            command: command,
+            initialCommand: initialCommand,
+            resumeCommand: resumeCommand,
             localURL: localURL,
             isUpload: true,
             knownTotalBytes: total,
             password: password,
             tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             inactivityTimeout: inactivityTimeout,
             isCancelled: isCancelled,
             isPaused: isPaused,
@@ -1391,6 +1419,7 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
@@ -1399,6 +1428,7 @@ public enum NetworkService {
             config: config,
             password: password,
             tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             executableURL: URL(fileURLWithPath: "/usr/bin/sftp"),
             onAskpassCreated: nil,
             onProgress: onProgress,
@@ -1411,6 +1441,7 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil,
         executableURL: URL,
         onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
@@ -1428,11 +1459,13 @@ public enum NetworkService {
         let tracker = SFTPBatchProgressTracker(items: items, onProgress: onProgress)
         onProgress?(0.02, 0, plan.totalBytes)
 
+        let effectiveLimitKBps = bandwidthLimitKBps ?? TaskQueue.currentUploadBandwidthLimitKBps
         let res = runSFTPBatch(
             config: config,
             commands: plan.commands,
             password: password,
             tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil,
             timeoutSeconds: plan.timeoutSeconds,
             executableURL: executableURL,
             onStdoutLine: { line in
@@ -1725,6 +1758,8 @@ public enum NetworkService {
         to localURL: URL,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        resumeExisting: Bool = false,
+        bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
@@ -1738,6 +1773,8 @@ public enum NetworkService {
             to: localURL,
             password: password,
             tailscaleRoute: tailscaleRoute,
+            resumeExisting: resumeExisting,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             inactivityTimeout: inactivityTimeout,
             isCancelled: isCancelled,
             isPaused: isPaused,
@@ -1753,6 +1790,8 @@ public enum NetworkService {
         remotePath: String,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        resumeExisting: Bool = false,
+        bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
@@ -1766,6 +1805,8 @@ public enum NetworkService {
             remotePath: remotePath,
             password: password,
             tailscaleRoute: tailscaleRoute,
+            resumeExisting: resumeExisting,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             inactivityTimeout: inactivityTimeout,
             isCancelled: isCancelled,
             isPaused: isPaused,
@@ -1832,6 +1873,7 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil,
         maxConcurrency: Int = FTPService.defaultMaxConcurrency,
         chunkSize: Int = FTPService.defaultTransferBatchSize,
         inactivityTimeout: TimeInterval = 60,
@@ -1843,6 +1885,7 @@ public enum NetworkService {
             config: config,
             password: password,
             tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             maxConcurrency: maxConcurrency,
             chunkSize: chunkSize,
             inactivityTimeout: inactivityTimeout,

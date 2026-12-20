@@ -500,4 +500,74 @@ struct TransferQueueTests {
         }
         #expect(cancelledPlan == nil)
     }
+
+    @Test("RemoteTransferConflictPlanner preserves .resume only for file conflicts when allowResume is true")
+    func remoteTransferConflictPlannerResumePolicy() {
+        let localA = FileEntry(url: URL(fileURLWithPath: "/tmp/a.txt"), name: "a.txt", isDirectory: false)
+        let localB = FileEntry(url: URL(fileURLWithPath: "/tmp/b.txt"), name: "b.txt", isDirectory: false)
+        let localDir = FileEntry(url: URL(fileURLWithPath: "/tmp/Folder"), name: "Folder", isDirectory: true)
+        let existingA = FileEntry(url: URL(fileURLWithPath: "/remote/a.txt"), name: "a.txt", isDirectory: false, isRemote: true)
+        let existingB = FileEntry(url: URL(fileURLWithPath: "/remote/b.txt"), name: "b.txt", isDirectory: false, isRemote: true)
+        let existingDir = FileEntry(url: URL(fileURLWithPath: "/remote/Folder"), name: "Folder", isDirectory: true, isRemote: true)
+        let existingMap = ["a.txt": existingA, "b.txt": existingB, "Folder": existingDir]
+
+        // File conflicts with allowResume: true keep .resume and preserve original names
+        let resumePlan = RemoteTransferConflictPlanner.resolve(
+            items: [localA, localB],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: existingMap,
+            policyOption: .ask,
+            allowResume: true
+        ) { _, _, _, _ in
+            (.resume, true)
+        }
+        #expect(resumePlan?.map(\.resolvedName) == ["a.txt", "b.txt"])
+        #expect(resumePlan?.map(\.policy) == [.resume, .resume])
+
+        // File conflicts with allowResume: false fall back to .overwrite
+        let disallowedPlan = RemoteTransferConflictPlanner.resolve(
+            items: [localA],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: existingMap,
+            policyOption: .ask,
+            allowResume: false
+        ) { _, _, _, _ in
+            (.resume, false)
+        }
+        #expect(disallowedPlan?.map(\.resolvedName) == ["a.txt"])
+        #expect(disallowedPlan?.map(\.policy) == [.overwrite])
+
+        // Directory conflicts never receive .resume even when allowResume is true
+        let dirPlan = RemoteTransferConflictPlanner.resolve(
+            items: [localDir],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: existingMap,
+            policyOption: .ask,
+            allowResume: true
+        ) { _, _, _, _ in
+            (.resume, false)
+        }
+        #expect(dirPlan?.map(\.resolvedName) == ["Folder"])
+        #expect(dirPlan?.map(\.policy) == [.overwrite])
+    }
+
+    @Test("TaskQueue clamps negative upload and download bandwidth limits to 0")
+    func taskQueueBandwidthLimitClamping() {
+        let queue = TaskQueue()
+        #expect(queue.uploadBandwidthLimitKBps == 0)
+        #expect(queue.downloadBandwidthLimitKBps == 0)
+
+        queue.uploadBandwidthLimitKBps = -50
+        queue.downloadBandwidthLimitKBps = -1
+        #expect(queue.uploadBandwidthLimitKBps == 0)
+        #expect(queue.downloadBandwidthLimitKBps == 0)
+
+        queue.uploadBandwidthLimitKBps = 256
+        queue.downloadBandwidthLimitKBps = 1024
+        #expect(queue.uploadBandwidthLimitKBps == 256)
+        #expect(queue.downloadBandwidthLimitKBps == 1024)
+    }
 }

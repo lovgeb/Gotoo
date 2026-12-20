@@ -17,10 +17,12 @@ public enum FTPService {
         public let localURL: URL
         public let remotePath: String
         public let byteSize: Int64
+        public let resumeExisting: Bool
 
-        public init(localURL: URL, remotePath: String, byteSize: Int64? = nil) {
+        public init(localURL: URL, remotePath: String, byteSize: Int64? = nil, resumeExisting: Bool = false) {
             self.localURL = localURL
             self.remotePath = remotePath
+            self.resumeExisting = resumeExisting
             if let byteSize {
                 self.byteSize = max(0, byteSize)
             } else {
@@ -157,7 +159,8 @@ public enum FTPService {
         items: [(index: Int, item: FTPUploadItem)],
         resume: Bool = true,
         authConfigPath: String? = nil,
-        tailscaleRoute: TailscaleDialRoute? = nil
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil
     ) -> Result<[String], FileOpError> {
         guard !items.isEmpty else {
             return .success([])
@@ -179,7 +182,10 @@ public enum FTPService {
             }
             args.append(contentsOf: commonCurlBaseArguments(config: config, authConfigPath: authConfigPath, tailscaleRoute: tailscaleRoute))
             args.append("--ftp-create-dirs")
-            if resume {
+            if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
+                args.append(contentsOf: ["--limit-rate", "\(limitKBps)K"])
+            }
+            if resume || entry.item.resumeExisting {
                 args.append(contentsOf: ["-C", "-"])
             }
             args.append(contentsOf: [
@@ -445,7 +451,8 @@ public enum FTPService {
         remotePath: String,
         operation: CurlOperation,
         authConfigPath: String? = nil,
-        tailscaleRoute: TailscaleDialRoute? = nil
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil
     ) -> Result<[String], FileOpError> {
         let normalizedPath: String
         switch validateFTPRemotePath(remotePath) {
@@ -496,12 +503,18 @@ public enum FTPService {
             args.append(contentsOf: ["--silent", "--max-time", "30"])
             args.append(contentsOf: ["--", targetURL.absoluteString])
         case .download(let localPath, let resume):
+            if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
+                args.append(contentsOf: ["--limit-rate", "\(limitKBps)K"])
+            }
             if resume {
                 args.append(contentsOf: ["-C", "-"])
             }
             args.append(contentsOf: ["-o", localPath, "--", targetURL.absoluteString])
         case .upload(let localPath, let resume):
             args.append("--ftp-create-dirs")
+            if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
+                args.append(contentsOf: ["--limit-rate", "\(limitKBps)K"])
+            }
             if resume {
                 args.append(contentsOf: ["-C", "-"])
             }
@@ -734,6 +747,8 @@ public enum FTPService {
         to localURL: URL,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        resumeExisting: Bool = false,
+        bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
@@ -752,6 +767,8 @@ public enum FTPService {
             remotePath: remotePath,
             localURL: localURL,
             isUpload: false,
+            resumeExisting: resumeExisting,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             password: password,
             tailscaleRoute: tailscaleRoute,
             inactivityTimeout: inactivityTimeout,
@@ -779,6 +796,8 @@ public enum FTPService {
         remotePath: String,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        resumeExisting: Bool = false,
+        bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
@@ -795,6 +814,8 @@ public enum FTPService {
             remotePath: remotePath,
             localURL: localURL,
             isUpload: true,
+            resumeExisting: resumeExisting,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             password: password,
             tailscaleRoute: tailscaleRoute,
             inactivityTimeout: inactivityTimeout,
@@ -902,6 +923,7 @@ public enum FTPService {
         config: ServerConnectionConfig,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil,
         maxConcurrency: Int = defaultMaxConcurrency,
         chunkSize: Int = defaultTransferBatchSize,
         inactivityTimeout: TimeInterval = 60,
@@ -947,6 +969,7 @@ public enum FTPService {
 
         @Sendable func runWorkerChunk(_ chunk: [(index: Int, item: FTPUploadItem)], allowFallback: Bool) async {
             var remaining = chunk.filter { !completedIndices.contains($0.index) }
+            var forceResumeAfterPause = false
             while !remaining.isEmpty {
                 if Task.isCancelled || taskItem?.isCancelled == true {
                     return
@@ -959,12 +982,16 @@ public enum FTPService {
                     return
                 }
                 let batchToRun = remaining
+                let shouldForceResume = forceResumeAfterPause
+                let effectiveLimitKBps = bandwidthLimitKBps ?? TaskQueue.currentUploadBandwidthLimitKBps
                 let outcome = await BlockingIOExecutor.run {
                     runCurlBatchUploadChunk(
                         config: config,
                         items: batchToRun,
+                        resume: shouldForceResume,
                         authConfigPath: authPath,
                         tailscaleRoute: tailscaleRoute,
+                        bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil,
                         inactivityTimeout: inactivityTimeout,
                         isCancelled: { taskItem?.isCancelled == true },
                         isPaused: { taskItem?.isPaused == true },
@@ -977,6 +1004,7 @@ public enum FTPService {
                     return
                 }
                 if outcome.wasPaused || taskItem?.isPaused == true {
+                    forceResumeAfterPause = true
                     remaining = batchToRun.filter { !completedIndices.contains($0.index) }
                     continue
                 }
@@ -1440,8 +1468,10 @@ public enum FTPService {
     private static func runCurlBatchUploadChunk(
         config: ServerConnectionConfig,
         items: [(index: Int, item: FTPUploadItem)],
+        resume: Bool,
         authConfigPath: String?,
         tailscaleRoute: TailscaleDialRoute?,
+        bandwidthLimitKBps: Int?,
         inactivityTimeout: TimeInterval,
         isCancelled: @Sendable () -> Bool,
         isPaused: @Sendable () -> Bool,
@@ -1481,9 +1511,10 @@ public enum FTPService {
         switch buildBatchUploadArguments(
             config: config,
             items: activeItems,
-            resume: true,
+            resume: resume,
             authConfigPath: authConfigPath,
-            tailscaleRoute: tailscaleRoute
+            tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps
         ) {
         case .success(let built):
             args = built
@@ -1763,6 +1794,8 @@ public enum FTPService {
         remotePath: String,
         localURL: URL,
         isUpload: Bool,
+        resumeExisting: Bool,
+        bandwidthLimitKBps: Int?,
         password: String?,
         tailscaleRoute: TailscaleDialRoute?,
         inactivityTimeout: TimeInterval,
@@ -1785,6 +1818,7 @@ public enum FTPService {
             ? ((try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0)
             : 0
 
+        let attemptCounter = LockedIntValue(0)
         let runnerConfig = ResumablePTYTransferRunner.Configuration(
             localDownloadURL: isUpload ? nil : localURL,
             inactivityTimeout: inactivityTimeout,
@@ -1805,17 +1839,24 @@ public enum FTPService {
             onProgress: onProgress,
             onProcessCreated: onProcessCreated
         ) {
+            let attemptIndex = attemptCounter.value
+            attemptCounter.set(attemptIndex + 1)
+            let shouldResume = resumeExisting || attemptIndex > 0
+            let effectiveLimitKBps =
+                bandwidthLimitKBps
+                ?? (isUpload ? TaskQueue.currentUploadBandwidthLimitKBps : TaskQueue.currentDownloadBandwidthLimitKBps)
             let operation: CurlOperation =
                 isUpload
-                ? .upload(localPath: localURL.path, resume: true)
-                : .download(localPath: localURL.path, resume: true)
+                ? .upload(localPath: localURL.path, resume: shouldResume)
+                : .download(localPath: localURL.path, resume: shouldResume)
             let args: [String]
             switch buildCurlFTPArguments(
                 config: config,
                 remotePath: remotePath,
                 operation: operation,
                 authConfigPath: authConfigPath,
-                tailscaleRoute: tailscaleRoute
+                tailscaleRoute: tailscaleRoute,
+                bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil
             ) {
             case .success(let built): args = built
             case .failure(let err): return .failure(err)
