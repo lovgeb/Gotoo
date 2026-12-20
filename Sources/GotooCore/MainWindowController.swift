@@ -103,6 +103,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var syncSelectWindow: SyncSelectWindowController?
     private var folderSyncWindow: FolderSyncWindowController?
     private var archiveInspectorWindow: ArchiveInspectorWindowController?
+    private var markdownEditorWindow: MarkdownEditorWindowController?
+    private var markdownPeekPanel: MarkdownPeekPanelController?
     private var compressWindow: CompressOptionsWindowController?
     private var serverWindow: ConnectServerWindowController?
     private var sshQuickConnectWindow: SSHQuickConnectWindowController?
@@ -2226,6 +2228,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         previewPanel.onCompress = { [weak self] entries in self?.compressEntries(entries) }
         previewPanel.onFindSimilar = { [weak self] _ in self?.findSimilarForSelection() }
         previewPanel.onDownloadForPreview = { [weak self] entry in self?.downloadForPreview(entry: entry) }
+        previewPanel.onOpenMarkdownEditor = { [weak self] url in self?.showMarkdownEditor(for: url) }
 
         rightPanelContainer.pluginHostContext = self
         rightPanelContainer.onModeChanged = { [weak self] mode in
@@ -2704,6 +2707,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.folderSyncWindow = nil
                 } else if self.archiveInspectorWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
                     self.archiveInspectorWindow = nil
+                } else if self.markdownEditorWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.markdownEditorWindow = nil
+                } else if self.markdownPeekPanel?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.markdownPeekPanel = nil
                 }
             }
         }
@@ -6624,6 +6631,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func toggleQuickLookPanel() {
         quickLookOverrideURLs = nil
+        if let peek = markdownPeekPanel, peek.window?.isVisible == true {
+            peek.close()
+            markdownPeekPanel = nil
+            return
+        }
         if QLPreviewPanel.sharedPreviewPanelExists(),
             let panel = QLPreviewPanel.shared(),
             panel.isVisible
@@ -6631,6 +6643,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             cancelRemoteQuickLookDownload()
             archiveQuickLookTask?.cancel()
             panel.orderOut(nil)
+            return
+        }
+        if activeSelection.count == 1,
+            let entry = activeSelection.first,
+            !entry.isDirectory,
+            !entry.isRemote,
+            entry.url.isFileURL,
+            !ArchiveLocationURL.isArchiveURL(entry.url),
+            MarkdownDocumentService.isMarkdownFile(for: entry.url)
+        {
+            showMarkdownPeek(for: entry.url)
             return
         }
         let hasArchiveFiles = activeSelection.contains { !$0.isDirectory && ArchiveLocationURL.isArchiveURL($0.url) }
@@ -10211,6 +10234,74 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public var currentArchiveInspectorWindow: ArchiveInspectorWindowController? { archiveInspectorWindow }
+    public var currentMarkdownEditorWindow: MarkdownEditorWindowController? { markdownEditorWindow }
+    public var currentMarkdownPeekPanel: MarkdownPeekPanelController? { markdownPeekPanel }
+
+    public func showMarkdownPeek(for url: URL) {
+        guard url.isFileURL, MarkdownDocumentService.isMarkdownFile(for: url) else { return }
+        markdownPeekPanel?.close()
+        let panel = MarkdownPeekPanelController(fileURL: url)
+        panel.onOpenInEditor = { [weak self] editorURL in
+            self?.showMarkdownEditor(for: editorURL)
+        }
+        markdownPeekPanel = panel
+        panel.showWindow(nil)
+        panel.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func showMarkdownEditor(
+        for url: URL? = nil,
+        initialMode: MarkdownEditorWindowController.ViewMode = .split
+    ) {
+        let target: URL?
+        if let url {
+            target = url
+        } else if let first = activeSelection.first,
+            !first.isDirectory,
+            !first.isRemote,
+            first.url.isFileURL,
+            MarkdownDocumentService.isMarkdownFile(for: first.url)
+        {
+            target = first.url
+        } else {
+            target = nil
+        }
+        guard let target else {
+            state.setStatus(
+                GotooL10n.text(
+                    "markdown.editor.status.selectMarkdownFile",
+                    defaultValue: "Please select a local Markdown file (.md, .markdown, .mdown, .mkd)"
+                ),
+                severity: .info
+            )
+            return
+        }
+        let standardized = target.standardizedFileURL
+        if let existing = markdownEditorWindow, existing.fileURL == standardized {
+            existing.showWindow(nil)
+            existing.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        let ctrl = MarkdownEditorWindowController(fileURL: standardized, initialMode: initialMode)
+        ctrl.onDidSave = { [weak self] savedURL in
+            guard let self else { return }
+            self.state.setStatus(
+                String(
+                    format: GotooL10n.text(
+                        "markdown.editor.status.savedFile",
+                        defaultValue: "Saved %@"
+                    ),
+                    savedURL.lastPathComponent
+                ),
+                severity: .success
+            )
+            self.previewPanel.setEntries(self.activeSelection, force: true)
+            self.refresh()
+        }
+        markdownEditorWindow = ctrl
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
 
     public func browseArchive(for url: URL? = nil, inPane paneID: UUID? = nil) {
         let target: URL?
