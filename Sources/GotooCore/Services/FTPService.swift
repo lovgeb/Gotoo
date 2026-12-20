@@ -926,8 +926,20 @@ public enum FTPService {
         let cappedConcurrency = max(1, min(maxSafeConcurrency, maxConcurrency))
         let indexedItems = items.enumerated().map { (index: $0.offset, item: $0.element) }
         let initialChunks = chunkItems(indexedItems, chunkSize: max(1, chunkSize))
-        let aggregator = FTPBatchProgressAggregator(itemSizes: items.map(\.byteSize), onProgress: onProgress)
-        let registry = ActiveSubprocessRegistry()
+        let aggregator = BatchTransferProgressAggregator(itemSizes: items.map(\.byteSize), onProgress: onProgress)
+        let registry = ActiveTransferRegistry<ObjectIdentifier, Process>(
+            retainOnPause: false,
+            onCancel: { process in
+                if process.isRunning {
+                    process.terminate()
+                }
+            },
+            onPause: { process in
+                if process.isRunning {
+                    process.terminate()
+                }
+            }
+        )
         if let taskItem {
             registry.bind(to: taskItem)
         }
@@ -1445,8 +1457,8 @@ public enum FTPService {
         inactivityTimeout: TimeInterval,
         isCancelled: @Sendable () -> Bool,
         isPaused: @Sendable () -> Bool,
-        registry: ActiveSubprocessRegistry,
-        aggregator: FTPBatchProgressAggregator,
+        registry: ActiveTransferRegistry<ObjectIdentifier, Process>,
+        aggregator: BatchTransferProgressAggregator,
         completedIndices: LockedIntSet
     ) -> BatchChunkExecutionOutcome {
         var preflightFailures: [FTPUploadFailure] = []
@@ -1596,13 +1608,13 @@ public enum FTPService {
         process.terminationHandler = { _ in finishSem.signal() }
 
         defer {
-            registry.unregister(process)
+            registry.unregister(key: ObjectIdentifier(process))
             try? outPipe.fileHandleForReading.close()
             try? errPipe.fileHandleForReading.close()
         }
 
         do {
-            registry.register(process)
+            registry.register(process, key: ObjectIdentifier(process))
             if isCancelled() {
                 return BatchChunkExecutionOutcome(
                     wasCancelled: true,
@@ -1856,163 +1868,6 @@ public enum FTPService {
             return "FTPS TLS 证书校验失败（如使用自签名证书请勾选允许不安全 TLS）"
         }
         return cleaned
-    }
-}
-
-internal final class FTPBatchProgressAggregator: @unchecked Sendable {
-    private let lock = NSLock()
-    private let itemSizes: [Int64]
-    private let totalBytes: Int64
-    private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
-    private var perItemCompleted: [Int64]
-    private var completedIndices = Set<Int>()
-    private var highWaterBytes: Int64 = 0
-    private var highWaterRatio: Double = 0
-
-    init(
-        itemSizes: [Int64],
-        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
-    ) {
-        self.itemSizes = itemSizes.map { max(0, $0) }
-        self.totalBytes = self.itemSizes.reduce(0, +)
-        self.onProgress = onProgress
-        self.perItemCompleted = Array(repeating: 0, count: itemSizes.count)
-    }
-
-    func update(index: Int, bytesSent: Int64, expectedBytes: Int64) {
-        let sample: (Double, Int64, Int64)? = lock.withLock {
-            guard index >= 0 && index < perItemCompleted.count else { return nil }
-            let cap = max(itemSizes[index], max(0, expectedBytes))
-            let clamped = cap > 0 ? min(cap, max(0, bytesSent)) : max(0, bytesSent)
-            if clamped > perItemCompleted[index] {
-                perItemCompleted[index] = clamped
-            }
-            return buildSampleLocked()
-        }
-        if let (ratio, done, total) = sample {
-            onProgress?(ratio, done, total)
-        }
-    }
-
-    func markCompleted(index: Int) {
-        let sample: (Double, Int64, Int64)? = lock.withLock {
-            guard index >= 0 && index < perItemCompleted.count else { return nil }
-            completedIndices.insert(index)
-            if itemSizes[index] > perItemCompleted[index] {
-                perItemCompleted[index] = itemSizes[index]
-            }
-            return buildSampleLocked()
-        }
-        if let (ratio, done, total) = sample {
-            onProgress?(ratio, done, total)
-        }
-    }
-
-    func finishAll() {
-        let total = lock.withLock {
-            highWaterBytes = totalBytes
-            highWaterRatio = 1.0
-            return totalBytes
-        }
-        onProgress?(1.0, total, total)
-    }
-
-    private func buildSampleLocked() -> (Double, Int64, Int64)? {
-        let sum = perItemCompleted.reduce(0, +)
-        let targetTotal = max(totalBytes, sum)
-        let nextBytes = max(highWaterBytes, min(targetTotal, sum))
-        let rawRatio: Double
-        if targetTotal > 0 {
-            rawRatio = min(0.99, Double(nextBytes) / Double(targetTotal))
-        } else {
-            rawRatio = min(0.99, Double(completedIndices.count) / Double(max(1, itemSizes.count)))
-        }
-        let nextRatio = max(highWaterRatio, rawRatio)
-        if nextBytes == highWaterBytes && nextRatio == highWaterRatio {
-            return nil
-        }
-        highWaterBytes = nextBytes
-        highWaterRatio = nextRatio
-        return (nextRatio, nextBytes, targetTotal)
-    }
-}
-
-private final class ActiveSubprocessRegistry: @unchecked Sendable {
-    private let lock = NSLock()
-    private var processes: [ObjectIdentifier: Process] = [:]
-    private var cancelled = false
-    private var paused = false
-
-    func bind(to taskItem: TaskQueue.TaskItem) {
-        let previousCancel = taskItem.cancelHook
-        taskItem.cancelHook = {
-            self.cancelAll()
-            previousCancel?()
-        }
-        let previousPause = taskItem.pauseHook
-        taskItem.pauseHook = {
-            self.pauseAll()
-            previousPause?()
-        }
-        let previousResume = taskItem.resumeHook
-        taskItem.resumeHook = {
-            self.resumeAll()
-            previousResume?()
-        }
-        if taskItem.isCancelled {
-            cancelAll()
-        } else if taskItem.isPaused {
-            pauseAll()
-        }
-    }
-
-    func register(_ process: Process) {
-        let shouldTerminate: Bool = lock.withLock {
-            if cancelled || paused {
-                return true
-            }
-            processes[ObjectIdentifier(process)] = process
-            return false
-        }
-        if shouldTerminate && process.isRunning {
-            process.terminate()
-        }
-    }
-
-    func unregister(_ process: Process) {
-        _ = lock.withLock {
-            processes.removeValue(forKey: ObjectIdentifier(process))
-        }
-    }
-
-    func cancelAll() {
-        let active: [Process] = lock.withLock {
-            cancelled = true
-            let list = Array(processes.values)
-            processes.removeAll()
-            return list
-        }
-        for proc in active where proc.isRunning {
-            proc.terminate()
-        }
-    }
-
-    func pauseAll() {
-        let active: [Process] = lock.withLock {
-            guard !cancelled else { return [] }
-            paused = true
-            return Array(processes.values)
-        }
-        for proc in active where proc.isRunning {
-            proc.terminate()
-        }
-    }
-
-    func resumeAll() {
-        lock.withLock {
-            guard !cancelled else { return }
-            paused = false
-        }
     }
 }
 

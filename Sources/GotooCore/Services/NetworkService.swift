@@ -468,8 +468,13 @@ public enum NetworkService {
         }
 
         let concurrencyLimit = max(1, min(maxConcurrency, items.count))
-        let aggregator = WebDAVBatchProgressAggregator(itemSizes: items.map(\.byteSize), onProgress: onProgress)
-        let activeTasks = ActiveURLSessionTaskRegistry()
+        let aggregator = BatchTransferProgressAggregator(itemSizes: items.map(\.byteSize), onProgress: onProgress)
+        let activeTasks = ActiveTransferRegistry<Int, URLSessionTask>(
+            retainOnPause: true,
+            onCancel: { $0.cancel() },
+            onPause: { $0.suspend() },
+            onResume: { $0.resume() }
+        )
 
         if let taskItem {
             activeTasks.bind(to: taskItem)
@@ -503,11 +508,11 @@ public enum NetworkService {
                         },
                         onTaskCreated: { urlTask in
                             taskIDBox.set(urlTask.taskIdentifier)
-                            activeTasks.register(urlTask)
+                            activeTasks.register(urlTask, key: urlTask.taskIdentifier)
                         }
                     )
                     if let id = taskIDBox.value {
-                        activeTasks.unregister(taskIdentifier: id)
+                        activeTasks.unregister(key: id)
                     }
                     if case .success = res {
                         aggregator.markCompleted(index: idx)
@@ -2960,168 +2965,5 @@ internal final class SFTPBatchProgressTracker: @unchecked Sendable {
             ratio = min(0.99, Double(completedCount) / Double(max(1, items.count)))
         }
         return (ratio, completedBytes, totalBytes)
-    }
-}
-
-internal final class WebDAVBatchProgressAggregator: @unchecked Sendable {
-    private let lock = NSLock()
-    private let itemSizes: [Int64]
-    private let totalBytes: Int64
-    private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
-    private var perItemCompleted: [Int64]
-    private var completedItems: Int = 0
-    private var highWaterBytes: Int64 = 0
-    private var highWaterRatio: Double = 0
-
-    init(
-        itemSizes: [Int64],
-        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
-    ) {
-        self.itemSizes = itemSizes.map { max(0, $0) }
-        self.totalBytes = self.itemSizes.reduce(0, +)
-        self.onProgress = onProgress
-        self.perItemCompleted = Array(repeating: 0, count: itemSizes.count)
-    }
-
-    func update(index: Int, bytesSent: Int64, expectedBytes: Int64) {
-        let sample: (Double, Int64, Int64)? = lock.withLock {
-            guard index >= 0 && index < perItemCompleted.count else { return nil }
-            let cap = max(itemSizes[index], max(0, expectedBytes))
-            let clamped = cap > 0 ? min(cap, max(0, bytesSent)) : max(0, bytesSent)
-            if clamped > perItemCompleted[index] {
-                perItemCompleted[index] = clamped
-            }
-            return buildSampleLocked()
-        }
-        if let (ratio, done, total) = sample {
-            onProgress?(ratio, done, total)
-        }
-    }
-
-    func markCompleted(index: Int) {
-        let sample: (Double, Int64, Int64)? = lock.withLock {
-            guard index >= 0 && index < perItemCompleted.count else { return nil }
-            completedItems += 1
-            if itemSizes[index] > perItemCompleted[index] {
-                perItemCompleted[index] = itemSizes[index]
-            }
-            return buildSampleLocked()
-        }
-        if let (ratio, done, total) = sample {
-            onProgress?(ratio, done, total)
-        }
-    }
-
-    func finishAll() {
-        let total = lock.withLock {
-            highWaterBytes = totalBytes
-            highWaterRatio = 1.0
-            return totalBytes
-        }
-        onProgress?(1.0, total, total)
-    }
-
-    private func buildSampleLocked() -> (Double, Int64, Int64)? {
-        let sum = perItemCompleted.reduce(0, +)
-        let targetTotal = max(totalBytes, sum)
-        let nextBytes = max(highWaterBytes, min(targetTotal, sum))
-        let rawRatio: Double
-        if targetTotal > 0 {
-            rawRatio = min(0.99, Double(nextBytes) / Double(targetTotal))
-        } else {
-            rawRatio = min(0.99, Double(completedItems) / Double(max(1, itemSizes.count)))
-        }
-        let nextRatio = max(highWaterRatio, rawRatio)
-        if nextBytes == highWaterBytes && nextRatio == highWaterRatio {
-            return nil
-        }
-        highWaterBytes = nextBytes
-        highWaterRatio = nextRatio
-        return (nextRatio, nextBytes, targetTotal)
-    }
-}
-
-private final class ActiveURLSessionTaskRegistry: @unchecked Sendable {
-    private let lock = NSLock()
-    private var tasks: [Int: URLSessionTask] = [:]
-    private var cancelled = false
-    private var paused = false
-
-    func bind(to taskItem: TaskQueue.TaskItem) {
-        let previousCancel = taskItem.cancelHook
-        taskItem.cancelHook = {
-            self.cancelAll()
-            previousCancel?()
-        }
-        let previousPause = taskItem.pauseHook
-        taskItem.pauseHook = {
-            self.pauseAll()
-            previousPause?()
-        }
-        let previousResume = taskItem.resumeHook
-        taskItem.resumeHook = {
-            self.resumeAll()
-            previousResume?()
-        }
-        if taskItem.isCancelled {
-            cancelAll()
-        } else if taskItem.isPaused {
-            pauseAll()
-        }
-    }
-
-    func register(_ task: URLSessionTask) {
-        let action: (cancel: Bool, pause: Bool) = lock.withLock {
-            if cancelled {
-                return (true, false)
-            }
-            tasks[task.taskIdentifier] = task
-            return (false, paused)
-        }
-        if action.cancel {
-            task.cancel()
-        } else if action.pause {
-            task.suspend()
-        }
-    }
-
-    func unregister(taskIdentifier: Int) {
-        _ = lock.withLock {
-            tasks.removeValue(forKey: taskIdentifier)
-        }
-    }
-
-    func cancelAll() {
-        let active: [URLSessionTask] = lock.withLock {
-            cancelled = true
-            let list = Array(tasks.values)
-            tasks.removeAll()
-            return list
-        }
-        for task in active {
-            task.cancel()
-        }
-    }
-
-    func pauseAll() {
-        let active: [URLSessionTask] = lock.withLock {
-            guard !cancelled else { return [] }
-            paused = true
-            return Array(tasks.values)
-        }
-        for task in active {
-            task.suspend()
-        }
-    }
-
-    func resumeAll() {
-        let active: [URLSessionTask] = lock.withLock {
-            guard !cancelled else { return [] }
-            paused = false
-            return Array(tasks.values)
-        }
-        for task in active {
-            task.resume()
-        }
     }
 }
