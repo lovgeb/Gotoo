@@ -317,6 +317,8 @@ public final class AppState {
             }
         }
         TaskQueue.shared.maxConcurrent = max(1, min(6, loaded.maxConcurrentTasks))
+        TaskQueue.shared.uploadBandwidthLimitKBps = max(0, loaded.uploadBandwidthLimitKBps)
+        TaskQueue.shared.downloadBandwidthLimitKBps = max(0, loaded.downloadBandwidthLimitKBps)
         // 同步填充轻量默认根目录，并异步刷新挂载卷与云盘容量避免主线程阻塞
         let startupURL = URL(fileURLWithPath: "/")
         self.cachedPathExists[startupURL.path] = true
@@ -1653,6 +1655,8 @@ public final class AppState {
         settings = sanitized
         SettingsStore.save(settings, to: settingsURL)
         TaskQueue.shared.maxConcurrent = sanitized.maxConcurrentTasks
+        TaskQueue.shared.uploadBandwidthLimitKBps = max(0, sanitized.uploadBandwidthLimitKBps)
+        TaskQueue.shared.downloadBandwidthLimitKBps = max(0, sanitized.downloadBandwidthLimitKBps)
         DesignTokens.configureFonts(
             uiFontFamily: sanitized.uiFontFamily,
             terminalFontFamily: sanitized.terminalFontFamily

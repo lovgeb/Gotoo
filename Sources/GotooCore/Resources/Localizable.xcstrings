@@ -2972,6 +2972,22 @@
         }
       }
     },
+    "conflict.action.resume": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "续传"
+          }
+        }
+      }
+    },
     "contextMenu.addBookmark": {
       "localizations": {
         "en": {
@@ -20868,6 +20884,22 @@
         }
       }
     },
+    "prefs.general.tasks.bandwidthLimitPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 (Unlimited)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0（不限速）"
+          }
+        }
+      }
+    },
     "prefs.general.tasks.concurrencySub": {
       "localizations": {
         "en": {
@@ -20896,6 +20928,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "传输与归档并发上限"
+          }
+        }
+      }
+    },
+    "prefs.general.tasks.downloadLimitSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Maximum SFTP and FTP download bandwidth in KB/s; set 0 or leave blank for unlimited"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFTP 与 FTP 下载带宽上限（单位 KB/s），设为 0 或留空表示不限速"
+          }
+        }
+      }
+    },
+    "prefs.general.tasks.downloadLimitTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download Speed Limit (KB/s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载限速 (KB/s)"
+          }
+        }
+      }
+    },
+    "prefs.general.tasks.uploadLimitSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Maximum SFTP and FTP upload bandwidth in KB/s; set 0 or leave blank for unlimited"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFTP 与 FTP 上传带宽上限（单位 KB/s），设为 0 或留空表示不限速"
+          }
+        }
+      }
+    },
+    "prefs.general.tasks.uploadLimitTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload Speed Limit (KB/s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传限速 (KB/s)"
           }
         }
       }

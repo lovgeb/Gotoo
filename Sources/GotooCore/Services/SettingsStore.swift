@@ -385,6 +385,8 @@ public struct UserSettings: Codable, Sendable {
 
     public var defaultConflictPolicy: ConflictPolicyOption = .ask
     public var maxConcurrentTasks: Int = 2
+    public var uploadBandwidthLimitKBps: Int = 0
+    public var downloadBandwidthLimitKBps: Int = 0
     public var customHiddenPatterns: [String] = []
     public static let defaultCustomTerminalApp = "/System/Applications/Utilities/Terminal.app"
     public var customTerminalApp: String = UserSettings.defaultCustomTerminalApp
@@ -473,6 +475,8 @@ public struct UserSettings: Codable, Sendable {
         case defaultSortKey, defaultSortAscending, defaultGroupBy, folderPlacement, sortDefaultsVersion, rememberFolderSort, folderSortPreferences
         case showFileExtensions, confirmDelete, promptAppUninstallCleanup, sameVolumeMove, openArchivesInline
         case defaultConflictPolicy, maxConcurrentTasks, customHiddenPatterns, customTerminalApp
+        case uploadBandwidthLimitKBps
+        case downloadBandwidthLimitKBps
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
         case embeddedTerminalAutocompleteEnabled, embeddedTerminalShowSuggestionPopup, embeddedTerminalImportShellHistory, embeddedTerminalCursorBlink
         case showTailscaleInSidebar, showSSHConfigHosts, sshDefaultUsername, sshPreferredUsernames, customTailscaleCLIPath
@@ -568,6 +572,8 @@ public struct UserSettings: Codable, Sendable {
 
         defaultConflictPolicy = try c.decodeIfPresent(ConflictPolicyOption.self, forKey: .defaultConflictPolicy) ?? .ask
         maxConcurrentTasks = max(1, min(6, try c.decodeIfPresent(Int.self, forKey: .maxConcurrentTasks) ?? 2))
+        uploadBandwidthLimitKBps = max(0, try c.decodeIfPresent(Int.self, forKey: .uploadBandwidthLimitKBps) ?? 0)
+        downloadBandwidthLimitKBps = max(0, try c.decodeIfPresent(Int.self, forKey: .downloadBandwidthLimitKBps) ?? 0)
         customHiddenPatterns = try c.decodeIfPresent([String].self, forKey: .customHiddenPatterns) ?? []
         customTerminalApp = try c.decodeIfPresent(String.self, forKey: .customTerminalApp) ?? Self.defaultCustomTerminalApp
         terminalLaunchMode = try c.decodeIfPresent(TerminalLaunchMode.self, forKey: .terminalLaunchMode) ?? .embedded
@@ -960,6 +966,8 @@ public enum SettingsStore {
     public static func sanitizeImportedSettings(_ settings: UserSettings) -> UserSettings {
         var sanitized = settings
         sanitized.maxConcurrentTasks = max(1, min(6, sanitized.maxConcurrentTasks))
+        sanitized.uploadBandwidthLimitKBps = max(0, sanitized.uploadBandwidthLimitKBps)
+        sanitized.downloadBandwidthLimitKBps = max(0, sanitized.downloadBandwidthLimitKBps)
         sanitized.textScale = UserSettings.clampTextScale(sanitized.textScale)
         sanitized.uiFontFamily = sanitized.uiFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
         sanitized.terminalFontFamily = sanitized.terminalFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
