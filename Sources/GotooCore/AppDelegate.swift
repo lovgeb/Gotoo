@@ -150,6 +150,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         controller.bootstrap()
 
         buildMainMenu()
+        NSApplication.shared.registerServicesMenuSendTypes([.fileURL, .string], returnTypes: [])
+        QuickActionsService.shared.refreshExternalActionsAsync()
         shortcutsObserverID = state.observe(.shortcuts) { [weak self] in
             self?.applyShortcuts(from: AppState.shared.settings)
         }
@@ -393,6 +395,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.app.emptyTrash", defaultValue: "Empty Trash…", comment: "Empty trash menu item"), #selector(emptyTrash), key: "\u{8}",
                 mods: [.command, .shift], actionID: .emptyTrash))
+        appMenu.addItem(.separator())
+        let servicesMenuItem = NSMenuItem(
+            title: GotooL10n.text("menu.app.services", defaultValue: "Services", comment: "Services submenu title"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        let servicesMenu = NSMenu(
+            title: GotooL10n.text("menu.app.services", defaultValue: "Services", comment: "Services submenu title")
+        )
+        servicesMenuItem.submenu = servicesMenu
+        appMenu.addItem(servicesMenuItem)
+        app.servicesMenu = servicesMenu
         appMenu.addItem(.separator())
         appMenu.addItem(
             makeItem(

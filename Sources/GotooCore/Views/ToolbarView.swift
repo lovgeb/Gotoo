@@ -51,6 +51,7 @@ public final class ToolbarView: NSView {
     public var onSetRightPanelColumnState: ((ColumnDisplayState) -> Void)?
     public var onToggleSyncBrowsing: (() -> Void)?
     public var onToggleStash: (() -> Void)?
+    public var onShare: ((NSView) -> Void)?
     public var onTogglePreview: (() -> Void)?
     public var onToggleRightPlugin: (() -> Void)?
     public var onSelectRightPlugin: ((String) -> Void)?
@@ -86,6 +87,10 @@ public final class ToolbarView: NSView {
     private let layoutBtn = IconToolButton(symbol: PaneLayout.vertical.symbol, tooltip: "窗格布局 (⌘D)")
     private let syncBtn = IconToolButton(symbol: "arrow.left.arrow.right", tooltip: "同步浏览 (⌥⌘D)")
     private let stashBtn = IconToolButton(symbol: "tray.and.arrow.down", tooltip: "暂存架 (⇧⌘S)")
+    private let shareBtn = IconToolButton(
+        symbol: "square.and.arrow.up",
+        tooltip: GotooL10n.text("toolbar.share", defaultValue: "Share")
+    )
     private let appearanceBtn = IconToolButton(symbol: "moon", tooltip: "深色模式")
     private let overflowBtn = IconToolButton(symbol: "ellipsis", tooltip: "更多工具")
     private let groupSep2 = HairlineView(frame: .zero)
@@ -105,6 +110,7 @@ public final class ToolbarView: NSView {
     private var isPluginButtonVisible: Bool { !enabledRightPanelPlugins.isEmpty }
     private var currentStashVisible: Bool = false
     private var currentStashCount: Int = 0
+    private var canShareSelection: Bool = false
     private var currentSyncBrowsing: Bool = false
     private var lastSortSummary: String = "名称 ↑"
     private var customLeadingInset: CGFloat?
@@ -221,6 +227,11 @@ public final class ToolbarView: NSView {
         syncBtn.onClick = { [weak self] in self?.onToggleSyncBrowsing?() }
         syncBtn.isHidden = true
         stashBtn.onClick = { [weak self] in self?.onToggleStash?() }
+        shareBtn.isEnabled = false
+        shareBtn.onClick = { [weak self] in
+            guard let self else { return }
+            self.onShare?(self.shareBtn)
+        }
 
         pluginBtn.isHidden = true
         pluginBtn.onClick = { [weak self] in
@@ -347,7 +358,7 @@ public final class ToolbarView: NSView {
         for v: NSView in [
             navGroupBg, backBtn, navSep1, forwardBtn, navSep2, upBtn,
             viewModeSeg, viewModeCompactBtn, sortBtn, groupSep1,
-            layoutBtn, syncBtn, stashBtn, appearanceBtn, overflowBtn, groupSep2,
+            layoutBtn, syncBtn, stashBtn, shareBtn, appearanceBtn, overflowBtn, groupSep2,
             pluginBtn, terminalBtn, previewBtn,
             neuralPulse,
         ] {
@@ -371,6 +382,7 @@ public final class ToolbarView: NSView {
         layoutBtn.toolTip = GotooTooltipController.tooltipText("窗格布局", action: .cycleLayout)
         syncBtn.toolTip = GotooTooltipController.tooltipText("同步浏览", action: .toggleSyncBrowsing)
         stashBtn.toolTip = GotooTooltipController.tooltipText("暂存架", action: .toggleStash)
+        shareBtn.toolTip = GotooL10n.text("toolbar.share", defaultValue: "Share")
         previewBtn.toolTip = GotooTooltipController.tooltipText("检查器", action: .togglePreview)
         updateAppearanceButton()
         updatePluginButtonPresentation()
@@ -481,7 +493,8 @@ public final class ToolbarView: NSView {
         viewModeSeg.needsDisplay = true
         updateAppearanceButton()
         for b in [
-            backBtn, forwardBtn, upBtn, viewModeCompactBtn, sortBtn, layoutBtn, syncBtn, stashBtn, appearanceBtn, overflowBtn, pluginBtn, terminalBtn,
+            backBtn, forwardBtn, upBtn, viewModeCompactBtn, sortBtn, layoutBtn, syncBtn, stashBtn, shareBtn, appearanceBtn, overflowBtn, pluginBtn,
+            terminalBtn,
             previewBtn,
         ] {
             b.needsDisplay = true
@@ -557,6 +570,7 @@ public final class ToolbarView: NSView {
         case "up": upBtn.onHoverChanged?(true)
         case "sync": syncBtn.onHoverChanged?(true)
         case "stash": stashBtn.onHoverChanged?(true)
+        case "share": shareBtn.onHoverChanged?(true)
         case "preview": previewBtn.onHoverChanged?(true)
         default: break
         }
@@ -606,7 +620,7 @@ public final class ToolbarView: NSView {
 
         let segW = viewModeSeg.intrinsicContentSize.width
         let sepWidth: CGFloat = 13  // 6 + 1 + 6
-        let fullGroupBCount = isSyncButtonVisible ? 4 : 3
+        let fullGroupBCount = isSyncButtonVisible ? 5 : 4
         let fullGroupBWidth = CGFloat(fullGroupBCount) * 26 + CGFloat(fullGroupBCount - 1) * 3
 
         if let m = columnSplitMetrics, m.hasRightColumn, let rightMaxX = m.rightMaxX {
@@ -645,6 +659,7 @@ public final class ToolbarView: NSView {
             layoutBtn.isHidden = (tier == 4)
             syncBtn.isHidden = !(showFullGroupB && isSyncButtonVisible)
             stashBtn.isHidden = !showFullGroupB
+            shareBtn.isHidden = !showFullGroupB
             appearanceBtn.isHidden = !showFullGroupB
             overflowBtn.isHidden = showFullGroupB
 
@@ -659,9 +674,9 @@ public final class ToolbarView: NSView {
             } else if tier == 3 {
                 groupBButtons = [overflowBtn, layoutBtn]
             } else if isSyncButtonVisible {
-                groupBButtons = [appearanceBtn, stashBtn, syncBtn, layoutBtn]
+                groupBButtons = [appearanceBtn, shareBtn, stashBtn, syncBtn, layoutBtn]
             } else {
-                groupBButtons = [appearanceBtn, stashBtn, layoutBtn]
+                groupBButtons = [appearanceBtn, shareBtn, stashBtn, layoutBtn]
             }
             for (idx, btn) in groupBButtons.enumerated() {
                 rx -= 26
@@ -740,6 +755,7 @@ public final class ToolbarView: NSView {
         layoutBtn.isHidden = (tier == 4)
         syncBtn.isHidden = !(showFullGroupB && isSyncButtonVisible)
         stashBtn.isHidden = !showFullGroupB
+        shareBtn.isHidden = !showFullGroupB
         appearanceBtn.isHidden = !showFullGroupB
         overflowBtn.isHidden = showFullGroupB
 
@@ -771,9 +787,9 @@ public final class ToolbarView: NSView {
         } else if tier == 3 {
             groupBButtons = [overflowBtn, layoutBtn]
         } else if isSyncButtonVisible {
-            groupBButtons = [appearanceBtn, stashBtn, syncBtn, layoutBtn]
+            groupBButtons = [appearanceBtn, shareBtn, stashBtn, syncBtn, layoutBtn]
         } else {
-            groupBButtons = [appearanceBtn, stashBtn, layoutBtn]
+            groupBButtons = [appearanceBtn, shareBtn, stashBtn, layoutBtn]
         }
         for (idx, btn) in groupBButtons.enumerated() {
             rx -= 26
@@ -807,17 +823,24 @@ public final class ToolbarView: NSView {
     internal var terminalButtonForTesting: IconToolButton { terminalBtn }
     internal var previewButtonForTesting: IconToolButton { previewBtn }
     internal var stashButtonForTesting: IconToolButton { stashBtn }
+    internal var shareButtonForTesting: IconToolButton { shareBtn }
     internal var overflowButtonForTesting: IconToolButton { overflowBtn }
 
     // MARK: - 状态同步
 
     public var isUpButtonEnabled: Bool { upBtn.isEnabled }
 
+    public func setCanShareSelection(_ canShare: Bool) {
+        canShareSelection = canShare
+        shareBtn.isEnabled = canShare
+    }
+
     public func sync(
         pane: PaneState?, tab: WindowTab?, sidebarVisible: Bool, previewVisible: Bool, stashVisible: Bool, stashCount: Int,
         rightPanelMode: RightPanelMode = .preview,
         rightPanelPlugins: [LoadedPlugin] = [],
-        activeRightPanelPluginID: String? = nil
+        activeRightPanelPluginID: String? = nil,
+        canShareSelection: Bool = false
     ) {
         if let pane {
             viewModeSeg.selectedIndex = ViewMode.allCases.firstIndex(of: pane.viewMode) ?? 0
@@ -853,6 +876,8 @@ public final class ToolbarView: NSView {
         syncNotificationIndicators()
         currentStashVisible = stashVisible
         currentStashCount = stashCount
+        self.canShareSelection = canShareSelection
+        shareBtn.isEnabled = canShareSelection
         stashBtn.isToggledOn = stashVisible
         stashBtn.badgeCount = stashCount
         overflowBtn.badgeCount = stashCount
@@ -1528,6 +1553,17 @@ public final class ToolbarView: NSView {
                 showsCheckmark: currentStashVisible
             ) { [weak self] in
                 self?.onToggleStash?()
+            }
+        )
+        toolItems.append(
+            HoverMenuActionItem(
+                id: "overflow-share",
+                title: GotooL10n.text("toolbar.shareEllipsis", defaultValue: "Share…"),
+                symbol: "square.and.arrow.up",
+                isEnabled: canShareSelection
+            ) { [weak self] in
+                guard let self else { return }
+                self.onShare?(self.overflowBtn)
             }
         )
         sections.append(HoverMenuActionSection(title: "工具与面板", items: toolItems))
