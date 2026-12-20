@@ -386,6 +386,16 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("新建文件", "在当前目录创建空白文件", "doc.badge.plus", sc(.newFile), "newFile"),
             ("批量重命名…", "按规则或 $n 模板重命名选中项目", "textformat.abc", sc(.batchRename), "batchRename"),
             ("AI 整理当前目录…", "生成可预览审阅的智能整理方案", "wand.and.stars", sc(.aiOrganize), "aiOrganize"),
+            (
+                GotooL10n.text("commandPalette.tidyDownloads.title", defaultValue: "Tidy Downloads…"),
+                GotooL10n.text(
+                    "commandPalette.tidyDownloads.subtitle",
+                    defaultValue: "Preview and sort loose Downloads files into kind folders with Undo"
+                ),
+                "sparkles",
+                sc(.tidyDownloads),
+                "tidyDownloads"
+            ),
             ("视觉与重复文件去重…", "按文件内容精确去重，并对比相似图片", "square.on.square.dashed", sc(.aiDedupe), "aiDedupe"),
             ("AI 智能收件箱与自动规则…", "查看待审队列并管理自然语言监控规则", "tray.2.fill", sc(.aiAutoInbox), "aiInbox"),
             ("操作时间轴 (时间旅行撤销)…", "查看已持久化批次并一键整批回滚", "clock.arrow.2.circlepath", sc(.aiTimeline), "aiTimeline"),
@@ -686,12 +696,19 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 payload: .action("toggleSortDirection")
             ))
         for g in GroupByKey.allCases {
+            let groupShortcut: String
+            switch g {
+            case .none: groupShortcut = sc(.groupByNone)
+            case .kind: groupShortcut = sc(.groupByKind)
+            case .dateAdded: groupShortcut = sc(.groupByDateAdded)
+            default: groupShortcut = ""
+            }
             list.append(
                 Command(
                     title: g == .none ? "分组显示：取消分组" : "分组显示：按\(g.localizedTitle)",
                     subtitle: "在列表与图标视图中按\(g.localizedTitle)分段",
                     icon: g.symbolName,
-                    shortcut: g == .kind ? sc(.toggleGroupByKind) : "",
+                    shortcut: groupShortcut,
                     payload: .groupBy(g)
                 ))
         }

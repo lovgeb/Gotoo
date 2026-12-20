@@ -2844,6 +2844,38 @@
         }
       }
     },
+    "commandPalette.tidyDownloads.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview and sort loose Downloads files into kind folders with Undo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览并将下载目录中的散落文件按类型归档，支持一键撤销"
+          }
+        }
+      }
+    },
+    "commandPalette.tidyDownloads.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tidy Downloads…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理下载…"
+          }
+        }
+      }
+    },
     "common.cancel": {
       "localizations": {
         "en": {
@@ -4988,6 +5020,22 @@
         }
       }
     },
+    "contextMenu.tidyDownloads": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tidy Downloads…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理下载…"
+          }
+        }
+      }
+    },
     "contextMenu.toggleExecutable": {
       "localizations": {
         "en": {
@@ -5640,6 +5688,342 @@
           "stringUnit": {
             "state": "translated",
             "value": "此宗卷或驱动器不可用"
+          }
+        }
+      }
+    },
+    "downloadsTidy.status.allSkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloads is tidy (%d recent or active downloads protected)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载目录已整洁（已保护 %d 个近期或正在下载的文件）。"
+          }
+        }
+      }
+    },
+    "downloadsTidy.status.completedUndoReady": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tidied %d items into kind folders — Press %@ to Undo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已整理 %d 项到分类文件夹 — 按 %@ 可撤销"
+          }
+        }
+      }
+    },
+    "downloadsTidy.status.nothingToTidy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloads is already tidy — no loose files to organize."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载目录已经很整洁，没有需要整理的散落文件。"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.dismissButton.accessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide Downloads bar for this session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次会话隐藏下载快捷栏"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.dismissButton.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide Downloads bar for this session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次会话隐藏下载快捷栏"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.group.date": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Date"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日期"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.group.date.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Group Downloads by date added"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按添加日期分组显示下载文件"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.group.kind": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kind"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "类型"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.group.kind.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Group Downloads by kind"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按类型分组显示下载文件"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.group.none": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不分组"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.group.none.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Do not group files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消分组显示"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.groupPill.accessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Group Downloads by"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载目录分组方式"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.summary.accessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloads tidy summary"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载整理摘要"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.summary.clean": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloads is tidy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载目录已整洁"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.summary.looseWithProtected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d loose files · %d recent/active skipped"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d 个散落文件 · 已跳过 %d 个近期/下载中"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.summary.manyLoose": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d loose files ready to tidy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d 个散落文件待整理"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.summary.oneLoose": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 loose file ready to tidy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 个散落文件待整理"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.summary.onlyProtected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d recent or active files protected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保护 %d 个近期或下载中文件"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.tidyButton.accessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tidy Downloads"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理下载"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.tidyButton.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tidy Downloads…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理下载…"
+          }
+        }
+      }
+    },
+    "downloadsTidyBar.tidyButton.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview and organize loose files into kind folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览并将散落文件按类型整理到子文件夹"
           }
         }
       }
@@ -12715,6 +13099,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "任务队列"
+          }
+        }
+      }
+    },
+    "menu.tools.tidyDownloads": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tidy Downloads…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理下载…"
           }
         }
       }
@@ -30600,6 +31000,54 @@
         }
       }
     },
+    "shortcuts.action.groupByDateAdded": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Group by Date Added"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按添加时间分组"
+          }
+        }
+      }
+    },
+    "shortcuts.action.groupByKind": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Group by Kind"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按类型分组"
+          }
+        }
+      }
+    },
+    "shortcuts.action.groupByNone": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Group by None"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消分组"
+          }
+        }
+      }
+    },
     "shortcuts.action.invertSelection": {
       "localizations": {
         "en": {
@@ -31188,6 +31636,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "同步目录到另一窗格"
+          }
+        }
+      }
+    },
+    "shortcuts.action.tidyDownloads": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tidy Downloads…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理下载…"
           }
         }
       }
@@ -33049,6 +33513,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "创建本地目录"
+          }
+        }
+      }
+    },
+    "undo.journalRollback.succeeded": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undid: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已撤销：%@"
+          }
+        }
+      }
+    },
+    "undo.journalRollback.unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transaction journal is unavailable for rollback."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "事务日志不可用，无法回滚。"
+          }
+        }
+      }
+    },
+    "undo.journalRollback.unsupportedRedo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rolled-back journal transactions cannot be redone."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已回滚的事务批次暂不支持重做。"
           }
         }
       }

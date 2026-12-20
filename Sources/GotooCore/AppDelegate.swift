@@ -887,7 +887,34 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         groupSubMenu.removeAllItems()
         groupSubMenu.delegate = self
         for g in GroupByKey.allCases {
-            let gi = makeItem(g.localizedTitle, #selector(groupByMenuItem(_:)))
+            let groupActionID: ShortcutActionID?
+            let groupKey: String
+            let groupMods: NSEvent.ModifierFlags
+            switch g {
+            case .none:
+                groupActionID = .groupByNone
+                groupKey = "0"
+                groupMods = [.control, .option, .command]
+            case .kind:
+                groupActionID = .groupByKind
+                groupKey = "1"
+                groupMods = [.control, .option, .command]
+            case .dateAdded:
+                groupActionID = .groupByDateAdded
+                groupKey = "2"
+                groupMods = [.control, .option, .command]
+            default:
+                groupActionID = nil
+                groupKey = ""
+                groupMods = []
+            }
+            let gi = makeItem(
+                g.localizedTitle,
+                #selector(groupByMenuItem(_:)),
+                key: groupKey,
+                mods: groupMods,
+                actionID: groupActionID
+            )
             gi.representedObject = g.rawValue
             gi.image = NSImage(systemSymbolName: g.symbolName, accessibilityDescription: g.localizedTitle)
             groupByMenuItems.append((g, gi))
@@ -1074,6 +1101,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.tools.aiOrganize", defaultValue: "AI Organize Current Folder…", comment: "AI organize menu item"),
                 #selector(aiOrganizeFolder), key: "o", mods: [.command, .option], actionID: .aiOrganize))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.tidyDownloads", defaultValue: "Tidy Downloads…", comment: "Tidy Downloads menu item"),
+                #selector(tidyDownloads), key: "t", mods: [.command, .option, .shift], actionID: .tidyDownloads))
         toolsMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.tools.aiDedupe", defaultValue: "Visual & Byte Dedupe Studio…", comment: "AI dedupe studio menu item"),
@@ -1768,6 +1799,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func syncSelect() { activeController?.showSyncSelect() }
     @objc private func showFolderSync() { activeController?.showFolderSync() }
     @objc private func aiOrganizeFolder() { activeController?.promptAIOrganizeActiveFolder() }
+    @objc private func tidyDownloads() { activeController?.tidyDownloads() }
     @objc private func aiDedupeStudio() { activeController?.toggleBottomAIPanel(.dedupe) }
     @objc private func aiAutoInbox() { activeController?.toggleBottomAIPanel(.inbox) }
     @objc private func aiTimeline() { activeController?.toggleBottomAIPanel(.timeline) }
