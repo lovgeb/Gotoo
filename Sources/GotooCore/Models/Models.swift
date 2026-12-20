@@ -1564,13 +1564,139 @@ public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
     }
 }
 
+public enum TabTintColor: String, CaseIterable, Codable, Hashable, Sendable {
+    case red
+    case orange
+    case yellow
+    case green
+    case blue
+    case purple
+    case gray
+
+    public var localizedName: String {
+        switch self {
+        case .red:
+            return GotooL10n.text("tabTint.color.red", defaultValue: "Red")
+        case .orange:
+            return GotooL10n.text("tabTint.color.orange", defaultValue: "Orange")
+        case .yellow:
+            return GotooL10n.text("tabTint.color.yellow", defaultValue: "Yellow")
+        case .green:
+            return GotooL10n.text("tabTint.color.green", defaultValue: "Green")
+        case .blue:
+            return GotooL10n.text("tabTint.color.blue", defaultValue: "Blue")
+        case .purple:
+            return GotooL10n.text("tabTint.color.purple", defaultValue: "Purple")
+        case .gray:
+            return GotooL10n.text("tabTint.color.gray", defaultValue: "Gray")
+        }
+    }
+
+    public var nsColor: NSColor {
+        switch self {
+        case .red: return .systemRed
+        case .orange: return .systemOrange
+        case .yellow: return .systemYellow
+        case .green: return .systemGreen
+        case .blue: return .systemBlue
+        case .purple: return .systemPurple
+        case .gray: return .systemGray
+        }
+    }
+
+    public func dotColor(for theme: ResolvedTheme) -> NSColor {
+        switch self {
+        case .yellow:
+            return theme.isDark ? NSColor.systemYellow : NSColor.systemYellow.blended(withFraction: 0.18, of: .systemOrange) ?? .systemYellow
+        default:
+            return nsColor
+        }
+    }
+
+    public func pillFillColor(for theme: ResolvedTheme, isActive: Bool, isHovered: Bool) -> NSColor {
+        let base = nsColor
+        let alpha: CGFloat
+        if isActive {
+            alpha = theme.isDark ? 0.18 : 0.12
+        } else if isHovered {
+            alpha = theme.isDark ? 0.14 : 0.10
+        } else {
+            alpha = theme.isDark ? 0.09 : 0.07
+        }
+        return base.withAlphaComponent(alpha)
+    }
+
+    public func pillBorderColor(for theme: ResolvedTheme, isActive: Bool) -> NSColor {
+        if theme.isIncreasedContrast {
+            return dotColor(for: theme).withAlphaComponent(isActive ? 0.85 : 0.65)
+        }
+        if isActive {
+            return dotColor(for: theme).withAlphaComponent(theme.isDark ? 0.34 : 0.26)
+        }
+        return dotColor(for: theme).withAlphaComponent(theme.isDark ? 0.20 : 0.16)
+    }
+
+    public func menuSwatchImage(diameter: CGFloat = 10) -> NSImage {
+        let size = NSSize(width: diameter, height: diameter)
+        let img = NSImage(size: size, flipped: false) { rect in
+            let inset = rect.insetBy(dx: 0.75, dy: 0.75)
+            let path = NSBezierPath(ovalIn: inset)
+            self.nsColor.setFill()
+            path.fill()
+            NSColor.labelColor.withAlphaComponent(0.16).setStroke()
+            path.lineWidth = 0.5
+            path.stroke()
+            return true
+        }
+        img.isTemplate = false
+        return img
+    }
+}
+
+public struct FolderNote: Codable, Hashable, Sendable {
+    public var text: String
+    public var color: TabTintColor?
+
+    public init(text: String, color: TabTintColor? = nil) {
+        self.text = text
+        self.color = color
+    }
+
+    public var isEmpty: Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var firstLine: String {
+        for rawLine in text.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return ""
+    }
+}
+
 public struct SavedPaneTab: Codable, Hashable, Sendable {
     public var path: String
     public var customTitle: String?
+    public var tintColor: TabTintColor?
 
-    public init(path: String, customTitle: String? = nil) {
+    public init(path: String, customTitle: String? = nil, tintColor: TabTintColor? = nil) {
         self.path = path
         self.customTitle = customTitle
+        self.tintColor = tintColor
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path, customTitle, tintColor
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
+        tintColor = try c.decodeIfPresent(TabTintColor.self, forKey: .tintColor)
     }
 }
 
@@ -1578,6 +1704,7 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
     public var layout: PaneLayout
     public var panePaths: [String]
     public var customTitle: String?
+    public var tintColor: TabTintColor?
     public var viewModes: [ViewMode]
     public var isPinned: Bool
     public var syncBrowsing: Bool
@@ -1589,6 +1716,7 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
         layout: PaneLayout,
         panePaths: [String],
         customTitle: String? = nil,
+        tintColor: TabTintColor? = nil,
         viewModes: [ViewMode] = [],
         isPinned: Bool = false,
         syncBrowsing: Bool = false,
@@ -1599,6 +1727,7 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
         self.layout = layout
         self.panePaths = panePaths
         self.customTitle = customTitle
+        self.tintColor = tintColor
         self.viewModes = viewModes
         self.isPinned = isPinned
         self.syncBrowsing = syncBrowsing
@@ -1608,7 +1737,7 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case layout, panePaths, customTitle, viewModes, isPinned, syncBrowsing, activePaneIndex, paneTabs, activePaneTabIndices
+        case layout, panePaths, customTitle, tintColor, viewModes, isPinned, syncBrowsing, activePaneIndex, paneTabs, activePaneTabIndices
     }
 
     public init(from decoder: Decoder) throws {
@@ -1616,6 +1745,7 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
         layout = try c.decode(PaneLayout.self, forKey: .layout)
         panePaths = try c.decode([String].self, forKey: .panePaths)
         customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
+        tintColor = try c.decodeIfPresent(TabTintColor.self, forKey: .tintColor)
         viewModes = try c.decodeIfPresent([ViewMode].self, forKey: .viewModes) ?? []
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         syncBrowsing = try c.decodeIfPresent(Bool.self, forKey: .syncBrowsing) ?? false
@@ -2163,6 +2293,7 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
     public var backStack: [URL]
     public var forwardStack: [URL]
     public var customTitle: String?
+    public var tintColor: TabTintColor?
     public var activeServerID: UUID?
     public var remotePath: String?
     public var activeCloudAccountID: UUID?
@@ -2177,6 +2308,7 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
         backStack: [URL] = [],
         forwardStack: [URL] = [],
         customTitle: String? = nil,
+        tintColor: TabTintColor? = nil,
         activeServerID: UUID? = nil,
         remotePath: String? = nil,
         activeCloudAccountID: UUID? = nil,
@@ -2190,6 +2322,7 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
         self.backStack = backStack
         self.forwardStack = forwardStack
         self.customTitle = customTitle
+        self.tintColor = tintColor
         self.activeServerID = activeServerID
         self.remotePath = remotePath
         self.activeCloudAccountID = activeCloudAccountID
@@ -2709,6 +2842,7 @@ public struct WindowTab: Identifiable, Sendable {
 
     public let id: UUID
     public var customTitle: String?
+    public var tintColor: TabTintColor?
     public var isPinned: Bool = false
     public var layout: PaneLayout
     public var panes: [PaneState]
@@ -2720,6 +2854,7 @@ public struct WindowTab: Identifiable, Sendable {
     public init(
         id: UUID = UUID(),
         customTitle: String? = nil,
+        tintColor: TabTintColor? = nil,
         isPinned: Bool = false,
         layout: PaneLayout = .single,
         panes: [PaneState],
@@ -2730,6 +2865,7 @@ public struct WindowTab: Identifiable, Sendable {
     ) {
         self.id = id
         self.customTitle = customTitle
+        self.tintColor = tintColor
         self.isPinned = isPinned
         self.layout = layout
         self.panes = panes

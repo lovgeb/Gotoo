@@ -24,6 +24,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     public var onNavigate: ((URL) -> Void)?
     public var onSelectCloudFolder: ((UUID, String) -> Void)?
     public var onDropURLsToDirectory: (([URL], URL, Bool) -> Void)?
+    public var onOpenFolderNote: ((URL, NSView) -> Void)?
 
     private var currentURL: URL?
     private var cloudAccountID: UUID?
@@ -36,10 +37,14 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     private let textField = NSTextField(frame: .zero)
     private let ellipsisButton = EllipsisSegmentButton()
     private let readOnlyArchiveBadge = NSTextField.gotooOpticallyCenteredLabel("只读归档", font: DesignTokens.fontMicro(10), alignment: .center)
+    private let folderNoteChip = FolderNoteChipButton(frame: .zero)
+    private var isCurrentLocationLocalNoteEligible = false
     private var segmentViews: [NSView] = []
     private var truncatedAncestors: [AncestorItem] = []
     private var overflowAncestors: [AncestorItem] = []
     public var isShowingReadOnlyArchiveBadge: Bool { !readOnlyArchiveBadge.isHidden }
+    public var isShowingFolderNoteChip: Bool { !folderNoteChip.isHidden }
+    public var folderNoteChipForTesting: FolderNoteChipButton { folderNoteChip }
     private var siblingMenuToken: UInt64 = 0
     private var siblingMenuTask: Task<Void, Never>?
     public var onPresentSiblingMenuForTesting: ((NSMenu, NSView) -> Void)?
@@ -62,6 +67,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         ellipsisButton.invalidateIntrinsicContentSize()
         ellipsisButton.needsDisplay = true
         readOnlyArchiveBadge.font = DesignTokens.typography(for: tier).microFont
+        folderNoteChip.setTypographyTier(tier)
         for v in segmentViews {
             if let btn = v as? SegmentButton {
                 btn.typographyTier = tier
@@ -150,6 +156,13 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         readOnlyArchiveBadge.setAccessibilityLabel("只读归档")
         readOnlyArchiveBadge.toolTip = "当前正在只读浏览压缩包内容"
         addSubview(readOnlyArchiveBadge)
+
+        folderNoteChip.isHidden = true
+        folderNoteChip.onClick = { [weak self] in
+            guard let self, let url = self.currentURL, self.isCurrentLocationLocalNoteEligible else { return }
+            self.onOpenFolderNote?(url, self.folderNoteChip)
+        }
+        addSubview(folderNoteChip)
     }
 
     public override func layout() {
@@ -195,6 +208,12 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         setLocation(url: url, cloudAccountID: nil, cloudProvider: nil, cloudBreadcrumbs: [])
     }
 
+    public func setFolderNote(_ note: FolderNote?) {
+        folderNoteChip.configure(note: isCurrentLocationLocalNoteEligible ? note : nil)
+        layoutSegments()
+        needsDisplay = true
+    }
+
     public func setLocation(
         url: URL?,
         cloudAccountID: UUID? = nil,
@@ -208,6 +227,13 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         self.cloudAccountID = cloudAccountID
         self.cloudProvider = cloudProvider
         self.cloudBreadcrumbs = cloudBreadcrumbs
+        let isArchive = url.map(ArchiveLocationURL.isArchiveURL) ?? false
+        isCurrentLocationLocalNoteEligible = (cloudAccountID == nil) && (url?.isFileURL == true) && !isArchive
+        if isCurrentLocationLocalNoteEligible, let url {
+            folderNoteChip.configure(note: FileService.readFolderNote(for: url))
+        } else {
+            folderNoteChip.configure(note: nil)
+        }
         if !isEditing {
             rebuildSegments()
         }
@@ -219,6 +245,8 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         isEditing = true
         scrollContainer.isHidden = true
         readOnlyArchiveBadge.isHidden = true
+        folderNoteChip.isHidden = true
+        folderNoteChip.frame = .zero
         textField.isHidden = false
         if let url = currentURL, !url.isFileURL {
             textField.stringValue = url.absoluteString
@@ -257,6 +285,10 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         let pt = convert(event.locationInWindow, from: nil)
         if !isEditing {
             // 如果未点到具体路径段按钮，在本地路径下进入编辑态
+            if !folderNoteChip.isHidden && folderNoteChip.frame.contains(pt) {
+                super.mouseDown(with: event)
+                return
+            }
             if !ellipsisButton.isHidden && ellipsisButton.superview === scrollContainer && ellipsisButton.frame.contains(pt) {
                 super.mouseDown(with: event)
                 return
@@ -700,6 +732,23 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             }
         } else {
             readOnlyArchiveBadge.frame = .zero
+        }
+        if !isEditing, readOnlyArchiveBadge.isHidden, isCurrentLocationLocalNoteEligible, folderNoteChip.note?.isEmpty == false, bounds.width >= 220 {
+            let maxChipW = min(180, max(0, bounds.width - 140))
+            let chipW = folderNoteChip.idealWidth(maxWidth: maxChipW)
+            if chipW >= 54 {
+                let chipH = min(20, max(16, bounds.height - 6))
+                let chipX = max(56, maxX - chipW)
+                folderNoteChip.isHidden = false
+                folderNoteChip.frame = NSRect(x: chipX, y: floor((bounds.height - chipH) / 2), width: chipW, height: chipH)
+                maxX = max(56, chipX - 6)
+            } else {
+                folderNoteChip.isHidden = true
+                folderNoteChip.frame = .zero
+            }
+        } else {
+            folderNoteChip.isHidden = true
+            folderNoteChip.frame = .zero
         }
         let leftPad: CGFloat = 4
         overflowAncestors.removeAll()

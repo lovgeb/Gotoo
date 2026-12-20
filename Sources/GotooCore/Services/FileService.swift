@@ -2511,6 +2511,85 @@ public enum FileService {
         }
     }
 
+    public static let folderNoteAttr = "com.gotoo.folderNote.v1"
+
+    private struct FolderNoteMetadata: Codable, Sendable {
+        var color: TabTintColor?
+    }
+
+    public static func readFolderNote(for url: URL) -> FolderNote? {
+        guard url.isFileURL, !ArchiveLocationURL.isArchiveURL(url) else { return nil }
+        let comment = readFinderComment(for: url)
+        guard !comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let color = readFolderNoteColorMetadata(for: url)
+        return FolderNote(text: comment, color: color)
+    }
+
+    @discardableResult
+    public static func writeFolderNote(_ note: FolderNote?, for url: URL) -> OpResult {
+        guard url.isFileURL, !ArchiveLocationURL.isArchiveURL(url) else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("fileOp.error.localFileOnly", defaultValue: "Operation is only supported for local files")
+                )
+            )
+        }
+        guard let note, !note.isEmpty else {
+            let res = writeFinderComment("", for: url)
+            _ = removexattr(url.path, folderNoteAttr, XATTR_NOFOLLOW)
+            return res
+        }
+        switch writeFinderComment(note.text, for: url) {
+        case .failure(let err):
+            return .failure(err)
+        case .success:
+            if let color = note.color {
+                do {
+                    let payload = FolderNoteMetadata(color: color)
+                    let data = try JSONEncoder().encode(payload)
+                    let rc = data.withUnsafeBytes { ptr -> Int32 in
+                        guard let base = ptr.baseAddress else { return -1 }
+                        return setxattr(url.path, folderNoteAttr, base, data.count, 0, XATTR_NOFOLLOW)
+                    }
+                    if rc != 0 {
+                        return .failure(
+                            FileOpError(
+                                message: String(
+                                    format: GotooL10n.text(
+                                        "fileOp.error.saveFolderNoteFailed",
+                                        defaultValue: "Failed to save folder note metadata (errno %d)"
+                                    ),
+                                    errno
+                                )
+                            )
+                        )
+                    }
+                } catch {
+                    return .failure(FileOpError.from(error))
+                }
+            } else {
+                _ = removexattr(url.path, folderNoteAttr, XATTR_NOFOLLOW)
+            }
+            return .success(())
+        }
+    }
+
+    private static func readFolderNoteColorMetadata(for url: URL) -> TabTintColor? {
+        let len = getxattr(url.path, folderNoteAttr, nil, 0, 0, XATTR_NOFOLLOW)
+        guard len > 0 else { return nil }
+        var buf = Data(count: len)
+        let readLen = buf.withUnsafeMutableBytes { ptr -> Int in
+            guard let base = ptr.baseAddress else { return -1 }
+            return getxattr(url.path, folderNoteAttr, base, len, 0, XATTR_NOFOLLOW)
+        }
+        guard readLen > 0,
+            let metadata = try? JSONDecoder().decode(FolderNoteMetadata.self, from: buf.prefix(readLen))
+        else {
+            return nil
+        }
+        return metadata.color
+    }
+
     private static func isSymbolicLinkPath(_ path: String) -> Bool {
         var st = stat()
         guard lstat(path, &st) == 0 else { return false }

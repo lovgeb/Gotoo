@@ -3,7 +3,7 @@ import AppKit
 /// 窗格顶部紧凑标签栏（26pt 高），当窗格仅有一个标签页时自动隐藏。
 /// 支持在当前窗格内新建、切换、关闭和拖拽重排独立标签页。
 @MainActor
-public final class PaneTabStripView: NSView {
+public final class PaneTabStripView: NSView, NSTextFieldDelegate {
 
     public static let preferredHeight: CGFloat = 26
 
@@ -12,7 +12,15 @@ public final class PaneTabStripView: NSView {
     public var onCloseOtherPaneTabs: ((UUID) -> Void)?
     public var onNewPaneTab: (() -> Void)?
     public var onMovePaneTab: ((Int, Int) -> Void)?
+    public var onRenamePaneTab: ((UUID, String?) -> Void)?
+    public var onRequestRenamePaneTab: ((UUID) -> Void)?
+    public var onSetPaneTabTint: ((UUID, TabTintColor?) -> Void)?
     public var onActivatePane: (() -> Void)?
+
+    private struct PaneTabTintMenuPayload {
+        let tabID: UUID
+        let tintColor: TabTintColor?
+    }
 
     private var tabs: [PaneTabItem] = []
     private var activeID: UUID?
@@ -21,6 +29,9 @@ public final class PaneTabStripView: NSView {
     private var hoverPoint: NSPoint?
     private var trackingArea: NSTrackingArea?
     private var typographyTier: TypographyTier = .standard
+    private var inlineRenameField: NSTextField?
+    private var inlineRenameTabID: UUID?
+    private var isEndingInlineRename = false
 
     private var pendingDragTabID: UUID?
     private var pendingDragIndex: Int?
@@ -52,6 +63,9 @@ public final class PaneTabStripView: NSView {
     public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public func update(tabs: [PaneTabItem], activeID: UUID?) {
+        if let editingID = inlineRenameTabID, !tabs.contains(where: { $0.id == editingID }) {
+            endInlineRename(commit: false)
+        }
         self.tabs = tabs
         self.activeID = activeID
         isHidden = tabs.count <= 1
@@ -166,8 +180,20 @@ public final class PaneTabStripView: NSView {
             } else if isActive {
                 theme.surfaceRaised.setFill()
                 pill.fill()
-                theme.tabActiveBorder.setStroke()
-                pill.lineWidth = DesignTokens.strokeHairline
+                if let tint = tab.tintColor {
+                    tint.pillFillColor(for: theme, isActive: true, isHovered: isHovered).setFill()
+                    pill.fill()
+                    tint.pillBorderColor(for: theme, isActive: true).setStroke()
+                } else {
+                    theme.tabActiveBorder.setStroke()
+                }
+                pill.lineWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+                pill.stroke()
+            } else if let tint = tab.tintColor {
+                tint.pillFillColor(for: theme, isActive: false, isHovered: isHovered).setFill()
+                pill.fill()
+                tint.pillBorderColor(for: theme, isActive: false).setStroke()
+                pill.lineWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
                 pill.stroke()
             } else if isHovered {
                 theme.controlHover.setFill()
@@ -175,7 +201,13 @@ public final class PaneTabStripView: NSView {
             }
 
             let showClose = (isActive || isHovered) && tabs.count > 1 && !isDraggingSource
-            let textStartX = rect.minX + 8
+            let dotDiameter: CGFloat = 6
+            let dotGap: CGFloat = 5
+            var textStartX = rect.minX + 8
+            let dotX: CGFloat? = tab.tintColor != nil ? textStartX : nil
+            if dotX != nil {
+                textStartX += dotDiameter + dotGap
+            }
             let trailingReserve: CGFloat = showClose ? 20 : 8
             let textEndX = rect.maxX - trailingReserve
             let textColor: NSColor = isActive ? theme.inkPrimary : theme.inkSecondary
@@ -183,13 +215,26 @@ public final class PaneTabStripView: NSView {
                 .font: isActive ? typeScale.chromeTabMediumFont : typeScale.chromeTabRegularFont,
                 .foregroundColor: textColor,
             ]
-            let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
-                tab.displayTitle,
-                attributes: attrs,
-                in: NSRect(x: textStartX, y: rect.minY, width: max(12, textEndX - textStartX), height: rect.height),
-                isFlipped: false,
-                backingScale: scale
-            )
+            let isEditingThisTab = inlineRenameTabID == tab.id
+            let textMidY: CGFloat
+            if isEditingThisTab {
+                textMidY = rect.midY
+            } else {
+                textMidY = GotooTextMetrics.drawOpticallyCenteredText(
+                    tab.displayTitle,
+                    attributes: attrs,
+                    in: NSRect(x: textStartX, y: rect.minY, width: max(12, textEndX - textStartX), height: rect.height),
+                    isFlipped: false,
+                    backingScale: scale
+                )
+            }
+
+            if let tint = tab.tintColor, let dotX {
+                let dotY = floor((textMidY - dotDiameter * 0.5) * scale) / scale
+                let dotRect = NSRect(x: dotX, y: dotY, width: dotDiameter, height: dotDiameter)
+                tint.dotColor(for: theme).setFill()
+                NSBezierPath(ovalIn: dotRect).fill()
+            }
 
             if showClose {
                 let closeHit = closeHitRect(for: rect)
@@ -266,6 +311,14 @@ public final class PaneTabStripView: NSView {
                 onClosePaneTab?(tab.id)
                 return
             }
+            if event.clickCount == 2 {
+                pendingDragTabID = nil
+                pendingDragIndex = nil
+                isDraggingTab = false
+                dropInsertionIndex = nil
+                beginInlineRename(for: tab.id)
+                return
+            }
             pendingDragTabID = tab.id
             pendingDragIndex = idx
             pendingDragDownPoint = pt
@@ -316,12 +369,70 @@ public final class PaneTabStripView: NSView {
         }
     }
 
-    public override func menu(for event: NSEvent) -> NSMenu? {
-        onActivatePane?()
-        let pt = convert(event.locationInWindow, from: nil)
-        let targetTab = tabRects.first(where: { $0.rect.contains(pt) }).flatMap { item in
-            tabs.first(where: { $0.id == item.id })
+    public func beginInlineRename(for tabID: UUID) {
+        endInlineRename(commit: false)
+        recomputeRects()
+        guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
+        guard let tabRect = tabRects.first(where: { $0.id == tabID })?.rect, window != nil else {
+            onRequestRenamePaneTab?(tabID)
+            return
         }
+        let field = NSTextField(frame: tabRect.insetBy(dx: 6, dy: 1))
+        field.cell = VerticallyCenteredTextFieldCell(textCell: "")
+        field.isEditable = true
+        field.isSelectable = true
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = DesignTokens.typography(for: typographyTier).chromeTabMediumFont
+        field.textColor = AppState.shared.resolvedTheme.inkPrimary
+        field.stringValue = tab.customTitle ?? tab.displayTitle
+        field.delegate = self
+        field.setAccessibilityLabel(GotooL10n.text("tabBar.inlineRename.a11y", defaultValue: "Rename Tab"))
+        addSubview(field)
+        inlineRenameField = field
+        inlineRenameTabID = tabID
+        needsDisplay = true
+        window?.makeFirstResponder(field)
+        field.currentEditor()?.selectAll(nil)
+    }
+
+    public func endInlineRename(commit: Bool) {
+        guard !isEndingInlineRename else { return }
+        guard let field = inlineRenameField, let tabID = inlineRenameTabID else { return }
+        isEndingInlineRename = true
+        defer { isEndingInlineRename = false }
+
+        let submittedText = field.stringValue
+        inlineRenameField = nil
+        inlineRenameTabID = nil
+        field.delegate = nil
+        field.removeFromSuperview()
+        needsDisplay = true
+
+        if commit {
+            onRenamePaneTab?(tabID, submittedText)
+        }
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            endInlineRename(commit: true)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            endInlineRename(commit: false)
+            return true
+        }
+        return false
+    }
+
+    public func controlTextDidEndEditing(_ obj: Notification) {
+        guard inlineRenameField != nil else { return }
+        endInlineRename(commit: true)
+    }
+
+    public func buildContextMenu(for targetTab: PaneTabItem?) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -330,6 +441,57 @@ public final class PaneTabStripView: NSView {
         menu.addItem(newItem)
 
         if let tab = targetTab {
+            menu.addItem(.separator())
+            let renameItem = NSMenuItem(
+                title: GotooL10n.text("tabBar.contextMenu.renameTab", defaultValue: "Rename Tab…"),
+                action: #selector(actRenamePaneTab(_:)),
+                keyEquivalent: ""
+            )
+            renameItem.target = self
+            renameItem.representedObject = tab.id
+            renameItem.toolTip = GotooL10n.text("tabBar.contextMenu.renameTabTooltip", defaultValue: "Set a custom label for this tab")
+            menu.addItem(renameItem)
+
+            if let customTitle = tab.customTitle, !customTitle.isEmpty {
+                let resetItem = NSMenuItem(
+                    title: GotooL10n.text("tabBar.contextMenu.resetTabName", defaultValue: "Reset Tab Name"),
+                    action: #selector(actResetPaneTabName(_:)),
+                    keyEquivalent: ""
+                )
+                resetItem.target = self
+                resetItem.representedObject = tab.id
+                resetItem.toolTip = GotooL10n.text("tabBar.contextMenu.resetTabNameTooltip", defaultValue: "Restore the folder name for this tab")
+                menu.addItem(resetItem)
+            }
+
+            let colorMenuItem = NSMenuItem(
+                title: GotooL10n.text("tabBar.contextMenu.tabColor", defaultValue: "Tab Color"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            let colorSubmenu = NSMenu()
+            colorSubmenu.autoenablesItems = false
+            let noneItem = NSMenuItem(
+                title: GotooL10n.text("tabBar.contextMenu.tabColorNone", defaultValue: "None"),
+                action: #selector(actSetPaneTabTint(_:)),
+                keyEquivalent: ""
+            )
+            noneItem.target = self
+            noneItem.representedObject = PaneTabTintMenuPayload(tabID: tab.id, tintColor: nil)
+            noneItem.state = tab.tintColor == nil ? .on : .off
+            colorSubmenu.addItem(noneItem)
+            colorSubmenu.addItem(.separator())
+            for color in TabTintColor.allCases {
+                let item = NSMenuItem(title: color.localizedName, action: #selector(actSetPaneTabTint(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = PaneTabTintMenuPayload(tabID: tab.id, tintColor: color)
+                item.image = color.menuSwatchImage()
+                item.state = tab.tintColor == color ? .on : .off
+                colorSubmenu.addItem(item)
+            }
+            colorMenuItem.submenu = colorSubmenu
+            menu.addItem(colorMenuItem)
+
             menu.addItem(.separator())
             let closeItem = NSMenuItem(title: "关闭此窗格标签页", action: #selector(actClosePaneTab(_:)), keyEquivalent: "")
             closeItem.target = self
@@ -346,8 +508,34 @@ public final class PaneTabStripView: NSView {
         return menu
     }
 
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        onActivatePane?()
+        let pt = convert(event.locationInWindow, from: nil)
+        let targetTab = tabRects.first(where: { $0.rect.contains(pt) }).flatMap { item in
+            tabs.first(where: { $0.id == item.id })
+        }
+        return buildContextMenu(for: targetTab)
+    }
+
     @objc private func actNewPaneTab() {
         onNewPaneTab?()
+    }
+
+    @objc private func actRenamePaneTab(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID {
+            beginInlineRename(for: id)
+        }
+    }
+
+    @objc private func actResetPaneTabName(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID {
+            onRenamePaneTab?(id, nil)
+        }
+    }
+
+    @objc private func actSetPaneTabTint(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? PaneTabTintMenuPayload else { return }
+        onSetPaneTabTint?(payload.tabID, payload.tintColor)
     }
 
     @objc private func actClosePaneTab(_ sender: NSMenuItem) {
