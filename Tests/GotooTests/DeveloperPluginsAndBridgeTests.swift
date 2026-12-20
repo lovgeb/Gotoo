@@ -428,7 +428,7 @@ struct DeveloperPluginsAndBridgeTests {
             PackageInspectionReport(
                 scannedAt: "2026-01-01T00:00:00Z",
                 managers: [
-                    PackageManagerSummary(manager: .homebrew, available: true, packageCount: 1, totalSizeBytes: 1024),
+                    PackageManagerSummary(manager: .homebrew, available: true, packageCount: 1, totalSizeBytes: 1024)
                 ],
                 packages: [
                     DeveloperPackageItem(
@@ -438,7 +438,7 @@ struct DeveloperPluginsAndBridgeTests {
                         version: "1.7.1",
                         sizeBytes: 1024,
                         uninstallCommand: "brew uninstall jq"
-                    ),
+                    )
                 ]
             )
         }
@@ -451,7 +451,7 @@ struct DeveloperPluginsAndBridgeTests {
                     host: "127.0.0.1",
                     url: "http://localhost:5173",
                     canStop: true
-                ),
+                )
             ]
         }
         handler.localhostStopperForTesting = { pid, _ in

@@ -345,7 +345,8 @@ public enum DeveloperPackageInspectorService {
         timeoutSeconds: TimeInterval
     ) async -> ManagerScanOutput {
         let cacheURL = homeDirectory.appendingPathComponent("Library/Caches/pip", isDirectory: true)
-        let pipURL = resolveExecutable(named: "pip3", homeDirectory: homeDirectory, environment: environment)
+        let pipURL =
+            resolveExecutable(named: "pip3", homeDirectory: homeDirectory, environment: environment)
             ?? resolveExecutable(named: "pip", homeDirectory: homeDirectory, environment: environment)
         guard let executableURL = pipURL else {
             return unavailableOutput(for: .pip, cacheURL: cacheURL)
@@ -463,20 +464,24 @@ public enum DeveloperPackageInspectorService {
         let envLines = (String(data: envResult.stdout, encoding: .utf8) ?? "")
             .split(whereSeparator: \.isNewline)
             .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-        let goPath = envLines.first.flatMap { $0.isEmpty ? nil : $0 }
+        let goPath =
+            envLines.first.flatMap { $0.isEmpty ? nil : $0 }
             ?? homeDirectory.appendingPathComponent("go", isDirectory: true).path
-        let modCachePath = (envLines.count > 1 && !envLines[1].isEmpty)
+        let modCachePath =
+            (envLines.count > 1 && !envLines[1].isEmpty)
             ? envLines[1]
             : defaultCacheURL.path
         let cacheURL = URL(fileURLWithPath: modCachePath, isDirectory: true)
 
         let goBinURL = URL(fileURLWithPath: goPath, isDirectory: true).appendingPathComponent("bin", isDirectory: true)
         let fm = FileManager()
-        guard let binEntries = try? fm.contentsOfDirectory(
-            at: goBinURL,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-            options: [.skipsHiddenFiles]
-        ) else {
+        guard
+            let binEntries = try? fm.contentsOfDirectory(
+                at: goBinURL,
+                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+            )
+        else {
             return availableEmptyOutput(for: .go, cacheURL: cacheURL)
         }
 
@@ -525,14 +530,16 @@ public enum DeveloperPackageInspectorService {
                 let desc = entry["desc"] as? String
                 let installedArr = entry["installed"] as? [[String: Any]] ?? []
                 let primaryInstall = installedArr.first
-                let version = (primaryInstall?["version"] as? String)
+                let version =
+                    (primaryInstall?["version"] as? String)
                     ?? ((entry["versions"] as? [String: Any])?["stable"] as? String)
                     ?? "unknown"
                 let installedOnRequest = (primaryInstall?["installed_on_request"] as? Bool) ?? true
                 let reason = installedOnRequest ? "explicit" : "dependency"
                 var installPath: String?
                 if let cellarBasePath, !cellarBasePath.isEmpty {
-                    installPath = URL(fileURLWithPath: cellarBasePath, isDirectory: true)
+                    installPath =
+                        URL(fileURLWithPath: cellarBasePath, isDirectory: true)
                         .appendingPathComponent(name, isDirectory: true)
                         .appendingPathComponent(version, isDirectory: true)
                         .path
@@ -561,7 +568,8 @@ public enum DeveloperPackageInspectorService {
                 else {
                     continue
                 }
-                let version = (entry["installed"] as? String)
+                let version =
+                    (entry["installed"] as? String)
                     ?? (entry["version"] as? String)
                     ?? "unknown"
                 let desc = entry["desc"] as? String
@@ -598,7 +606,8 @@ public enum DeveloperPackageInspectorService {
             let version = (info["version"] as? String) ?? "unknown"
             let installPath: String?
             if let globalRootPath, !globalRootPath.isEmpty {
-                installPath = URL(fileURLWithPath: globalRootPath, isDirectory: true)
+                installPath =
+                    URL(fileURLWithPath: globalRootPath, isDirectory: true)
                     .appendingPathComponent(name, isDirectory: true)
                     .path
             } else {
@@ -664,7 +673,8 @@ public enum DeveloperPackageInspectorService {
             let metadata = entry["metadata"] as? [String: Any]
             let mainPkg = metadata?["main_package"] as? [String: Any]
             let version = (mainPkg?["package_version"] as? String) ?? "unknown"
-            let venvDir = (metadata?["venv_dir"] as? String)
+            let venvDir =
+                (metadata?["venv_dir"] as? String)
                 ?? (entry["venv_dir"] as? String)
             items.append(
                 DeveloperPackageItem(
@@ -695,7 +705,8 @@ public enum DeveloperPackageInspectorService {
             guard let name = currentName, let version = currentVersion else { return }
             let installPath: String?
             if let cargoBinDirectory, !cargoBinDirectory.isEmpty, let bin = currentBinary {
-                installPath = URL(fileURLWithPath: cargoBinDirectory, isDirectory: true)
+                installPath =
+                    URL(fileURLWithPath: cargoBinDirectory, isDirectory: true)
                     .appendingPathComponent(bin, isDirectory: false)
                     .path
             } else {

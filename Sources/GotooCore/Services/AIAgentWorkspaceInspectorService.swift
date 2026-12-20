@@ -484,7 +484,8 @@ public enum AIAgentWorkspaceInspectorService {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return []
         }
-        let serversDict = (root["mcpServers"] as? [String: Any])
+        let serversDict =
+            (root["mcpServers"] as? [String: Any])
             ?? (root["servers"] as? [String: Any])
             ?? [:]
 
