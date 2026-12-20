@@ -1,5 +1,4 @@
 import AppKit
-import Quartz
 
 /// 右侧预览与检查器面板（QuickLook + 文本/代码内联预览 + 图像尺寸/POSIX权限 + Finder 标签 + 异步文件夹大小 + 多选摘要）。
 @MainActor
@@ -38,8 +37,7 @@ public final class PreviewPanelView: NSView {
     private let titleLabel = NSTextField(labelWithString: "检查器")
     private let subtitleLabel = NSTextField(labelWithString: "未选择项目")
     private let quickLookContainer = BackgroundView(frame: .zero)
-    private var quickLook: QLPreviewView?
-    private let fallbackImageView = NSImageView()
+    private let previewSurface = InlineQuickLookSurface(frame: .zero)
     private let emptyPreviewBox = NSView(frame: .zero)
     private let emptyPreviewIcon = NSImageView()
     private let emptyPreviewLabel = NSTextField(labelWithString: "选择项目以预览")
@@ -47,14 +45,6 @@ public final class PreviewPanelView: NSView {
     private let lazyCloudIcon = NSImageView()
     private let lazyStatusLabel = NSTextField(wrappingLabelWithString: "")
     private let downloadPreviewBtn = GotooPillButton(title: "下载并预览 (≤ 8 MB)", symbol: "icloud.and.arrow.down", style: .accent)
-
-    // 内联文本/代码片段预览卡
-    private let codeCard = BackgroundView(frame: .zero)
-    private let codeHeaderLabel = NSTextField(labelWithString: "")
-    private let codeScroll = GotooScrollView(frame: .zero)
-    private let codeBottomFade = BottomFadeScrimView(frame: .zero)
-    private let codeDocView = FlippedView(frame: .zero)
-    private let codeLabel = NSTextField(wrappingLabelWithString: "")
 
     private let metaCard = BackgroundView(frame: .zero)
     private let metaDivider = HairlineView(frame: .zero)
@@ -138,7 +128,7 @@ public final class PreviewPanelView: NSView {
     public var activeTypographyTier: TypographyTier { inspectorTypographyTier }
     public var titleFontSize: CGFloat { titleLabel.font?.pointSize ?? 0 }
     public var subtitleFontSize: CGFloat { subtitleLabel.font?.pointSize ?? 0 }
-    public var codeFontSize: CGFloat { codeLabel.font?.pointSize ?? 0 }
+    public var codeFontSize: CGFloat { previewSurface.codeFontSize }
     public var metaFontSize: CGFloat { kindRow.valueFontSize }
     public var headerIconDimension: CGFloat { headerIconWidthConstraint?.constant ?? headerIcon.bounds.width }
     public var isHeaderVisible: Bool { !headerIcon.isHidden && !titleLabel.isHidden && !subtitleLabel.isHidden }
@@ -194,7 +184,14 @@ public final class PreviewPanelView: NSView {
     }
 
     /// 无头截图模式禁用 QLPreviewView 渲染避免系统沙盒/WindowServer 挂起，改用高分缩略图与文本代码预览。
-    public var disableLiveQuickLookView: Bool = false
+    public var disableLiveQuickLookView: Bool = false {
+        didSet {
+            previewSurface.disableLiveQuickLookView = disableLiveQuickLookView
+            onDisableLiveQuickLookViewChanged?(disableLiveQuickLookView)
+        }
+    }
+    internal var onDisableLiveQuickLookViewChanged: ((Bool) -> Void)?
+    internal var previewSurfaceForTesting: InlineQuickLookSurface { previewSurface }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -226,9 +223,13 @@ public final class PreviewPanelView: NSView {
         quickLookContainer.cornerRadius = DesignTokens.radiusPanel
         quickLookContainer.borderWidth = 0
 
-        fallbackImageView.imageScaling = .scaleProportionallyUpOrDown
-        fallbackImageView.translatesAutoresizingMaskIntoConstraints = false
-        quickLookContainer.addSubview(fallbackImageView)
+        previewSurface.prefersHighResolutionThumbnailSize = 180
+        previewSurface.showsCodeHeader = true
+        previewSurface.autoLoadTextSnippet = false
+        previewSurface.codeFont = DesignTokens.fontMonospace(10.5)
+        previewSurface.codeHeaderFont = DesignTokens.fontMicro(10)
+        previewSurface.translatesAutoresizingMaskIntoConstraints = false
+        quickLookContainer.addSubview(previewSurface)
 
         emptyPreviewBox.translatesAutoresizingMaskIntoConstraints = false
         emptyPreviewIcon.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: "未选择项目")
@@ -265,47 +266,11 @@ public final class PreviewPanelView: NSView {
         lazyPreviewBox.addSubview(downloadPreviewBtn)
         quickLookContainer.addSubview(lazyPreviewBox)
 
-        codeCard.cornerRadius = DesignTokens.radiusPanel
-        codeCard.borderWidth = 0
-        codeCard.isHidden = true
-        codeCard.translatesAutoresizingMaskIntoConstraints = false
-        codeHeaderLabel.font = DesignTokens.fontMicro(10)
-        codeHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        codeLabel.isEditable = false
-        codeLabel.isSelectable = true
-        codeLabel.font = DesignTokens.fontMonospace(10.5)
-        codeLabel.lineBreakMode = .byWordWrapping
-        codeLabel.usesSingleLineMode = false
-        codeLabel.translatesAutoresizingMaskIntoConstraints = false
-        codeDocView.addSubview(codeLabel)
-
-        codeScroll.documentView = codeDocView
-        codeScroll.hasVerticalScroller = true
-        codeScroll.hasHorizontalScroller = false
-        codeScroll.drawsBackground = false
-        codeScroll.borderType = .noBorder
-        codeScroll.automaticallyAdjustsContentInsets = false
-        codeScroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 14, right: 0)
-        codeScroll.translatesAutoresizingMaskIntoConstraints = false
-
-        codeBottomFade.isHidden = true
-        codeBottomFade.translatesAutoresizingMaskIntoConstraints = false
-        codeBottomFade.attach(to: codeScroll) { [weak self] in
-            guard let self, !self.codeCard.isHidden else { return nil }
-            return self.codeDocView.frame.height
-        }
-
-        codeCard.addSubview(codeHeaderLabel)
-        codeCard.addSubview(codeScroll)
-        codeCard.addSubview(codeBottomFade)
-        quickLookContainer.addSubview(codeCard)
-
         NSLayoutConstraint.activate([
-            fallbackImageView.centerXAnchor.constraint(equalTo: quickLookContainer.centerXAnchor),
-            fallbackImageView.centerYAnchor.constraint(equalTo: quickLookContainer.centerYAnchor),
-            fallbackImageView.widthAnchor.constraint(lessThanOrEqualTo: quickLookContainer.widthAnchor, constant: -24),
-            fallbackImageView.heightAnchor.constraint(lessThanOrEqualTo: quickLookContainer.heightAnchor, constant: -24),
+            previewSurface.topAnchor.constraint(equalTo: quickLookContainer.topAnchor),
+            previewSurface.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
+            previewSurface.trailingAnchor.constraint(equalTo: quickLookContainer.trailingAnchor),
+            previewSurface.bottomAnchor.constraint(equalTo: quickLookContainer.bottomAnchor),
 
             emptyPreviewBox.topAnchor.constraint(equalTo: quickLookContainer.topAnchor),
             emptyPreviewBox.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
@@ -338,30 +303,6 @@ public final class PreviewPanelView: NSView {
 
             downloadPreviewBtn.topAnchor.constraint(equalTo: lazyStatusLabel.bottomAnchor, constant: 10),
             downloadPreviewBtn.centerXAnchor.constraint(equalTo: lazyPreviewBox.centerXAnchor),
-
-            codeCard.topAnchor.constraint(equalTo: quickLookContainer.topAnchor),
-            codeCard.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
-            codeCard.trailingAnchor.constraint(equalTo: quickLookContainer.trailingAnchor),
-            codeCard.bottomAnchor.constraint(equalTo: quickLookContainer.bottomAnchor),
-
-            codeHeaderLabel.topAnchor.constraint(equalTo: codeCard.topAnchor, constant: 6),
-            codeHeaderLabel.leadingAnchor.constraint(equalTo: codeCard.leadingAnchor, constant: 10),
-            codeHeaderLabel.trailingAnchor.constraint(equalTo: codeCard.trailingAnchor, constant: -10),
-
-            codeScroll.topAnchor.constraint(equalTo: codeHeaderLabel.bottomAnchor, constant: 4),
-            codeScroll.leadingAnchor.constraint(equalTo: codeCard.leadingAnchor, constant: 4),
-            codeScroll.trailingAnchor.constraint(equalTo: codeCard.trailingAnchor, constant: -4),
-            codeScroll.bottomAnchor.constraint(equalTo: codeCard.bottomAnchor, constant: -6),
-
-            codeBottomFade.leadingAnchor.constraint(equalTo: codeScroll.leadingAnchor),
-            codeBottomFade.trailingAnchor.constraint(equalTo: codeScroll.trailingAnchor),
-            codeBottomFade.bottomAnchor.constraint(equalTo: codeScroll.bottomAnchor),
-            codeBottomFade.heightAnchor.constraint(equalToConstant: 22),
-
-            codeLabel.topAnchor.constraint(equalTo: codeDocView.topAnchor, constant: 6),
-            codeLabel.leadingAnchor.constraint(equalTo: codeDocView.leadingAnchor, constant: 6),
-            codeLabel.trailingAnchor.constraint(equalTo: codeDocView.trailingAnchor, constant: -6),
-            codeLabel.bottomAnchor.constraint(equalTo: codeDocView.bottomAnchor, constant: -6),
         ])
 
         quickLookContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
@@ -604,8 +545,8 @@ public final class PreviewPanelView: NSView {
         headerIconHeightConstraint?.constant = scale.inspectorHeaderIconSize
         subtitleTopConstraint?.constant = (tier == .standard) ? 2 : 1
 
-        codeHeaderLabel.font = scale.microFont
-        codeLabel.font = scale.codeFont
+        previewSurface.codeHeaderFont = scale.microFont
+        previewSurface.codeFont = scale.codeFont
         emptyPreviewLabel.font = scale.metaFont
         lazyStatusLabel.font = scale.metaFont
         let btnFontSize: CGFloat = (tier == .standard) ? 11.0 : 10.5
@@ -627,8 +568,8 @@ public final class PreviewPanelView: NSView {
         for row in prioritizedMetaRows {
             row.applyTypography(scale)
         }
-        if !codeCard.isHidden {
-            syncCodeDocumentSize()
+        if previewSurface.displayMode == .textSnippet {
+            previewSurface.syncCodeDocumentSize()
         }
     }
 
@@ -1016,7 +957,9 @@ public final class PreviewPanelView: NSView {
         }
         applyVerticalAdaptiveLayout(availableCardHeight: cardH)
         super.layout()
-        syncCodeDocumentSize()
+        if previewSurface.displayMode == .textSnippet {
+            previewSurface.syncCodeDocumentSize()
+        }
     }
 
     private func applyCompactInspectorMode(_ compact: Bool) {
@@ -1054,16 +997,6 @@ public final class PreviewPanelView: NSView {
         applyVerticalAdaptiveLayout(availableCardHeight: currentCardHeight())
     }
 
-    private func syncCodeDocumentSize() {
-        let scrollW = max(140, codeScroll.contentSize.width > 20 ? codeScroll.contentSize.width : (quickLookContainer.bounds.width - 8))
-        codeLabel.preferredMaxLayoutWidth = max(120, scrollW - 14)
-        codeLabel.sizeToFit()
-        let fitting = codeLabel.fittingSize
-        let docH = max(codeScroll.contentSize.height, ceil(fitting.height) + 22)
-        codeDocView.frame = NSRect(x: 0, y: 0, width: scrollW, height: docH)
-        codeBottomFade.refreshVisibility()
-    }
-
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
@@ -1076,12 +1009,7 @@ public final class PreviewPanelView: NSView {
         quickLookContainer.borderColor = .clear
         emptyPreviewIcon.contentTintColor = theme.inkTertiary.withAlphaComponent(0.55)
         emptyPreviewLabel.textColor = theme.inkTertiary
-        codeCard.backgroundColor = theme.surfaceBackground
-        codeCard.borderColor = .clear
-        codeScroll.applyThemeToScrollers()
-        codeBottomFade.baseColor = theme.surfaceBackground
-        codeHeaderLabel.textColor = theme.inkTertiary
-        codeLabel.textColor = theme.inkPrimary
+        previewSurface.applyTheme()
         lazyCloudIcon.contentTintColor = theme.inkSecondary
         lazyStatusLabel.textColor = theme.inkSecondary
         metaCard.backgroundColor = .clear
@@ -1161,13 +1089,10 @@ public final class PreviewPanelView: NSView {
             titleLabel.toolTip = nil
             subtitleLabel.stringValue = "未选择项目"
             headerIcon.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: nil)
-            fallbackImageView.image = nil
-            fallbackImageView.isHidden = true
+            previewSurface.clear()
+            previewSurface.isHidden = true
             emptyPreviewBox.isHidden = false
             lazyPreviewBox.isHidden = true
-            codeCard.isHidden = true
-            quickLook?.isHidden = true
-            quickLook?.previewItem = nil
             for row in prioritizedMetaRows {
                 setMetaRow(row, dataVisible: false)
             }
@@ -1192,12 +1117,9 @@ public final class PreviewPanelView: NSView {
             let files = entries.count - dirs
             subtitleLabel.stringValue = "\(dirs) 个文件夹 · \(files) 个文件"
             headerIcon.image = NSImage(systemSymbolName: "square.stack.fill", accessibilityDescription: nil)
-            fallbackImageView.image = NSImage(systemSymbolName: "square.stack.3d.up", accessibilityDescription: nil)
-            fallbackImageView.isHidden = false
+            previewSurface.isHidden = false
+            previewSurface.showFallbackImage(NSImage(systemSymbolName: "square.stack.3d.up", accessibilityDescription: nil))
             lazyPreviewBox.isHidden = true
-            codeCard.isHidden = true
-            quickLook?.isHidden = true
-            quickLook?.previewItem = nil
             let knownBytes = entries.compactMap(\.fileSize).reduce(0, +)
             kindRow.setValue("多项选择")
             setMetaRow(kindRow, dataVisible: true)
@@ -1268,12 +1190,9 @@ public final class PreviewPanelView: NSView {
         }
 
         // 先显示缩略图/图标占位，同时后台异步提取尺寸、权限与文本片段，避免快速切换阻塞主线程
-        codeCard.isHidden = true
-
         if isUncachedCloudOrRemote {
-            quickLook?.isHidden = true
-            quickLook?.previewItem = nil
-            fallbackImageView.isHidden = true
+            previewSurface.clear()
+            previewSurface.isHidden = true
             lazyPreviewBox.isHidden = false
             let maxPreviewBytes: Int64 = 8 * 1024 * 1024
             if entry.isDirectory {
@@ -1294,38 +1213,13 @@ public final class PreviewPanelView: NSView {
         }
 
         lazyPreviewBox.isHidden = true
+        previewSurface.isHidden = false
         refreshAdaptiveVerticalLayout()
         let previewURL = localMaterializedURL ?? entry.url
-        let previewEntry =
-            (previewURL == entry.url)
-            ? entry
-            : FileEntry(
-                url: previewURL,
-                name: entry.name,
-                isDirectory: entry.isDirectory,
-                fileSize: entry.fileSize,
-                modificationDate: entry.modificationDate,
-                creationDate: entry.creationDate,
-                localizedKind: entry.localizedKind,
-                isRemote: false
-            )
-
-        ThumbnailService.shared.thumbnail(for: previewEntry, size: 180) { [weak self] img in
-            guard let self, self.currentEntries.first?.id == entry.id else { return }
-            self.fallbackImageView.image = img
-        }
+        previewSurface.disableLiveQuickLookView = disableLiveQuickLookView
+        previewSurface.display(entry: entry)
 
         let likelyText = !entry.isDirectory && FileService.isLikelyTextPreview(for: previewURL)
-        if disableLiveQuickLookView || entry.isDirectory || likelyText {
-            quickLook?.isHidden = true
-            quickLook?.previewItem = nil
-            fallbackImageView.isHidden = false
-        } else {
-            ensureQuickLookView()
-            quickLook?.isHidden = false
-            fallbackImageView.isHidden = true
-            quickLook?.previewItem = previewURL as NSURL
-        }
 
         let cancelToken = CancellationToken()
         sizeCancellationToken = cancelToken
@@ -1379,59 +1273,12 @@ public final class PreviewPanelView: NSView {
             } else if isDirectory && !isRemote {
                 self.sizeRow.setValue("—")
             }
-            if let snippet = meta.snippet {
-                self.codeCard.isHidden = false
-                self.fallbackImageView.isHidden = true
-                self.quickLook?.isHidden = true
-                self.quickLook?.previewItem = nil
-                self.codeHeaderLabel.stringValue =
-                    snippet.truncated
-                    ? "UTF-8 · 前 \(snippet.lineCount) 行（已截断）"
-                    : "UTF-8 · \(snippet.lineCount) 行"
-                self.codeLabel.stringValue = snippet.text
-                self.codeLabel.textColor = AppState.shared.resolvedTheme.inkPrimary
-                self.syncCodeDocumentSize()
-            } else if likelyText && !isDirectory {
-                if !self.disableLiveQuickLookView {
-                    self.ensureQuickLookView()
-                    if let ql = self.quickLook {
-                        ql.isHidden = false
-                        self.fallbackImageView.isHidden = true
-                        ql.previewItem = previewURL as NSURL
-                    } else {
-                        self.fallbackImageView.isHidden = false
-                    }
-                } else {
-                    self.fallbackImageView.isHidden = false
-                }
-            }
+            self.previewSurface.applyTextSnippet(meta.snippet, fallbackURL: previewURL, likelyText: likelyText && !isDirectory)
         }
     }
 
     private func resolvedLocalMaterializedURL(for entry: FileEntry) -> URL? {
-        if entry.cloudSyncState == .cloudOnly {
-            return nil
-        }
-        if entry.isRemote {
-            if let parsed = CloudLocationURL.parse(entry.url),
-                let acc = AppState.shared.cloudAccount(id: parsed.accountID),
-                AppState.shared.cloudDriveService.isMaterialized(account: acc, entry: entry)
-            {
-                return AppState.shared.cloudDriveService.cachedFileURL(account: acc, entry: entry)
-            }
-            return nil
-        }
-        return entry.url.isFileURL ? entry.url : nil
-    }
-
-    private func ensureQuickLookView() {
-        guard quickLook == nil else { return }
-        let ql = QLPreviewView(frame: quickLookContainer.bounds, style: .normal)
-        ql?.autoresizingMask = [.width, .height]
-        if let ql {
-            quickLookContainer.addSubview(ql)
-            quickLook = ql
-        }
+        InlineQuickLookSurface.resolvedLocalMaterializedURL(for: entry)
     }
 
     private static func displayPath(for url: URL) -> String {

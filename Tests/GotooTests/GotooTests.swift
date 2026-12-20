@@ -3258,8 +3258,8 @@ struct GotooTests {
     }
 
     @MainActor
-    @Test("FileColumnsView omits inline preview card, expands >960pt for ultra-long filenames, and scrolls horizontally")
-    func columnsViewOmitsInlinePreviewAndScrollsHorizontally() throws {
+    @Test("FileColumnsView appends inline preview column for single file, expands >960pt for ultra-long filenames, and scrolls horizontally")
+    func columnsViewAppendsInlinePreviewAndScrollsHorizontally() throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -3270,6 +3270,7 @@ struct GotooTests {
         try Data("pdf".utf8).write(to: fileURL)
 
         let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        colView.disableLiveQuickLookView = true
         let entries = FileService.loadEntries(at: dir)
         colView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
         colView.layoutSubtreeIfNeeded()
@@ -3279,11 +3280,13 @@ struct GotooTests {
         #expect((colView.columnWidths.first ?? 0) >= textW + 40)
         #expect(colView.horizontalContentWidth > colView.frame.width)
 
-        // 选中普通文件后不再插入内置预览卡片
+        // 选中普通文件后在末列追加内联预览卡片
         colView.selectURLs([fileURL])
         colView.layoutSubtreeIfNeeded()
-        #expect(colView.displayedColumnContainerSubviewCount == 1)
+        #expect(colView.isPreviewColumnVisible == true)
+        #expect(colView.displayedColumnContainerSubviewCount == 2)
         #expect(colView.selectedEntries.first?.name == ultraLongName)
+        #expect(colView.previewColumnForTesting?.displayedFilenameForTesting == ultraLongName)
 
         // 验证可自由横向左右滚动及边界夹紧
         colView.scrollHorizontally(to: 240)

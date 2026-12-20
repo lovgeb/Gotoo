@@ -44,6 +44,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public let galleryView = FileGalleryView(frame: .zero)
     public let columnsView = FileColumnsView(frame: .zero)
     public let spatialView = SpatialCanvasView(frame: .zero)
+    public var disableLiveQuickLookView: Bool = false {
+        didSet {
+            galleryView.disableLiveQuickLookView = disableLiveQuickLookView
+            columnsView.disableLiveQuickLookView = disableLiveQuickLookView
+        }
+    }
     public var cutPaths: Set<String> = [] {
         didSet {
             listView.cutPaths = cutPaths

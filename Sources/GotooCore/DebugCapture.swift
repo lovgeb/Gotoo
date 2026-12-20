@@ -33,7 +33,7 @@ public enum DebugCapture {
     }
 
     public static func runVerificationAndCapture(controller: MainWindowController, prefix: String) {
-        controller.previewPanel.disableLiveQuickLookView = true
+        controller.disableLiveQuickLookView = true
         let ctx = Context()
 
         let steps: [(delay: TimeInterval, action: @MainActor @Sendable () -> Void)] = [
