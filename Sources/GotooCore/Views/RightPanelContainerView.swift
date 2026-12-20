@@ -656,6 +656,14 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
         host.onDirtyStateChanged = { [weak self] dirtyState in
             self?.onPluginDirtyStateChanged?(pluginID, dirtyState)
         }
+        host.onReloadRequested = { [weak self, weak host] in
+            guard let self, let host else { return }
+            if self.activePluginWebViewHost === host {
+                self.reloadActivePluginIfNeeded()
+            } else {
+                host.reload()
+            }
+        }
         host.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.addSubview(host)
         NSLayoutConstraint.activate([
