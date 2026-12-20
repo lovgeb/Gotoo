@@ -134,6 +134,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var quickLookOverrideURLs: [URL]?
     private var executionErrorSheet: AIExecutionErrorSheetController?
     private var pendingGhostDiffQueue: [PendingGhostDiffRequest] = []
+    private var isDownloadsTidyBarDismissedForSession = false
     private var timelineWindow: TransactionTimelineWindowController?
     private var dedupeWindow: DedupeStudioWindowController?
     private var autoInboxWindow: AutoInboxRulesWindowController?
@@ -2169,6 +2170,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onRequestSpatialRelations = { [weak self] pid, entry, dir in self?.refreshSpatialRelations(paneID: pid, focus: entry, directory: dir) }
         paneProxy.onNavigateToSidebar = { [weak self] _ in self?.focusSidebarFromActivePane() ?? false }
         paneProxy.onRetryLoad = { [weak self] pid in self?.reloadPane(pid) }
+        paneProxy.onDownloadsGroupBySelected = { [weak self] pid, groupBy in
+            self?.setGroupBy(groupBy, paneID: pid)
+        }
+        paneProxy.onDownloadsTidyRequested = { [weak self] pid in
+            guard let self else { return }
+            let paneURL = self.state.activeTab?.panes.first(where: { $0.id == pid })?.currentURL
+            let targetDir = (paneURL.map(FileBrowserView.isDownloadsDirectory) == true) ? paneURL : nil
+            self.tidyDownloads(in: targetDir)
+        }
+        paneProxy.onDownloadsTidyBarDismissed = { [weak self] _ in
+            guard let self else { return }
+            self.isDownloadsTidyBarDismissedForSession = true
+            for pane in self.state.activeTab?.visiblePanes ?? [] {
+                self.workspaceGrid.paneView(for: pane.id)?.browserView.isDownloadsTidyBarDismissed = true
+            }
+        }
         paneProxy.onOpenSystemSettings = { [weak self] in
             if let self {
                 self.openPrivacyAndSecuritySettings()
@@ -2998,6 +3015,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         for pane in tab.visiblePanes {
             if let pv = workspaceGrid.paneView(for: pane.id) {
                 pv.browserView.cutPaths = cutPaths
+                pv.browserView.isDownloadsTidyBarDismissed = isDownloadsTidyBarDismissedForSession
                 let locKey = state.locationKey(forPane: pane)
                 let colorHex = locKey.flatMap { state.locationColorHex(forLocationKey: $0) }
                 pv.updateLocationAppearance(
@@ -13862,6 +13880,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .closePane:
             _ = closePane(id: pid)
         case .aiOrganizeFolder: promptAIOrganizeActiveFolder()
+        case .tidyDownloads: tidyDownloads()
         case .aiFindSimilar: findSimilarForSelection()
         case .aiDedupeStudio: showDedupeStudio()
         case .aiSemanticRename: showBatchRename(entries: sel.isEmpty ? state.activePane?.entries : sel)
@@ -14711,6 +14730,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "newFile": newFile()
             case "batchRename": showBatchRename()
             case "aiOrganize": promptAIOrganizeActiveFolder()
+            case "tidyDownloads": tidyDownloads()
             case "aiDedupe": showDedupeStudio()
             case "aiInbox": showAutoInbox()
             case "aiTimeline": showTransactionTimeline()
@@ -15288,13 +15308,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    onAfterApprove?(report)
                     if report.errors.isEmpty {
                         self.state.setStatus("已执行 \(report.succeededCount) 项变更并写入时间轴（可随时回滚）", severity: .success)
                     } else {
                         self.state.setStatus("完成 \(report.succeededCount) 项，失败 \(report.errors.count) 项", severity: .error)
                         self.presentExecutionErrorSheet(report: report, originalPlan: approvedPlan)
                     }
+                    onAfterApprove?(report)
                     self.refresh()
                 }
             }
@@ -15302,6 +15322,64 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ghostDiffWindow = ctrl
         ctrl.showWindow(nil)
         ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Builds a deterministic, local Downloads Tidy plan and opens `GhostDiffWindowController`.
+    /// Approved plans commit to `TransactionJournal` and bridge into `UndoService` for instant `⌘Z` rollback.
+    public func tidyDownloads(in directory: URL? = nil) {
+        let targetDir =
+            directory
+            ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
+        let aiSettings = state.settings.ai
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = DownloadsTidyPlanner.buildPlan(in: targetDir, settings: aiSettings)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard !result.plan.operations.isEmpty else {
+                    if result.summary.totalSkippedProtectedCount > 0 {
+                        let msg = String(
+                            format: GotooL10n.text(
+                                "downloadsTidy.status.allSkipped",
+                                defaultValue: "Downloads is tidy (%d recent or active downloads protected)."
+                            ),
+                            result.summary.totalSkippedProtectedCount
+                        )
+                        self.state.setStatus(msg, severity: .info)
+                    } else {
+                        self.state.setStatus(
+                            GotooL10n.text(
+                                "downloadsTidy.status.nothingToTidy",
+                                defaultValue: "Downloads is already tidy — no loose files to organize."
+                            ),
+                            severity: .info
+                        )
+                    }
+                    return
+                }
+
+                let planTitle = result.plan.title
+                self.presentGhostDiff(for: result.plan) { [weak self] report in
+                    guard let self else { return }
+                    if let txID = report.transactionID {
+                        self.state.undoService.record(.journalTransaction(id: txID, label: planTitle))
+                        if report.errors.isEmpty {
+                            let undoHint = self.state.binding(for: .undo).displayString
+                            let statusMsg = String(
+                                format: GotooL10n.text(
+                                    "downloadsTidy.status.completedUndoReady",
+                                    defaultValue: "Tidied %d items into kind folders — Press %@ to Undo"
+                                ),
+                                report.succeededCount,
+                                undoHint
+                            )
+                            self.state.setStatus(statusMsg, severity: .success)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     internal func presentExecutionErrorSheet(report: AIPlanExecutor.ExecutionReport, originalPlan: AIActionPlan) {

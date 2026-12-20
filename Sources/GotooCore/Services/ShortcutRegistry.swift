@@ -51,6 +51,9 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case sortBySize
     case toggleSortDirection
     case toggleGroupByKind
+    case groupByNone
+    case groupByKind
+    case groupByDateAdded
     case cycleLayout
     case cyclePane
     case swapPanes
@@ -98,6 +101,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case aiDedupe
     case aiAutoInbox
     case aiTimeline
+    case tidyDownloads
 }
 
 /// 快捷键预设方案（Gotoo 默认 vs Finder 兼容）。
@@ -576,6 +580,24 @@ public enum ShortcutRegistry {
             defaultBinding: KeyBinding(key: "g", modifiers: [.control, .command])
         ),
         ShortcutDescriptor(
+            action: .groupByNone,
+            title: GotooL10n.text("shortcuts.action.groupByNone", defaultValue: "Group by None"),
+            category: catSort,
+            defaultBinding: KeyBinding(key: "0", modifiers: [.control, .option, .command])
+        ),
+        ShortcutDescriptor(
+            action: .groupByKind,
+            title: GotooL10n.text("shortcuts.action.groupByKind", defaultValue: "Group by Kind"),
+            category: catSort,
+            defaultBinding: KeyBinding(key: "1", modifiers: [.control, .option, .command])
+        ),
+        ShortcutDescriptor(
+            action: .groupByDateAdded,
+            title: GotooL10n.text("shortcuts.action.groupByDateAdded", defaultValue: "Group by Date Added"),
+            category: catSort,
+            defaultBinding: KeyBinding(key: "2", modifiers: [.control, .option, .command])
+        ),
+        ShortcutDescriptor(
             action: .cycleLayout,
             title: GotooL10n.text("shortcuts.action.cycleLayout", defaultValue: "Cycle Pane Layout"),
             category: catPanes,
@@ -842,6 +864,12 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.aiTimeline", defaultValue: "Activity Timeline (Time Travel)"),
             category: catAI,
             defaultBinding: KeyBinding(key: "t", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .tidyDownloads,
+            title: GotooL10n.text("shortcuts.action.tidyDownloads", defaultValue: "Tidy Downloads…"),
+            category: catAI,
+            defaultBinding: KeyBinding(key: "t", modifiers: [.command, .option, .shift])
         ),
     ]
 

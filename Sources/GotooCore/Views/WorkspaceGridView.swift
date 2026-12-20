@@ -400,6 +400,9 @@ public final class PaneView: GotooFocusableView {
     public var onRenamePaneTab: ((UUID, UUID, String?) -> Void)?
     public var onRequestRenamePaneTab: ((UUID, UUID) -> Void)?
     public var onSetPaneTabTint: ((UUID, UUID, TabTintColor?) -> Void)?
+    public var onDownloadsGroupBySelected: ((UUID, GroupByKey) -> Void)?
+    public var onDownloadsTidyRequested: ((UUID) -> Void)?
+    public var onDownloadsTidyBarDismissed: ((UUID) -> Void)?
 
     public let paneTabStrip = PaneTabStripView(frame: .zero)
     public let header = PaneHeaderBar(frame: .zero)
@@ -627,6 +630,18 @@ public final class PaneView: GotooFocusableView {
         browserView.onSaveSmartFolderRequested = { [weak self] in
             guard let self else { return }
             self.onSaveSmartFolderRequested?(self.paneID)
+        }
+        browserView.onDownloadsGroupBySelected = { [weak self] groupBy in
+            guard let self else { return }
+            self.onDownloadsGroupBySelected?(self.paneID, groupBy)
+        }
+        browserView.onDownloadsTidyRequested = { [weak self] in
+            guard let self else { return }
+            self.onDownloadsTidyRequested?(self.paneID)
+        }
+        browserView.onDownloadsTidyBarDismissed = { [weak self] in
+            guard let self else { return }
+            self.onDownloadsTidyBarDismissed?(self.paneID)
         }
         browserView.onRetryRemoteLoad = { [weak self] in
             guard let self else { return }
@@ -2779,6 +2794,15 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             self?.paneActionProxy?.onSearchFilterMatchContentChanged?(pid, matchContent)
         }
         pv.onSaveSmartFolderRequested = { [weak self] pid in self?.paneActionProxy?.onSaveSmartFolderRequested?(pid) }
+        pv.onDownloadsGroupBySelected = { [weak self] pid, groupBy in
+            self?.paneActionProxy?.onDownloadsGroupBySelected?(pid, groupBy)
+        }
+        pv.onDownloadsTidyRequested = { [weak self] pid in
+            self?.paneActionProxy?.onDownloadsTidyRequested?(pid)
+        }
+        pv.onDownloadsTidyBarDismissed = { [weak self] pid in
+            self?.paneActionProxy?.onDownloadsTidyBarDismissed?(pid)
+        }
         pv.onRetryRemoteLoad = { [weak self] pid in self?.paneActionProxy?.onRetryRemoteLoad?(pid) }
         pv.onReconnectRemote = { [weak self] pid in self?.paneActionProxy?.onReconnectRemote?(pid) }
         pv.onLoadStateAction = { [weak self] pid, action in self?.paneActionProxy?.onLoadStateAction?(pid, action) }
@@ -2865,6 +2889,9 @@ public final class PaneViewActionProxy {
     public var onSearchFilterMatchContentChanged: ((UUID, Bool) -> Void)?
     public var onSearchFilterMenuDidClose: ((UUID) -> Void)?
     public var onSaveSmartFolderRequested: ((UUID) -> Void)?
+    public var onDownloadsGroupBySelected: ((UUID, GroupByKey) -> Void)?
+    public var onDownloadsTidyRequested: ((UUID) -> Void)?
+    public var onDownloadsTidyBarDismissed: ((UUID) -> Void)?
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
     public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?

@@ -86,6 +86,7 @@ public final class FileContextMenu: NSObject {
         case detachPaneToNewWindow
         case closePane
         case aiOrganizeFolder
+        case tidyDownloads
         case aiFindSimilar
         case aiDedupeStudio
         case aiSemanticRename
@@ -911,6 +912,13 @@ public final class FileContextMenu: NSObject {
             )
             add(
                 aiSub,
+                GotooL10n.text("contextMenu.tidyDownloads", defaultValue: "Tidy Downloads…"),
+                #selector(actTidyDownloads),
+                enabled: enabled,
+                actionID: .tidyDownloads
+            )
+            add(
+                aiSub,
                 GotooL10n.text("contextMenu.aiDedupeStudio", defaultValue: "Visual & Byte Dedupe Studio…"),
                 #selector(actAIDedupe),
                 enabled: enabled,
@@ -1281,7 +1289,12 @@ public final class FileContextMenu: NSObject {
             gi.target = self
             gi.representedObject = g.rawValue
             gi.image = NSImage(systemSymbolName: g.symbolName, accessibilityDescription: g.localizedTitle)
-            if g == .kind { gi.applyShortcut(.toggleGroupByKind) }
+            switch g {
+            case .none: gi.applyShortcut(.groupByNone)
+            case .kind: gi.applyShortcut(.groupByKind)
+            case .dateAdded: gi.applyShortcut(.groupByDateAdded)
+            default: break
+            }
             if g == currentGroup { gi.state = .on }
             groupSub.addItem(gi)
         }
@@ -1552,6 +1565,7 @@ public final class FileContextMenu: NSObject {
         )
     }
     @objc private func actAIOrganize() { onAction?(.aiOrganizeFolder) }
+    @objc private func actTidyDownloads() { onAction?(.tidyDownloads) }
     @objc private func actAIFindSimilar() { onAction?(.aiFindSimilar) }
     @objc private func actAIDedupe() { onAction?(.aiDedupeStudio) }
     @objc private func actAISemanticRename() { onAction?(.aiSemanticRename) }
