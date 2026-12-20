@@ -3036,7 +3036,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         if let maxID = maximizedPaneID, let maxView = paneViews[maxID] {
             maxView.frame = gridFrame
             maxView.autoresizingMask = [.width, .height]
-            addSubview(maxView)
+            addSubview(maxView, positioned: .below, relativeTo: dualPaneHintFooter)
             ensureDockOverlayTopmost()
             return
         }
@@ -3056,7 +3056,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             if let first = orderedViews.first {
                 first.frame = gridFrame
                 first.autoresizingMask = [.width, .height]
-                addSubview(first)
+                addSubview(first, positioned: .below, relativeTo: dualPaneHintFooter)
             }
 
         case .vertical:
@@ -3070,7 +3070,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             split.addArrangedSubview(orderedViews[1])
             split.frame = gridFrame
             split.autoresizingMask = [.width, .height]
-            addSubview(split)
+            addSubview(split, positioned: .below, relativeTo: dualPaneHintFooter)
             rootSplit = split
             needsInitialDividerBalance = true
             split.adjustSubviews()
@@ -3087,7 +3087,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             split.addArrangedSubview(orderedViews[1])
             split.frame = gridFrame
             split.autoresizingMask = [.width, .height]
-            addSubview(split)
+            addSubview(split, positioned: .below, relativeTo: dualPaneHintFooter)
             rootSplit = split
             needsInitialDividerBalance = true
             split.adjustSubviews()
@@ -3113,7 +3113,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             outer.addArrangedSubview(right)
             outer.frame = gridFrame
             outer.autoresizingMask = [.width, .height]
-            addSubview(outer)
+            addSubview(outer, positioned: .below, relativeTo: dualPaneHintFooter)
 
             rootSplit = outer
             secondarySplits = [right]
@@ -3143,7 +3143,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             outer.addArrangedSubview(orderedViews[2])
             outer.frame = gridFrame
             outer.autoresizingMask = [.width, .height]
-            addSubview(outer)
+            addSubview(outer, positioned: .below, relativeTo: dualPaneHintFooter)
 
             rootSplit = outer
             secondarySplits = [left]
@@ -3173,7 +3173,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             outer.addArrangedSubview(bottom)
             outer.frame = gridFrame
             outer.autoresizingMask = [.width, .height]
-            addSubview(outer)
+            addSubview(outer, positioned: .below, relativeTo: dualPaneHintFooter)
 
             rootSplit = outer
             secondarySplits = [bottom]
@@ -3203,7 +3203,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             outer.addArrangedSubview(orderedViews[2])
             outer.frame = gridFrame
             outer.autoresizingMask = [.width, .height]
-            addSubview(outer)
+            addSubview(outer, positioned: .below, relativeTo: dualPaneHintFooter)
 
             rootSplit = outer
             secondarySplits = [top]
@@ -3237,7 +3237,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             outer.addArrangedSubview(bottom)
             outer.frame = gridFrame
             outer.autoresizingMask = [.width, .height]
-            addSubview(outer)
+            addSubview(outer, positioned: .below, relativeTo: dualPaneHintFooter)
 
             rootSplit = outer
             secondarySplits = [top, bottom]
@@ -3263,7 +3263,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         }
         rootView.frame = gridFrame
         rootView.autoresizingMask = [.width, .height]
-        addSubview(rootView)
+        addSubview(rootView, positioned: .below, relativeTo: dualPaneHintFooter)
 
         if let split = rootView as? GotooCanvasSplitView {
             rootSplit = split

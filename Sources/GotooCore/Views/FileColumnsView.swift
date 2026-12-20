@@ -1069,7 +1069,6 @@ public final class FileColumnsView: NSView {
             selectionLoadTask = nil
             showPreviewColumn(for: entry)
             updateActiveColumnFlags()
-            for col in columnViews { col.refreshRowHighlights() }
         } else {
             loadToken &+= 1
             selectionLoadTask?.cancel()

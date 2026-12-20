@@ -4335,7 +4335,9 @@ struct GotooTests {
         grid.toggleMaximize(paneID: tab2T1B.panes[2].id)
         grid.sync(tab: tab2T1B, alwaysShowHeaders: false, hasSidebar: true, hasPreview: true)
         grid.layoutSubtreeIfNeeded()
-        let maximizedContentSubviews = grid.subviews.filter { $0 !== grid.dockOverlayViewForTesting }
+        let maximizedContentSubviews = grid.subviews.filter {
+            $0 !== grid.dockOverlayViewForTesting && $0 !== grid.dualPaneHintFooterForTesting
+        }
         #expect(maximizedContentSubviews.count == 1)
         #expect((maximizedContentSubviews.first as? PaneView)?.paneID == tab2T1B.panes[2].id)
 
