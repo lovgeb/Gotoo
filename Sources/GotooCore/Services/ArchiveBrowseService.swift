@@ -2982,41 +2982,35 @@ public enum ArchiveBrowseService {
 public final class ArchivePreviewCache: @unchecked Sendable {
     public static let shared = ArchivePreviewCache()
 
-    private struct CacheKey: Hashable {
+    private struct CacheKey: Hashable, Sendable {
         let archivePath: String
         let archiveMTime: Int64
         let archiveSize: Int64
         let internalPath: String
     }
 
-    private struct CacheRecord {
-        let fileURL: URL
-        let sessionID: UUID
-        let byteSize: Int64
-        var lastAccess: Date
-    }
+    private let storage: SessionDiskLRUCache<CacheKey>
 
-    private let lock = NSLock()
-    public let rootDirectory: URL
-    public let maxCacheBytes: Int64
-    private var records: [CacheKey: CacheRecord] = [:]
+    public var rootDirectory: URL { storage.rootDirectory }
+    public var maxCacheBytes: Int64 { storage.maxCacheBytes }
 
     public init(
         rootDirectory: URL? = nil,
         maxCacheBytes: Int64 = 256 * 1024 * 1024
     ) {
-        self.rootDirectory =
+        let resolvedRoot =
             rootDirectory
             ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-archive-cache-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
-        self.maxCacheBytes = max(1024 * 1024, maxCacheBytes)
+        self.storage = SessionDiskLRUCache(
+            rootDirectory: resolvedRoot,
+            maxCacheBytes: maxCacheBytes,
+            minCacheBytes: 1024 * 1024,
+            evictedFileCleanup: .removeFileOnly
+        )
     }
 
-    public var currentTotalBytes: Int64 {
-        lock.withLock {
-            records.values.reduce(0) { $0 + $1.byteSize }
-        }
-    }
+    public var currentTotalBytes: Int64 { storage.currentTotalBytes }
 
     private static func archiveFingerprint(for archiveURL: URL) -> (path: String, mtime: Int64, size: Int64) {
         let std = archiveURL.standardizedFileURL
@@ -3030,16 +3024,7 @@ public final class ArchivePreviewCache: @unchecked Sendable {
         guard let safe = ArchiveBrowseService.sanitizeRelativePath(entryPath) else { return nil }
         let fp = Self.archiveFingerprint(for: archiveURL)
         let key = CacheKey(archivePath: fp.path, archiveMTime: fp.mtime, archiveSize: fp.size, internalPath: safe)
-        return lock.withLock {
-            guard var rec = records[key] else { return nil }
-            if FileManager.default.fileExists(atPath: rec.fileURL.path) {
-                rec.lastAccess = Date()
-                records[key] = rec
-                return rec.fileURL
-            }
-            records.removeValue(forKey: key)
-            return nil
-        }
+        return storage.cachedFileURL(for: key)
     }
 
     public func materializeAsync(
@@ -3084,53 +3069,16 @@ public final class ArchivePreviewCache: @unchecked Sendable {
                 return .failure(FileOpError(message: "解压后未找到目标文件：\(safe)"))
             }
             let size = Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-            let evictedURLs: [URL] = lock.withLock {
-                records[key] = CacheRecord(
-                    fileURL: fileURL,
-                    sessionID: sessionID,
-                    byteSize: max(0, size),
-                    lastAccess: Date()
-                )
-                return enforceCapLocked(preserving: key)
-            }
-            for oldURL in evictedURLs {
-                try? FileManager.default.removeItem(at: oldURL)
-            }
+            storage.insert(key: key, fileURL: fileURL, sessionID: sessionID, byteSize: size)
             return .success(fileURL)
         }
     }
 
     public func evictSession(_ sessionID: UUID) {
-        let sessionDir = rootDirectory.appendingPathComponent(sessionID.uuidString, isDirectory: true)
-        lock.withLock {
-            records = records.filter { $0.value.sessionID != sessionID }
-        }
-        try? FileManager.default.removeItem(at: sessionDir)
+        storage.evictSession(sessionID)
     }
 
     public func clearAll() {
-        lock.withLock {
-            records.removeAll()
-        }
-        try? FileManager.default.removeItem(at: rootDirectory)
-    }
-
-    private func enforceCapLocked(preserving keepKey: CacheKey) -> [URL] {
-        var total = records.values.reduce(Int64(0)) { $0 + $1.byteSize }
-        guard total > maxCacheBytes else { return [] }
-        let sortedKeys =
-            records
-            .filter { $0.key != keepKey }
-            .sorted { $0.value.lastAccess < $1.value.lastAccess }
-            .map(\.key)
-        var evicted: [URL] = []
-        for k in sortedKeys {
-            guard total > maxCacheBytes else { break }
-            if let removed = records.removeValue(forKey: k) {
-                total -= removed.byteSize
-                evicted.append(removed.fileURL)
-            }
-        }
-        return evicted
+        storage.clearAll()
     }
 }
