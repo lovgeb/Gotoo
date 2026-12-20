@@ -1174,6 +1174,26 @@ public enum SearchService {
         }
     }
 
+    /// Returns protocol-aware bounded worker limits for concurrent remote directory traversal.
+    public static func defaultRemoteSearchConcurrency(for kind: ServerProtocolKind) -> Int {
+        switch kind {
+        case .webdav:
+            return 4
+        case .sftp:
+            return 3
+        case .ftp:
+            return 2
+        case .ssh, .smb:
+            return 1
+        }
+    }
+
+    private struct RemoteListingTaskResult: Sendable {
+        let dirPath: String
+        let depth: Int
+        let listing: Result<[FileEntry], FileOpError>
+    }
+
     /// 可取消的远程 SFTP / WebDAV 递归目录搜索，完整支持 `SearchQuery` 结构化语法。
     public static func searchRemoteDirectory(
         config: ServerConnectionConfig,
@@ -1183,8 +1203,9 @@ public enum SearchService {
         tailscaleRoute: TailscaleDialRoute? = nil,
         maxDepth: Int = 4,
         limit: Int = 300,
+        maxConcurrency: Int? = nil,
         isCancelled: @Sendable @escaping () -> Bool,
-        listDirectory: RemoteDirectoryLister = defaultRemoteDirectoryLister
+        listDirectory: @escaping RemoteDirectoryLister = defaultRemoteDirectoryLister
     ) async -> Result<[FileEntry], FileOpError> {
         let res = await searchRemoteDirectoryPage(
             config: config,
@@ -1194,6 +1215,7 @@ public enum SearchService {
             tailscaleRoute: tailscaleRoute,
             maxDepth: maxDepth,
             limit: limit,
+            maxConcurrency: maxConcurrency,
             isCancelled: isCancelled,
             listDirectory: listDirectory
         )
@@ -1209,62 +1231,163 @@ public enum SearchService {
         tailscaleRoute: TailscaleDialRoute? = nil,
         maxDepth: Int = 4,
         limit: Int = 300,
+        maxConcurrency: Int? = nil,
         isCancelled: @Sendable @escaping () -> Bool,
-        listDirectory: RemoteDirectoryLister = defaultRemoteDirectoryLister
+        listDirectory: @escaping RemoteDirectoryLister = defaultRemoteDirectoryLister
     ) async -> Result<SearchResultPage, FileOpError> {
         let normalizedRoot = normalizeRemotePath(rootPath)
+        let workerLimit = max(1, maxConcurrency ?? defaultRemoteSearchConcurrency(for: config.kind))
         var results: [FileEntry] = []
         var visitedPaths = Set<String>([normalizedRoot])
-        var queue: [(path: String, depth: Int)] = [(normalizedRoot, 0)]
+        var queue: [(path: String, depth: Int)] = []
+        var headIndex = 0
         let searchNow = Date()
         var firstError: FileOpError?
         var succeededAtLeastOnce = false
         var reachedLimit = false
         var reachedDepthLimit = false
 
-        while !queue.isEmpty {
-            if isCancelled() || Task.isCancelled {
-                break
+        func processEntries(_ entries: [FileEntry], dirPath: String, depth: Int) {
+            for entry in entries {
+                if isCancelled() || Task.isCancelled {
+                    break
+                }
+                if results.count >= limit {
+                    reachedLimit = true
+                    break
+                }
+                if query.matches(entry, now: searchNow) {
+                    results.append(entry)
+                }
+                if entry.isDirectory && !entry.isPackage {
+                    let childPath = remotePathForEntry(entry, parentPath: dirPath)
+                    if depth < maxDepth {
+                        if visitedPaths.insert(childPath).inserted {
+                            queue.append((childPath, depth + 1))
+                        }
+                    } else if !visitedPaths.contains(childPath) {
+                        reachedDepthLimit = true
+                    }
+                }
             }
-            if results.count >= limit {
-                reachedLimit = true
-                break
-            }
-            let (dirPath, depth) = queue.removeFirst()
-            let listing = await listDirectory(config, dirPath, password, tailscaleRoute)
-            if isCancelled() || Task.isCancelled {
-                break
-            }
+        }
 
-            switch listing {
+        if isCancelled() || Task.isCancelled {
+            return .success(
+                SearchResultPage(
+                    entries: results,
+                    isTruncated: false,
+                    totalAvailableCount: nil,
+                    reachedLimit: false,
+                    reachedDepthLimit: false
+                )
+            )
+        }
+        if results.count >= limit {
+            return .success(
+                SearchResultPage(
+                    entries: results,
+                    isTruncated: true,
+                    totalAvailableCount: nil,
+                    reachedLimit: true,
+                    reachedDepthLimit: false
+                )
+            )
+        }
+
+        // List depth 0 first so root errors fail immediately and SFTP ControlMaster warms up before fan-out.
+        let rootListing = await listDirectory(config, normalizedRoot, password, tailscaleRoute)
+        if !isCancelled() && !Task.isCancelled {
+            switch rootListing {
             case .failure(let err):
-                if firstError == nil {
-                    firstError = err
-                }
-                if !succeededAtLeastOnce && depth == 0 {
-                    return .failure(err)
-                }
+                return .failure(err)
             case .success(let entries):
                 succeededAtLeastOnce = true
-                for entry in entries {
-                    if isCancelled() || Task.isCancelled {
-                        break
-                    }
-                    if results.count >= limit {
-                        reachedLimit = true
-                        break
-                    }
-                    if query.matches(entry, now: searchNow) {
-                        results.append(entry)
-                    }
-                    if entry.isDirectory && !entry.isPackage {
-                        let childPath = remotePathForEntry(entry, parentPath: dirPath)
-                        if depth < maxDepth {
-                            if visitedPaths.insert(childPath).inserted {
-                                queue.append((childPath, depth + 1))
+                processEntries(entries, dirPath: normalizedRoot, depth: 0)
+            }
+        }
+
+        if !reachedLimit && headIndex < queue.count && !isCancelled() && !Task.isCancelled {
+            if results.count >= limit {
+                reachedLimit = true
+            } else {
+                await withTaskGroup(of: RemoteListingTaskResult.self) { group in
+                    var inFlight = 0
+
+                    while true {
+                        while inFlight < workerLimit,
+                            headIndex < queue.count,
+                            !reachedLimit,
+                            results.count < limit,
+                            !isCancelled(),
+                            !Task.isCancelled
+                        {
+                            let next = queue[headIndex]
+                            headIndex += 1
+                            if headIndex >= 256 && headIndex * 2 >= queue.count {
+                                queue.removeFirst(headIndex)
+                                headIndex = 0
                             }
-                        } else if !visitedPaths.contains(childPath) {
-                            reachedDepthLimit = true
+                            inFlight += 1
+                            group.addTask {
+                                if isCancelled() || Task.isCancelled {
+                                    return RemoteListingTaskResult(
+                                        dirPath: next.path,
+                                        depth: next.depth,
+                                        listing: .success([])
+                                    )
+                                }
+                                let listing = await listDirectory(config, next.path, password, tailscaleRoute)
+                                return RemoteListingTaskResult(
+                                    dirPath: next.path,
+                                    depth: next.depth,
+                                    listing: listing
+                                )
+                            }
+                        }
+
+                        guard let taskResult = await group.next() else {
+                            break
+                        }
+                        inFlight -= 1
+
+                        if isCancelled() || Task.isCancelled {
+                            group.cancelAll()
+                            break
+                        }
+
+                        if results.count >= limit {
+                            reachedLimit = true
+                            group.cancelAll()
+                            break
+                        }
+
+                        switch taskResult.listing {
+                        case .failure(let err):
+                            if firstError == nil {
+                                firstError = err
+                            }
+                        case .success(let entries):
+                            succeededAtLeastOnce = true
+                            processEntries(entries, dirPath: taskResult.dirPath, depth: taskResult.depth)
+                        }
+
+                        if isCancelled() || Task.isCancelled {
+                            group.cancelAll()
+                            break
+                        }
+
+                        if reachedLimit {
+                            group.cancelAll()
+                            break
+                        }
+
+                        if results.count >= limit {
+                            if headIndex < queue.count || inFlight > 0 {
+                                reachedLimit = true
+                            }
+                            group.cancelAll()
+                            break
                         }
                     }
                 }
