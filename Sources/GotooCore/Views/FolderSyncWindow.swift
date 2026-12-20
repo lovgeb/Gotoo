@@ -788,11 +788,39 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
     @objc private func retryFailedClicked() {
         guard !failedItemsForRetry.isEmpty else { return }
-        executeSync(items: failedItemsForRetry)
+        confirmAndExecuteSync(items: failedItemsForRetry)
     }
 
-    public func applyExecutionResultForTesting(_ result: FolderSyncExecutionResult, executedItems: [FolderSyncItem] = []) {
-        handleExecutionResult(result, executedItems: executedItems, triggerRescan: false)
+    public func applyExecutionResultForTesting(
+        _ result: FolderSyncExecutionResult,
+        executedItems: [FolderSyncItem] = [],
+        triggerRescan: Bool = false
+    ) {
+        handleExecutionResult(result, executedItems: executedItems, triggerRescan: triggerRescan)
+    }
+
+    func setItemsForTesting(_ newItems: [FolderSyncItem]) {
+        items = newItems
+        tableView.reloadData()
+        updateSummary(announce: false)
+    }
+
+    func rowActionTitlesForTesting(at row: Int) -> [String] {
+        guard let cell = tableView(tableView, viewFor: nil, row: row) as? FolderSyncRowCell else {
+            return []
+        }
+        return cell.actionTitlesForTesting
+    }
+
+    @discardableResult
+    func triggerExecuteForTesting() async -> Bool {
+        await confirmAndExecuteSyncAndWaitForTesting(items: items)
+    }
+
+    @discardableResult
+    func triggerRetryFailedForTesting() async -> Bool {
+        guard !failedItemsForRetry.isEmpty else { return false }
+        return await confirmAndExecuteSyncAndWaitForTesting(items: failedItemsForRetry)
     }
 
     public func reloadPresets() {
@@ -1100,8 +1128,119 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         updateSummary()
     }
 
+    private struct PermanentDeletionSummary {
+        let endpointNames: [String]
+        let relativePaths: [String]
+    }
+
+    private func permanentDeletionSummary(for candidateItems: [FolderSyncItem]) -> PermanentDeletionSummary? {
+        var paths: [String] = []
+        var includesLeft = false
+        var includesRight = false
+        for item in candidateItems where item.isIncluded {
+            switch item.action {
+            case .trashLeft where leftEndpoint.deletionBehavior == .permanentDelete:
+                includesLeft = true
+                paths.append(item.relativePath)
+            case .trashRight where rightEndpoint.deletionBehavior == .permanentDelete:
+                includesRight = true
+                paths.append(item.relativePath)
+            default:
+                break
+            }
+        }
+        guard !paths.isEmpty else { return nil }
+        var endpointNames: [String] = []
+        if includesLeft {
+            endpointNames.append(leftEndpoint.displayName)
+        }
+        if includesRight {
+            endpointNames.append(rightEndpoint.displayName)
+        }
+        return PermanentDeletionSummary(endpointNames: endpointNames, relativePaths: paths)
+    }
+
+    private func confirmPermanentDeletions(_ summary: PermanentDeletionSummary) async -> Bool {
+        let totalCount = summary.relativePaths.count
+        let endpointText = summary.endpointNames.joined(separator: ", ")
+        let samplePaths = summary.relativePaths.prefix(5).joined(separator: "\n")
+        let title: String
+        if totalCount == 1 {
+            title = GotooL10n.text(
+                "folderSync.confirmPermanentDelete.title.single",
+                defaultValue: "Permanently delete 1 remote file?"
+            )
+        } else {
+            title = String(
+                format: GotooL10n.text(
+                    "folderSync.confirmPermanentDelete.title.multiple",
+                    defaultValue: "Permanently delete %d remote files?"
+                ),
+                totalCount
+            )
+        }
+        let message: String
+        if totalCount <= 5 {
+            message = String(
+                format: GotooL10n.text(
+                    "folderSync.confirmPermanentDelete.message",
+                    defaultValue: "This will permanently delete %1$d file(s) from %2$@ without moving them to Trash:\n\n%3$@"
+                ),
+                totalCount,
+                endpointText,
+                samplePaths
+            )
+        } else {
+            message = String(
+                format: GotooL10n.text(
+                    "folderSync.confirmPermanentDelete.message.truncated",
+                    defaultValue: "This will permanently delete %1$d file(s) from %2$@ without moving them to Trash:\n\n%3$@\n… and %4$d more"
+                ),
+                totalCount,
+                endpointText,
+                samplePaths,
+                totalCount - 5
+            )
+        }
+        return await WindowSheetCoordinator.confirm(
+            in: window,
+            title: title,
+            message: message,
+            confirmTitle: GotooL10n.text(
+                "folderSync.confirmPermanentDelete.confirmButton",
+                defaultValue: "Permanently Delete"
+            ),
+            cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            style: .warning,
+            isDestructive: true
+        )
+    }
+
+    private func confirmAndExecuteSync(items candidateItems: [FolderSyncItem]) {
+        guard let summary = permanentDeletionSummary(for: candidateItems) else {
+            executeSync(items: candidateItems)
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let confirmed = await self.confirmPermanentDeletions(summary)
+            guard confirmed else { return }
+            self.executeSync(items: candidateItems)
+        }
+    }
+
+    private func confirmAndExecuteSyncAndWaitForTesting(items candidateItems: [FolderSyncItem]) async -> Bool {
+        if let summary = permanentDeletionSummary(for: candidateItems) {
+            let confirmed = await confirmPermanentDeletions(summary)
+            guard confirmed else { return false }
+        }
+        executeSync(items: candidateItems)
+        await activeExecuteTask?.value
+        return true
+    }
+
     @objc private func executeClicked() {
-        executeSync(items: items)
+        confirmAndExecuteSync(items: items)
     }
 
     private func setProgressUI(active: Bool, lockEndpoints: Bool = false) {
@@ -1193,15 +1332,21 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     ) {
         operationBar.stop(hide: true)
         if result.cancelled {
+            let cancelSummary = "同步已取消（已完成 \(result.succeeded) 项）"
+            applyErrorDrawer(errors: [], failedItems: [], autoExpand: false)
             summaryLabel.setAccessibleStatus(
-                "同步已取消（已完成 \(result.succeeded) 项）",
+                cancelSummary,
                 priority: .medium,
                 channel: .folderSync,
                 service: announcementService,
                 element: window
             )
-            executeBtn.isEnabled = true
-            retryFailedBtn.isEnabled = !failedItemsForRetry.isEmpty
+            if triggerRescan {
+                rescan(preservingSummary: cancelSummary)
+            } else {
+                let activeCount = items.filter { $0.isIncluded && $0.action != .skip }.count
+                executeBtn.isEnabled = activeCount > 0
+            }
             return
         }
         let summaryText: String
@@ -1436,6 +1581,8 @@ extension FolderSyncWindowController: NSTableViewDataSource, NSTableViewDelegate
         cell.configure(
             item: item,
             theme: theme,
+            leftDeletionBehavior: leftEndpoint.deletionBehavior,
+            rightDeletionBehavior: rightEndpoint.deletionBehavior,
             isLastRow: row == items.count - 1,
             onToggle: { [weak self] on in
                 guard let self, self.items.indices.contains(row) else { return }
@@ -1549,9 +1696,13 @@ private final class FolderSyncRowCell: NSTableCellView {
         divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 12), height: 0.5)
     }
 
+    var actionTitlesForTesting: [String] { actionPop.items }
+
     func configure(
         item: FolderSyncItem,
         theme: ResolvedTheme,
+        leftDeletionBehavior: SyncEndpointDeletionBehavior,
+        rightDeletionBehavior: SyncEndpointDeletionBehavior,
         isLastRow: Bool,
         onToggle: @escaping (Bool) -> Void,
         onSelectAction: @escaping (FolderSyncAction) -> Void,
@@ -1585,7 +1736,12 @@ private final class FolderSyncRowCell: NSTableCellView {
         }
         statusBadge.configure(text: item.status.localizedTitle, tint: badgeColor)
 
-        actionPop.setCases(FolderSyncAction.allCases, selected: item.action, title: \.localizedTitle)
+        actionPop.setCases(FolderSyncAction.allCases, selected: item.action) { action in
+            action.localizedTitle(
+                leftDeletionBehavior: leftDeletionBehavior,
+                rightDeletionBehavior: rightDeletionBehavior
+            )
+        }
         GotooAccessibilityHelpers.associateLabel(pathLabel, with: actionPop, fallbackLabel: "\(item.relativePath) 同步操作")
         needsLayout = true
     }

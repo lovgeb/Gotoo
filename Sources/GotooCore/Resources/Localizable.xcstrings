@@ -6460,6 +6460,38 @@
         }
       }
     },
+    "enum.folderSyncAction.cloudTrashLeft": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Left to Cloud Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移左侧至云端回收站"
+          }
+        }
+      }
+    },
+    "enum.folderSyncAction.cloudTrashRight": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Right to Cloud Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移右侧至云端回收站"
+          }
+        }
+      }
+    },
     "enum.folderSyncAction.copyToLeft": {
       "localizations": {
         "en": {
@@ -6488,6 +6520,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "→ 复制到右"
+          }
+        }
+      }
+    },
+    "enum.folderSyncAction.permanentDeleteLeft": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permanently Delete Left"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永久删除左侧"
+          }
+        }
+      }
+    },
+    "enum.folderSyncAction.permanentDeleteRight": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permanently Delete Right"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永久删除右侧"
           }
         }
       }
@@ -10785,6 +10849,86 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在准备对比「%@」所需的文件…"
+          }
+        }
+      }
+    },
+    "folderSync.confirmPermanentDelete.confirmButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permanently Delete"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永久删除"
+          }
+        }
+      }
+    },
+    "folderSync.confirmPermanentDelete.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This will permanently delete %1$d file(s) from %2$@ without moving them to Trash:\n\n%3$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将从 %2$@ 永久删除 %1$d 个文件，不会移至废纸篓：\n\n%3$@"
+          }
+        }
+      }
+    },
+    "folderSync.confirmPermanentDelete.message.truncated": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This will permanently delete %1$d file(s) from %2$@ without moving them to Trash:\n\n%3$@\n… and %4$d more"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将从 %2$@ 永久删除 %1$d 个文件，不会移至废纸篓：\n\n%3$@\n… 以及其余 %4$d 个文件"
+          }
+        }
+      }
+    },
+    "folderSync.confirmPermanentDelete.title.multiple": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permanently delete %d remote files?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永久删除 %d 个远程文件？"
+          }
+        }
+      }
+    },
+    "folderSync.confirmPermanentDelete.title.single": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permanently delete 1 remote file?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永久删除 1 个远程文件？"
           }
         }
       }
