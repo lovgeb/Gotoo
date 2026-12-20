@@ -10,7 +10,12 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public var onSelectNode: ((SidebarNode) -> Void)?
     public var onSaveWorkspace: (() -> Void)?
     public var onDeleteWorkspace: ((UUID) -> Void)?
+    public var onCreateProjectHub: (() -> Void)?
+    public var onRenameProjectHub: ((UUID) -> Void)?
+    public var onDeleteProjectHub: ((UUID) -> Void)?
+    public var onDropToProjectHub: ((UUID, [URL]) -> Void)?
     public var onRemoveBookmark: ((UUID) -> Void)?
+    public var onToggleBookmarkStar: ((UUID) -> Void)?
     public var onAddBookmarkPath: ((URL) -> Void)?
     public var onRenameSmartFolder: ((UUID) -> Void)?
     public var onEditSmartFolder: ((UUID) -> Void)?
@@ -417,7 +422,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             else { return }
             self.activateNode(node)
         }
-        outline.registerForDraggedTypes([.fileURL])
+        outline.registerForDraggedTypes(FileDragDrop.acceptedBookmarkAndHubDraggedTypes)
         outline.springLoadingDestination = springLoadingBridge
         outline.menu = NSMenu()
         outline.menu?.delegate = self
@@ -1931,8 +1936,33 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
     public func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int)
         -> NSDragOperation
     {
+        guard let node = item as? SidebarNode else {
+            return []
+        }
+        if node.kind == .projectHub {
+            let dropped = FileDragDrop.droppedURLsIncludingWeb(from: info)
+            guard !dropped.isEmpty else { return [] }
+            if index != NSOutlineViewDropOnItemIndex {
+                outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            }
+            return .link
+        }
+        if node.id == "sec-fav" {
+            let dropped = FileDragDrop.droppedURLsIncludingWeb(from: info)
+            let hasAcceptable = dropped.contains { url in
+                if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                    return true
+                }
+                return url.isFileURL && FileManager.default.fileExists(atPath: url.path)
+            }
+            guard hasAcceptable else { return [] }
+            if index != NSOutlineViewDropOnItemIndex {
+                outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            }
+            return .link
+        }
         let urls = FileDragDrop.fileURLs(from: info)
-        guard !urls.isEmpty, let node = item as? SidebarNode else {
+        guard !urls.isEmpty else {
             return []
         }
         if node.kind == .cloudAccount {
@@ -1956,17 +1986,6 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
             }
             return .move
         }
-        if node.id == "sec-fav" {
-            let hasDir = urls.contains { url in
-                var isDir: ObjCBool = false
-                return url.isFileURL && FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
-            }
-            guard hasDir else { return [] }
-            if index != NSOutlineViewDropOnItemIndex {
-                outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
-            }
-            return .link
-        }
         if node.kind == .location || node.kind == .bookmark || node.kind == .volume || node.kind == .cloud {
             guard let path = node.path else { return [] }
             let dest = URL(fileURLWithPath: path)
@@ -1981,22 +2000,34 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
     }
 
     public func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
+        guard let node = item as? SidebarNode else {
+            return false
+        }
+        if node.kind == .projectHub, let hubID = node.projectHubID {
+            let dropped = FileDragDrop.droppedURLsIncludingWeb(from: info)
+            guard !dropped.isEmpty else { return false }
+            onDropToProjectHub?(hubID, dropped)
+            return true
+        }
+        if node.id == "sec-fav" {
+            let dropped = FileDragDrop.droppedURLsIncludingWeb(from: info)
+            guard !dropped.isEmpty else { return false }
+            for u in dropped {
+                if let scheme = u.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                    onAddBookmarkPath?(u)
+                } else if u.isFileURL, FileManager.default.fileExists(atPath: u.path) {
+                    onAddBookmarkPath?(u)
+                }
+            }
+            return true
+        }
         let urls = FileDragDrop.fileURLs(from: info)
-        guard !urls.isEmpty, let node = item as? SidebarNode else {
+        guard !urls.isEmpty else {
             return false
         }
         if node.kind == .tag {
             guard urls.contains(where: \.isFileURL) else { return false }
             onDropFiles?(urls, node, true)
-            return true
-        }
-        if node.id == "sec-fav" {
-            for u in urls {
-                var isDir: ObjCBool = false
-                if FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir), isDir.boolValue {
-                    onAddBookmarkPath?(u)
-                }
-            }
             return true
         }
         if node.kind == .cloudAccount, let accountID = node.cloudAccountID {
@@ -2064,6 +2095,13 @@ extension SidebarView: NSMenuDelegate {
             )
             saveWs.target = self
             menu.addItem(saveWs)
+            let newHub = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.newProjectHubEllipsis", defaultValue: "New Project Hub…"),
+                action: #selector(ctxCreateProjectHub),
+                keyEquivalent: ""
+            )
+            newHub.target = self
+            menu.addItem(newHub)
             menu.addItem(.separator())
             menu.addItem(makeShowHiddenItemsMenuItem())
             if let restoreAll = makeUnhideAllMenuItem() {
@@ -2076,6 +2114,19 @@ extension SidebarView: NSMenuDelegate {
         switch node.kind {
         case .bookmark:
             if let bid = node.bookmarkID {
+                let starTitle =
+                    (node.bookmark?.isStarred == true)
+                    ? GotooL10n.text("sidebar.menu.unstarBookmark", defaultValue: "Remove Star")
+                    : GotooL10n.text("sidebar.menu.starBookmark", defaultValue: "Star Bookmark")
+                let starItem = NSMenuItem(
+                    title: starTitle,
+                    action: #selector(ctxToggleBookmarkStar(_:)),
+                    keyEquivalent: ""
+                )
+                starItem.target = self
+                starItem.representedObject = bid
+                menu.addItem(starItem)
+
                 let rm = NSMenuItem(
                     title: GotooL10n.text("sidebar.menu.removeBookmark", defaultValue: "Remove Bookmark"),
                     action: #selector(ctxRemoveBookmark(_:)),
@@ -2085,7 +2136,7 @@ extension SidebarView: NSMenuDelegate {
                 rm.representedObject = bid
                 menu.addItem(rm)
             }
-            if let path = node.path {
+            if node.bookmark?.isWebLink != true, let path = node.path {
                 let reveal = NSMenuItem(
                     title: GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"),
                     action: #selector(ctxRevealPath(_:)),
@@ -2094,6 +2145,26 @@ extension SidebarView: NSMenuDelegate {
                 reveal.target = self
                 reveal.representedObject = path
                 menu.addItem(reveal)
+            }
+        case .projectHub:
+            if let hubID = node.projectHubID {
+                let rename = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.renameEllipsis", defaultValue: "Rename…"),
+                    action: #selector(ctxRenameProjectHub(_:)),
+                    keyEquivalent: ""
+                )
+                rename.target = self
+                rename.representedObject = hubID
+                menu.addItem(rename)
+
+                let del = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.deleteProjectHub", defaultValue: "Delete Project Hub"),
+                    action: #selector(ctxDeleteProjectHub(_:)),
+                    keyEquivalent: ""
+                )
+                del.target = self
+                del.representedObject = hubID
+                menu.addItem(del)
             }
         case .workspace:
             if let wid = node.workspaceID {
@@ -2859,6 +2930,10 @@ extension SidebarView: NSMenuDelegate {
     @objc private func ctxAddCloudDrive() { onAddCloudDrive?() }
     @objc private func ctxAddServer() { onAddServer?() }
     @objc private func ctxSaveWorkspace() { onSaveWorkspace?() }
+    @objc private func ctxCreateProjectHub() { onCreateProjectHub?() }
+    @objc private func ctxRenameProjectHub(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRenameProjectHub?(id) } }
+    @objc private func ctxDeleteProjectHub(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteProjectHub?(id) } }
+    @objc private func ctxToggleBookmarkStar(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onToggleBookmarkStar?(id) } }
     @objc private func ctxRemoveBookmark(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRemoveBookmark?(id) } }
     @objc private func ctxDeleteWorkspace(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteWorkspace?(id) } }
     @objc private func ctxRenameSmartFolder(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRenameSmartFolder?(id) } }
@@ -3357,6 +3432,7 @@ public final class SidebarCellView: NSTableCellView {
         switch node.id {
         case "sec-tag": return "tag.fill"
         case "sec-fav": return "star.fill"
+        case "sec-hub": return "square.grid.2x2.fill"
         case "sec-ws": return "square.stack.3d.up.fill"
         case "sec-cloud": return "icloud.fill"
         case "sec-vol": return "internaldrive.fill"

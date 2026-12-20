@@ -411,6 +411,12 @@ public final class PaneView: GotooFocusableView {
     public var onBeginPaneTabDrag: ((UUID, UUID, Int, NSRect, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneTabDrag: ((NSPoint) -> Void)?
     public var onEndPaneTabDrag: ((NSPoint) -> Void)?
+    public var onOpenHubItem: ((UUID, ProjectHubItem) -> Void)?
+    public var onSelectHubItem: ((UUID, ProjectHubItem?) -> Void)?
+    public var onDropURLsToHub: ((UUID, [URL]) -> Void)?
+    public var onRemoveHubItem: ((UUID, UUID) -> Void)?
+    public var onToggleHubItemStar: ((UUID, UUID) -> Void)?
+    public var onPasteLinkToHub: ((UUID) -> Void)?
 
     public let paneTabStrip = PaneTabStripView(frame: .zero)
     public let header = PaneHeaderBar(frame: .zero)
@@ -662,6 +668,30 @@ public final class PaneView: GotooFocusableView {
         browserView.onLoadStateAction = { [weak self] action in
             guard let self else { return }
             self.onLoadStateAction?(self.paneID, action)
+        }
+        browserView.onOpenHubItem = { [weak self] item in
+            guard let self else { return }
+            self.onOpenHubItem?(self.paneID, item)
+        }
+        browserView.onSelectHubItem = { [weak self] item in
+            guard let self else { return }
+            self.onSelectHubItem?(self.paneID, item)
+        }
+        browserView.onDropURLsToHub = { [weak self] hubID, urls in
+            guard let self else { return }
+            self.onDropURLsToHub?(self.paneID, hubID, urls)
+        }
+        browserView.onRemoveHubItem = { [weak self] itemID, hubID in
+            guard let self else { return }
+            self.onRemoveHubItem?(self.paneID, itemID, hubID)
+        }
+        browserView.onToggleHubItemStar = { [weak self] itemID, hubID in
+            guard let self else { return }
+            self.onToggleHubItemStar?(self.paneID, itemID, hubID)
+        }
+        browserView.onPasteLinkToHub = { [weak self] hubID in
+            guard let self else { return }
+            self.onPasteLinkToHub?(self.paneID, hubID)
         }
         browserView.onKeyViewLoopNeedsRebuild = { [weak self] in
             self?.onKeyViewLoopNeedsRebuild?()
@@ -2845,6 +2875,12 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onRetryRemoteLoad = { [weak self] pid in self?.paneActionProxy?.onRetryRemoteLoad?(pid) }
         pv.onReconnectRemote = { [weak self] pid in self?.paneActionProxy?.onReconnectRemote?(pid) }
         pv.onLoadStateAction = { [weak self] pid, action in self?.paneActionProxy?.onLoadStateAction?(pid, action) }
+        pv.onOpenHubItem = { [weak self] pid, item in self?.paneActionProxy?.onOpenHubItem?(pid, item) }
+        pv.onSelectHubItem = { [weak self] pid, item in self?.paneActionProxy?.onSelectHubItem?(pid, item) }
+        pv.onDropURLsToHub = { [weak self] pid, hubID, urls in self?.paneActionProxy?.onDropURLsToHub?(pid, hubID, urls) }
+        pv.onRemoveHubItem = { [weak self] pid, itemID, hubID in self?.paneActionProxy?.onRemoveHubItem?(pid, itemID, hubID) }
+        pv.onToggleHubItemStar = { [weak self] pid, itemID, hubID in self?.paneActionProxy?.onToggleHubItemStar?(pid, itemID, hubID) }
+        pv.onPasteLinkToHub = { [weak self] pid, hubID in self?.paneActionProxy?.onPasteLinkToHub?(pid, hubID) }
         pv.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
             self?.paneActionProxy?.onBeginPaneDrag?(pid, winPt, screenPt)
         }
@@ -2969,6 +3005,12 @@ public final class PaneViewActionProxy {
     public var onBeginPaneTabDrag: ((UUID, UUID, Int, NSRect, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneTabDrag: ((NSPoint) -> Void)?
     public var onEndPaneTabDrag: ((NSPoint) -> Void)?
+    public var onOpenHubItem: ((UUID, ProjectHubItem) -> Void)?
+    public var onSelectHubItem: ((UUID, ProjectHubItem?) -> Void)?
+    public var onDropURLsToHub: ((UUID, [URL]) -> Void)?
+    public var onRemoveHubItem: ((UUID, UUID) -> Void)?
+    public var onToggleHubItemStar: ((UUID, UUID) -> Void)?
+    public var onPasteLinkToHub: ((UUID) -> Void)?
 
     public init() {}
 }
