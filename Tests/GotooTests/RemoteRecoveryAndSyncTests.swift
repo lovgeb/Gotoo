@@ -1541,7 +1541,9 @@ extension RemoteRecoveryAndSyncTests {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-remote-sync-journal-\(UUID().uuidString)", isDirectory: true)
         let localDir = dir.appendingPathComponent("Local", isDirectory: true)
+        let trashDir = dir.appendingPathComponent("MockTrash", isDirectory: true)
         try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: trashDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let overwriteURL = localDir.appendingPathComponent("overwrite.txt")
@@ -1554,8 +1556,20 @@ extension RemoteRecoveryAndSyncTests {
             ofItemAtPath: overwriteURL.path
         )
 
+        let trashToTemp: @Sendable (URL) throws -> URL? = { url in
+            let dst = trashDir.appendingPathComponent("\(UUID().uuidString)-\(url.lastPathComponent)")
+            try FileManager.default.moveItem(at: url, to: dst)
+            return dst
+        }
+
         let now = Date()
-        let local = LocalSyncEndpoint(rootURL: localDir)
+        let local = LocalSyncEndpoint(
+            rootURL: localDir,
+            fileOps: LocalFileOperations(
+                trashItem: trashToTemp,
+                moveItem: LocalFileOperations.live.moveItem
+            )
+        )
         let remote = InMemorySyncEndpoint(
             name: "RemoteWebDAV",
             path: "webdav://remote",
@@ -1573,7 +1587,12 @@ extension RemoteRecoveryAndSyncTests {
         #expect(items.count == 3)
 
         let db = try SQLiteDatabase(url: dir.appendingPathComponent("remote_sync_journal.sqlite"))
-        let journal = TransactionJournal(database: db)
+        let journal = TransactionJournal(
+            database: db,
+            trashItemHandler: { url in
+                _ = try trashToTemp(url)
+            }
+        )
         let result = await FolderSyncService.execute(
             items: items,
             left: local,

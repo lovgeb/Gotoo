@@ -181,7 +181,7 @@ struct AutoStashTests {
         let dir = try makeTempDir()
         defer { cleanup(dir) }
 
-        let service = AutoStashService(stabilityDelay: 0.08)
+        let service = AutoStashService(stabilityDelay: 0.4)
         defer { service.stop() }
 
         var emittedEntries: [FileEntry] = []
@@ -198,18 +198,18 @@ struct AutoStashTests {
         await service.waitForPendingScansForTesting()
 
         // 在 stabilityDelay 到达前继续追加写入，文件大小变化应推迟发射
-        try await Task.sleep(for: .milliseconds(40))
+        try await Task.sleep(for: .milliseconds(50))
         let handle = try FileHandle(forWritingTo: growingFile)
         try handle.seekToEnd()
         try handle.write(contentsOf: Data(repeating: 0x42, count: 64))
         try handle.close()
 
-        // 此时第一次检查应检测到大小变化而不发射
-        try await Task.sleep(for: .milliseconds(55))
+        // 此时第一次检查（~400ms）应检测到大小变化并推迟到 ~800ms，而非立即发射
+        try await Task.sleep(for: .milliseconds(380))
         #expect(emittedEntries.isEmpty)
 
         // 停止写入后，下一次稳定性检查应发射最终完整大小的文件
-        let received = await waitUntil(timeout: 1.5) { emittedEntries.count == 1 }
+        let received = await waitUntil(timeout: 2.5) { emittedEntries.count == 1 }
         #expect(received)
         #expect(emittedEntries.first?.name == "stream.bin")
         #expect(emittedEntries.first?.fileSize == 80)

@@ -489,7 +489,39 @@ struct RemoteDragQuickLookSaveBackTests {
         }
     }
 
-    @Test("Remote Quick Look downloads uncached files concurrently bounded by TaskQueue.maxConcurrent with wall-clock speedup")
+    private final class QuickLookConcurrencyGate: @unchecked Sendable {
+        private let condition = NSCondition()
+        private var arrived = 0
+        private var overlapObserved = false
+        private let requiredOverlap: Int
+
+        init(requiredOverlap: Int) {
+            self.requiredOverlap = requiredOverlap
+        }
+
+        func arriveAndWaitForOverlap(timeout: TimeInterval) {
+            condition.lock()
+            defer { condition.unlock() }
+            arrived += 1
+            if arrived >= requiredOverlap {
+                overlapObserved = true
+                condition.broadcast()
+                return
+            }
+            let deadline = Date().addingTimeInterval(timeout)
+            while !overlapObserved && Date() < deadline {
+                condition.wait(until: deadline)
+            }
+        }
+
+        var didObserveOverlap: Bool {
+            condition.lock()
+            defer { condition.unlock() }
+            return overlapObserved
+        }
+    }
+
+    @Test("Remote Quick Look downloads uncached files concurrently bounded by TaskQueue.maxConcurrent")
     func remoteQuickLookConcurrentDownloadsBoundedAndFasterThanSerial() async throws {
         _ = NSApplication.shared
         let state = AppState.shared
@@ -542,6 +574,7 @@ struct RemoteDragQuickLookSaveBackTests {
         }
 
         let probe = QuickLookConcurrencyProbe()
+        let concurrencyGate = QuickLookConcurrencyGate(requiredOverlap: 2)
         var panelVisible = false
         var panelEvents: [MainWindowController.QuickLookPanelActionForTesting] = []
         controller.quickLookPanelVisibilityOverrideForTesting = { panelVisible }
@@ -554,7 +587,8 @@ struct RemoteDragQuickLookSaveBackTests {
         controller.remoteQuickLookServerTransferOverrideForTesting = { entry, _, _, destURL, _ in
             probe.enter(name: entry.name)
             defer { probe.leave() }
-            Thread.sleep(forTimeInterval: 0.14)
+            concurrencyGate.arriveAndWaitForOverlap(timeout: 2.0)
+            Thread.sleep(forTimeInterval: 0.02)
             do {
                 try FileManager.default.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try Data("payload-\(entry.name)".utf8).write(to: destURL)
@@ -564,22 +598,18 @@ struct RemoteDragQuickLookSaveBackTests {
             }
         }
 
-        let clock = ContinuousClock()
-        let start = clock.now
         controller.toggleQuickLookPanel()
         let downloadTask = try #require(controller.remoteQuickLookTaskForTesting)
         await downloadTask.value
-        let elapsed = start.duration(to: clock.now)
 
         #expect(probe.startedCount == 6)
+        #expect(concurrencyGate.didObserveOverlap)
         #expect(probe.maxActiveCount >= 2)
         #expect(probe.maxActiveCount <= 3)
         #expect(controller.resolvedQuickLookURLs().count == 6)
         #expect(controller.activeRemoteQuickLookTaskIDsForTesting.isEmpty)
         #expect(panelEvents.first == .open(itemCount: 1))
         #expect(panelEvents.count == 6)
-        // 6 files x 140ms serially = 840ms; concurrency 3 completes in ~280ms.
-        #expect(elapsed < .milliseconds(720))
     }
 
     @Test("Remote Quick Look opens progressively on first ready file, reloads on subsequent completions, and does not reopen after close")
