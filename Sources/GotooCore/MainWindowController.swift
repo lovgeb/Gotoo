@@ -735,6 +735,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             task.cancel()
         }
         directoryLoadTaskByPane.removeAll()
+        spotlightSession.stop()
+        directorySearchCancellation?.cancel()
+        directorySearchCancellation = nil
+        directorySearchToken = UUID()
         for task in folderBriefTasks.values {
             task.cancel()
         }
@@ -2214,6 +2218,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onRetryRemoteLoad = { [weak self] pid in self?.retryRemoteLoad(inPane: pid) }
         paneProxy.onReconnectRemote = { [weak self] pid in self?.reconnectRemote(inPane: pid) }
         paneProxy.onLoadStateAction = { [weak self] pid, action in self?.handlePaneLoadAction(action, inPane: pid) }
+        paneProxy.onEmptyStateAction = { [weak self] pid, action in self?.handlePaneEmptyAction(action, inPane: pid) }
         paneProxy.onKeyViewLoopNeedsRebuild = { [weak self] in self?.rebuildKeyViewLoop() }
         workspaceGrid.paneActionProxy = paneProxy
 
@@ -3356,7 +3361,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         let token = beginPaneLoad(for: paneID, preservePendingSelection: effectivePendingSelection != nil)
         directoryLoadTaskByPane[paneID] = Task { @MainActor [weak self] in
-            let loadResult = await FileService.loadEntriesResultAsync(
+            let loadResult = await FileService.loadEntriesWithMetadataResultAsync(
                 at: url,
                 showHidden: showHidden,
                 sortKey: sortKey,
@@ -3384,7 +3389,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
 
             switch loadResult {
-            case .success(let loaded):
+            case .success(let payload):
+                let loaded = payload.entries
+                let hiddenCount = payload.hiddenItemCount
                 let latestPlacement = self.state.settings.folderPlacement
                 let finalEntries: [FileEntry]
                 if currentPane.sortKey != sortKey || currentPane.sortAscending != ascending || latestPlacement != folderPlacement {
@@ -3399,7 +3406,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
 
                 let wasInErrorState = currentPane.localLoadError != nil
-                if onlyUpdateIfChanged && !wasInErrorState && effectivePendingSelection == nil && FileEntry.listContentEquals(finalEntries, currentPane.entries)
+                if onlyUpdateIfChanged
+                    && !wasInErrorState
+                    && effectivePendingSelection == nil
+                    && currentPane.hiddenItemCount == hiddenCount
+                    && FileEntry.listContentEquals(finalEntries, currentPane.entries)
                 {
                     if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
                         self.workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
@@ -3428,6 +3439,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.pendingSelectionByPane.removeValue(forKey: paneID)
                 self.state.updatePane(id: paneID) { p in
                     p.entries = finalEntries
+                    p.hiddenItemCount = hiddenCount
+                    p.searchSnippets = [:]
                     p.loadState = .idle
                     if !matchedSelectionURLs.isEmpty {
                         p.selection = matchedSelectionURLs
@@ -3692,6 +3705,42 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             openPrivacyAndSecuritySettings()
         case .goUp:
             goUp(paneID: paneID)
+        }
+    }
+
+    public func handlePaneEmptyAction(_ action: PaneEmptyAction, inPane paneID: UUID) {
+        guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
+        state.setActivePane(id: paneID)
+        switch action {
+        case .newFolder:
+            newFolder()
+        case .newFile:
+            newFile()
+        case .paste:
+            pasteHere()
+        case .showHiddenFiles:
+            if !state.settings.showHiddenFiles {
+                state.toggleShowHiddenFiles()
+            } else {
+                reloadPane(paneID)
+            }
+        case .clearFilter:
+            workspaceGrid.paneView(for: paneID)?.browserView.closeQuickFilter()
+        case .searchThisMac:
+            syncSearchUI(query: pane.searchQuery, scope: .spotlight)
+            performSearch(
+                query: pane.searchQuery,
+                scope: .spotlight,
+                matchContent: pane.searchMatchContent,
+                paneID: paneID
+            )
+        case .enableContentSearch:
+            performSearch(
+                query: pane.searchQuery,
+                scope: pane.searchScope,
+                matchContent: true,
+                paneID: paneID
+            )
         }
     }
 
@@ -5638,6 +5687,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.isSearching = false
                 p.searchQuery = ""
                 p.searchScope = effectiveScope
+                p.searchSnippets = [:]
                 p.isSearchFilterBarVisible = keepFilterBar
                 p.activeSmartFolderID = nil
                 p.activeSmartFolderName = nil
@@ -5674,6 +5724,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.searchQuery = trimmed
             p.searchScope = effectiveScope
             p.searchMatchContent = effectiveMatchContent
+            p.searchSnippets = [:]
+            p.hiddenItemCount = 0
             p.activeSmartFolderID = resolvedSmartFolderID
             p.activeSmartFolderName = resolvedSmartFolderName
             p.activeRawSpotlightPredicate = resolvedRawSpotlightPredicate
@@ -6011,7 +6063,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                     folderPlacement: self.state.settings.folderPlacement
                 )
-                self.state.updatePane(id: pid) { $0.entries = sorted }
+                self.state.updatePane(id: pid) { p in
+                    p.entries = sorted
+                    p.searchSnippets = page.contentSnippets
+                }
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
                 self.applySearchResultStatus(
@@ -6089,7 +6144,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                     folderPlacement: self.state.settings.folderPlacement
                 )
-                self.state.updatePane(id: pid) { $0.entries = sorted }
+                self.state.updatePane(id: pid) { p in
+                    p.entries = sorted
+                    p.searchSnippets = page.contentSnippets
+                }
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
                 self.applySearchResultStatus(
@@ -6222,7 +6280,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                     folderPlacement: self.state.settings.folderPlacement
                 )
-                self.state.updatePane(id: paneID) { $0.entries = sorted }
+                self.state.updatePane(id: paneID) { p in
+                    p.entries = sorted
+                    p.searchSnippets = page.contentSnippets
+                }
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
                 self.applySearchResultStatus(
@@ -6295,6 +6356,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.resolvedSelectedEntries = []
                 p.loadState = .idle
                 p.entries = sorted
+                p.searchSnippets = page.contentSnippets
             }
             self.syncWorkspace()
             self.syncToolbarAndStatus()

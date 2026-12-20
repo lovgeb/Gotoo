@@ -36,6 +36,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onRetryRemoteLoad: (() -> Void)?
     public var onReconnectRemote: (() -> Void)?
     public var onLoadStateAction: ((PaneLoadAction) -> Void)?
+    public var onEmptyStateAction: ((PaneEmptyAction) -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
 
@@ -310,6 +311,19 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         spatialView.onRequestRelations = { [weak self] entry, dir in self?.onRequestSpatialRelations?(entry, dir) }
         spatialView.onNavigateToSidebar = { [weak self] in self?.onNavigateToSidebar?() ?? false }
 
+        let handleEmptyStateAction: (PaneEmptyAction) -> Void = { [weak self] action in
+            guard let self else { return }
+            if action == .clearFilter {
+                self.closeQuickFilter()
+            }
+            self.onEmptyStateAction?(action)
+        }
+        listView.onEmptyStateAction = handleEmptyStateAction
+        iconsView.onEmptyStateAction = handleEmptyStateAction
+        galleryView.onEmptyStateAction = handleEmptyStateAction
+        columnsView.onEmptyStateAction = handleEmptyStateAction
+        spatialView.onEmptyStateAction = handleEmptyStateAction
+
         showMode(.list)
     }
 
@@ -542,14 +556,33 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         let asc = lastPane?.sortAscending ?? settings.defaultSortAscending
         let groupBy = lastPane?.groupBy ?? settings.defaultGroupBy
         let placement = settings.folderPlacement
+        let emptyState = resolveEmptyState(quickFilterQuery: q)
+        let snippets = lastPane?.searchSnippets ?? [:]
 
         switch currentMode {
         case .list:
-            listView.setEntries(displayed, sortKey: sortKey, ascending: asc, groupBy: groupBy, folderPlacement: placement, emptyMessage: emptyHint)
+            listView.setEntries(
+                displayed,
+                sortKey: sortKey,
+                ascending: asc,
+                groupBy: groupBy,
+                folderPlacement: placement,
+                emptyMessage: emptyHint,
+                emptyState: emptyState,
+                contentSnippets: snippets
+            )
         case .icons:
-            iconsView.setEntries(displayed, sortKey: sortKey, ascending: asc, groupBy: groupBy, folderPlacement: placement, emptyMessage: emptyHint)
+            iconsView.setEntries(
+                displayed,
+                sortKey: sortKey,
+                ascending: asc,
+                groupBy: groupBy,
+                folderPlacement: placement,
+                emptyMessage: emptyHint,
+                emptyState: emptyState
+            )
         case .gallery:
-            galleryView.setEntries(displayed, emptyMessage: emptyHint)
+            galleryView.setEntries(displayed, emptyMessage: emptyHint, emptyState: emptyState)
         case .columns:
             let contextKey: String?
             if let pane = lastPane {
@@ -567,12 +600,51 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
                 ascending: asc,
                 groupBy: groupBy,
                 folderPlacement: placement,
-                contextKey: contextKey
+                contextKey: contextKey,
+                emptyState: emptyState
             )
         case .spatial:
             let dir = lastPane?.currentURL ?? FileManager.default.homeDirectoryForCurrentUser
-            spatialView.setEntries(displayed, directory: dir)
+            spatialView.setEntries(displayed, directory: dir, emptyState: emptyState)
         }
+    }
+
+    private func resolveEmptyState(quickFilterQuery: String) -> PaneEmptyState {
+        let pane = lastPane
+        let searchBackend = pane?.searchBackend ?? .local
+        let isLocalDirect =
+            pane.map {
+                $0.activeCloudAccountID == nil
+                    && $0.activeServerID == nil
+                    && $0.activeArchiveURL == nil
+                    && $0.currentURL.isFileURL
+            } ?? false
+        let isTrash = isLocalDirect && pane.map { FileService.isTrashDirectory($0.currentURL) } == true
+        let isReadOnly: Bool = {
+            guard let pane else { return false }
+            if pane.activeArchiveURL != nil {
+                return true
+            }
+            if isLocalDirect && !isTrash && !pane.isSearching {
+                return !FileManager.default.isWritableFile(atPath: pane.currentURL.path)
+            }
+            return false
+        }()
+        let canPaste = !isReadOnly && !isTrash && AppState.shared.clipboardService.hasPasteableContent
+        return PaneEmptyState.resolve(
+            quickFilterQuery: quickFilterQuery,
+            isSearching: pane?.isSearching ?? false,
+            searchQuery: pane?.searchQuery ?? "",
+            searchScope: pane.map { searchBackend.normalizedScope($0.searchScope) } ?? .currentFolder,
+            searchMatchContent: pane?.searchMatchContent ?? false,
+            allowsMatchContent: searchBackend.allowsMatchContent,
+            allowsSpotlightScope: searchBackend.availableScopes.contains(.spotlight),
+            isTrashDirectory: isTrash,
+            hiddenItemCount: pane?.hiddenItemCount ?? 0,
+            showHiddenFiles: AppState.shared.settings.showHiddenFiles,
+            isReadOnly: isReadOnly,
+            canPaste: canPaste
+        )
     }
 
     public func openQuickFilter() {

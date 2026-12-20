@@ -387,6 +387,7 @@ public final class PaneView: GotooFocusableView {
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
     public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?
+    public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?
     public var onEndPaneDrag: ((NSPoint) -> Void)?
@@ -633,6 +634,10 @@ public final class PaneView: GotooFocusableView {
         browserView.onLoadStateAction = { [weak self] action in
             guard let self else { return }
             self.onLoadStateAction?(self.paneID, action)
+        }
+        browserView.onEmptyStateAction = { [weak self] action in
+            guard let self else { return }
+            self.onEmptyStateAction?(self.paneID, action)
         }
         browserView.onKeyViewLoopNeedsRebuild = { [weak self] in
             self?.onKeyViewLoopNeedsRebuild?()
@@ -2373,6 +2378,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onRetryRemoteLoad = { [weak self] pid in self?.paneActionProxy?.onRetryRemoteLoad?(pid) }
         pv.onReconnectRemote = { [weak self] pid in self?.paneActionProxy?.onReconnectRemote?(pid) }
         pv.onLoadStateAction = { [weak self] pid, action in self?.paneActionProxy?.onLoadStateAction?(pid, action) }
+        pv.onEmptyStateAction = { [weak self] pid, action in self?.paneActionProxy?.onEmptyStateAction?(pid, action) }
         pv.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
             self?.paneActionProxy?.onBeginPaneDrag?(pid, winPt, screenPt)
         }
@@ -2456,6 +2462,7 @@ public final class PaneViewActionProxy {
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
     public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?
+    public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?
     public var onEndPaneDrag: ((NSPoint) -> Void)?

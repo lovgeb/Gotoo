@@ -52,13 +52,17 @@ public final class FileGalleryView: NSView {
     private let heroMetaLabel = NSTextField(labelWithString: "")
 
     private let stripScroll = GotooScrollView(frame: .zero)
+    public var onEmptyStateAction: ((PaneEmptyAction) -> Void)?
+    internal var emptyStateViewForTesting: EmptyFolderView { emptyView }
     private let stripCollection = GalleryFilmstripCollectionView(frame: .zero)
     private let stripTopHairline = HairlineView(frame: .zero)
     private let stripTrailingFade = GalleryTrailingFadeView(frame: .zero)
+    private let emptyView = EmptyFolderView(frame: .zero)
 
     private var entries: [FileEntry] = []
     private var hasLoadedOnce: Bool = false
     private var currentEmptyMessage: String?
+    private var currentEmptyState: PaneEmptyState?
     private var activeIndex: Int?
     private var textPreviewToken = UUID()
     private var dropHighlightIndexPath: IndexPath?
@@ -249,6 +253,11 @@ public final class FileGalleryView: NSView {
         addSubview(stripScroll)
         addSubview(stripTopHairline)
         addSubview(stripTrailingFade)
+        emptyView.isHidden = true
+        emptyView.onAction = { [weak self] action in
+            self?.onEmptyStateAction?(action)
+        }
+        addSubview(emptyView)
         applyTheme()
     }
 
@@ -266,6 +275,7 @@ public final class FileGalleryView: NSView {
         stripTrailingFade.frame = NSRect(x: max(0, bounds.width - fadeW), y: 0, width: min(fadeW, bounds.width), height: stripH)
         let heroH = max(120, bounds.height - stripH - pad * 2)
         heroContainer.frame = NSRect(x: pad, y: stripH + pad, width: max(120, bounds.width - pad * 2), height: heroH)
+        emptyView.frame = bounds
 
         let hw = heroContainer.bounds.width
         let hh = heroContainer.bounds.height
@@ -308,6 +318,7 @@ public final class FileGalleryView: NSView {
         heroCodeLabel.textColor = theme.inkPrimary
         heroCodeScroll.applyThemeToScrollers()
         stripScroll.applyThemeToScrollers()
+        emptyView.applyTheme()
         stripCollection.reloadData()
     }
 
@@ -367,17 +378,25 @@ public final class FileGalleryView: NSView {
         return true
     }
 
-    public func setEntries(_ newEntries: [FileEntry], emptyMessage: String? = nil) {
-        if hasLoadedOnce && FileEntry.listContentEquals(newEntries, entries) && currentEmptyMessage == emptyMessage {
+    public func setEntries(_ newEntries: [FileEntry], emptyMessage: String? = nil, emptyState: PaneEmptyState? = nil) {
+        if hasLoadedOnce && FileEntry.listContentEquals(newEntries, entries) && currentEmptyMessage == emptyMessage
+            && currentEmptyState == emptyState
+        {
             return
         }
         hasLoadedOnce = true
         currentEmptyMessage = emptyMessage
+        currentEmptyState = emptyState
         entries = newEntries
         stripCollection.reloadData()
         needsLayout = true
         layoutSubtreeIfNeeded()
         if !entries.isEmpty {
+            emptyView.isHidden = true
+            heroContainer.isHidden = false
+            stripScroll.isHidden = false
+            stripTopHairline.isHidden = false
+            stripTrailingFade.isHidden = false
             let ip = IndexPath(item: 0, section: 0)
             stripCollection.selectionIndexPaths = [ip]
             updateHero(index: 0)
@@ -392,8 +411,29 @@ public final class FileGalleryView: NSView {
             heroCodeScroll.isHidden = true
             heroImageView.isHidden = false
             heroImageView.image = NSImage(systemSymbolName: "photo.on.rectangle.angled", accessibilityDescription: nil)
-            heroTitleLabel.stringValue = emptyMessage ?? "空目录"
+            heroTitleLabel.stringValue =
+                emptyState?.title
+                ?? emptyMessage
+                ?? GotooL10n.text("emptyState.emptyFolder.title", defaultValue: "This Folder Is Empty")
             heroMetaLabel.stringValue = ""
+            heroContainer.isHidden = true
+            stripScroll.isHidden = true
+            stripTopHairline.isHidden = true
+            stripTrailingFade.isHidden = true
+            emptyView.isHidden = false
+            if let emptyState {
+                emptyView.configure(state: emptyState)
+            } else if let emptyMessage {
+                emptyView.setTitle(
+                    emptyMessage,
+                    subtitle: GotooL10n.text(
+                        "emptyState.quickFilterNoMatch.subtitle",
+                        defaultValue: "Clear the quick filter or try a different keyword."
+                    )
+                )
+            } else {
+                emptyView.configure(state: .emptyFolder(canPaste: false))
+            }
             onSelectionChanged?([])
         }
     }

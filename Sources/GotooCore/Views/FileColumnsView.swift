@@ -48,9 +48,12 @@ public final class FileColumnsView: NSView {
         columnViews[safe: activeColumnDepth]?.directoryURL ?? currentDirectory
     }
 
+    public var onEmptyStateAction: ((PaneEmptyAction) -> Void)?
+    internal var emptyStateViewForTesting: EmptyFolderView { emptyView }
     private let scrollView = ColumnsHorizontalScrollView(frame: .zero)
     private let columnsContainer = FlippedView(frame: .zero)
     private let emptyView = EmptyFolderView(frame: .zero)
+    private var lastEmptyState: PaneEmptyState?
     private var isDropHighlighted = false
 
     private var rootEntries: [FileEntry] = []
@@ -146,6 +149,9 @@ public final class FileColumnsView: NSView {
         addSubview(scrollView)
 
         emptyView.isHidden = true
+        emptyView.onAction = { [weak self] action in
+            self?.onEmptyStateAction?(action)
+        }
         addSubview(emptyView)
         applyTheme()
     }
@@ -249,7 +255,8 @@ public final class FileColumnsView: NSView {
         ascending: Bool = true,
         groupBy: GroupByKey = .none,
         folderPlacement: FolderPlacement = AppState.shared.settings.folderPlacement,
-        contextKey: String? = nil
+        contextKey: String? = nil,
+        emptyState: PaneEmptyState? = nil
     ) {
         let configChanged =
             (self.sortKey != sortKey
@@ -260,13 +267,18 @@ public final class FileColumnsView: NSView {
         self.sortAscending = ascending
         self.groupBy = groupBy
         self.folderPlacement = folderPlacement
+        let emptyStateChanged = (lastEmptyState != emptyState)
+        lastEmptyState = emptyState
 
         let incomingRootDir = currentDirectory ?? newEntries.first?.url.deletingLastPathComponent()
         let incomingRootKey = contextKey ?? Self.directoryKey(for: incomingRootDir)
         let sameRoot = (displayedRootKey != nil && incomingRootKey != nil && displayedRootKey == incomingRootKey)
 
-        if !columnViews.isEmpty && sameRoot && FileEntry.listContentEquals(newEntries, rootEntries) && !configChanged {
+        if !columnViews.isEmpty && sameRoot && FileEntry.listContentEquals(newEntries, rootEntries) && !configChanged && !emptyStateChanged {
             emptyView.isHidden = !newEntries.isEmpty
+            if newEntries.isEmpty {
+                emptyView.configure(state: emptyState ?? .emptyFolder(canPaste: false))
+            }
             return
         }
         if !columnViews.isEmpty && !newEntries.isEmpty && sameRoot {
@@ -306,6 +318,9 @@ public final class FileColumnsView: NSView {
         selectedEntries = []
         clearColumns(from: 0)
         emptyView.isHidden = !newEntries.isEmpty
+        if newEntries.isEmpty {
+            emptyView.configure(state: emptyState ?? .emptyFolder(canPaste: false))
+        }
         if !newEntries.isEmpty {
             appendColumn(entries: newEntries, title: "当前目录", depth: 0, directoryURL: incomingRootDir)
             updateActiveColumnFlags()
