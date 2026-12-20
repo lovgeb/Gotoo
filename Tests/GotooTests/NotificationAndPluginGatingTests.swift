@@ -273,7 +273,7 @@ struct NotificationAndPluginGatingTests {
         #expect(!disabledSent)
 
         for _ in 0..<25 where delivery.delivered.count < 5 {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
         }
         #expect(delivery.delivered.count == 5)
         #expect(delivery.delivered[0].category == .localFile)
@@ -331,7 +331,7 @@ struct NotificationAndPluginGatingTests {
         #expect(!service.notifyAutoInstallFinished(results: [successResult]))
 
         for _ in 0..<20 where delivery.delivered.isEmpty {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
         }
         #expect(delivery.delivered.count == 1)
         #expect(delivery.delivered[0].title == "应用自动安装完成")
@@ -652,7 +652,7 @@ struct NotificationAndPluginGatingTests {
         #expect(badgePluginTitles == ["提醒角标", "前台系统提醒"])
 
         for _ in 0..<25 where delivery.delivered.count < 4 {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
         }
         #expect(delivery.delivered.count == 4)
         #expect(delivery.delivered[0].category == .remoteServer)
@@ -787,7 +787,7 @@ struct NotificationAndPluginGatingTests {
         }
         state.refreshTailscaleAndSSHAsync(force: true)
         for _ in 0..<25 where !state.tailscaleStatus.state.isRunning {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
         }
         #expect(delivery.delivered.isEmpty)
 
@@ -805,7 +805,7 @@ struct NotificationAndPluginGatingTests {
         }
         state.refreshTailscaleAndSSHAsync(force: true)
         for _ in 0..<25 where delivery.delivered.isEmpty {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
         }
         #expect(delivery.delivered.count == 1)
         #expect(delivery.delivered[0].category == .remoteServer)
@@ -825,7 +825,7 @@ struct NotificationAndPluginGatingTests {
         }
         state.refreshTailscaleAndSSHAsync(force: true)
         for _ in 0..<25 where !state.tailscaleStatus.state.isRunning {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
         }
 
         // Verify SidebarNode & SidebarCellView badges

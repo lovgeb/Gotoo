@@ -860,7 +860,7 @@ struct SearchAndSmartFoldersTests {
 
         for _ in 0..<50 {
             if state.activePane?.entries.count == 5 { break }
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         #expect(state.activePane?.entries.count == 5)
 
@@ -871,7 +871,7 @@ struct SearchAndSmartFoldersTests {
             if state.activePane?.entries.count == 2 && !controller.statusBar.isInlineActionButtonHiddenForTesting {
                 break
             }
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         #expect(state.activePane?.entries.count == 2)
         #expect(controller.statusBar.isInlineActionButtonHiddenForTesting == false)
@@ -880,7 +880,7 @@ struct SearchAndSmartFoldersTests {
         controller.statusBar.triggerInlineActionForTesting()
         for _ in 0..<50 {
             if state.activePane?.entries.count == 4 { break }
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         #expect(state.activePane?.entries.count == 4)
     }

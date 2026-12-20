@@ -590,7 +590,7 @@ struct SyncedBrowsingAndFolderSyncTests {
         controller.presetFileURL = tempPresets
 
         for _ in 0..<100 where controller.isSyncOperationActive {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
         }
 
         let menu = controller.buildEndpointMenu(forSide: true)

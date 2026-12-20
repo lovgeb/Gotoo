@@ -1163,7 +1163,7 @@ struct ComprehensiveOptimizationTests {
                 sawExternalAuto = true
                 break
             }
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
         #expect(sawExternalAuto == true)
         #expect(colView.columnSelectionCounts.first == 1)

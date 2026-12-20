@@ -42,7 +42,7 @@ struct TransferQueueTests {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         while Date() < deadline {
             if condition() { return }
-            try await Task.sleep(nanoseconds: 25_000_000)
+            try await Task.sleep(for: .milliseconds(25))
         }
         Issue.record("Timed out waiting for expected condition")
     }
@@ -178,7 +178,7 @@ struct TransferQueueTests {
             Self.syncWait(firstChunkDone)
         }.value
         #expect(pausedAfterFirst)
-        try await Task.sleep(nanoseconds: 60_000_000)
+        try await Task.sleep(for: .milliseconds(60))
         // Must still be paused after chunk 1
         #expect(chunkCount.current == 1)
 

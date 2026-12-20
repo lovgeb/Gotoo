@@ -791,7 +791,7 @@ struct RemoteRecoveryAndSyncTests {
             name: "Right",
             path: "webdav://right",
             maxConcurrentOperations: 6,
-            perRPCSleepNanoseconds: 10_000_000
+            perRPCSleep: .milliseconds(10)
         )
 
         let items = try await FolderSyncService.scan(
@@ -920,7 +920,7 @@ struct RemoteRecoveryAndSyncTests {
             name: "Right",
             path: "webdav://right",
             maxConcurrentOperations: 2,
-            perRPCSleepNanoseconds: 20_000_000,
+            perRPCSleep: .milliseconds(20),
             onWriteCompleted: { completedCount in
                 if completedCount >= 2 {
                     cancelFlag.cancel()
@@ -959,21 +959,21 @@ struct RemoteRecoveryAndSyncTests {
             initialLeft[path] = (Data("content-\(i)".utf8), now, "id-\(i)")
         }
 
-        let rpcDelayNs: UInt64 = 10_000_000
+        let rpcDelay: Duration = .milliseconds(10)
 
         // Optimized run: snapshot reuse + SyncDirectoryCache + concurrency 6
         let optLeft = InstrumentedSyncEndpoint(
             name: "OptLeft",
             path: "webdav://opt-left",
             maxConcurrentOperations: 6,
-            perRPCSleepNanoseconds: rpcDelayNs,
+            perRPCSleep: rpcDelay,
             initialFiles: initialLeft
         )
         let optRight = InstrumentedSyncEndpoint(
             name: "OptRight",
             path: "webdav://opt-right",
             maxConcurrentOperations: 6,
-            perRPCSleepNanoseconds: rpcDelayNs
+            perRPCSleep: rpcDelay
         )
 
         let optStart = ContinuousClock.now
@@ -999,14 +999,14 @@ struct RemoteRecoveryAndSyncTests {
             name: "BaseLeft",
             path: "webdav://base-left",
             maxConcurrentOperations: 1,
-            perRPCSleepNanoseconds: rpcDelayNs,
+            perRPCSleep: rpcDelay,
             initialFiles: initialLeft
         )
         let baseRight = InstrumentedSyncEndpoint(
             name: "BaseRight",
             path: "webdav://base-right",
             maxConcurrentOperations: 1,
-            perRPCSleepNanoseconds: rpcDelayNs,
+            perRPCSleep: rpcDelay,
             ignoreDirectoryCache: true
         )
 
@@ -1050,7 +1050,7 @@ private final class InstrumentedSyncEndpoint: SyncEndpoint, @unchecked Sendable 
     var localRootURL: URL? { nil }
     let requiresSnapshotForReadOrDelete: Bool
     let maxConcurrentOperations: Int
-    private let perRPCSleepNanoseconds: UInt64
+    private let perRPCSleep: Duration
     private let ignoreDirectoryCache: Bool
     private let listSnapshotsError: (any Error)?
     private let onWriteCompleted: (@Sendable (Int) -> Void)?
@@ -1068,7 +1068,7 @@ private final class InstrumentedSyncEndpoint: SyncEndpoint, @unchecked Sendable 
         path: String,
         requiresSnapshotForReadOrDelete: Bool = false,
         maxConcurrentOperations: Int = 4,
-        perRPCSleepNanoseconds: UInt64 = 0,
+        perRPCSleep: Duration = .zero,
         ignoreDirectoryCache: Bool = false,
         listSnapshotsError: (any Error)? = nil,
         initialFiles: [String: (Data, Date, String?)] = [:],
@@ -1078,7 +1078,7 @@ private final class InstrumentedSyncEndpoint: SyncEndpoint, @unchecked Sendable 
         self.displayPath = path
         self.requiresSnapshotForReadOrDelete = requiresSnapshotForReadOrDelete
         self.maxConcurrentOperations = maxConcurrentOperations
-        self.perRPCSleepNanoseconds = perRPCSleepNanoseconds
+        self.perRPCSleep = perRPCSleep
         self.ignoreDirectoryCache = ignoreDirectoryCache
         self.listSnapshotsError = listSnapshotsError
         self.files = initialFiles
@@ -1106,8 +1106,8 @@ private final class InstrumentedSyncEndpoint: SyncEndpoint, @unchecked Sendable 
         if let listSnapshotsError {
             throw listSnapshotsError
         }
-        if perRPCSleepNanoseconds > 0 {
-            try await Task.sleep(nanoseconds: perRPCSleepNanoseconds)
+        if perRPCSleep > .zero {
+            try await Task.sleep(for: perRPCSleep)
         }
         return lock.withLock {
             var out: [String: SyncFileSnapshot] = [:]
@@ -1177,7 +1177,7 @@ private final class InstrumentedSyncEndpoint: SyncEndpoint, @unchecked Sendable 
                 }
                 accum = accum.isEmpty ? dirSeg : "\(accum)/\(dirSeg)"
                 let dirPath = accum
-                let sleepNs = perRPCSleepNanoseconds
+                let sleepDuration = perRPCSleep
                 if let directoryCache, !ignoreDirectoryCache {
                     try await directoryCache.ensurePath(dirPath) {
                         if isCancelled() || Task.isCancelled {
@@ -1186,16 +1186,16 @@ private final class InstrumentedSyncEndpoint: SyncEndpoint, @unchecked Sendable 
                         self.lock.withLock {
                             self._directoryCreateCounts[dirPath, default: 0] += 1
                         }
-                        if sleepNs > 0 {
-                            try await Task.sleep(nanoseconds: sleepNs)
+                        if sleepDuration > .zero {
+                            try await Task.sleep(for: sleepDuration)
                         }
                     }
                 } else {
                     lock.withLock {
                         _directoryCreateCounts[dirPath, default: 0] += 1
                     }
-                    if sleepNs > 0 {
-                        try await Task.sleep(nanoseconds: sleepNs)
+                    if sleepDuration > .zero {
+                        try await Task.sleep(for: sleepDuration)
                     }
                 }
             }
@@ -1212,8 +1212,8 @@ private final class InstrumentedSyncEndpoint: SyncEndpoint, @unchecked Sendable 
         defer {
             lock.withLock { _activeWrites -= 1 }
         }
-        if perRPCSleepNanoseconds > 0 {
-            try await Task.sleep(nanoseconds: perRPCSleepNanoseconds)
+        if perRPCSleep > .zero {
+            try await Task.sleep(for: perRPCSleep)
         }
         let data = try Data(contentsOf: localURL)
         let completed = lock.withLock { () -> Int in

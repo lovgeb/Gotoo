@@ -453,7 +453,7 @@ struct RemoteTransferMultiplexingTests {
         let deadline = Date().addingTimeInterval(3.0)
         while Date() < deadline {
             if case .finished = task.state { break }
-            try await Task.sleep(nanoseconds: 25_000_000)
+            try await Task.sleep(for: .milliseconds(25))
         }
         if case .finished = task.state {
             #expect(true)
