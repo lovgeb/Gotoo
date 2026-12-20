@@ -369,6 +369,19 @@ struct LocalSyncTrashRecord: Sendable {
     let replacedByOverwrite: Bool
 }
 
+private final class LocalSnapshotCancellationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func cancel() {
+        lock.withLock {
+            cancelled = true
+        }
+    }
+
+    var isCancelled: Bool { lock.withLock { cancelled } }
+}
+
 public struct LocalSyncEndpoint: SyncEndpoint {
     public let rootURL: URL
     private let fileOps: LocalFileOperations
@@ -388,7 +401,25 @@ public struct LocalSyncEndpoint: SyncEndpoint {
     public var maxConcurrentOperations: Int { 6 }
 
     public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
-        FolderSyncService.collectLocalSnapshots(under: rootURL, options: options, isCancelled: isCancelled)
+        if isCancelled() || Task.isCancelled {
+            return [:]
+        }
+        let root = rootURL
+        let taskCancelled = LocalSnapshotCancellationFlag()
+        return await withTaskCancellationHandler {
+            await BlockingIOExecutor.run(qos: .userInitiated) {
+                if isCancelled() || taskCancelled.isCancelled {
+                    return [:]
+                }
+                return FolderSyncService.collectLocalSnapshots(
+                    under: root,
+                    options: options,
+                    isCancelled: { isCancelled() || taskCancelled.isCancelled }
+                )
+            }
+        } onCancel: {
+            taskCancelled.cancel()
+        }
     }
 
     public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL {
@@ -2433,21 +2464,44 @@ public enum FolderSyncService {
             return [:]
         }
 
+        let hasExcludePatterns = !options.excludePatterns.isEmpty
+        let slashSet = CharacterSet(charactersIn: "/")
         var map: [String: SyncFileSnapshot] = [:]
         while let url = enumerator.nextObject() as? URL {
             if isCancelled() { return [:] }
             let rv = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
-            if rv?.isSymbolicLink == true { continue }
-            if rv?.isDirectory == true { continue }
-            let itemPath = url.resolvingSymlinksInPath().standardizedFileURL.path
-            guard itemPath.hasPrefix(basePrefix) else { continue }
-            let rel = String(itemPath.dropFirst(basePrefix.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard !rel.isEmpty else { continue }
-
-            let name = url.lastPathComponent
-            if options.excludePatterns.contains(where: { FileService.matchesGlob(name, pattern: $0) || FileService.matchesGlob(rel, pattern: $0) }) {
+            if rv?.isSymbolicLink == true {
+                enumerator.skipDescendants()
                 continue
             }
+            let isDirectory = rv?.isDirectory == true
+            let standardizedPath = url.standardizedFileURL.path
+            let itemPath: String
+            if standardizedPath.hasPrefix(basePrefix) {
+                itemPath = standardizedPath
+            } else {
+                itemPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+            }
+            guard itemPath.hasPrefix(basePrefix) else {
+                if isDirectory {
+                    enumerator.skipDescendants()
+                }
+                continue
+            }
+            let rel = String(itemPath.dropFirst(basePrefix.count)).trimmingCharacters(in: slashSet)
+            guard !rel.isEmpty else { continue }
+
+            if hasExcludePatterns {
+                let name = url.lastPathComponent
+                if options.excludePatterns.contains(where: { FileService.matchesGlob(name, pattern: $0) || FileService.matchesGlob(rel, pattern: $0) }) {
+                    if isDirectory {
+                        enumerator.skipDescendants()
+                    }
+                    continue
+                }
+            }
+
+            if isDirectory { continue }
 
             let size = Int64(max(0, rv?.fileSize ?? 0))
             let mdate = rv?.contentModificationDate ?? Date.distantPast

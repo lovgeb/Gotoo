@@ -618,4 +618,226 @@ struct SyncedBrowsingAndFolderSyncTests {
         #expect(controller.applyPreset(preset) == true)
         controller.cancelActiveOperation()
     }
+
+    // MARK: - 5. LocalSyncEndpoint Directory Pruning, Symlink Containment, Cancellation & Performance
+
+    private final class AtomicCheckCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+
+        func incrementAndGet() -> Int {
+            lock.withLock {
+                count += 1
+                return count
+            }
+        }
+    }
+
+    private final class TaskCancelTrigger: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: Task<[String: SyncFileSnapshot], Error>?
+        private var checks = 0
+
+        func attach(_ task: Task<[String: SyncFileSnapshot], Error>) {
+            lock.withLock {
+                self.task = task
+            }
+        }
+
+        func onCheck() -> Bool {
+            let taskToCancel: Task<[String: SyncFileSnapshot], Error>? = lock.withLock {
+                checks += 1
+                return checks == 2 ? task : nil
+            }
+            taskToCancel?.cancel()
+            return false
+        }
+    }
+
+    @Test("LocalSyncEndpoint prunes excluded directories like node_modules and build across nested subtrees")
+    func localSyncEndpointPrunesExcludedDirectories() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-local-prune-\(UUID().uuidString)", isDirectory: true)
+        let leftRoot = tempRoot.appendingPathComponent("Left", isDirectory: true)
+        let rightRoot = tempRoot.appendingPathComponent("Right", isDirectory: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let filesToCreate = [
+            "src/index.swift",
+            "src/app.tmp",
+            "node_modules/pkg/index.js",
+            "node_modules/pkg/nested/deep/util.js",
+            "packages/web/build/output.js",
+            "packages/web/src/main.ts",
+            "docs/generated/api.html",
+            "docs/readme.md",
+        ]
+        try fm.createDirectory(at: leftRoot, withIntermediateDirectories: true)
+        try fm.createDirectory(at: rightRoot, withIntermediateDirectories: true)
+        for rel in filesToCreate {
+            let fileURL = leftRoot.appendingPathComponent(rel)
+            try fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("content-\(rel)".utf8).write(to: fileURL)
+        }
+
+        let options = FolderSyncOptions(
+            mode: .updateRight,
+            excludePatterns: ["node_modules", "build", "docs/generated", "*.tmp"]
+        )
+        let expectedKeys: Set<String> = [
+            "src/index.swift",
+            "packages/web/src/main.ts",
+            "docs/readme.md",
+        ]
+
+        let endpoint = LocalSyncEndpoint(rootURL: leftRoot)
+        let asyncSnapshots = try await endpoint.listSnapshots(options: options, isCancelled: { false })
+        #expect(Set(asyncSnapshots.keys) == expectedKeys)
+
+        let syncSnapshots = FolderSyncService.collectLocalSnapshots(under: leftRoot, options: options)
+        #expect(Set(syncSnapshots.keys) == expectedKeys)
+
+        let plan = try await FolderSyncService.scanPlan(
+            left: endpoint,
+            right: LocalSyncEndpoint(rootURL: rightRoot),
+            options: options
+        )
+        #expect(Set(plan.items.map(\.relativePath)) == expectedKeys)
+    }
+
+    @Test("LocalSyncEndpoint preserves containment for symlinked roots, symlinked subdirectories, and sibling prefix boundaries")
+    func localSyncEndpointPreservesSymlinkAndPrefixContainment() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-local-symlink-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let projectRoot = tempRoot.appendingPathComponent("Project", isDirectory: true)
+        let siblingRoot = tempRoot.appendingPathComponent("ProjectBackup", isDirectory: true)
+        let outsideRoot = tempRoot.appendingPathComponent("Outside", isDirectory: true)
+        let projectAlias = tempRoot.appendingPathComponent("ProjectAlias")
+
+        try fm.createDirectory(at: projectRoot.appendingPathComponent("safe", isDirectory: true), withIntermediateDirectories: true)
+        try fm.createDirectory(at: siblingRoot, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
+
+        try Data("keep".utf8).write(to: projectRoot.appendingPathComponent("safe/keep.txt"))
+        try Data("sibling".utf8).write(to: siblingRoot.appendingPathComponent("sibling.txt"))
+        let outsideSecret = outsideRoot.appendingPathComponent("secret.txt")
+        try Data("secret".utf8).write(to: outsideSecret)
+
+        try fm.createSymbolicLink(at: projectRoot.appendingPathComponent("linkDir"), withDestinationURL: outsideRoot)
+        try fm.createSymbolicLink(at: projectRoot.appendingPathComponent("linkFile.txt"), withDestinationURL: outsideSecret)
+        try fm.createSymbolicLink(at: projectAlias, withDestinationURL: projectRoot)
+
+        let options = FolderSyncOptions(excludePatterns: [])
+        let directSnapshots = try await LocalSyncEndpoint(rootURL: projectRoot).listSnapshots(options: options, isCancelled: { false })
+        let aliasSnapshots = try await LocalSyncEndpoint(rootURL: projectAlias).listSnapshots(options: options, isCancelled: { false })
+
+        #expect(Set(directSnapshots.keys) == ["safe/keep.txt"])
+        #expect(Set(aliasSnapshots.keys) == ["safe/keep.txt"])
+    }
+
+    @Test("LocalSyncEndpoint stops local scans on predicate cancellation and Swift Task cancellation")
+    func localSyncEndpointRespectsCancellation() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-local-cancel-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        for dirIndex in 0..<5 {
+            let subDir = tempRoot.appendingPathComponent("dir-\(dirIndex)", isDirectory: true)
+            try fm.createDirectory(at: subDir, withIntermediateDirectories: true)
+            for fileIndex in 0..<10 {
+                try Data("data".utf8).write(to: subDir.appendingPathComponent("file-\(fileIndex).txt"))
+            }
+        }
+
+        let endpoint = LocalSyncEndpoint(rootURL: tempRoot)
+        let options = FolderSyncOptions(excludePatterns: [])
+
+        // Pre-cancelled predicate
+        let preCancelled = try await endpoint.listSnapshots(options: options, isCancelled: { true })
+        #expect(preCancelled.isEmpty)
+
+        // Mid-scan predicate cancellation
+        let counter = AtomicCheckCounter()
+        let midCancelled = try await endpoint.listSnapshots(
+            options: options,
+            isCancelled: {
+                counter.incrementAndGet() > 3
+            })
+        #expect(midCancelled.isEmpty)
+
+        // Pre-cancelled Swift Task returns empty without scanning
+        let (preStream, preContinuation) = AsyncStream<Void>.makeStream()
+        let preCancelTask = Task {
+            for await _ in preStream { break }
+            return try await endpoint.listSnapshots(options: options, isCancelled: { false })
+        }
+        preCancelTask.cancel()
+        preContinuation.yield()
+        preContinuation.finish()
+        let preTaskResult = try await preCancelTask.value
+        #expect(preTaskResult.isEmpty)
+
+        // Mid-scan Swift Task cancellation propagates via withTaskCancellationHandler
+        let trigger = TaskCancelTrigger()
+        let (readyStream, readyContinuation) = AsyncStream<Void>.makeStream()
+        let midCancelTask = Task {
+            for await _ in readyStream { break }
+            return try await endpoint.listSnapshots(
+                options: options,
+                isCancelled: {
+                    trigger.onCheck()
+                })
+        }
+        trigger.attach(midCancelTask)
+        readyContinuation.yield()
+        readyContinuation.finish()
+        let midTaskResult = try await midCancelTask.value
+        #expect(midTaskResult.isEmpty)
+    }
+
+    @Test("LocalSyncEndpoint directory pruning speeds up scans with a large excluded directory")
+    func localSyncEndpointDirectoryPruningSpeedup() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-local-bench-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let srcDir = tempRoot.appendingPathComponent("src", isDirectory: true)
+        try fm.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        for index in 0..<10 {
+            try Data("source-\(index)".utf8).write(to: srcDir.appendingPathComponent("file-\(index).swift"))
+        }
+
+        let nodeModules = tempRoot.appendingPathComponent("node_modules", isDirectory: true)
+        for pkgIndex in 0..<40 {
+            let pkgDir = nodeModules.appendingPathComponent("pkg-\(pkgIndex)", isDirectory: true)
+            try fm.createDirectory(at: pkgDir, withIntermediateDirectories: true)
+            for fileIndex in 0..<50 {
+                try Data("module".utf8).write(to: pkgDir.appendingPathComponent("mod-\(fileIndex).js"))
+            }
+        }
+
+        let endpoint = LocalSyncEndpoint(rootURL: tempRoot)
+        let unprunedOptions = FolderSyncOptions(excludePatterns: [])
+        let prunedOptions = FolderSyncOptions(excludePatterns: ["node_modules"])
+
+        let clock = ContinuousClock()
+        var unprunedDuration = Duration.zero
+        var prunedDuration = Duration.zero
+
+        for _ in 0..<3 {
+            let unprunedStart = clock.now
+            let unpruned = try await endpoint.listSnapshots(options: unprunedOptions, isCancelled: { false })
+            unprunedDuration += clock.now - unprunedStart
+            #expect(unpruned.count == 2010)
+
+            let prunedStart = clock.now
+            let pruned = try await endpoint.listSnapshots(options: prunedOptions, isCancelled: { false })
+            prunedDuration += clock.now - prunedStart
+            #expect(pruned.count == 10)
+        }
+
+        #expect(prunedDuration < unprunedDuration)
+    }
 }
