@@ -33581,6 +33581,22 @@
         }
       }
     },
+    "workspace.paneHeader.location": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pane Location"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "窗格位置"
+          }
+        }
+      }
+    },
     "workspace.splitMenu.moveBesidePane": {
       "localizations": {
         "en": {

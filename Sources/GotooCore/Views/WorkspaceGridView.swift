@@ -1026,7 +1026,7 @@ public final class PaneView: GotooFocusableView {
     }
 }
 
-/// 窗格底部栏：左侧展示当前目录项目统计/AI 简报，右侧展示「AI 整理」按钮与多窗格控制条。
+/// 窗格底部栏：多窗格模式下左侧展示当前位置图标与目录名，随后展示项目统计/AI 简报，右侧展示「AI 整理」按钮与多窗格控制条。
 @MainActor
 public final class PaneHeaderBar: GotooFocusableView {
 
@@ -1038,6 +1038,13 @@ public final class PaneHeaderBar: GotooFocusableView {
     public var onOrganizeFolder: (() -> Void)?
     public var onActivatePane: (() -> Void)?
 
+    private let locationIconView = GotooCenteredSymbolView(
+        symbol: "folder",
+        pointSize: 10.5,
+        weight: .medium
+    )
+    private let locationLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "", font: DesignTokens.fontMedium(11), alignment: .left, lineBreakMode: .byTruncatingTail)
     private let statsLabel = NSTextField.gotooOpticallyCenteredLabel(
         "", font: DesignTokens.fontMonoDigits(11), alignment: .left, lineBreakMode: .byTruncatingTail)
     private let aiOrganizeBtn = GotooPillButton(
@@ -1060,11 +1067,19 @@ public final class PaneHeaderBar: GotooFocusableView {
     private var isMultiPane = false
     private var syncOn = false
     private var isReadOnlyArchive = false
+    private var locationSeparatorX: CGFloat?
     public private(set) var currentDisplayPath: String = ""
     public var isShowingReadOnlyArchiveBadge: Bool { !readOnlyArchiveBadge.isHidden }
     public var locationColorHex: String?
     public var isExternalOrRemoteLocation: Bool = false
 
+    public var visibleLocationIconFrame: NSRect { locationIconView.isHidden ? .zero : locationIconView.frame }
+    public var visibleLocationLabelFrame: NSRect { locationLabel.isHidden ? .zero : locationLabel.frame }
+    public var visibleLocationTextForTesting: String { locationLabel.isHidden ? "" : locationLabel.stringValue }
+    public var locationSymbolForTesting: String { locationIconView.symbolName }
+    public var locationTooltipForTesting: String? { locationLabel.toolTip }
+    public var locationLabelForTesting: NSTextField { locationLabel }
+    public var locationIconViewForTesting: GotooCenteredSymbolView { locationIconView }
     public var visibleStatsLabelFrame: NSRect { statsLabel.isHidden ? .zero : statsLabel.frame }
     public var visibleAIOrganizeButtonFrame: NSRect { aiOrganizeBtn.isHidden ? .zero : aiOrganizeBtn.frame }
     public var visibleStatsTextForTesting: String { statsLabel.stringValue }
@@ -1077,10 +1092,94 @@ public final class PaneHeaderBar: GotooFocusableView {
     internal var maxButtonFrameForTesting: NSRect { maxBtn.frame }
     internal var closeButtonFrameForTesting: NSRect { closeBtn.frame }
 
+    /// 从完整 `displayPath` 与 `url` 提取适合在多窗格底栏展示的紧凑叶目录或位置名称。
+    public static func compactLocationTitle(displayPath: String, url: URL) -> String {
+        let trimmed = displayPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            if url.isFileURL {
+                let name = url.standardizedFileURL.lastPathComponent
+                return name.isEmpty ? url.standardizedFileURL.path : name
+            }
+            let name = url.lastPathComponent
+            return name.isEmpty ? url.absoluteString : name
+        }
+
+        // Cloud breadcrumbs ("Google Drive / Projects / Q4") or archive paths ("release.zip / docs/assets")
+        if trimmed.contains(" / ") {
+            let segments = trimmed.components(separatedBy: " / ")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if let lastSegment = segments.last {
+                let stripped = lastSegment.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if stripped.contains("/") {
+                    let parts = stripped.split(separator: "/").filter { !$0.isEmpty }
+                    if let leaf = parts.last {
+                        return String(leaf)
+                    }
+                }
+                if !stripped.isEmpty {
+                    return stripped
+                }
+                if let first = segments.first, !first.isEmpty {
+                    return first
+                }
+            }
+        }
+
+        // Named remote server path ("Prod:/var/www/app" or "Prod:/")
+        if !trimmed.contains("://"), let colonSlashRange = trimmed.range(of: ":/") {
+            let serverName = String(trimmed[..<colonSlashRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let remotePathStart = trimmed.index(after: colonSlashRange.lowerBound)
+            let remotePath = String(trimmed[remotePathStart...]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if remotePath.isEmpty {
+                return serverName.isEmpty ? "/" : serverName
+            }
+            let parts = remotePath.split(separator: "/").filter { !$0.isEmpty }
+            if let leaf = parts.last {
+                return String(leaf)
+            }
+            return serverName.isEmpty ? "/" : serverName
+        }
+
+        // Fallback URL string ("gotoo-cloud://...", "sftp://...")
+        if trimmed.contains("://"), let parsedURL = URL(string: trimmed) {
+            let leaf = parsedURL.lastPathComponent
+            if !leaf.isEmpty && leaf != "/" {
+                return leaf
+            }
+            if let host = parsedURL.host, !host.isEmpty {
+                return host
+            }
+            return trimmed
+        }
+
+        // POSIX local path or unnamed remote path ("/Users/alice/Reports", "/")
+        if trimmed.hasPrefix("/") {
+            let stripped = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if stripped.isEmpty {
+                return "/"
+            }
+            let parts = stripped.split(separator: "/").filter { !$0.isEmpty }
+            if let leaf = parts.last {
+                return String(leaf)
+            }
+            return "/"
+        }
+
+        let stripped = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return stripped.isEmpty ? trimmed : stripped
+    }
+
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         clipsToBounds = true
+
+        locationIconView.isHidden = true
+        locationLabel.font = DesignTokens.fontMedium(11)
+        locationLabel.lineBreakMode = .byTruncatingTail
+        locationLabel.isHidden = true
+        locationLabel.setAccessibilityLabel(GotooL10n.text("workspace.paneHeader.location", defaultValue: "Pane Location"))
 
         statsLabel.font = DesignTokens.fontMonoDigits(11)
         statsLabel.lineBreakMode = .byTruncatingTail
@@ -1121,8 +1220,8 @@ public final class PaneHeaderBar: GotooFocusableView {
         syncBadge.isHidden = true
 
         for v: NSView in [
-            statsLabel, aiOrganizeBtn, readOnlyArchiveBadge, syncBadge, copyOtherBtn, moveOtherBtn,
-            splitLayoutBtn, maxBtn, closeBtn,
+            locationIconView, locationLabel, statsLabel, aiOrganizeBtn, readOnlyArchiveBadge, syncBadge,
+            copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn, closeBtn,
         ] {
             addSubview(v)
         }
@@ -1154,12 +1253,39 @@ public final class PaneHeaderBar: GotooFocusableView {
         needsDisplay = true
     }
 
+    private func updateLocationColors() {
+        let theme = AppState.shared.resolvedTheme
+        let nextLabelColor = isActive ? theme.inkPrimary : theme.inkSecondary
+        if locationLabel.textColor != nextLabelColor {
+            locationLabel.textColor = nextLabelColor
+        }
+
+        let baseAccent =
+            locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
+            ?? theme.accent.withAlphaComponent(isActive ? 0.85 : 0.45)
+        let nextTint: NSColor
+        if isReadOnlyArchive {
+            nextTint = theme.warning.withAlphaComponent(isActive ? 0.95 : 0.65)
+        } else if isExternalOrRemoteLocation {
+            nextTint = baseAccent.withAlphaComponent(isActive ? 0.95 : 0.65)
+        } else {
+            nextTint = isActive ? theme.inkSecondary : theme.inkTertiary
+        }
+        if locationIconView.tintColor != nextTint {
+            locationIconView.tintColor = nextTint
+        }
+    }
+
     public func applyTheme() {
         let scale = DesignTokens.typography(for: typographyTier)
+        locationLabel.font = DesignTokens.fontMedium(typographyTier == .standard ? 11.0 : 10.0)
+        locationIconView.pointSize = (typographyTier == .standard) ? 10.5 : 9.5
         statsLabel.font = DesignTokens.fontMonoDigits(typographyTier == .standard ? 11.0 : 10.0)
         aiOrganizeBtn.font = (typographyTier == .standard) ? DesignTokens.fontMicro(10.5) : scale.microFont
         readOnlyArchiveBadge.font = scale.microFont
         syncBadge.font = scale.microFont
+        updateLocationColors()
+        locationIconView.needsDisplay = true
         aiOrganizeBtn.needsDisplay = true
         for btn in [copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn, closeBtn] {
             btn.needsDisplay = true
@@ -1177,6 +1303,7 @@ public final class PaneHeaderBar: GotooFocusableView {
     public func updateLocationAppearance(colorHex: String?, isExternalOrRemote: Bool) {
         self.locationColorHex = colorHex
         self.isExternalOrRemoteLocation = isExternalOrRemote
+        updateLocationColors()
         needsDisplay = true
     }
 
@@ -1256,6 +1383,15 @@ public final class PaneHeaderBar: GotooFocusableView {
             currentDisplayPath = url.standardizedFileURL.path
         }
 
+        locationIconView.symbolName = locationSymbol.isEmpty ? "folder" : locationSymbol
+        let compactTitle = Self.compactLocationTitle(displayPath: currentDisplayPath, url: url)
+        locationLabel.stringValue = compactTitle
+        let fullPathTooltip = currentDisplayPath.isEmpty ? nil : currentDisplayPath
+        locationIconView.toolTip = fullPathTooltip
+        locationLabel.toolTip = fullPathTooltip
+        locationLabel.setAccessibilityHelp(fullPathTooltip)
+        updateLocationColors()
+
         refreshStatsDisplay()
 
         aiOrganizeBtn.toolTip = GotooTooltipController.tooltipText("AI 整理当前目录", action: .aiOrganize)
@@ -1326,6 +1462,7 @@ public final class PaneHeaderBar: GotooFocusableView {
         )
         let btnGap: CGFloat = 2
         let btnY = round(((h - btnSize) / 2) * 2) / 2
+        locationSeparatorX = nil
 
         var rx = bounds.width - 10
         if isMultiPane {
@@ -1379,21 +1516,90 @@ public final class PaneHeaderBar: GotooFocusableView {
 
         let leftPad = DesignTokens.listPillInset + DesignTokens.listInnerPadding
         let shouldShowOrganize = canShowAIOrganize || currentBrief != nil
-        if shouldShowOrganize {
-            if rx < bounds.width - 10 {
-                rx -= 4
+        let hasStats = !statsLabel.stringValue.isEmpty
+        let aiOrganizeTitle = "AI 整理"
+
+        if !isMultiPane {
+            locationIconView.isHidden = true
+            locationIconView.frame = .zero
+            locationLabel.isHidden = true
+            locationLabel.frame = .zero
+
+            if shouldShowOrganize {
+                let orgGap: CGFloat = (rx < bounds.width - 10) ? 4 : 0
+                aiOrganizeBtn.compactIconOnly = false
+                aiOrganizeBtn.horizontalPadding = 6
+                aiOrganizeBtn.title = aiOrganizeTitle
+                let fullBtnW = max(62, ceil(aiOrganizeBtn.intrinsicContentSize.width))
+                let availForOrganize = rx - orgGap - leftPad
+                let minStatsReserve: CGFloat = hasStats ? 48 : 0
+                if availForOrganize >= fullBtnW + minStatsReserve {
+                    rx -= orgGap
+                    aiOrganizeBtn.isHidden = false
+                    aiOrganizeBtn.frame = NSRect(x: rx - fullBtnW, y: btnY, width: fullBtnW, height: btnSize)
+                    rx -= fullBtnW
+                } else if availForOrganize >= btnSize {
+                    rx -= orgGap
+                    aiOrganizeBtn.compactIconOnly = true
+                    aiOrganizeBtn.horizontalPadding = 5
+                    aiOrganizeBtn.title = ""
+                    aiOrganizeBtn.isHidden = false
+                    aiOrganizeBtn.frame = NSRect(x: rx - btnSize, y: btnY, width: btnSize, height: btnSize)
+                    rx -= btnSize
+                } else {
+                    aiOrganizeBtn.isHidden = true
+                    aiOrganizeBtn.frame = .zero
+                }
+            } else {
+                aiOrganizeBtn.isHidden = true
+                aiOrganizeBtn.frame = .zero
             }
+
+            let statsRightLimit = rx - (rx < bounds.width - 10 ? 8 : 0)
+            let statsW = max(0, statsRightLimit - leftPad)
+            if hasStats && statsW >= 32 {
+                statsLabel.isHidden = false
+                statsLabel.frame = NSRect(x: leftPad, y: 0, width: statsW, height: h)
+            } else {
+                statsLabel.isHidden = true
+                statsLabel.frame = .zero
+            }
+            return
+        }
+
+        // Multi-pane mode: reserve leading location indicator before statsLabel / full aiOrganizeBtn
+        let hasLocation = !locationLabel.stringValue.isEmpty
+        let locIconW: CGFloat = 13
+        let locIconGap: CGFloat = 4
+        let locGapAfter: CGFloat = 10
+        let locRightGap: CGFloat = 8
+        let minStatsVisibleW: CGFloat = 32
+
+        let locFont = locationLabel.font ?? DesignTokens.fontMedium(typographyTier == .standard ? 11.0 : 10.0)
+        let idealLocTextW: CGFloat =
+            hasLocation
+            ? ceil((locationLabel.stringValue as NSString).size(withAttributes: [.font: locFont]).width) + 2
+            : 0
+        let idealLocTotalW: CGFloat = hasLocation ? (locIconW + locIconGap + idealLocTextW) : 0
+        let minLocTextW: CGFloat = min(idealLocTextW, 36)
+        let minLocTotalW: CGFloat = hasLocation ? (locIconW + locIconGap + minLocTextW) : 0
+
+        if shouldShowOrganize {
+            let orgGap: CGFloat = (rx < bounds.width - 10) ? 4 : 0
             aiOrganizeBtn.compactIconOnly = false
             aiOrganizeBtn.horizontalPadding = 6
-            aiOrganizeBtn.title = "AI 整理"
+            aiOrganizeBtn.title = aiOrganizeTitle
             let fullBtnW = max(62, ceil(aiOrganizeBtn.intrinsicContentSize.width))
-            let availForOrganize = rx - leftPad
-            let minStatsReserve: CGFloat = statsLabel.stringValue.isEmpty ? 0 : 48
-            if availForOrganize >= fullBtnW + minStatsReserve {
+            let availForOrganize = rx - orgGap - leftPad
+            let locReserveForFull: CGFloat = hasLocation ? (minLocTotalW + locRightGap) : 0
+            let statsReserveForFull: CGFloat = hasStats ? ((hasLocation ? locGapAfter : 0) + 48) : 0
+            if availForOrganize >= fullBtnW + locReserveForFull + statsReserveForFull {
+                rx -= orgGap
                 aiOrganizeBtn.isHidden = false
                 aiOrganizeBtn.frame = NSRect(x: rx - fullBtnW, y: btnY, width: fullBtnW, height: btnSize)
                 rx -= fullBtnW
             } else if availForOrganize >= btnSize {
+                rx -= orgGap
                 aiOrganizeBtn.compactIconOnly = true
                 aiOrganizeBtn.horizontalPadding = 5
                 aiOrganizeBtn.title = ""
@@ -1409,14 +1615,74 @@ public final class PaneHeaderBar: GotooFocusableView {
             aiOrganizeBtn.frame = .zero
         }
 
-        let statsRightLimit = rx - (rx < bounds.width - 10 ? 8 : 0)
-        let statsW = max(0, statsRightLimit - leftPad)
-        if !statsLabel.stringValue.isEmpty && statsW >= 32 {
-            statsLabel.isHidden = false
-            statsLabel.frame = NSRect(x: leftPad, y: 0, width: statsW, height: h)
+        let leftRightLimit = rx - (rx < bounds.width - 10 ? locRightGap : 0)
+        let leftBudget = max(0, leftRightLimit - leftPad)
+
+        if hasLocation {
+            let statsFont = statsLabel.font ?? DesignTokens.fontMonoDigits(typographyTier == .standard ? 11.0 : 10.0)
+            let idealStatsW: CGFloat =
+                hasStats
+                ? ceil((statsLabel.stringValue as NSString).size(withAttributes: [.font: statsFont]).width) + 2
+                : 0
+            let canShowStatsWithLoc = hasStats && leftBudget >= minLocTotalW + locGapAfter + minStatsVisibleW
+
+            if canShowStatsWithLoc {
+                let locW: CGFloat
+                if idealLocTotalW + locGapAfter + idealStatsW <= leftBudget {
+                    locW = idealLocTotalW
+                } else {
+                    let reservedForStats = min(idealStatsW, max(minStatsVisibleW, floor((leftBudget - locGapAfter) * 0.35)))
+                    let maxLocW = max(minLocTotalW, leftBudget - locGapAfter - reservedForStats)
+                    locW = min(idealLocTotalW, maxLocW)
+                }
+                let locTextW = max(0, locW - locIconW - locIconGap)
+                locationIconView.isHidden = false
+                locationIconView.frame = NSRect(x: leftPad, y: 0, width: locIconW, height: h)
+                locationLabel.isHidden = false
+                locationLabel.frame = NSRect(x: leftPad + locIconW + locIconGap, y: 0, width: locTextW, height: h)
+
+                let statsX = leftPad + locW + locGapAfter
+                let statsW = max(0, leftRightLimit - statsX)
+                statsLabel.isHidden = false
+                statsLabel.frame = NSRect(x: statsX, y: 0, width: statsW, height: h)
+                locationSeparatorX = floor(statsX - locGapAfter / 2)
+            } else {
+                statsLabel.isHidden = true
+                statsLabel.frame = .zero
+
+                let minReadableLocTextW = min(idealLocTextW, 18)
+                if leftBudget >= locIconW + locIconGap + minReadableLocTextW {
+                    let locW = min(idealLocTotalW, leftBudget)
+                    let locTextW = max(0, locW - locIconW - locIconGap)
+                    locationIconView.isHidden = false
+                    locationIconView.frame = NSRect(x: leftPad, y: 0, width: locIconW, height: h)
+                    locationLabel.isHidden = false
+                    locationLabel.frame = NSRect(x: leftPad + locIconW + locIconGap, y: 0, width: locTextW, height: h)
+                } else if leftBudget >= locIconW {
+                    locationIconView.isHidden = false
+                    locationIconView.frame = NSRect(x: leftPad, y: 0, width: locIconW, height: h)
+                    locationLabel.isHidden = true
+                    locationLabel.frame = .zero
+                } else {
+                    locationIconView.isHidden = true
+                    locationIconView.frame = .zero
+                    locationLabel.isHidden = true
+                    locationLabel.frame = .zero
+                }
+            }
         } else {
-            statsLabel.isHidden = true
-            statsLabel.frame = .zero
+            locationIconView.isHidden = true
+            locationIconView.frame = .zero
+            locationLabel.isHidden = true
+            locationLabel.frame = .zero
+
+            if hasStats && leftBudget >= minStatsVisibleW {
+                statsLabel.isHidden = false
+                statsLabel.frame = NSRect(x: leftPad, y: 0, width: leftBudget, height: h)
+            } else {
+                statsLabel.isHidden = true
+                statsLabel.frame = .zero
+            }
         }
     }
 
@@ -1425,12 +1691,20 @@ public final class PaneHeaderBar: GotooFocusableView {
         (isActive ? theme.surfaceBackground : theme.surfaceBackground.withAlphaComponent(0.65)).setFill()
         bounds.fill()
 
+        updateLocationColors()
         statsLabel.textColor = isActive ? theme.inkSecondary : theme.inkTertiary
         syncBadge.textColor = theme.accent
         if !readOnlyArchiveBadge.isHidden {
             readOnlyArchiveBadge.textColor = theme.inkSecondary
             readOnlyArchiveBadge.layer?.backgroundColor = theme.warning.withAlphaComponent(theme.isDark ? 0.18 : 0.12).cgColor
             readOnlyArchiveBadge.layer?.borderColor = theme.warning.withAlphaComponent(theme.isDark ? 0.38 : 0.28).cgColor
+        }
+
+        if let sepX = locationSeparatorX {
+            let sepH = min(11, max(8, bounds.height - 18))
+            let sepY = round(((bounds.height - sepH) / 2) * 2) / 2
+            theme.hairline.setFill()
+            NSRect(x: sepX, y: sepY, width: DesignTokens.strokeHairline, height: sepH).fill()
         }
 
         let baseAccent =
