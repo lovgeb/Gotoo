@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import os
 @testable import GotooCore
 
 @Suite("Search, Filter Bar & Smart Folders", .serialized)
@@ -950,5 +951,286 @@ struct SearchAndSmartFoldersTests {
         popover.updateState(query: "", scope: .semantic, matchContent: true, searchBackend: .cloud)
         #expect(popover.visibleScopeTitlesForTesting == [cloudScopeTitle])
         #expect(popover.isContentToggleHiddenForTesting == true)
+    }
+
+    @Test("SearchService.defaultRemoteSearchConcurrency returns protocol-aware worker limits")
+    func remoteSearchDefaultConcurrencyLimits() {
+        #expect(SearchService.defaultRemoteSearchConcurrency(for: .webdav) == 4)
+        #expect(SearchService.defaultRemoteSearchConcurrency(for: .sftp) == 3)
+        #expect(SearchService.defaultRemoteSearchConcurrency(for: .ftp) == 2)
+        #expect(SearchService.defaultRemoteSearchConcurrency(for: .ssh) == 1)
+        #expect(SearchService.defaultRemoteSearchConcurrency(for: .smb) == 1)
+    }
+
+    @Test("SearchService.searchRemoteDirectoryPage bounds concurrency, speeds up traversal, and matches single-threaded metadata")
+    func remoteDirectoryConcurrentBFSBoundsSpeedupAndParity() async throws {
+        let serverID = UUID()
+        let config = ServerConnectionConfig(
+            id: serverID,
+            name: "Concurrent WebDAV",
+            kind: .webdav,
+            host: "dav.example.com",
+            port: 443,
+            username: "reader",
+            basePath: "/srv"
+        )
+
+        let makeRemoteEntry: (String, String, Bool) -> FileEntry = { path, name, isDir in
+            FileEntry(
+                url: RemoteLocationURL.make(serverID: serverID, remotePath: path),
+                name: name,
+                isDirectory: isDir,
+                fileSize: isDir ? 0 : 1024,
+                modificationDate: Date(),
+                isRemote: true
+            )
+        }
+
+        var tree: [String: [FileEntry]] = [:]
+        var rootEntries: [FileEntry] = [
+            makeRemoteEntry("/srv/root.pdf", "root.pdf", false)
+        ]
+        for idx in 1...6 {
+            let branchPath = "/srv/branch-\(idx)"
+            let deepPath = "\(branchPath)/deep"
+            let deeperPath = "\(deepPath)/leaf"
+            rootEntries.append(makeRemoteEntry(branchPath, "branch-\(idx)", true))
+            tree[branchPath] = [
+                makeRemoteEntry("\(branchPath)/doc-\(idx).pdf", "doc-\(idx).pdf", false),
+                makeRemoteEntry(deepPath, "deep", true),
+                // Symlink loop back to root and duplicate reference to branch-1 must be deduplicated.
+                makeRemoteEntry("/srv", "root-loop", true),
+                makeRemoteEntry("/srv/branch-1", "branch-1-dup", true),
+            ]
+            tree[deepPath] = [
+                makeRemoteEntry("\(deepPath)/deep-\(idx).pdf", "deep-\(idx).pdf", false),
+                makeRemoteEntry(deeperPath, "leaf", true),
+            ]
+            tree[deeperPath] = [
+                makeRemoteEntry("\(deeperPath)/leaf-\(idx).pdf", "leaf-\(idx).pdf", false)
+            ]
+        }
+        tree["/srv"] = rootEntries
+        let immutableTree = tree
+
+        struct Metrics: Sendable {
+            var currentInFlight = 0
+            var peakInFlight = 0
+            var listedPaths: [String] = []
+        }
+
+        func makeDelayedLister(
+            delayNanoseconds: UInt64,
+            metrics: OSAllocatedUnfairLock<Metrics>
+        ) -> SearchService.RemoteDirectoryLister {
+            { _, path, _, _ in
+                metrics.withLock { state in
+                    state.currentInFlight += 1
+                    if state.currentInFlight > state.peakInFlight {
+                        state.peakInFlight = state.currentInFlight
+                    }
+                    state.listedPaths.append(path)
+                }
+                if delayNanoseconds > 0 {
+                    try? await Task.sleep(nanoseconds: delayNanoseconds)
+                }
+                metrics.withLock { state in
+                    state.currentInFlight -= 1
+                }
+                return .success(immutableTree[path] ?? [])
+            }
+        }
+
+        let pdfQuery = SearchQuery(rawQuery: "ext:pdf")
+        let clock = ContinuousClock()
+        let delayNs: UInt64 = 35_000_000
+
+        let sequentialMetrics = OSAllocatedUnfairLock(initialState: Metrics())
+        let sequentialStart = clock.now
+        let sequentialPage = try await SearchService.searchRemoteDirectoryPage(
+            config: config,
+            rootPath: "/srv",
+            query: pdfQuery,
+            password: nil,
+            maxDepth: 2,
+            limit: 100,
+            maxConcurrency: 1,
+            isCancelled: { false },
+            listDirectory: makeDelayedLister(delayNanoseconds: delayNs, metrics: sequentialMetrics)
+        ).get()
+        let sequentialElapsed = clock.now - sequentialStart
+
+        let concurrentMetrics = OSAllocatedUnfairLock(initialState: Metrics())
+        let concurrentStart = clock.now
+        let concurrentPage = try await SearchService.searchRemoteDirectoryPage(
+            config: config,
+            rootPath: "/srv",
+            query: pdfQuery,
+            password: nil,
+            maxDepth: 2,
+            limit: 100,
+            maxConcurrency: 3,
+            isCancelled: { false },
+            listDirectory: makeDelayedLister(delayNanoseconds: delayNs, metrics: concurrentMetrics)
+        ).get()
+        let concurrentElapsed = clock.now - concurrentStart
+
+        let seqSnapshot = sequentialMetrics.withLock { $0 }
+        let concSnapshot = concurrentMetrics.withLock { $0 }
+
+        #expect(seqSnapshot.peakInFlight == 1)
+        #expect(concSnapshot.peakInFlight > 1)
+        #expect(concSnapshot.peakInFlight <= 3)
+        #expect(concurrentElapsed < sequentialElapsed)
+
+        // Exact parity with single-threaded traversal and deduplication of symlink/duplicate paths.
+        #expect(Set(concurrentPage.entries.map(\.url)) == Set(sequentialPage.entries.map(\.url)))
+        #expect(concurrentPage.entries.count == 13)
+        #expect(concurrentPage.reachedLimit == sequentialPage.reachedLimit)
+        #expect(concurrentPage.reachedDepthLimit == sequentialPage.reachedDepthLimit)
+        #expect(concurrentPage.reachedDepthLimit == true)
+        #expect(concurrentPage.isTruncated == sequentialPage.isTruncated)
+        #expect(Set(concSnapshot.listedPaths).count == concSnapshot.listedPaths.count)
+
+        // Clamping maxConcurrency < 1 falls back to 1 worker.
+        let clampedMetrics = OSAllocatedUnfairLock(initialState: Metrics())
+        let clampedPage = try await SearchService.searchRemoteDirectoryPage(
+            config: config,
+            rootPath: "/srv",
+            query: pdfQuery,
+            password: nil,
+            maxDepth: 1,
+            limit: 100,
+            maxConcurrency: 0,
+            isCancelled: { false },
+            listDirectory: makeDelayedLister(delayNanoseconds: 5_000_000, metrics: clampedMetrics)
+        ).get()
+        #expect(clampedMetrics.withLock { $0.peakInFlight } == 1)
+        #expect(clampedPage.reachedDepthLimit == true)
+        #expect(clampedPage.entries.count == 7)
+
+        // Limit truncation under concurrency matches single-threaded flags.
+        let limitMetrics = OSAllocatedUnfairLock(initialState: Metrics())
+        let limitedPage = try await SearchService.searchRemoteDirectoryPage(
+            config: config,
+            rootPath: "/srv",
+            query: pdfQuery,
+            password: nil,
+            maxDepth: 3,
+            limit: 4,
+            maxConcurrency: 3,
+            isCancelled: { false },
+            listDirectory: makeDelayedLister(delayNanoseconds: 5_000_000, metrics: limitMetrics)
+        ).get()
+        #expect(limitedPage.entries.count == 4)
+        #expect(limitedPage.reachedLimit == true)
+        #expect(limitedPage.isTruncated == true)
+    }
+
+    @Test("SearchService.searchRemoteDirectoryPage stops dispatches on cancellation and preserves root vs child error semantics")
+    func remoteDirectoryConcurrentCancellationAndErrors() async throws {
+        let serverID = UUID()
+        let config = ServerConnectionConfig(
+            id: serverID,
+            name: "Cancel SFTP",
+            kind: .sftp,
+            host: "10.0.0.9",
+            port: 22,
+            username: "ops",
+            basePath: "/srv"
+        )
+
+        let makeRemoteEntry: (String, String, Bool) -> FileEntry = { path, name, isDir in
+            FileEntry(
+                url: RemoteLocationURL.make(serverID: serverID, remotePath: path),
+                name: name,
+                isDirectory: isDir,
+                fileSize: isDir ? 0 : 512,
+                modificationDate: Date(),
+                isRemote: true
+            )
+        }
+
+        // 1. Cancellation mid-traversal prevents remaining queued directories from being dispatched.
+        var cancelTree: [String: [FileEntry]] = [:]
+        cancelTree["/srv"] = (1...10).map { makeRemoteEntry("/srv/dir-\($0)", "dir-\($0)", true) }
+        for idx in 1...10 {
+            cancelTree["/srv/dir-\(idx)"] = [
+                makeRemoteEntry("/srv/dir-\(idx)/item-\(idx).txt", "item-\(idx).txt", false)
+            ]
+        }
+        let immutableCancelTree = cancelTree
+
+        let cancelState = OSAllocatedUnfairLock(initialState: (cancelled: false, listedCount: 0))
+        let cancelLister: SearchService.RemoteDirectoryLister = { _, path, _, _ in
+            let shouldDelay = cancelState.withLock { state -> Bool in
+                state.listedCount += 1
+                if path != "/srv" && state.listedCount >= 3 {
+                    state.cancelled = true
+                }
+                return path != "/srv"
+            }
+            if shouldDelay {
+                try? await Task.sleep(nanoseconds: 25_000_000)
+            }
+            return .success(immutableCancelTree[path] ?? [])
+        }
+
+        let cancelledPage = try await SearchService.searchRemoteDirectoryPage(
+            config: config,
+            rootPath: "/srv",
+            query: SearchQuery(rawQuery: "ext:txt"),
+            password: nil,
+            maxDepth: 2,
+            limit: 100,
+            maxConcurrency: 2,
+            isCancelled: { cancelState.withLock { $0.cancelled } },
+            listDirectory: cancelLister
+        ).get()
+        let totalListed = cancelState.withLock { $0.listedCount }
+        #expect(totalListed < 11)
+        #expect(cancelledPage.entries.count < 10)
+
+        // 2. Failing root directory returns .failure immediately.
+        let rootFailResult = await SearchService.searchRemoteDirectoryPage(
+            config: config,
+            rootPath: "/srv",
+            query: SearchQuery(rawQuery: "ext:txt"),
+            password: nil,
+            maxConcurrency: 3,
+            isCancelled: { false },
+            listDirectory: { _, _, _, _ in
+                .failure(FileOpError(message: "root unreachable"))
+            }
+        )
+        if case .failure(let err) = rootFailResult {
+            #expect(err.message == "root unreachable")
+        } else {
+            Issue.record("Expected root failure to return .failure")
+        }
+
+        // 3. Failing subdirectory after successful root records error and continues scanning siblings.
+        let partialTree: [String: Result<[FileEntry], FileOpError>] = [
+            "/srv": .success([
+                makeRemoteEntry("/srv/broken", "broken", true),
+                makeRemoteEntry("/srv/good", "good", true),
+            ]),
+            "/srv/broken": .failure(FileOpError(message: "permission denied")),
+            "/srv/good": .success([
+                makeRemoteEntry("/srv/good/found.txt", "found.txt", false)
+            ]),
+        ]
+        let partialPage = try await SearchService.searchRemoteDirectoryPage(
+            config: config,
+            rootPath: "/srv",
+            query: SearchQuery(rawQuery: "ext:txt"),
+            password: nil,
+            maxConcurrency: 2,
+            isCancelled: { false },
+            listDirectory: { _, path, _, _ in
+                partialTree[path] ?? .success([])
+            }
+        ).get()
+        #expect(partialPage.entries.map(\.name) == ["found.txt"])
     }
 }
