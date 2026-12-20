@@ -129,9 +129,7 @@ public actor DirectorySizeCache {
         return try? freshURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 
-    /// 读取当前有效缓存（若目录修改时间已变化则自动失效并返回 `nil`）。
-    public func cachedSize(for url: URL) -> DirectorySizeResult? {
-        let key = Self.cacheKey(for: url)
+    private func cachedSize(for url: URL, key: String) -> DirectorySizeResult? {
         guard var entry = cache[key] else { return nil }
         let modDate = Self.currentModificationDate(for: url)
         guard entry.result.modificationDate == modDate else {
@@ -142,6 +140,25 @@ public actor DirectorySizeCache {
         entry.accessOrder = accessCounter
         cache[key] = entry
         return entry.result
+    }
+
+    /// 读取当前有效缓存（若目录修改时间已变化则自动失效并返回 `nil`）。
+    public func cachedSize(for url: URL) -> DirectorySizeResult? {
+        cachedSize(for: url, key: Self.cacheKey(for: url))
+    }
+
+    /// 批量读取当前有效缓存（在单次 Actor 跳转内复用修改时间校验与 LRU 访问顺序更新）。
+    public func cachedSizes(for urls: [URL]) -> [String: DirectorySizeResult] {
+        var results: [String: DirectorySizeResult] = [:]
+        results.reserveCapacity(urls.count)
+        for url in urls {
+            let key = Self.cacheKey(for: url)
+            guard results[key] == nil else { continue }
+            if let hit = cachedSize(for: url, key: key) {
+                results[key] = hit
+            }
+        }
+        return results
     }
 
     /// 异步获取或计算目录体积；遵循并发上限、修改时间失效、LRU 缓存与调用方 `Task` 协作取消。

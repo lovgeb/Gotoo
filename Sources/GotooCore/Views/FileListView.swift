@@ -66,6 +66,7 @@ public final class FileListView: NSView {
     private var displayRows: [DisplayRow] = []
     private var entryRowIndices: [Int] = []
     private var rowToEntryIndex: [Int?] = []
+    private var rowIndicesByPath: [String: IndexSet] = [:]
     private var sortKey: SortKey = .name
     private var sortAscending: Bool = true
     private var expandedFolderIDs: Set<String> = []
@@ -74,6 +75,12 @@ public final class FileListView: NSView {
     nonisolated(unsafe) private var childLoadTasks: [String: Task<Void, Never>] = [:]
     private var cachedFolderSizes: [String: Int64] = [:]
     nonisolated(unsafe) private var folderSizeTask: Task<Void, Never>?
+    nonisolated(unsafe) private var folderSizeFlushTask: Task<Void, Never>?
+    private var pendingFolderSizePaths: Set<String> = []
+    internal var folderSizeCacheForTesting: DirectorySizeCache?
+    internal var folderSizeFlushIntervalNanosecondsForTesting: UInt64 = 75_000_000
+    internal private(set) var rebuildDisplayRowsCountForTesting: Int = 0
+    internal private(set) var sizeColumnReloadCountForTesting: Int = 0
     private var springLoadingState = SpringLoadingState<Int>()
     public private(set) var typographyTier: TypographyTier = .standard
 
@@ -157,6 +164,7 @@ public final class FileListView: NSView {
             task.cancel()
         }
         folderSizeTask?.cancel()
+        folderSizeFlushTask?.cancel()
     }
 
     private func setup() {
@@ -471,6 +479,10 @@ public final class FileListView: NSView {
     }
 
     private func rebuildDisplayRows(preserveSelection: Bool, explicitSelectionIDs: Set<String>? = nil) {
+        rebuildDisplayRowsCountForTesting += 1
+        folderSizeFlushTask?.cancel()
+        folderSizeFlushTask = nil
+        pendingFolderSizePaths.removeAll()
         let prevSelectedIDs = explicitSelectionIDs ?? (preserveSelection ? Set(selectedEntries.map(\.id)) : [])
         let sizeMap = activeCachedDirectorySizes()
         let shouldResortsRoots = !sizeMap.isEmpty && (sortKey == .size || sortKey == .sizeOnDisk)
@@ -489,6 +501,7 @@ public final class FileListView: NSView {
         var rows: [DisplayRow] = []
         var entryRows: [Int] = []
         var rowMap: [Int?] = []
+        var pathToRows: [String: IndexSet] = [:]
         var expandedRowCount = 0
 
         func appendEntryTree(_ entry: FileEntry, depth: Int, parentID: String?) {
@@ -502,6 +515,9 @@ public final class FileListView: NSView {
             rows.append(.entry(entry, depth: depth, parentID: parentID, isExpanded: isExpanded, isLoading: isLoading))
             entryRows.append(rowIdx)
             rowMap.append(entryIdx)
+            if !entry.isRemote && entry.url.isFileURL {
+                pathToRows[entry.id, default: IndexSet()].insert(rowIdx)
+            }
 
             guard isExpanded, expandedRowCount < Self.maxExpandedRows,
                 let rawChildren = expandedChildrenByParentID[entry.id]
@@ -527,6 +543,7 @@ public final class FileListView: NSView {
             rows.reserveCapacity(rootEntries.count)
             entryRows.reserveCapacity(rootEntries.count)
             rowMap.reserveCapacity(rootEntries.count)
+            pathToRows.reserveCapacity(rootEntries.count)
             for item in rootEntries {
                 appendEntryTree(item, depth: 0, parentID: nil)
             }
@@ -543,6 +560,7 @@ public final class FileListView: NSView {
             rows.reserveCapacity(rootEntries.count + groups.count)
             entryRows.reserveCapacity(rootEntries.count)
             rowMap.reserveCapacity(rootEntries.count + groups.count)
+            pathToRows.reserveCapacity(rootEntries.count)
             for grp in groups {
                 rows.append(.groupHeader(title: grp.title, count: grp.entries.count, groupID: grp.id))
                 rowMap.append(nil)
@@ -556,6 +574,7 @@ public final class FileListView: NSView {
         self.displayRows = rows
         self.entryRowIndices = entryRows
         self.rowToEntryIndex = rowMap
+        self.rowIndicesByPath = pathToRows
 
         table.reloadData()
 
@@ -720,6 +739,9 @@ public final class FileListView: NSView {
     private func cancelFolderSizeCalculations() {
         folderSizeTask?.cancel()
         folderSizeTask = nil
+        folderSizeFlushTask?.cancel()
+        folderSizeFlushTask = nil
+        pendingFolderSizePaths.removeAll()
     }
 
     private func syncFolderSizeCalculationsWithSettings() {
@@ -731,8 +753,36 @@ public final class FileListView: NSView {
         scheduleFolderSizeCalculations()
     }
 
+    private func enqueuePendingFolderSizeUpdate(forPath path: String) {
+        let wasEmpty = pendingFolderSizePaths.isEmpty
+        pendingFolderSizePaths.insert(path)
+        guard wasEmpty, folderSizeFlushTask == nil else { return }
+        let flushInterval = folderSizeFlushIntervalNanosecondsForTesting
+        folderSizeFlushTask = Task { @MainActor [weak self] in
+            if flushInterval > 0 {
+                try? await Task.sleep(nanoseconds: flushInterval)
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.flushPendingFolderSizeUpdates()
+        }
+    }
+
+    private func flushPendingFolderSizeUpdates() {
+        folderSizeFlushTask?.cancel()
+        folderSizeFlushTask = nil
+        guard !pendingFolderSizePaths.isEmpty else { return }
+        let paths = pendingFolderSizePaths
+        pendingFolderSizePaths.removeAll()
+        guard AppState.shared.settings.calculateAllFolderSizes else { return }
+        if sortKey == .size || sortKey == .sizeOnDisk {
+            rebuildDisplayRows(preserveSelection: true)
+        } else {
+            reloadSizeColumns(forPaths: paths)
+        }
+    }
+
     private func scheduleFolderSizeCalculations() {
-        var pendingURLs: [URL] = []
+        var pendingEntries: [(path: String, url: URL)] = []
         var seenPaths: Set<String> = []
         for row in displayRows {
             guard case .entry(let entry, _, _, _, _) = row,
@@ -740,50 +790,97 @@ public final class FileListView: NSView {
             else {
                 continue
             }
-            let path = entry.url.standardizedFileURL.path
+            let path = (!entry.isRemote && entry.url.isFileURL) ? entry.id : entry.url.standardizedFileURL.path
             guard cachedFolderSizes[path] == nil, seenPaths.insert(path).inserted else { continue }
-            pendingURLs.append(entry.url)
+            pendingEntries.append((path: path, url: entry.url))
         }
-        guard !pendingURLs.isEmpty else { return }
+        guard !pendingEntries.isEmpty else { return }
+
+        let sizeCache = folderSizeCacheForTesting ?? DirectorySizeCache.shared
+        let expectedDirectoryKey = currentDirectory.map {
+            $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString
+        }
 
         folderSizeTask?.cancel()
         folderSizeTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            let warmHits = await sizeCache.cachedSizes(for: pendingEntries.map(\.url))
+            guard !Task.isCancelled, AppState.shared.settings.calculateAllFolderSizes else { return }
+            let currentDirectoryKey = self.currentDirectory.map {
+                $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString
+            }
+            guard currentDirectoryKey == expectedDirectoryKey else { return }
+
+            var uncachedEntries: [(path: String, url: URL)] = []
+            var hitPaths: [String] = []
+            uncachedEntries.reserveCapacity(pendingEntries.count)
+            hitPaths.reserveCapacity(warmHits.count)
+
+            for item in pendingEntries {
+                if let hit = warmHits[item.path] {
+                    self.cachedFolderSizes[item.path] = hit.bytes
+                    hitPaths.append(item.path)
+                } else {
+                    uncachedEntries.append(item)
+                }
+            }
+
+            if !hitPaths.isEmpty {
+                if self.sortKey == .size || self.sortKey == .sizeOnDisk {
+                    self.rebuildDisplayRows(preserveSelection: true)
+                } else {
+                    self.reloadSizeColumns(forPaths: hitPaths)
+                }
+            }
+
+            guard !uncachedEntries.isEmpty else { return }
+
             await withTaskGroup(of: (String, DirectorySizeResult?).self) { group in
-                var iterator = pendingURLs.makeIterator()
+                var iterator = uncachedEntries.makeIterator()
                 let maxInFlight = 2
 
                 for _ in 0..<maxInFlight {
-                    guard let nextURL = iterator.next() else { break }
-                    let path = nextURL.standardizedFileURL.path
+                    guard let nextItem = iterator.next() else { break }
                     group.addTask {
-                        let result = await DirectorySizeCache.shared.size(for: nextURL)
-                        return (path, result)
+                        let result = await sizeCache.size(for: nextItem.url)
+                        return (nextItem.path, result)
                     }
                 }
 
                 for await (path, result) in group {
-                    guard !Task.isCancelled, AppState.shared.settings.calculateAllFolderSizes else {
+                    let activeDirectoryKey = self.currentDirectory.map {
+                        $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString
+                    }
+                    guard !Task.isCancelled,
+                        AppState.shared.settings.calculateAllFolderSizes,
+                        activeDirectoryKey == expectedDirectoryKey
+                    else {
                         group.cancelAll()
                         break
                     }
                     if let result {
                         self.cachedFolderSizes[path] = result.bytes
-                        if self.sortKey == .size || self.sortKey == .sizeOnDisk {
-                            self.rebuildDisplayRows(preserveSelection: true)
-                        } else {
-                            self.reloadSizeColumns(forPath: path)
-                        }
+                        self.enqueuePendingFolderSizeUpdate(forPath: path)
                     }
-                    if let nextURL = iterator.next() {
-                        let nextPath = nextURL.standardizedFileURL.path
+                    if let nextItem = iterator.next() {
                         group.addTask {
-                            let res = await DirectorySizeCache.shared.size(for: nextURL)
-                            return (nextPath, res)
+                            let res = await sizeCache.size(for: nextItem.url)
+                            return (nextItem.path, res)
                         }
                     }
                 }
             }
+
+            let finalDirectoryKey = self.currentDirectory.map {
+                $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString
+            }
+            guard !Task.isCancelled,
+                AppState.shared.settings.calculateAllFolderSizes,
+                finalDirectoryKey == expectedDirectoryKey
+            else {
+                return
+            }
+            self.flushPendingFolderSizeUpdates()
         }
     }
 
@@ -798,18 +895,17 @@ public final class FileListView: NSView {
         return cols
     }
 
-    private func reloadSizeColumns(forPath path: String) {
+    private func reloadSizeColumns(forPaths paths: some Collection<String>) {
         let cols = sizeColumnIndexSet()
         guard !cols.isEmpty else { return }
         var rows = IndexSet()
-        for (rowIdx, item) in displayRows.enumerated() {
-            if case .entry(let entry, _, _, _, _) = item,
-                entry.url.standardizedFileURL.path == path
-            {
-                rows.insert(rowIdx)
+        for path in paths {
+            if let indexedRows = rowIndicesByPath[path] {
+                rows.formUnion(indexedRows)
             }
         }
         if !rows.isEmpty {
+            sizeColumnReloadCountForTesting += 1
             table.reloadData(forRowIndexes: rows, columnIndexes: cols)
         }
     }
@@ -839,6 +935,14 @@ public final class FileListView: NSView {
         if let task = folderSizeTask {
             await task.value
         }
+        if let flushTask = folderSizeFlushTask {
+            await flushTask.value
+        }
+    }
+
+    internal func resetFolderSizeMetricsForTesting() {
+        rebuildDisplayRowsCountForTesting = 0
+        sizeColumnReloadCountForTesting = 0
     }
 
     internal var displayRowCountForTesting: Int { displayRows.count }

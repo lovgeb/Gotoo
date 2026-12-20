@@ -929,6 +929,14 @@ public enum FileService {
             }
         }
 
+        let hasCachedDirectorySizes = !cachedDirectorySizes.isEmpty
+
+        func cachedDirectorySize(for entry: FileEntry) -> Int64? {
+            guard hasCachedDirectorySizes else { return nil }
+            let key = (!entry.isRemote && entry.url.isFileURL) ? entry.id : entry.url.standardizedFileURL.path
+            return cachedDirectorySizes[key]
+        }
+
         return entries.sorted { lhs, rhs in
             switch folderPlacement {
             case .top:
@@ -972,22 +980,22 @@ public enum FileService {
             case .size:
                 let lSize: Int64? =
                     lhs.isEffectiveFolder
-                    ? (cachedDirectorySizes[lhs.url.standardizedFileURL.path] ?? lhs.fileSize)
+                    ? (cachedDirectorySize(for: lhs) ?? lhs.fileSize)
                     : lhs.fileSize
                 let rSize: Int64? =
                     rhs.isEffectiveFolder
-                    ? (cachedDirectorySizes[rhs.url.standardizedFileURL.path] ?? rhs.fileSize)
+                    ? (cachedDirectorySize(for: rhs) ?? rhs.fileSize)
                     : rhs.fileSize
                 return compareOptional(lSize, rSize, lhs: lhs, rhs: rhs, ascending: ascending)
 
             case .sizeOnDisk:
                 let lVal: Int64? =
                     lhs.isEffectiveFolder
-                    ? cachedDirectorySizes[lhs.url.standardizedFileURL.path]
+                    ? cachedDirectorySize(for: lhs)
                     : (lhs.sizeOnDisk ?? (lhs.isRemote ? 0 : lhs.fileSize))
                 let rVal: Int64? =
                     rhs.isEffectiveFolder
-                    ? cachedDirectorySizes[rhs.url.standardizedFileURL.path]
+                    ? cachedDirectorySize(for: rhs)
                     : (rhs.sizeOnDisk ?? (rhs.isRemote ? 0 : rhs.fileSize))
                 return compareOptional(lVal, rVal, lhs: lhs, rhs: rhs, ascending: ascending)
 
