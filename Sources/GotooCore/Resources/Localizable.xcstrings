@@ -14555,6 +14555,176 @@
         }
       }
     },
+    "plugin.agents.error.invalidCopyDirectory": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source or destination directory could not be resolved"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解析源目录或目标目录"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.invalidStopPid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refused to stop an invalid or protected process ID"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已拒绝停止无效或受保护的进程 ID"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.listenerNotFound": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching active localhost listener was found for this process"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到与此进程匹配的活跃本地监听端口"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.noConfigsToCopy": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No AI agent configuration files were found in the current folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前文件夹中未找到任何 AI 代理配置文件"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.sameCopyDirectory": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Destination folder must be different from the current workspace folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标文件夹不能与当前工作区目录相同"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.stopFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to send stop signal to process"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法向该进程发送停止信号"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.stopNotPermitted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only user-owned development server processes can be stopped"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅允许停止当前用户拥有的本地开发服务器进程"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.unrecognizedConfigPath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refused to copy a path that is not a detected AI agent config"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已拒绝复制非已检测 AI 代理配置的路径"
+          }
+        }
+      }
+    },
+    "plugin.agents.status.alreadyStopped": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Process already stopped"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进程已停止"
+          }
+        }
+      }
+    },
+    "plugin.agents.status.stoppedServer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stopped %@ on port %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停止位于端口 %2$lld 的 %1$@"
+          }
+        }
+      }
+    },
     "plugin.bridge.action.prepareStorageDir": {
       "localizations": {
         "en": {
@@ -14923,6 +15093,23 @@
         }
       }
     },
+    "plugin.bridge.error.invalidPid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing or invalid process ID"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少或无效的进程 ID"
+          }
+        }
+      }
+    },
     "plugin.bridge.error.invalidStorageKeyLength": {
       "extractionState": "manual",
       "localizations": {
@@ -14936,6 +15123,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "存储键长度无效（需 1-256 字符）"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.localhostStopConfirmationRequired": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Explicit user confirmation is required before stopping a localhost server"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止本地服务器前需要用户明确确认"
           }
         }
       }
@@ -14970,6 +15174,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "缺少 content"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.missingDestinationDir": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing destinationDirectory"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少 destinationDirectory 参数"
           }
         }
       }
@@ -15089,6 +15310,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "缺少 text"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.noActiveWorkspace": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No active local workspace folder is open"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前未打开本地工作区目录"
           }
         }
       }
@@ -15893,6 +16131,23 @@
         }
       }
     },
+    "plugin.permission.agentsConfigRead": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspect AI agent and MCP configurations"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查 AI 代理与 MCP 配置"
+          }
+        }
+      }
+    },
     "plugin.permission.aiChat": {
       "extractionState": "manual",
       "localizations": {
@@ -15991,6 +16246,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地持久化存储"
+          }
+        }
+      }
+    },
+    "plugin.permission.systemLocalhostRead": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspect active localhost servers"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查活跃的本地开发服务器"
+          }
+        }
+      }
+    },
+    "plugin.permission.systemLocalhostStop": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop user-owned localhost dev servers"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止当前用户的本地开发服务器"
+          }
+        }
+      }
+    },
+    "plugin.permission.systemPackagesRead": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspect installed CLI packages and caches"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查已安装的 CLI 软件包与缓存"
           }
         }
       }

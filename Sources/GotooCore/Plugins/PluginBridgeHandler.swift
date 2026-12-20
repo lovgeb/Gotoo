@@ -159,6 +159,11 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     private var openedFileCanonicalURL: URL?
     public private(set) var dirtyState = PluginDirtyState()
     public var onDirtyStateChanged: ((PluginDirtyState) -> Void)?
+    public var packagesInspectorForTesting: (@Sendable ([PackageManagerKind]) async -> PackageInspectionReport)?
+    public var localhostListerForTesting: (@Sendable () async -> [LocalhostServerItem])?
+    public var localhostStopperForTesting: (@Sendable (Int32, Int?) async -> LocalhostStopResult)?
+    public var agentsInspectorForTesting: (@Sendable (URL?) -> AgentWorkspaceInspectionReport)?
+    public var agentSetupCopierForTesting: (@Sendable (URL, URL, [String]?, Bool) -> Result<AgentSetupCopyResult, PluginBridgeError>)?
 
     public var localeIdentifier: String { currentLocale }
 
@@ -742,6 +747,27 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                   notify: function(options) {
                     return invoke("reminders.notify", options || {});
                   }
+                }),
+                packages: Object.freeze({
+                  inspect: function(options) {
+                    return invoke("packages.inspect", options || {});
+                  }
+                }),
+                localhost: Object.freeze({
+                  list: function(options) {
+                    return invoke("localhost.list", options || {});
+                  },
+                  stop: function(options) {
+                    return invoke("localhost.stop", options || {});
+                  }
+                }),
+                agents: Object.freeze({
+                  inspect: function(options) {
+                    return invoke("agents.inspect", options || {});
+                  },
+                  copySetup: function(options) {
+                    return invoke("agents.copySetup", options || {});
+                  }
                 })
               });
 
@@ -1115,6 +1141,51 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
         case "reminders.notify":
             return requirePermission(.remindersSchedule).flatMap { handleRemindersNotify(params: params) }
+
+        case "packages.inspect":
+            switch requirePermission(.systemPackagesRead) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handlePackagesInspect(params: params)
+            }
+
+        case "localhost.list":
+            switch requirePermission(.systemLocalhostRead) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleLocalhostList()
+            }
+
+        case "localhost.stop":
+            switch requirePermission(.systemLocalhostStop) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleLocalhostStop(params: params)
+            }
+
+        case "agents.inspect":
+            switch requirePermission(.agentsConfigRead) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleAgentsInspect(params: params)
+            }
+
+        case "agents.copySetup":
+            switch requirePermission(.agentsConfigRead) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                switch requirePermission(.workspaceChooseFolder) {
+                case .failure(let error):
+                    return .failure(error)
+                case .success:
+                    return await handleAgentsCopySetup(params: params)
+                }
+            }
 
         default:
             return .failure(
@@ -2035,6 +2106,181 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             "delivered": result.delivered,
             "reason": result.reason ?? NSNull(),
         ])
+    }
+
+    // MARK: - Developer Packages / Localhost / AI Agents RPC 实现
+
+    private func handlePackagesInspect(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        let rawManagers = (params["managers"] as? [String]) ?? []
+        let managers = rawManagers.compactMap { PackageManagerKind(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+        let report: PackageInspectionReport
+        if let mock = packagesInspectorForTesting {
+            report = await mock(managers)
+        } else {
+            report = await DeveloperPackageInspectorService.inspect(managers: managers)
+        }
+        return .success(report.toBridgePayload())
+    }
+
+    private func handleLocalhostList() async -> Result<[String: Any], PluginBridgeError> {
+        let servers: [LocalhostServerItem]
+        if let mock = localhostListerForTesting {
+            servers = await mock()
+        } else {
+            servers = await AIAgentWorkspaceInspectorService.listLocalhostServers()
+        }
+        return .success(["servers": servers.map { $0.toBridgeDictionary() }])
+    }
+
+    private func handleLocalhostStop(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        let confirmed = (params["confirmed"] as? Bool) ?? false
+        guard confirmed else {
+            return .failure(
+                PluginBridgeError(
+                    code: "confirmation_required",
+                    message: GotooL10n.text(
+                        "plugin.bridge.error.localhostStopConfirmationRequired",
+                        defaultValue: "Explicit user confirmation is required before stopping a localhost server"
+                    )
+                )
+            )
+        }
+
+        let pidValue: Int32?
+        if let intPid = params["pid"] as? Int {
+            pidValue = Int32(exactly: intPid)
+        } else if let numPid = params["pid"] as? NSNumber {
+            pidValue = Int32(exactly: numPid.intValue)
+        } else {
+            pidValue = nil
+        }
+
+        guard let pid = pidValue, pid > 1 else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.bridge.error.invalidPid",
+                        defaultValue: "Missing or invalid process ID"
+                    )
+                )
+            )
+        }
+
+        let expectedPort: Int?
+        if let intPort = params["port"] as? Int {
+            expectedPort = intPort
+        } else if let numPort = params["port"] as? NSNumber {
+            expectedPort = numPort.intValue
+        } else {
+            expectedPort = nil
+        }
+
+        let stopResult: LocalhostStopResult
+        if let mock = localhostStopperForTesting {
+            stopResult = await mock(pid, expectedPort)
+        } else {
+            stopResult = await AIAgentWorkspaceInspectorService.stopLocalhostServer(pid: pid, expectedPort: expectedPort)
+        }
+
+        guard stopResult.stopped else {
+            return .failure(PluginBridgeError(code: "stop_rejected", message: stopResult.message))
+        }
+        return .success(stopResult.toBridgePayload())
+    }
+
+    private func handleAgentsInspect(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        let includeGlobalMCP = (params["includeGlobalMCP"] as? Bool) ?? true
+        let activeDir = hostContext?.activeLocalDirectory()
+        let report: AgentWorkspaceInspectionReport
+        if let mock = agentsInspectorForTesting {
+            report = mock(activeDir)
+        } else {
+            report = await BlockingIOExecutor.run(qos: .userInitiated) {
+                AIAgentWorkspaceInspectorService.inspectWorkspace(
+                    workspaceDirectory: activeDir,
+                    includeGlobalMCP: includeGlobalMCP
+                )
+            }
+        }
+        return .success(report.toBridgePayload())
+    }
+
+    private func handleAgentsCopySetup(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        guard let sourceDir = hostContext?.activeLocalDirectory() else {
+            return .failure(
+                PluginBridgeError(
+                    code: "host_unavailable",
+                    message: GotooL10n.text(
+                        "plugin.bridge.error.noActiveWorkspace",
+                        defaultValue: "No active local workspace folder is open"
+                    )
+                )
+            )
+        }
+        guard let rawDest = (params["destinationDirectory"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawDest.isEmpty
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.bridge.error.missingDestinationDir",
+                        defaultValue: "Missing destinationDirectory"
+                    )
+                )
+            )
+        }
+
+        let expanded = (rawDest as NSString).expandingTildeInPath
+        let destURL = URL(fileURLWithPath: expanded, isDirectory: true)
+        guard let canonicalDest = PrivacyGuard.canonicalFileURL(destURL),
+            !Self.isBlockedSystemDirectory(destURL),
+            !Self.isBlockedSystemDirectory(canonicalDest)
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text(
+                        "plugin.bridge.error.disallowedFolder",
+                        defaultValue: "System or sensitive directories cannot be selected as a save location"
+                    )
+                )
+            )
+        }
+
+        guard authorizedDirectories.contains(canonicalDest.path) else {
+            return .failure(
+                PluginBridgeError(
+                    code: "directory_not_authorized",
+                    message: String(
+                        format: GotooL10n.text(
+                            "plugin.bridge.error.directoryNotAuthorized",
+                            defaultValue: "Target save directory is not authorized for this session. Please authorize it by choosing a folder first: %@"
+                        ),
+                        canonicalDest.path
+                    )
+                )
+            )
+        }
+
+        let requestedPaths = params["relativePaths"] as? [String]
+        let overwrite = (params["overwrite"] as? Bool) ?? false
+
+        let result: Result<AgentSetupCopyResult, PluginBridgeError>
+        if let mock = agentSetupCopierForTesting {
+            result = mock(sourceDir, canonicalDest, requestedPaths, overwrite)
+        } else {
+            result = await BlockingIOExecutor.run(qos: .userInitiated) {
+                AIAgentWorkspaceInspectorService.copyAgentSetup(
+                    from: sourceDir,
+                    to: canonicalDest,
+                    relativePaths: requestedPaths,
+                    overwrite: overwrite
+                )
+            }
+        }
+        return result.map { $0.toBridgePayload() }
     }
 
     // MARK: - WKScriptMessageHandlerWithReply

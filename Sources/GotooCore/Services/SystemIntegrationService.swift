@@ -112,22 +112,48 @@ public final class SystemIntegrationService {
 
     public enum MCPClientKind: String, CaseIterable, Sendable, Equatable {
         case claudeDesktop
+        case claudeCode
         case cursor
         case windsurf
+        case codex
+        case geminiCLI
+        case copilot
 
         public var displayName: String {
             switch self {
-            case .claudeDesktop: return "Claude Desktop"
-            case .cursor: return "Cursor"
-            case .windsurf: return "Windsurf"
+            case .claudeDesktop:
+                return "Claude Desktop"
+            case .claudeCode:
+                return "Claude Code"
+            case .cursor:
+                return "Cursor"
+            case .windsurf:
+                return "Windsurf"
+            case .codex:
+                return "Codex"
+            case .geminiCLI:
+                return "Gemini CLI"
+            case .copilot:
+                return "GitHub Copilot"
             }
         }
 
         public var configRelativePath: String {
             switch self {
-            case .claudeDesktop: return "Library/Application Support/Claude/claude_desktop_config.json"
-            case .cursor: return ".cursor/mcp.json"
-            case .windsurf: return ".codeium/windsurf/mcp_config.json"
+            case .claudeDesktop:
+                return "Library/Application Support/Claude/claude_desktop_config.json"
+            case .claudeCode:
+                return ".claude.json"
+            case .cursor:
+                return ".cursor/mcp.json"
+            case .windsurf:
+                return ".codeium/windsurf/mcp_config.json"
+            case .codex:
+                return ".codex/config.toml"
+            case .geminiCLI:
+                return ".gemini/settings.json"
+            case .copilot:
+                return ".copilot/mcp-config.json"
             }
         }
 
