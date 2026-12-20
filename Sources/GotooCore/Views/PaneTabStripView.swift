@@ -1,11 +1,12 @@
 import AppKit
 
-/// 窗格顶部紧凑标签栏（26pt 高），当窗格仅有一个标签页时自动隐藏。
-/// 支持在当前窗格内新建、切换、关闭和拖拽重排独立标签页。
+/// 窗格顶部紧凑标签栏（28pt 基准高，随字号缩放），当窗格仅有一个标签页时自动隐藏。
+/// 支持在当前窗格内新建、切换、关闭、键盘导航与重排独立标签页。
 @MainActor
-public final class PaneTabStripView: NSView {
+public final class PaneTabStripView: GotooFocusableView {
 
-    public static let preferredHeight: CGFloat = 26
+    public static let preferredHeight: CGFloat = 28
+    public static var scaledPreferredHeight: CGFloat { DesignTokens.scaledDimension(preferredHeight) }
 
     public var onSelectPaneTab: ((UUID) -> Void)?
     public var onClosePaneTab: ((UUID) -> Void)?
@@ -13,6 +14,10 @@ public final class PaneTabStripView: NSView {
     public var onNewPaneTab: (() -> Void)?
     public var onMovePaneTab: ((Int, Int) -> Void)?
     public var onActivatePane: (() -> Void)?
+
+    private enum PaneTabReorderAction {
+        case move(from: Int, to: Int)
+    }
 
     private var tabs: [PaneTabItem] = []
     private var activeID: UUID?
@@ -28,6 +33,9 @@ public final class PaneTabStripView: NSView {
     private var isDraggingTab = false
     private var dropInsertionIndex: Int?
 
+    public private(set) var focusedSlotIndex: Int?
+    internal var onMenuPopUpForTesting: ((NSMenu, NSRect) -> Void)?
+
     public var renderedTabIDsForTesting: [UUID] { tabs.map(\.id) }
     public var renderedActiveTabIDForTesting: UUID? { activeID }
     public var tabRectsForTesting: [(id: UUID, rect: NSRect)] {
@@ -38,8 +46,15 @@ public final class PaneTabStripView: NSView {
         recomputeRects()
         return plusRect
     }
+    internal func closeHitRectForTesting(at index: Int) -> NSRect? {
+        recomputeRects()
+        guard let item = tabRects[safe: index] else { return nil }
+        return closeHitRect(for: item.rect)
+    }
 
     public override var isFlipped: Bool { false }
+    public override var isKeyboardFocusable: Bool { !isHidden && tabs.count > 1 }
+    public override var focusRingCornerRadius: CGFloat { DesignTokens.radiusControl }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -51,21 +66,121 @@ public final class PaneTabStripView: NSView {
 
     public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            recomputeRects()
+            if let activeID, let idx = tabs.firstIndex(where: { $0.id == activeID }) {
+                focusedSlotIndex = idx
+            } else {
+                focusedSlotIndex = tabs.isEmpty ? nil : 0
+            }
+            needsDisplay = true
+        }
+        return accepted
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusedSlotIndex = nil
+            needsDisplay = true
+        }
+        return resigned
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let totalSlots = tabs.count + 1
+        guard totalSlots >= 1 else {
+            super.keyDown(with: event)
+            return
+        }
+
+        if mods.isEmpty && event.keyCode == 123 {  // Left arrow
+            let current = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+            focusedSlotIndex = (current - 1 + totalSlots) % totalSlots
+            needsDisplay = true
+            return
+        }
+        if mods.isEmpty && event.keyCode == 124 {  // Right arrow
+            let current = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+            focusedSlotIndex = (current + 1) % totalSlots
+            needsDisplay = true
+            return
+        }
+        if mods.isEmpty && (event.keyCode == 51 || event.keyCode == 117) {  // Delete / Forward Delete
+            let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+            if let tab = tabs[safe: idx], tabs.count > 1 {
+                onActivatePane?()
+                onClosePaneTab?(tab.id)
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+        if let tab = tabs[safe: idx] {
+            onActivatePane?()
+            onSelectPaneTab?(tab.id)
+            return true
+        }
+        if idx == tabs.count {
+            onActivatePane?()
+            onNewPaneTab?()
+            return true
+        }
+        return false
+    }
+
+    public override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        onActivatePane?()
+        recomputeRects()
+        let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+        let targetTab = tabs[safe: idx]
+        let menu = buildContextMenu(for: targetTab)
+        let anchorRect = tabRects[safe: idx]?.rect ?? plusRect
+        if let onMenuPopUpForTesting {
+            onMenuPopUpForTesting(menu, anchorRect)
+        } else {
+            menu.popUp(positioning: nil, at: NSPoint(x: anchorRect.minX, y: anchorRect.minY), in: self)
+        }
+        return true
+    }
+
     public func update(tabs: [PaneTabItem], activeID: UUID?) {
+        let tabsChanged = self.tabs.map(\.id) != tabs.map(\.id)
+        let activeChanged = self.activeID != activeID
         self.tabs = tabs
         self.activeID = activeID
         isHidden = tabs.count <= 1
+        if isHidden || tabs.isEmpty {
+            focusedSlotIndex = nil
+        } else if let current = focusedSlotIndex {
+            focusedSlotIndex = min(current, tabs.count)
+        }
         recomputeRects()
         needsDisplay = true
+        if tabsChanged {
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+        if activeChanged {
+            NSAccessibility.post(element: self, notification: .valueChanged)
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+        }
     }
 
     public func applyTheme() {
+        recomputeRects()
         needsDisplay = true
     }
 
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
+        recomputeRects()
         needsDisplay = true
     }
 
@@ -98,36 +213,50 @@ public final class PaneTabStripView: NSView {
             plusRect = .zero
             return
         }
+        let target = max(
+            DesignTokens.minPointerTarget,
+            min(max(DesignTokens.minPointerTarget, h - 4), ceil(DesignTokens.minPointerTarget * DesignTokens.activeTextScale))
+        )
         let sidePad: CGFloat = 6
-        let plusSize: CGFloat = 20
+        let plusSize: CGFloat = target
         let gap: CGFloat = 3
         let count = max(1, tabs.count)
-        let availableW = max(24, bounds.width - sidePad * 2 - plusSize - gap)
+        let maxTabsRight = bounds.width - sidePad - plusSize - gap
+        let availableW = max(DesignTokens.minPointerTarget, maxTabsRight - sidePad)
         let rawW = (availableW - CGFloat(max(0, count - 1)) * gap) / CGFloat(count)
-        let tabW = max(56, min(176, rawW))
-        let pillH = max(18, h - 6)
+        let maxTabW = DesignTokens.scaledDimension(176)
+        let tabW = max(DesignTokens.minPointerTarget, min(maxTabW, floor(rawW)))
+        let pillH = max(target, h - 4)
         let pillY = floor((h - pillH) * 0.5)
         var x = sidePad
         for tab in tabs {
-            let maxAllowedW = max(24, bounds.width - sidePad - plusSize - gap - x)
-            let w = min(tabW, maxAllowedW)
+            let remaining = maxTabsRight - x
+            if !tabRects.isEmpty && remaining < DesignTokens.minPointerTarget {
+                break
+            }
+            let w = min(tabW, max(DesignTokens.minPointerTarget, remaining))
             tabRects.append((tab.id, NSRect(x: x, y: pillY, width: w, height: pillH)))
             x += w + gap
-            if x >= bounds.width - sidePad - plusSize {
+            if x >= maxTabsRight {
                 break
             }
         }
-        let plusX = min(x + 1, bounds.width - sidePad - plusSize)
-        plusRect = NSRect(x: max(sidePad, plusX), y: floor((h - plusSize) * 0.5), width: plusSize, height: plusSize)
+        let plusX = max(sidePad, min(x, bounds.width - sidePad - plusSize))
+        plusRect = NSRect(x: plusX, y: floor((h - plusSize) * 0.5), width: plusSize, height: plusSize)
     }
 
     private func closeHitRect(for tabRect: NSRect) -> NSRect {
-        let size: CGFloat = 16
+        let side = max(
+            DesignTokens.minPointerTarget,
+            min(max(DesignTokens.minPointerTarget, tabRect.height), ceil(DesignTokens.minPointerTarget * DesignTokens.activeTextScale))
+        )
+        let w = min(tabRect.width, side)
+        let h = min(tabRect.height, side)
         return NSRect(
-            x: tabRect.maxX - size - 3,
-            y: floor(tabRect.midY - size * 0.5),
-            width: size,
-            height: size
+            x: max(tabRect.minX, tabRect.maxX - w),
+            y: floor(tabRect.midY - h * 0.5),
+            width: w,
+            height: h
         )
     }
 
@@ -175,8 +304,9 @@ public final class PaneTabStripView: NSView {
             }
 
             let showClose = (isActive || isHovered) && tabs.count > 1 && !isDraggingSource
+            let closeHit = closeHitRect(for: rect)
             let textStartX = rect.minX + 8
-            let trailingReserve: CGFloat = showClose ? 20 : 8
+            let trailingReserve: CGFloat = showClose ? min(max(0, rect.width - 12), max(20, closeHit.width)) : 8
             let textEndX = rect.maxX - trailingReserve
             let textColor: NSColor = isActive ? theme.inkPrimary : theme.inkSecondary
             let attrs: [NSAttributedString.Key: Any] = [
@@ -186,13 +316,12 @@ public final class PaneTabStripView: NSView {
             let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
                 tab.displayTitle,
                 attributes: attrs,
-                in: NSRect(x: textStartX, y: rect.minY, width: max(12, textEndX - textStartX), height: rect.height),
+                in: NSRect(x: textStartX, y: rect.minY, width: max(0, textEndX - textStartX), height: rect.height),
                 isFlipped: false,
                 backingScale: scale
             )
 
             if showClose {
-                let closeHit = closeHitRect(for: rect)
                 let closeVisual = NSRect(x: closeHit.midX - 7, y: textMidY - 7, width: 14, height: 14)
                 let closeHovered = hoverPoint.map { closeHit.contains($0) } ?? false
                 if closeHovered {
@@ -241,6 +370,17 @@ public final class PaneTabStripView: NSView {
             theme.accent.setFill()
             NSBezierPath(roundedRect: barRect, xRadius: 1.0, yRadius: 1.0).fill()
         }
+
+        if isKeyboardFocused {
+            let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+            if let item = tabRects[safe: idx] {
+                Self.drawFocusRing(in: item.rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: DesignTokens.radiusControl)
+            } else if idx == tabs.count {
+                Self.drawFocusRing(in: plusRect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: DesignTokens.radiusControl)
+            } else {
+                drawKeyboardFocusRingIfNeeded()
+            }
+        }
     }
 
     public override func mouseMoved(with event: NSEvent) {
@@ -254,6 +394,8 @@ public final class PaneTabStripView: NSView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        focusedSlotIndex = nil
+        clearKeyboardFocusRing()
         onActivatePane?()
         let pt = convert(event.locationInWindow, from: nil)
         if plusRect.contains(pt) {
@@ -322,6 +464,10 @@ public final class PaneTabStripView: NSView {
         let targetTab = tabRects.first(where: { $0.rect.contains(pt) }).flatMap { item in
             tabs.first(where: { $0.id == item.id })
         }
+        return buildContextMenu(for: targetTab)
+    }
+
+    private func buildContextMenu(for targetTab: PaneTabItem?) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -330,6 +476,10 @@ public final class PaneTabStripView: NSView {
         menu.addItem(newItem)
 
         if let tab = targetTab {
+            if let tabIndex = tabs.firstIndex(where: { $0.id == tab.id }) {
+                menu.addItem(.separator())
+                addReorderMenuItems(to: menu, forTabAt: tabIndex)
+            }
             menu.addItem(.separator())
             let closeItem = NSMenuItem(title: "关闭此窗格标签页", action: #selector(actClosePaneTab(_:)), keyEquivalent: "")
             closeItem.target = self
@@ -346,6 +496,65 @@ public final class PaneTabStripView: NSView {
         return menu
     }
 
+    public func reorderMenu(forTabAt index: Int) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        addReorderMenuItems(to: menu, forTabAt: index)
+        return menu
+    }
+
+    private func addReorderMenuItems(to menu: NSMenu, forTabAt index: Int) {
+        let lastIndex = max(0, tabs.count - 1)
+        let canMoveLeft = tabs.indices.contains(index) && index > 0
+        let canMoveRight = tabs.indices.contains(index) && index < lastIndex
+
+        menu.addItem(
+            makeReorderItem(
+                GotooL10n.text("paneTabStrip.moveLeft", defaultValue: "Move Tab Left"),
+                from: index,
+                to: max(0, index - 1),
+                enabled: canMoveLeft
+            ))
+        menu.addItem(
+            makeReorderItem(
+                GotooL10n.text("paneTabStrip.moveRight", defaultValue: "Move Tab Right"),
+                from: index,
+                to: min(lastIndex, index + 1),
+                enabled: canMoveRight
+            ))
+        menu.addItem(
+            makeReorderItem(
+                GotooL10n.text("paneTabStrip.moveToFirst", defaultValue: "Move to First"),
+                from: index,
+                to: 0,
+                enabled: canMoveLeft
+            ))
+        menu.addItem(
+            makeReorderItem(
+                GotooL10n.text("paneTabStrip.moveToLast", defaultValue: "Move to Last"),
+                from: index,
+                to: lastIndex,
+                enabled: canMoveRight
+            ))
+    }
+
+    private func makeReorderItem(_ title: String, from: Int, to: Int, enabled: Bool) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(actMovePaneTab(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = PaneTabReorderAction.move(from: from, to: to)
+        item.isEnabled = enabled
+        item.toolTip = title
+        return item
+    }
+
+    @objc private func actMovePaneTab(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? PaneTabReorderAction else { return }
+        switch action {
+        case .move(let from, let to):
+            onMovePaneTab?(from, to)
+        }
+    }
+
     @objc private func actNewPaneTab() {
         onNewPaneTab?()
     }
@@ -360,5 +569,113 @@ public final class PaneTabStripView: NSView {
         if let id = sender.representedObject as? UUID {
             onCloseOtherPaneTabs?(id)
         }
+    }
+
+    // MARK: - NSAccessibility
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .tabGroup }
+    public override func accessibilityLabel() -> String? {
+        GotooL10n.text("paneTabStrip.a11y.barLabel", defaultValue: "Pane Tab Bar")
+    }
+
+    private func makeTabProxyElements() -> [GotooAccessibilityProxyElement] {
+        recomputeRects()
+        return tabRects.enumerated().compactMap { index, item -> GotooAccessibilityProxyElement? in
+            guard let tab = tabs[safe: index] else { return nil }
+            let tabID = tab.id
+            let title = tab.displayTitle
+            let tabRect = item.rect
+            return GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .radioButton,
+                subrole: NSAccessibility.Subrole(rawValue: "AXTabButton"),
+                localFrame: { [weak self] in
+                    self?.tabRects.first(where: { $0.id == tabID })?.rect ?? tabRect
+                },
+                label: { title },
+                value: { [weak self] in (self?.activeID == tabID) ? 1 : 0 },
+                isSelected: { [weak self] in self?.activeID == tabID },
+                onPress: { [weak self] in
+                    self?.onActivatePane?()
+                    self?.onSelectPaneTab?(tabID)
+                    return true
+                }
+            )
+        }
+    }
+
+    public override func accessibilityTabs() -> [Any]? {
+        makeTabProxyElements()
+    }
+
+    public override func accessibilityChildren() -> [Any]? {
+        recomputeRects()
+        var children: [Any] = []
+        let canCloseAny = tabs.count > 1
+        for (index, item) in tabRects.enumerated() {
+            guard let tab = tabs[safe: index] else { continue }
+            let tabID = tab.id
+            let title = tab.displayTitle
+            let tabRect = item.rect
+            let tabProxy = GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .radioButton,
+                subrole: NSAccessibility.Subrole(rawValue: "AXTabButton"),
+                localFrame: { [weak self] in
+                    self?.tabRects.first(where: { $0.id == tabID })?.rect ?? tabRect
+                },
+                label: { title },
+                value: { [weak self] in (self?.activeID == tabID) ? 1 : 0 },
+                isSelected: { [weak self] in self?.activeID == tabID },
+                onPress: { [weak self] in
+                    self?.onActivatePane?()
+                    self?.onSelectPaneTab?(tabID)
+                    return true
+                }
+            )
+            children.append(tabProxy)
+
+            if canCloseAny {
+                let closeRect = closeHitRect(for: tabRect)
+                let closeProxy = GotooAccessibilityProxyElement(
+                    hostView: self,
+                    role: .button,
+                    localFrame: { [weak self] in
+                        guard let self else { return closeRect }
+                        if let currentRect = self.tabRects.first(where: { $0.id == tabID })?.rect {
+                            return self.closeHitRect(for: currentRect)
+                        }
+                        return closeRect
+                    },
+                    label: {
+                        String(
+                            format: GotooL10n.text("paneTabStrip.a11y.closeTabFormat", defaultValue: "Close Pane Tab: %@"),
+                            title
+                        )
+                    },
+                    onPress: { [weak self] in
+                        self?.onActivatePane?()
+                        self?.onClosePaneTab?(tabID)
+                        return true
+                    }
+                )
+                children.append(closeProxy)
+            }
+        }
+
+        let plusProxy = GotooAccessibilityProxyElement(
+            hostView: self,
+            role: .button,
+            localFrame: { [weak self] in self?.plusRect ?? .zero },
+            label: { GotooL10n.text("paneTabStrip.a11y.newTab", defaultValue: "New Tab in This Pane") },
+            onPress: { [weak self] in
+                self?.onActivatePane?()
+                self?.onNewPaneTab?()
+                return true
+            }
+        )
+        children.append(plusProxy)
+        return children
     }
 }
