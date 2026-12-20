@@ -8,7 +8,24 @@ import UniformTypeIdentifiers
 @MainActor
 public final class FileInfoWindowController: GotooAccessibleWindowController, GotooThemeable {
 
+    public struct RemotePermissionContext: Sendable {
+        public let serverKind: ServerProtocolKind
+        public let supportsRecursiveChmod: Bool
+        public let onApplyPermissions: @Sendable (_ mode: Int, _ recursive: Bool) async -> OpResult
+
+        public init(
+            serverKind: ServerProtocolKind,
+            supportsRecursiveChmod: Bool,
+            onApplyPermissions: @escaping @Sendable (_ mode: Int, _ recursive: Bool) async -> OpResult
+        ) {
+            self.serverKind = serverKind
+            self.supportsRecursiveChmod = supportsRecursiveChmod
+            self.onApplyPermissions = onApplyPermissions
+        }
+    }
+
     private var entries: [FileEntry]
+    private let remotePermissionContext: RemotePermissionContext?
     private var entry: FileEntry {
         get { entries[0] }
         set {
@@ -23,6 +40,11 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     public var isOpenWithEnabled: Bool { openWithPopUp.isEnabled }
     public var isChangeAllEnabled: Bool { changeAllBtn.isEnabled }
     public var isApplyEnclosedEnabled: Bool { applyEnclosedBtn.isEnabled }
+    public var isPermissionsEditable: Bool { applyPermBtn.isEnabled }
+    public var displayedPermissionsText: String { permCodeLabel.stringValue }
+    public var displayedOctalText: String { permOctalField.stringValue }
+    public var displayedOwnerGroupText: String { ownerGroupValLabel.stringValue }
+    public var displayedOriginalTargetText: String { origValLabel.stringValue }
     public var openWithOptionTitlesForTesting: [String] { openWithPopUp.items }
     public var displayedSizeText: String { sizeValLabel.stringValue }
 
@@ -40,6 +62,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private let sizeValLabel = NSTextField(labelWithString: "—")
     private let dimsValLabel = NSTextField(labelWithString: "—")
     private let origValLabel = NSTextField(labelWithString: "")
+    private let ownerGroupValLabel = NSTextField(labelWithString: "")
     private let pathValLabel = NSTextField(labelWithString: "")
     private let datesValLabel = NSTextField(labelWithString: "")
 
@@ -49,6 +72,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private var openWithAppURLs: [URL] = []
     private var selectedOpenWithAppURL: URL?
     private let applyEnclosedBtn = GotooPillButton(title: "应用到包含项…", style: .neutral)
+    private let applyPermBtn = GotooPillButton(title: "应用权限", style: .neutral)
+    private let permOctalField = GotooCapsuleTextField(frame: .zero)
+    private var currentSpecialBits: Int = 0
+    private var isUpdatingOctalField = false
     private let clearTagBtn = GotooPillButton(title: "清除标签", style: .neutral)
     private var tagDotButtons: [(button: GotooHoverButton, name: String, color: NSColor)] = []
     private let tagTokenField = FinderTagTokenField(frame: .zero)
@@ -66,7 +93,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private var permChecks: [[GotooPillButton]] = []
     private let permCodeLabel = NSTextField(labelWithString: "")
     private let statusHintLabel = NSTextField(labelWithString: "")
-    private var resolvedOriginalURL: URL?
+    private var resolvedOriginalText: String?
+    private var ownerGroupDisplayText: String?
     private var secondaryLabels: [NSTextField] = []
     private var tertiaryLabels: [NSTextField] = []
     private var sectionDividers: [HairlineView] = []
@@ -77,28 +105,53 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         dirSizeTask?.cancel()
     }
 
-    public convenience init(entry: FileEntry) {
-        self.init(entries: [entry])
+    public convenience init(entry: FileEntry, remotePermissionContext: RemotePermissionContext? = nil) {
+        self.init(entries: [entry], remotePermissionContext: remotePermissionContext)
     }
 
-    public init(entries: [FileEntry]) {
+    public init(entries: [FileEntry], remotePermissionContext: RemotePermissionContext? = nil) {
         let safeEntries =
             entries.isEmpty
             ? [FileService.makeEntry(for: FileManager.default.homeDirectoryForCurrentUser)]
             : entries
         self.entries = safeEntries
+        self.remotePermissionContext = remotePermissionContext
         let isMulti = safeEntries.count > 1
         let primary = safeEntries[0]
-        let origURL = (!isMulti && !primary.isRemote) ? FileService.resolveOriginalURL(for: primary.url) : nil
-        self.resolvedOriginalURL = origURL
+        let origText: String?
+        if !isMulti {
+            if primary.isRemote {
+                if let target = primary.symlinkTarget, !target.isEmpty {
+                    origText = target
+                } else {
+                    origText = nil
+                }
+            } else {
+                origText = FileService.resolveOriginalURL(for: primary.url)?.path
+            }
+        } else {
+            origText = nil
+        }
+        self.resolvedOriginalText = origText
+
+        let ownerGroupText: String?
+        if !isMulti && primary.isRemote && (primary.ownerName != nil || primary.groupName != nil) {
+            let owner = primary.ownerName ?? "—"
+            let group = primary.groupName ?? "—"
+            ownerGroupText = "\(owner) : \(group)"
+        } else {
+            ownerGroupText = nil
+        }
+        self.ownerGroupDisplayText = ownerGroupText
 
         let initialH: CGFloat
         if isMulti {
             initialH = 414
         } else {
             let extraImage: CGFloat = primary.isImage ? 28 : 0
-            let extraOrig: CGFloat = origURL != nil ? 28 : 0
-            initialH = 620 + extraImage + extraOrig
+            let extraOrig: CGFloat = origText != nil ? 28 : 0
+            let extraOwnerGroup: CGFloat = ownerGroupText != nil ? 28 : 0
+            initialH = 620 + extraImage + extraOrig + extraOwnerGroup
         }
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 472, height: initialH),
@@ -137,7 +190,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         } else {
             subtitleLabel.textColor = theme.inkTertiary
         }
-        for label in [sizeValLabel, dimsValLabel, origValLabel, pathValLabel, datesValLabel] {
+        for label in [sizeValLabel, dimsValLabel, origValLabel, ownerGroupValLabel, pathValLabel, datesValLabel] {
             label.textColor = theme.inkPrimary
         }
         for label in secondaryLabels {
@@ -154,6 +207,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         nameField.applyTheme()
         commentField.applyTheme()
+        permOctalField.applyTheme()
         openWithPopUp.applyTheme()
         infoCard.needsDisplay = true
         metaCard.needsDisplay = true
@@ -161,6 +215,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         hideExtensionCheck.needsDisplay = true
         changeAllBtn.needsDisplay = true
         applyEnclosedBtn.needsDisplay = true
+        applyPermBtn.needsDisplay = true
         clearTagBtn.needsDisplay = true
         for row in permChecks {
             for chip in row {
@@ -206,7 +261,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         content.addSubview(subtitleLabel)
 
         // 基本信息卡片（统一左对齐键列，非图片文件自动隐藏「尺寸」行；替身/符号链接显示「原身」行）
-        let extraRows = (entry.isImage ? 1 : 0) + (resolvedOriginalURL != nil ? 1 : 0)
+        let extraRows = (entry.isImage ? 1 : 0) + (resolvedOriginalText != nil ? 1 : 0) + (ownerGroupDisplayText != nil ? 1 : 0)
         let infoCardH: CGFloat = 102 + CGFloat(extraRows) * 28
         y -= (infoCardH + 14)
         infoCard.showsShadow = false
@@ -233,7 +288,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
         let sizeText: String
         if entry.isDirectory {
-            sizeText = "正在计算目录大小…"
+            sizeText = entry.isRemote ? "—" : "正在计算目录大小…"
         } else if (entry.fileSize ?? 0) < 1000 {
             sizeText = entry.formattedSize
         } else {
@@ -248,8 +303,17 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         }
         addCardRow("日期", datesValLabel, rowY: rowY, text: "创建 \(entry.formattedCreatedDate)  ·  修改 \(entry.formattedDate)")
         rowY -= 28
-        if let origURL = resolvedOriginalURL {
-            addCardRow("原身", origValLabel, rowY: rowY, text: origURL.path)
+        if let ownerGroupText = ownerGroupDisplayText {
+            addCardRow(
+                GotooL10n.text("fileInfo.ownerGroup", defaultValue: "Owner"),
+                ownerGroupValLabel,
+                rowY: rowY,
+                text: ownerGroupText
+            )
+            rowY -= 28
+        }
+        if let origText = resolvedOriginalText {
+            addCardRow("原身", origValLabel, rowY: rowY, text: origText)
             rowY -= 28
         }
         addCardRow("位置", pathValLabel, rowY: rowY, text: entry.url.path, trailingInset: 72)
@@ -385,7 +449,21 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         secondaryLabels.append(permTitle)
         content.addSubview(permTitle)
 
-        let currentMode = isLocalEditable ? (FileService.readPOSIXPermissions(for: entry.url) ?? 0o644) : 0o644
+        let remoteScheme = entry.url.scheme?.lowercased() ?? ""
+        let isRemotePermissionEditable =
+            entry.isRemote
+            && !entry.isArchiveMember
+            && (remotePermissionContext != nil || remoteScheme == "sftp" || remoteScheme == "ftp" || remoteScheme == "ftps")
+        let canEditPermissions = isLocalEditable || isRemotePermissionEditable
+        let supportsRemoteRecursive = remotePermissionContext?.supportsRecursiveChmod ?? (remoteScheme == "sftp")
+        let canApplyEnclosed =
+            (isLocalEditable && entry.isEffectiveFolder)
+            || (isRemotePermissionEditable && entry.isEffectiveFolder && !entry.isSymlink && supportsRemoteRecursive)
+
+        let currentMode = isLocalEditable
+            ? (FileService.readPOSIXPermissions(for: entry.url) ?? 0o644)
+            : (entry.posixPermissions ?? 0o644)
+        currentSpecialBits = currentMode & 0o7000
         permCodeLabel.stringValue = FileService.formatPOSIXPermissions(currentMode)
         permCodeLabel.font = DesignTokens.fontMonoDigits(11.5)
         permCodeLabel.textColor = theme.inkSecondary
@@ -395,15 +473,14 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         applyEnclosedBtn.controlSize = .small
         applyEnclosedBtn.target = self
         applyEnclosedBtn.action = #selector(applyPermissionsToEnclosedItems)
-        applyEnclosedBtn.isEnabled = isLocalEditable && entry.isEffectiveFolder
+        applyEnclosedBtn.isEnabled = canApplyEnclosed
         applyEnclosedBtn.frame = NSRect(x: 214, y: y + 88, width: 146, height: 24)
         content.addSubview(applyEnclosedBtn)
 
-        let applyPermBtn = GotooPillButton(title: "应用权限", style: .neutral)
         applyPermBtn.controlSize = .small
         applyPermBtn.target = self
         applyPermBtn.action = #selector(applyPermissions)
-        applyPermBtn.isEnabled = isLocalEditable
+        applyPermBtn.isEnabled = canEditPermissions
         applyPermBtn.frame = NSRect(x: W - 104, y: y + 88, width: 76, height: 24)
         content.addSubview(applyPermBtn)
 
@@ -426,7 +503,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
                 chip.font = DesignTokens.fontSmall(11)
                 let triad = (currentMode >> role.1) & 0b111
                 chip.isToggledOn = (triad & bit.1) != 0
-                chip.isEnabled = isLocalEditable
+                chip.isEnabled = canEditPermissions
                 chip.target = self
                 chip.action = #selector(permCheckToggled(_:))
                 chip.frame = NSRect(x: 104 + CGFloat(bIdx) * 86, y: rowY, width: 76, height: 22)
@@ -435,6 +512,32 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             }
             permChecks.append(rowChecks)
         }
+
+        let octalLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.octalMode", defaultValue: "Octal"))
+        octalLabel.font = DesignTokens.fontSmall(11)
+        octalLabel.textColor = theme.inkSecondary
+        octalLabel.frame = NSRect(x: 364, y: y + 65, width: 80, height: 16)
+        secondaryLabels.append(octalLabel)
+        content.addSubview(octalLabel)
+
+        permOctalField.stringValue = String(format: "%04o", currentMode & 0o7777)
+        permOctalField.placeholderString = "0755"
+        permOctalField.font = DesignTokens.fontMonoDigits(12)
+        permOctalField.isEnabled = canEditPermissions
+        permOctalField.isEditable = canEditPermissions
+        permOctalField.setAccessibilityLabel(GotooL10n.text("fileInfo.octalMode", defaultValue: "Octal"))
+        permOctalField.onTextChanged = { [weak self] text in
+            self?.handleOctalFieldChanged(text)
+        }
+        permOctalField.onEndEditing = { [weak self] text in
+            self?.handleOctalFieldEndEditing(text)
+        }
+        permOctalField.onSubmit = { [weak self] _ in
+            self?.applyPermissions()
+        }
+        permOctalField.frame = NSRect(x: 364, y: y + 34, width: 80, height: 24)
+        GotooAccessibilityHelpers.associateLabel(octalLabel, with: permOctalField)
+        content.addSubview(permOctalField)
 
         let div3 = HairlineView(frame: NSRect(x: 28, y: y - 4, width: W - 56, height: 0.5))
         div3.lineColor = theme.hairline.scalingAlpha(by: 0.7)
@@ -693,7 +796,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private func currentCheckMode() -> Int {
         let shifts = [6, 3, 0]
         let masks = [4, 2, 1]
-        var mode = 0
+        var mode = currentSpecialBits
         for r in 0..<min(3, permChecks.count) {
             for b in 0..<min(3, permChecks[r].count) {
                 if permChecks[r][b].isToggledOn {
@@ -704,14 +807,123 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         return mode
     }
 
+    private func syncChips(to mode: Int) {
+        let shifts = [6, 3, 0]
+        let masks = [4, 2, 1]
+        for r in 0..<min(3, permChecks.count) {
+            let triad = (mode >> shifts[r]) & 0b111
+            for b in 0..<min(3, permChecks[r].count) {
+                permChecks[r][b].isToggledOn = (triad & masks[b]) != 0
+                permChecks[r][b].applyTheme()
+            }
+        }
+    }
+
+    private func handleOctalFieldChanged(_ text: String) {
+        guard !isUpdatingOctalField else { return }
+        guard let parsed = FileService.parseOctalPermissionString(text) else { return }
+        currentSpecialBits = parsed & 0o7000
+        syncChips(to: parsed)
+        permCodeLabel.stringValue = FileService.formatPOSIXPermissions(parsed)
+    }
+
+    private func handleOctalFieldEndEditing(_ text: String) {
+        guard !isUpdatingOctalField else { return }
+        if let parsed = FileService.parseOctalPermissionString(text) {
+            currentSpecialBits = parsed & 0o7000
+            syncChips(to: parsed)
+            permCodeLabel.stringValue = FileService.formatPOSIXPermissions(parsed)
+            isUpdatingOctalField = true
+            permOctalField.stringValue = String(format: "%04o", parsed & 0o7777)
+            isUpdatingOctalField = false
+        } else {
+            let mode = currentCheckMode()
+            isUpdatingOctalField = true
+            permOctalField.stringValue = String(format: "%04o", mode & 0o7777)
+            isUpdatingOctalField = false
+        }
+    }
+
+    public func focusPermissionsSection() {
+        guard permOctalField.isEnabled else { return }
+        window?.makeFirstResponder(permOctalField.textField)
+    }
+
+    public func setOctalPermissionsForTesting(_ text: String) {
+        permOctalField.stringValue = text
+        handleOctalFieldChanged(text)
+    }
+
+    public func togglePermissionChipForTesting(roleIndex: Int, bitIndex: Int) {
+        guard permChecks.indices.contains(roleIndex), permChecks[roleIndex].indices.contains(bitIndex) else { return }
+        permCheckToggled(permChecks[roleIndex][bitIndex])
+    }
+
+    public func triggerApplyPermissionsForTesting() {
+        applyPermissions()
+    }
+
     @objc private func permCheckToggled(_ sender: GotooPillButton) {
         sender.isToggledOn.toggle()
         sender.applyTheme()
-        permCodeLabel.stringValue = FileService.formatPOSIXPermissions(currentCheckMode())
+        let mode = currentCheckMode()
+        permCodeLabel.stringValue = FileService.formatPOSIXPermissions(mode)
+        isUpdatingOctalField = true
+        permOctalField.stringValue = String(format: "%04o", mode & 0o7777)
+        isUpdatingOctalField = false
+    }
+
+    private func resolveModeToApply() -> Int? {
+        let octalText = permOctalField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !octalText.isEmpty {
+            guard let parsed = FileService.parseOctalPermissionString(octalText) else {
+                statusHintLabel.stringValue = GotooL10n.text(
+                    "remotePerm.error.invalidOctalInput",
+                    defaultValue: "Enter a valid 3-digit or 4-digit octal mode (e.g. 0755)."
+                )
+                statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
+                return nil
+            }
+            currentSpecialBits = parsed & 0o7000
+            syncChips(to: parsed)
+            permCodeLabel.stringValue = FileService.formatPOSIXPermissions(parsed)
+            return parsed
+        }
+        return currentCheckMode()
     }
 
     @objc private func applyPermissions() {
-        let mode = currentCheckMode()
+        guard let mode = resolveModeToApply() else { return }
+        if entry.isRemote {
+            guard let remoteCtx = remotePermissionContext else { return }
+            let formattedMode = FileService.formatPOSIXPermissions(mode)
+            let wasApplyEnclosedEnabled = applyEnclosedBtn.isEnabled
+            applyPermBtn.isEnabled = false
+            applyEnclosedBtn.isEnabled = false
+            statusHintLabel.stringValue = GotooL10n.text("fileInfo.status.applyingPermissions", defaultValue: "Updating remote permissions…")
+            statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+
+            Task { @MainActor [weak self] in
+                let result = await remoteCtx.onApplyPermissions(mode, false)
+                guard let self else { return }
+                self.applyPermBtn.isEnabled = true
+                self.applyEnclosedBtn.isEnabled = wasApplyEnclosedEnabled
+                switch result {
+                case .success:
+                    self.statusHintLabel.stringValue = String(
+                        format: GotooL10n.text("fileInfo.status.permissionsUpdated", defaultValue: "Updated permissions: %@"),
+                        formattedMode
+                    )
+                    self.statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+                    self.onMetadataChanged?()
+                case .failure(let err):
+                    self.statusHintLabel.stringValue = err.inlineSummary
+                    self.statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
+                }
+            }
+            return
+        }
+
         switch FileService.setPOSIXPermissions(mode, for: entry.url) {
         case .success:
             statusHintLabel.stringValue = "已更新权限：\(FileService.formatPOSIXPermissions(mode))"
@@ -724,11 +936,19 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     }
 
     @objc private func applyPermissionsToEnclosedItems() {
-        guard !entry.isRemote && !entry.isArchiveMember && entry.url.isFileURL && entry.isEffectiveFolder else { return }
-        let mode = currentCheckMode()
+        let isLocalFolder = !entry.isRemote && !entry.isArchiveMember && entry.url.isFileURL && entry.isEffectiveFolder
+        let isRemoteSFTPFolder =
+            entry.isRemote
+            && !entry.isArchiveMember
+            && entry.isEffectiveFolder
+            && !entry.isSymlink
+            && (remotePermissionContext?.supportsRecursiveChmod == true)
+        guard isLocalFolder || isRemoteSFTPFolder else { return }
+        guard let mode = resolveModeToApply() else { return }
         let formattedMode = FileService.formatPOSIXPermissions(mode)
         let targetURL = entry.url
         let entryName = entry.name
+        let remoteCtx = remotePermissionContext
         Task { @MainActor [weak self] in
             guard let self else { return }
             let confirmed = await WindowSheetCoordinator.confirm(
@@ -740,14 +960,22 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
                 style: .warning
             )
             guard confirmed else { return }
+            let wasApplyPermEnabled = self.applyPermBtn.isEnabled
+            self.applyPermBtn.isEnabled = false
             self.applyEnclosedBtn.isEnabled = false
             self.statusHintLabel.stringValue = "正在递归应用权限…"
             self.statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
 
-            let result = await Task.detached(priority: .utility) {
-                FileService.setPOSIXPermissions(mode, for: targetURL, recursive: true)
-            }.value
+            let result: OpResult
+            if isRemoteSFTPFolder, let remoteCtx {
+                result = await remoteCtx.onApplyPermissions(mode, true)
+            } else {
+                result = await Task.detached(priority: .utility) {
+                    FileService.setPOSIXPermissions(mode, for: targetURL, recursive: true)
+                }.value
+            }
 
+            self.applyPermBtn.isEnabled = wasApplyPermEnabled
             self.applyEnclosedBtn.isEnabled = true
             switch result {
             case .success:

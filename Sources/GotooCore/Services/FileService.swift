@@ -2624,6 +2624,90 @@ public enum FileService {
         return "\(triad(6))\(triad(3))\(triad(0)) (\(String(format: "%03o", m)))"
     }
 
+    public static func parsePOSIXPermissionString(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let chars = Array(trimmed)
+        let permSlice: ArraySlice<Character>
+        if chars.count >= 10, "-dlbcps".contains(chars[0]) {
+            permSlice = chars[1..<10]
+        } else if chars.count == 9 {
+            permSlice = chars[0..<9]
+        } else {
+            return nil
+        }
+
+        let p = Array(permSlice)
+        var mode = 0
+
+        switch p[0] {
+        case "r": mode |= 0o400
+        case "-": break
+        default: return nil
+        }
+        switch p[1] {
+        case "w": mode |= 0o200
+        case "-": break
+        default: return nil
+        }
+        switch p[2] {
+        case "x": mode |= 0o100
+        case "s": mode |= 0o4100
+        case "S": mode |= 0o4000
+        case "-": break
+        default: return nil
+        }
+
+        switch p[3] {
+        case "r": mode |= 0o040
+        case "-": break
+        default: return nil
+        }
+        switch p[4] {
+        case "w": mode |= 0o020
+        case "-": break
+        default: return nil
+        }
+        switch p[5] {
+        case "x": mode |= 0o010
+        case "s": mode |= 0o2010
+        case "S": mode |= 0o2000
+        case "-": break
+        default: return nil
+        }
+
+        switch p[6] {
+        case "r": mode |= 0o004
+        case "-": break
+        default: return nil
+        }
+        switch p[7] {
+        case "w": mode |= 0o002
+        case "-": break
+        default: return nil
+        }
+        switch p[8] {
+        case "x": mode |= 0o001
+        case "t": mode |= 0o1001
+        case "T": mode |= 0o1000
+        case "-": break
+        default: return nil
+        }
+
+        return mode
+    }
+
+    public static func parseOctalPermissionString(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (3...4).contains(trimmed.count),
+            trimmed.allSatisfy({ $0 >= "0" && $0 <= "7" }),
+            let value = Int(trimmed, radix: 8),
+            (0...0o7777).contains(value)
+        else {
+            return nil
+        }
+        return value
+    }
+
     // MARK: - 文本 / 代码片段预览与终端发现
 
     private static let previewableTextExtensions: Set<String> = [

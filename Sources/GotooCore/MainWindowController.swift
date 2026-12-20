@@ -13239,6 +13239,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let canCompareOtherPane =
             entries.count == 1
             && entries.first.flatMap { resolveOtherPaneCompareTarget(for: $0, fromPaneID: paneID) } != nil
+        let remoteServerKind = pane?.activeServerID.flatMap { resolveServerConfig(id: $0)?.kind }
         return contextMenuHelper.buildMenu(
             for: entries,
             directory: targetDir,
@@ -13248,7 +13249,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             isRemoteDirectory: pane?.activeServerID != nil,
             isCloudDirectory: pane?.activeCloudAccountID != nil,
             isArchiveDirectory: pane?.isBrowsingArchive == true,
-            pane: pane
+            pane: pane,
+            remoteServerKind: remoteServerKind
         )
     }
 
@@ -13497,6 +13499,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .remoteNewFolder: newFolder()
         case .remoteRename: renameRemoteEntry()
         case .remoteDelete: deleteRemoteEntry(entries: sel)
+        case .remoteChangePermissions:
+            showInfoDialog(for: sel.first, focusPermissions: true)
+        case .remoteCreateSymlink:
+            createRemoteSymlink(entries: sel, paneID: pid)
+        case .remoteCompress(let format):
+            compressRemoteEntries(sel, format: format, paneID: pid)
+        case .remoteExtract:
+            extractRemoteEntry(sel.first, paneID: pid)
         case .cloudDownloadNow: downloadCloudEntriesNow(sel, paneID: pid)
         case .cloudRemoveDownload: evictCloudEntries(sel, paneID: pid)
         case .cloudUpload: uploadToCloudDirectory(paneID: pid)
@@ -14078,7 +14088,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return "multi:\(sortedKeys.joined(separator: "|"))"
     }
 
-    public func showInfoDialog(for overrideEntry: FileEntry? = nil) {
+    public func showInfoDialog(for overrideEntry: FileEntry? = nil, focusPermissions: Bool = false) {
         let targetEntries: [FileEntry]
         if let overrideEntry {
             targetEntries = [overrideEntry]
@@ -14097,12 +14107,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             fileInfoWindowOrder.append(key)
             existing.showWindow(nil)
             existing.window?.makeKeyAndOrderFront(nil)
+            if focusPermissions {
+                existing.focusPermissionsSection()
+            }
             return
         }
 
         let ctrl: FileInfoWindowController
         if targetEntries.count == 1, let single = targetEntries.first {
-            ctrl = FileInfoWindowController(entry: single)
+            let remotePermContext = makeRemotePermissionContext(for: single)
+            ctrl = FileInfoWindowController(entry: single, remotePermissionContext: remotePermContext)
         } else {
             ctrl = FileInfoWindowController(entries: targetEntries)
         }
@@ -14143,6 +14157,218 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         fileInfoWindowOrder.append(key)
         ctrl.showWindow(nil)
         ctrl.window?.makeKeyAndOrderFront(nil)
+        if focusPermissions {
+            ctrl.focusPermissionsSection()
+        }
+    }
+
+    private func makeRemotePermissionContext(for entry: FileEntry) -> FileInfoWindowController.RemotePermissionContext? {
+        guard entry.isRemote,
+            let pane = state.activePane,
+            let cfg = resolveRemoteServerConfig(for: entry, pane: pane),
+            cfg.kind == .sftp || cfg.kind == .ftp
+        else {
+            return nil
+        }
+        let parentPath = pane.remotePath ?? "/"
+        let remotePath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
+        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+        return FileInfoWindowController.RemotePermissionContext(
+            serverKind: cfg.kind,
+            supportsRecursiveChmod: cfg.kind == .sftp,
+            onApplyPermissions: { mode, recursive in
+                await BlockingIOExecutor.run(qos: .userInitiated) {
+                    if cfg.kind == .sftp {
+                        return NetworkService.chmodSFTP(
+                            config: cfg,
+                            remotePath: remotePath,
+                            mode: mode,
+                            recursive: recursive,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute
+                        )
+                    }
+                    return NetworkService.chmodFTP(
+                        config: cfg,
+                        remotePath: remotePath,
+                        mode: mode,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                }
+            }
+        )
+    }
+
+    private func createRemoteSymlink(entries: [FileEntry], paneID: UUID) {
+        guard let (pane, cfg) = activeRemoteContext(), cfg.kind == .sftp else { return }
+        let parentPath = pane.remotePath ?? "/"
+        let defaultTarget: String
+        let defaultLinkName: String
+        if let first = entries.first, entries.count == 1 {
+            defaultTarget = first.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: first.name) : first.url.path
+            defaultLinkName = "\(first.name)-link"
+        } else {
+            defaultTarget = ""
+            defaultLinkName = "current"
+        }
+        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard
+                let targetPath = await WindowSheetCoordinator.promptText(
+                    in: self.window,
+                    title: GotooL10n.text("remoteSymlink.prompt.targetTitle", defaultValue: "Create Remote Symlink"),
+                    message: GotooL10n.text("remoteSymlink.prompt.targetMessage", defaultValue: "Enter the remote target path for the symlink:"),
+                    initialValue: defaultTarget,
+                    placeholder: "/path/to/target",
+                    confirmTitle: GotooL10n.text("common.next", defaultValue: "Next")
+                )
+            else {
+                return
+            }
+            guard
+                let linkName = await WindowSheetCoordinator.promptText(
+                    in: self.window,
+                    title: GotooL10n.text("remoteSymlink.prompt.linkTitle", defaultValue: "Create Remote Symlink"),
+                    message: String(
+                        format: GotooL10n.text("remoteSymlink.prompt.linkMessage", defaultValue: "Enter the symlink name (target: %@):"),
+                        targetPath
+                    ),
+                    initialValue: defaultLinkName,
+                    placeholder: "current",
+                    confirmTitle: GotooL10n.text("common.create", defaultValue: "Create")
+                )
+            else {
+                return
+            }
+            let linkPath = linkName.hasPrefix("/") ? linkName : self.joinedRemotePath(parent: parentPath, child: linkName)
+            self.state.setStatus(
+                GotooL10n.text("remoteSymlink.status.creating", defaultValue: "Creating remote symlink…"),
+                severity: .info
+            )
+            let result = await BlockingIOExecutor.run(qos: .userInitiated) {
+                NetworkService.createSFTPSymlink(
+                    config: cfg,
+                    targetPath: targetPath,
+                    linkPath: linkPath,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
+                )
+            }
+            switch result {
+            case .success:
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text("remoteSymlink.status.created", defaultValue: "Created remote symlink: %@"),
+                        linkName
+                    ),
+                    severity: .success
+                )
+                self.reloadPane(paneID)
+            case .failure(let err):
+                self.state.setStatus(err.message, severity: .error)
+            }
+        }
+    }
+
+    private func compressRemoteEntries(_ entries: [FileEntry], format: NetworkService.RemoteArchiveFormat, paneID: UUID) {
+        guard let (pane, cfg) = activeRemoteContext(), cfg.kind == .sftp, !entries.isEmpty else { return }
+        let parentPath = pane.remotePath ?? "/"
+        let defaultName = entries.count == 1 ? "\(entries[0].name).\(format.rawValue)" : "Archive.\(format.rawValue)"
+        let itemNames = entries.map(\.name)
+        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard
+                let archiveName = await WindowSheetCoordinator.promptText(
+                    in: self.window,
+                    title: GotooL10n.text("remoteArchive.prompt.compressTitle", defaultValue: "Compress on Server"),
+                    message: String(
+                        format: GotooL10n.text("remoteArchive.prompt.compressMessage", defaultValue: "Enter archive filename (%@):"),
+                        format.rawValue
+                    ),
+                    initialValue: defaultName,
+                    placeholder: defaultName,
+                    confirmTitle: GotooL10n.text("remoteArchive.action.compress", defaultValue: "Compress")
+                )
+            else {
+                return
+            }
+            self.state.setStatus(
+                String(
+                    format: GotooL10n.text("remoteArchive.status.compressing", defaultValue: "Compressing on server: %@…"),
+                    archiveName
+                ),
+                severity: .info
+            )
+            let result = await NetworkService.compressRemoteSFTP(
+                config: cfg,
+                directoryPath: parentPath,
+                itemNames: itemNames,
+                archiveName: archiveName,
+                format: format,
+                password: pwd,
+                tailscaleRoute: tailscaleRoute
+            )
+            switch result {
+            case .success:
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text("remoteArchive.status.compressed", defaultValue: "Created remote archive: %@"),
+                        archiveName
+                    ),
+                    severity: .success
+                )
+                self.reloadPane(paneID)
+            case .failure(let err):
+                self.state.setStatus(err.message, severity: .error)
+            }
+        }
+    }
+
+    private func extractRemoteEntry(_ entry: FileEntry?, paneID: UUID) {
+        guard let (pane, cfg) = activeRemoteContext(), cfg.kind == .sftp, let entry else { return }
+        let parentPath = pane.remotePath ?? "/"
+        let archivePath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
+        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.state.setStatus(
+                String(
+                    format: GotooL10n.text("remoteArchive.status.extracting", defaultValue: "Extracting on server: %@…"),
+                    entry.name
+                ),
+                severity: .info
+            )
+            let result = await NetworkService.extractRemoteSFTP(
+                config: cfg,
+                archivePath: archivePath,
+                destinationDirectory: parentPath,
+                password: pwd,
+                tailscaleRoute: tailscaleRoute
+            )
+            switch result {
+            case .success:
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text("remoteArchive.status.extracted", defaultValue: "Extracted remote archive: %@"),
+                        entry.name
+                    ),
+                    severity: .success
+                )
+                self.reloadPane(paneID)
+            case .failure(let err):
+                self.state.setStatus(err.message, severity: .error)
+            }
+        }
     }
 
     public func showConvertImages(entries: [FileEntry]? = nil) {

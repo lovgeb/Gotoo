@@ -2876,6 +2876,22 @@
         }
       }
     },
+    "common.create": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建"
+          }
+        }
+      }
+    },
     "common.discardChanges": {
       "localizations": {
         "en": {
@@ -2904,6 +2920,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "、"
+          }
+        }
+      }
+    },
+    "common.next": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一步"
           }
         }
       }
@@ -3704,6 +3736,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "复制终端转义路径"
+          }
+        }
+      }
+    },
+    "contextMenu.copyRemotePath": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Remote Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制远程路径"
+          }
+        }
+      }
+    },
+    "contextMenu.copyRemoteURL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Remote URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制远程 URL"
           }
         }
       }
@@ -4652,6 +4716,86 @@
         }
       }
     },
+    "contextMenu.remoteArchive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Archive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程归档"
+          }
+        }
+      }
+    },
+    "contextMenu.remoteChangePermissions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change Permissions…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改权限…"
+          }
+        }
+      }
+    },
+    "contextMenu.remoteCompressTarGz": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compress on Server (.tar.gz)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在服务器上压缩 (.tar.gz)…"
+          }
+        }
+      }
+    },
+    "contextMenu.remoteCompressZip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compress on Server (.zip)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在服务器上压缩 (.zip)…"
+          }
+        }
+      }
+    },
+    "contextMenu.remoteCreateSymlink": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create Symlink…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建符号链接…"
+          }
+        }
+      }
+    },
     "contextMenu.remoteDelete": {
       "localizations": {
         "en": {
@@ -4712,6 +4856,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "下载 %lld 项到本地…"
+          }
+        }
+      }
+    },
+    "contextMenu.remoteExtract": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extract on Server"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在服务器上解压"
           }
         }
       }
@@ -9200,6 +9360,70 @@
         }
       }
     },
+    "fileInfo.octalMode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Octal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "八进制"
+          }
+        }
+      }
+    },
+    "fileInfo.ownerGroup": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Owner"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有者"
+          }
+        }
+      }
+    },
+    "fileInfo.status.applyingPermissions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updating remote permissions…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在更新远程权限…"
+          }
+        }
+      }
+    },
+    "fileInfo.status.permissionsUpdated": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated permissions: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新权限：%@"
+          }
+        }
+      }
+    },
     "fileOp.action.createExtractDir": {
       "localizations": {
         "en": {
@@ -10993,6 +11217,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地文件不存在：%@"
+          }
+        }
+      }
+    },
+    "ftp.error.siteChmodDenied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permission denied: the FTP server rejected changing permissions for this item."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限不足：FTP 服务器拒绝修改此项目的权限。"
+          }
+        }
+      }
+    },
+    "ftp.error.siteChmodFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to update FTP permissions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新 FTP 权限失败"
+          }
+        }
+      }
+    },
+    "ftp.error.siteChmodUnsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This FTP server rejected SITE CHMOD. Changing permissions may not be supported by the server."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该 FTP 服务器拒绝了 SITE CHMOD 命令，服务器可能不支持修改权限。"
           }
         }
       }
@@ -29816,6 +30088,294 @@
         }
       }
     },
+    "remoteArchive.action.compress": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compress"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩"
+          }
+        }
+      }
+    },
+    "remoteArchive.action.sshCommand": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run remote SSH command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "执行远程 SSH 命令"
+          }
+        }
+      }
+    },
+    "remoteArchive.error.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote archive operation was cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程归档操作已取消"
+          }
+        }
+      }
+    },
+    "remoteArchive.error.commandFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote SSH command failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程 SSH 命令执行失败"
+          }
+        }
+      }
+    },
+    "remoteArchive.error.emptyPath": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote path cannot be empty"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程路径不能为空"
+          }
+        }
+      }
+    },
+    "remoteArchive.error.invalidItemName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid remote filename"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的远程文件名"
+          }
+        }
+      }
+    },
+    "remoteArchive.error.noItemsSelected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No remote items selected to compress"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择要压缩的远程项目"
+          }
+        }
+      }
+    },
+    "remoteArchive.error.pathTraversal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote path cannot contain '..' segments"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程路径不允许包含 '..' 上级穿越段"
+          }
+        }
+      }
+    },
+    "remoteArchive.error.remoteToolMissing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The required archive tool (tar/zip/unzip) is not installed on the remote server."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程服务器未安装所需的归档工具（tar / zip / unzip）。"
+          }
+        }
+      }
+    },
+    "remoteArchive.error.sshShellUnavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH shell access is unavailable on this server. Remote archive commands require SSH command execution."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该服务器未开放 SSH Shell 访问权限，无法执行远程归档命令。"
+          }
+        }
+      }
+    },
+    "remoteArchive.error.timeout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote archive command timed out"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程归档命令执行超时"
+          }
+        }
+      }
+    },
+    "remoteArchive.error.unsupportedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported remote archive format. Supported formats: .tar, .tar.gz, .tgz, .zip."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持的远程归档格式（仅支持 .tar、.tar.gz、.tgz、.zip）。"
+          }
+        }
+      }
+    },
+    "remoteArchive.prompt.compressMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter archive filename (%@):"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入归档文件名（%@）："
+          }
+        }
+      }
+    },
+    "remoteArchive.prompt.compressTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compress on Server"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在服务器上压缩"
+          }
+        }
+      }
+    },
+    "remoteArchive.status.compressed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Created remote archive: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已创建远程归档：%@"
+          }
+        }
+      }
+    },
+    "remoteArchive.status.compressing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compressing on server: %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在服务器上压缩：%@…"
+          }
+        }
+      }
+    },
+    "remoteArchive.status.extracted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extracted remote archive: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已解压远程归档：%@"
+          }
+        }
+      }
+    },
+    "remoteArchive.status.extracting": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extracting on server: %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在服务器上解压：%@…"
+          }
+        }
+      }
+    },
     "remoteEdit.autoSaveBackTitle": {
       "localizations": {
         "en": {
@@ -29844,6 +30404,134 @@
           "stringUnit": {
             "state": "translated",
             "value": "已打开远程文件（仅预览，不支持自动回传）：%@"
+          }
+        }
+      }
+    },
+    "remotePerm.error.invalidOctalInput": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid 3-digit or 4-digit octal mode (e.g. 0755)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入有效的 3 位或 4 位八进制权限值（例如 0755）。"
+          }
+        }
+      }
+    },
+    "remotePerm.error.invalidOctalMode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid POSIX permission mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 POSIX 权限模式"
+          }
+        }
+      }
+    },
+    "remoteSymlink.prompt.linkMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the symlink name (target: %@):"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入符号链接名称（目标：%@）："
+          }
+        }
+      }
+    },
+    "remoteSymlink.prompt.linkTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create Remote Symlink"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建远程符号链接"
+          }
+        }
+      }
+    },
+    "remoteSymlink.prompt.targetMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the remote target path for the symlink:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入符号链接指向的远程目标路径："
+          }
+        }
+      }
+    },
+    "remoteSymlink.prompt.targetTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create Remote Symlink"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建远程符号链接"
+          }
+        }
+      }
+    },
+    "remoteSymlink.status.created": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Created remote symlink: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已创建远程符号链接：%@"
+          }
+        }
+      }
+    },
+    "remoteSymlink.status.creating": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creating remote symlink…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在创建远程符号链接…"
           }
         }
       }
@@ -30052,6 +30740,102 @@
           "stringUnit": {
             "state": "translated",
             "value": "配置文件解析失败，已恢复默认设置"
+          }
+        }
+      }
+    },
+    "sftp.error.chmodCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFTP permission update was cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFTP 权限更新已取消"
+          }
+        }
+      }
+    },
+    "sftp.error.emptySymlinkTarget": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Symlink target path cannot be empty"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "符号链接目标路径不能为空"
+          }
+        }
+      }
+    },
+    "sftp.error.invalidControlChars": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote path contains illegal control characters or newlines"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程路径包含非法控制字符或换行符"
+          }
+        }
+      }
+    },
+    "sftp.error.leadingDashPath": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote path cannot start with '-'"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程路径不能以 '-' 开头"
+          }
+        }
+      }
+    },
+    "sftp.error.outOfBoundsChild": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detected out-of-bounds or invalid SFTP child path: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到越界或非法的 SFTP 子路径：%@"
+          }
+        }
+      }
+    },
+    "sftp.error.refuseRecursiveRootChmod": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refusing to recursively change permissions on remote root '/'"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒绝递归修改远程根目录 '/' 的权限"
           }
         }
       }

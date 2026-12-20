@@ -414,7 +414,7 @@ public enum FTPService {
     }
 
     public static func validateFTPRemotePath(_ path: String) -> Result<String, FileOpError> {
-        if path.contains("\n") || path.contains("\r") || path.contains("\0") {
+        if path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
             return .failure(FileOpError(message: "FTP 路径包含非法控制字符或换行符"))
         }
         if path.split(separator: "/").contains("..") {
@@ -574,13 +574,20 @@ public enum FTPService {
         let rawName = String(parts[8])
         let isSymlink = trimmed.hasPrefix("l")
         let name: String
+        let symlinkTarget: String?
         if isSymlink, let arrowRange = rawName.range(of: " -> ") {
             name = String(rawName[..<arrowRange.lowerBound])
+            let target = String(rawName[arrowRange.upperBound...])
+            symlinkTarget = target.isEmpty ? nil : target
         } else {
             name = rawName
+            symlinkTarget = nil
         }
         if name == "." || name == ".." || name.isEmpty { return nil }
         let isDir = trimmed.hasPrefix("d")
+        let posixPermissions = FileService.parsePOSIXPermissionString(String(parts[0]))
+        let ownerName = String(parts[2])
+        let groupName = String(parts[3])
         let sizeVal = Int64(parts[4])
         let modDate = parseUnixDate(month: String(parts[5]), day: String(parts[6]), timeOrYear: String(parts[7]))
         let fullRemote = "\(base)/\(name)"
@@ -594,7 +601,11 @@ public enum FTPService {
             isSymlink: isSymlink,
             fileSize: isDir ? nil : sizeVal,
             modificationDate: modDate,
-            isRemote: true
+            isRemote: true,
+            posixPermissions: posixPermissions,
+            ownerName: ownerName.isEmpty ? nil : ownerName,
+            groupName: groupName.isEmpty ? nil : groupName,
+            symlinkTarget: symlinkTarget
         )
     }
 
@@ -851,6 +862,74 @@ public enum FTPService {
             tailscaleRoute: tailscaleRoute,
             timeoutSeconds: 25
         ).map { _ in () }
+    }
+
+    public static func buildChmodQuoteCommand(remotePath: String, mode: Int) -> Result<String, FileOpError> {
+        guard (0...0o7777).contains(mode) else {
+            return .failure(
+                FileOpError(message: GotooL10n.text("remotePerm.error.invalidOctalMode", defaultValue: "Invalid POSIX permission mode"))
+            )
+        }
+        let normalized: String
+        switch validateFTPRemotePath(remotePath) {
+        case .success(let valid): normalized = valid
+        case .failure(let err): return .failure(err)
+        }
+        let octal = mode <= 0o777 ? String(format: "%03o", mode) : String(format: "%04o", mode)
+        return .success("SITE CHMOD \(octal) \(normalized)")
+    }
+
+    public static func friendlyFTPChmodErrorMessage(from rawError: String, fallback: String) -> String {
+        let lower = rawError.lowercased()
+        if lower.contains("500")
+            || lower.contains("502")
+            || lower.contains("504")
+            || lower.contains("not understood")
+            || lower.contains("not implemented")
+            || lower.contains("not supported")
+            || lower.contains("quote command")
+        {
+            return GotooL10n.text(
+                "ftp.error.siteChmodUnsupported",
+                defaultValue: "This FTP server rejected SITE CHMOD. Changing permissions may not be supported by the server."
+            )
+        }
+        if lower.contains("550") || lower.contains("permission denied") || lower.contains("operation not permitted") {
+            return GotooL10n.text(
+                "ftp.error.siteChmodDenied",
+                defaultValue: "Permission denied: the FTP server rejected changing permissions for this item."
+            )
+        }
+        return friendlyFTPErrorMessage(from: rawError, fallback: fallback)
+    }
+
+    public static func chmodFTP(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        mode: Int,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) -> OpResult {
+        let cmd: String
+        switch buildChmodQuoteCommand(remotePath: remotePath, mode: mode) {
+        case .success(let built): cmd = built
+        case .failure(let err): return .failure(err)
+        }
+        let res = runCurlCommand(
+            config: config,
+            remotePath: "/",
+            operation: .quote([cmd]),
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: 25
+        )
+        switch res {
+        case .success:
+            return .success(())
+        case .failure(let err):
+            let fallback = GotooL10n.text("ftp.error.siteChmodFailed", defaultValue: "Failed to update FTP permissions")
+            return .failure(FileOpError(message: friendlyFTPChmodErrorMessage(from: err.message, fallback: fallback)))
+        }
     }
 
     public static func createFTPDirectoriesBatch(

@@ -95,6 +95,10 @@ public final class FileContextMenu: NSObject {
         case remoteNewFolder
         case remoteRename
         case remoteDelete
+        case remoteChangePermissions
+        case remoteCreateSymlink
+        case remoteCompress(NetworkService.RemoteArchiveFormat)
+        case remoteExtract
         case cloudDownloadNow
         case cloudRemoveDownload
         case cloudUpload
@@ -116,7 +120,8 @@ public final class FileContextMenu: NSObject {
         isRemoteDirectory: Bool = false,
         isCloudDirectory: Bool = false,
         isArchiveDirectory: Bool = false,
-        pane: PaneState? = nil
+        pane: PaneState? = nil,
+        remoteServerKind: ServerProtocolKind? = nil
     ) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -208,6 +213,13 @@ public final class FileContextMenu: NSObject {
         }
 
         if isRemoteContext {
+            let inferredScheme = (directory?.scheme ?? entries.first?.url.scheme ?? "").lowercased()
+            let isSFTPContext = remoteServerKind == .sftp || (remoteServerKind == nil && inferredScheme == "sftp")
+            let isFTPContext =
+                remoteServerKind == .ftp
+                || (remoteServerKind == nil && (inferredScheme == "ftp" || inferredScheme == "ftps"))
+            let supportsRemotePermissions = isSFTPContext || isFTPContext
+
             if hasSel {
                 if single && entries[0].isDirectory {
                     add(
@@ -249,6 +261,82 @@ public final class FileContextMenu: NSObject {
                     : GotooL10n.text("contextMenu.remoteDelete", defaultValue: "Delete Remote Item…")
                 add(menu, deleteTitle, #selector(actRemoteDelete), enabled: true)
                 menu.addItem(.separator())
+
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.showInfo", defaultValue: "Get Info"),
+                    #selector(actShowInfo),
+                    enabled: true,
+                    actionID: .showInfo
+                )
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.remoteChangePermissions", defaultValue: "Change Permissions…"),
+                    #selector(actRemoteChangePermissions),
+                    enabled: single && supportsRemotePermissions
+                )
+                if isSFTPContext {
+                    add(
+                        menu,
+                        GotooL10n.text("contextMenu.remoteCreateSymlink", defaultValue: "Create Symlink…"),
+                        #selector(actRemoteCreateSymlink),
+                        enabled: true
+                    )
+                    let archiveItem = NSMenuItem(
+                        title: GotooL10n.text("contextMenu.remoteArchive", defaultValue: "Remote Archive"),
+                        action: nil,
+                        keyEquivalent: ""
+                    )
+                    let archiveSub = NSMenu()
+                    archiveSub.autoenablesItems = false
+                    add(
+                        archiveSub,
+                        GotooL10n.text("contextMenu.remoteCompressTarGz", defaultValue: "Compress on Server (.tar.gz)…"),
+                        #selector(actRemoteCompressTarGz),
+                        enabled: true
+                    )
+                    add(
+                        archiveSub,
+                        GotooL10n.text("contextMenu.remoteCompressZip", defaultValue: "Compress on Server (.zip)…"),
+                        #selector(actRemoteCompressZip),
+                        enabled: true
+                    )
+                    if single && !entries[0].isDirectory && NetworkService.isSupportedRemoteArchive(name: entries[0].name) {
+                        archiveSub.addItem(.separator())
+                        add(
+                            archiveSub,
+                            GotooL10n.text("contextMenu.remoteExtract", defaultValue: "Extract on Server"),
+                            #selector(actRemoteExtract),
+                            enabled: true
+                        )
+                    }
+                    archiveItem.submenu = archiveSub
+                    menu.addItem(archiveItem)
+                }
+
+                let copyPathItem = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.copyPath", defaultValue: "Copy Path"),
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                let copyPathSub = NSMenu()
+                copyPathSub.autoenablesItems = false
+                add(copyPathSub, GotooL10n.text("contextMenu.copyFilename", defaultValue: "Copy Filename"), #selector(actCopyFilename), enabled: true)
+                add(
+                    copyPathSub,
+                    GotooL10n.text("contextMenu.copyRemotePath", defaultValue: "Copy Remote Path"),
+                    #selector(actCopyPosix),
+                    enabled: true
+                )
+                add(
+                    copyPathSub,
+                    GotooL10n.text("contextMenu.copyRemoteURL", defaultValue: "Copy Remote URL"),
+                    #selector(actCopyURL),
+                    enabled: true
+                )
+                copyPathItem.submenu = copyPathSub
+                menu.addItem(copyPathItem)
+                menu.addItem(.separator())
             }
             add(menu, GotooL10n.text("contextMenu.paste", defaultValue: "Paste"), #selector(actPaste), enabled: hasClipboard, actionID: .paste)
             add(
@@ -258,6 +346,14 @@ public final class FileContextMenu: NSObject {
                 enabled: true
             )
             add(menu, GotooL10n.text("contextMenu.remoteNewFolder", defaultValue: "New Remote Folder…"), #selector(actRemoteNewFolder), enabled: true)
+            if !hasSel && isSFTPContext {
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.remoteCreateSymlink", defaultValue: "Create Symlink…"),
+                    #selector(actRemoteCreateSymlink),
+                    enabled: true
+                )
+            }
             add(menu, GotooL10n.text("contextMenu.refresh", defaultValue: "Refresh"), #selector(actRefresh), enabled: true, actionID: .refresh)
             if !hasSel {
                 addMultiPaneBlankAreaItems(to: menu, hasOtherPane: hasOtherPane)
@@ -1467,6 +1563,11 @@ public final class FileContextMenu: NSObject {
     @objc private func actRemoteNewFolder() { onAction?(.remoteNewFolder) }
     @objc private func actRemoteRename() { onAction?(.remoteRename) }
     @objc private func actRemoteDelete() { onAction?(.remoteDelete) }
+    @objc private func actRemoteChangePermissions() { onAction?(.remoteChangePermissions) }
+    @objc private func actRemoteCreateSymlink() { onAction?(.remoteCreateSymlink) }
+    @objc private func actRemoteCompressTarGz() { onAction?(.remoteCompress(.tarGz)) }
+    @objc private func actRemoteCompressZip() { onAction?(.remoteCompress(.zip)) }
+    @objc private func actRemoteExtract() { onAction?(.remoteExtract) }
     @objc private func actCloudDownloadNow() { onAction?(.cloudDownloadNow) }
     @objc private func actCloudRemoveDownload() { onAction?(.cloudRemoveDownload) }
     @objc private func actCloudUpload() { onAction?(.cloudUpload) }
