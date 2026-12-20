@@ -320,7 +320,7 @@ public protocol SyncEndpoint: Sendable {
     var maxConcurrentOperations: Int { get }
     func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot]
     func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL
-    func withReadableLocalFile<T: Sendable>(
+    func withReadableLocalFile<T>(
         relativePath: String,
         snapshot: SyncFileSnapshot?,
         isCancelled: @escaping @Sendable () -> Bool,
@@ -341,7 +341,7 @@ public extension SyncEndpoint {
     var requiresSnapshotForReadOrDelete: Bool { false }
     var maxConcurrentOperations: Int { 4 }
 
-    func withReadableLocalFile<T: Sendable>(
+    func withReadableLocalFile<T>(
         relativePath: String,
         snapshot: SyncFileSnapshot?,
         isCancelled: @escaping @Sendable () -> Bool,
@@ -442,7 +442,7 @@ public struct LocalSyncEndpoint: SyncEndpoint {
         return tempFile
     }
 
-    public func withReadableLocalFile<T: Sendable>(
+    public func withReadableLocalFile<T>(
         relativePath: String,
         snapshot: SyncFileSnapshot?,
         isCancelled: @escaping @Sendable () -> Bool,
