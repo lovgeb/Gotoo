@@ -2062,6 +2062,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onContextMenuRequested = { [weak self] pid, entries in self?.buildContextMenu(for: entries, paneID: pid) ?? NSMenu() }
         paneProxy.onCopyToOtherPane = { [weak self] pid in self?.transferToOtherPane(from: pid, isMove: false) }
         paneProxy.onMoveToOtherPane = { [weak self] pid in self?.transferToOtherPane(from: pid, isMove: true) }
+        workspaceGrid.onCyclePaneFromFooter = { [weak self] in self?.cycleActivePane() }
         paneProxy.onToggleMaximize = { [weak self] pid in
             self?.workspaceGrid.toggleMaximize(paneID: pid)
             self?.syncWorkspace()
@@ -4770,6 +4771,43 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncToolbarAndStatus()
     }
 
+    public func canTransferSelectedToOtherPane(isMove: Bool) -> Bool {
+        guard let tab = state.activeTab, tab.isMultiPane, workspaceGrid.maximizedPaneID == nil else {
+            return false
+        }
+        let panes = tab.visiblePanes
+        guard let activeID = tab.activePaneID,
+            let srcIdx = panes.firstIndex(where: { $0.id == activeID }),
+            panes.count >= 2
+        else {
+            return false
+        }
+        let src = panes[srcIdx]
+        let dst = panes[(srcIdx + 1) % panes.count]
+        guard !src.selectedEntries.isEmpty, !dst.isBrowsingArchive else {
+            return false
+        }
+        if src.isBrowsingArchive {
+            if isMove { return false }
+            return dst.activeServerID == nil && dst.activeCloudAccountID == nil && dst.currentURL.isFileURL
+        }
+        return true
+    }
+
+    public func copySelectedToOtherPane() {
+        guard let tab = state.activeTab, tab.isMultiPane, workspaceGrid.maximizedPaneID == nil,
+            let paneID = tab.activePaneID
+        else { return }
+        transferToOtherPane(from: paneID, isMove: false)
+    }
+
+    public func moveSelectedToOtherPane() {
+        guard let tab = state.activeTab, tab.isMultiPane, workspaceGrid.maximizedPaneID == nil,
+            let paneID = tab.activePaneID
+        else { return }
+        transferToOtherPane(from: paneID, isMove: true)
+    }
+
     public func toggleMaximizeActivePane() {
         guard let pid = state.activePane?.id else { return }
         workspaceGrid.toggleMaximize(paneID: pid)
@@ -5471,6 +5509,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private var isTextInputOrEditorFocused: Bool {
+        guard let responder = window?.firstResponder else { return false }
+        if responder is NSTextView || responder is NSTextField || responder is TerminalCanvasView {
+            return true
+        }
+        if let responderView = responder as? NSView {
+            if previewVisible && rightPanelMode == .terminal
+                && (responderView === terminalPanel || responderView.isDescendant(of: terminalPanel))
+            {
+                return true
+            }
+            if previewVisible && rightPanelMode == .plugin
+                && (responderView === rightPanelContainer || responderView.isDescendant(of: rightPanelContainer))
+            {
+                return true
+            }
+            if isResponderInCompositeSearchRegion(responder) {
+                return true
+            }
+        }
+        return false
+    }
+
     func handleWindowKeyDownIntercept(_ event: NSEvent) -> Bool {
         guard window?.attachedSheet == nil else { return false }
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -5555,6 +5616,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 showSSHQuickConnectDialog()
             }
             return true
+        }
+
+        if state.activeTab?.isMultiPane == true,
+            workspaceGrid.maximizedPaneID == nil,
+            !isTerminalFocus,
+            !isTextInputOrEditorFocused
+        {
+            if state.binding(for: .copyToOtherPane).matches(event: event) {
+                if !event.isARepeat {
+                    copySelectedToOtherPane()
+                }
+                return true
+            }
+            if state.binding(for: .moveToOtherPane).matches(event: event) {
+                if !event.isARepeat {
+                    moveSelectedToOtherPane()
+                }
+                return true
+            }
         }
         return false
     }
@@ -6793,6 +6873,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 ?? PaneItemCountFormatter.format(totalCount: pane.entries.count, selectedEntries: entries)
             pv.header.updateSelectionSummary(summary, hasSelection: !entries.isEmpty)
         }
+        workspaceGrid.updateDualPaneFooter(tab: state.activeTab)
         if paneID == state.activePane?.id {
             syncPreviewPanel(
                 entries: entries,
@@ -15361,6 +15442,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "cyclePane": cycleActivePane()
             case "swapPanes": swapDualPanes()
             case "syncPaneFolder": syncFolderToOtherPane()
+            case "copyToOtherPane": copySelectedToOtherPane()
+            case "moveToOtherPane": moveSelectedToOtherPane()
             case "maximizePane": toggleMaximizeActivePane()
             case "toggleSync": state.toggleSyncBrowsing()
             case "syncSelect": showSyncSelect()

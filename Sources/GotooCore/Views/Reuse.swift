@@ -6789,9 +6789,16 @@ public final class GotooTooltipController {
         return sc.isEmpty ? label : "\(label) (\(sc))"
     }
 
+    private static func isFunctionKeyToken(_ token: String) -> Bool {
+        guard token.hasPrefix("F"), token.count >= 2, token.count <= 3,
+            let num = Int(token.dropFirst()), (1...12).contains(num)
+        else { return false }
+        return true
+    }
+
     /// 拆分单行提示文本中的操作名称与快捷键徽标，兼容括号形式 `名称 (⌘[)` 与空格分隔形式 `名称 ⌘[`。
     public static func parseTooltipLine(_ rawLine: String) -> (label: String, shortcut: String?) {
-        let shortcutHints = ["⌘", "⌥", "⌃", "⇧", "Space", "Esc", "Return", "Enter", "Tab", "⌫", "↵", "↑", "↓", "←", "→"]
+        let shortcutHints = ["⌘", "⌥", "⌃", "⇧", "⇥", "Space", "Esc", "Return", "Enter", "Tab", "⌫", "↵", "↑", "↓", "←", "→"]
         let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return ("", nil) }
 
@@ -6801,7 +6808,7 @@ public final class GotooTooltipController {
             let innerStart = openRange.upperBound
             let innerEnd = trimmed.index(before: trimmed.endIndex)
             let inner = String(trimmed[innerStart..<innerEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !inner.isEmpty && shortcutHints.contains(where: { inner.contains($0) }) {
+            if !inner.isEmpty && (shortcutHints.contains(where: { inner.contains($0) }) || isFunctionKeyToken(inner)) {
                 let label = String(trimmed[..<openRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
                 return label.isEmpty ? (inner, nil) : (label, inner)
             }
@@ -6814,7 +6821,7 @@ public final class GotooTooltipController {
                 || trailing.hasPrefix("⌥")
                 || trailing.hasPrefix("⌃")
                 || trailing.hasPrefix("⇧")
-            if startsWithModifier {
+            if startsWithModifier || isFunctionKeyToken(trailing) || trailing == "⇥" {
                 let label = String(trimmed[..<lastSpace.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !label.isEmpty {
                     return (label, trailing)

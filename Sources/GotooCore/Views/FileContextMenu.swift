@@ -1158,8 +1158,20 @@ public final class FileContextMenu: NSObject {
         add(moreSub, GotooL10n.text("contextMenu.copyTo", defaultValue: "Copy To…"), #selector(actCopyTo), enabled: true)
         add(moreSub, GotooL10n.text("contextMenu.moveTo", defaultValue: "Move To…"), #selector(actMoveTo), enabled: true)
         if hasOtherPane {
-            add(moreSub, GotooL10n.text("contextMenu.copyToOtherPane", defaultValue: "Copy to Other Pane"), #selector(actCopyOtherPane), enabled: true)
-            add(moreSub, GotooL10n.text("contextMenu.moveToOtherPane", defaultValue: "Move to Other Pane"), #selector(actMoveOtherPane), enabled: true)
+            add(
+                moreSub,
+                GotooL10n.text("contextMenu.copyToOtherPane", defaultValue: "Copy to Other Pane"),
+                #selector(actCopyOtherPane),
+                enabled: true,
+                actionID: .copyToOtherPane
+            )
+            add(
+                moreSub,
+                GotooL10n.text("contextMenu.moveToOtherPane", defaultValue: "Move to Other Pane"),
+                #selector(actMoveOtherPane),
+                enabled: true,
+                actionID: .moveToOtherPane
+            )
         }
         add(
             moreSub,

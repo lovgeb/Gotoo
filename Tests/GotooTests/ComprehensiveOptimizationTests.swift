@@ -5064,4 +5064,142 @@ struct ComprehensiveOptimizationTests {
             #expect(cell.statusIndicatorHiddenForTesting == false)
         }
     }
+
+    @MainActor
+    @Test("DualPaneHintFooterView preserves Retina 2x optical centering, narrow middle-truncation, and archive/selection gating")
+    func dualPaneHintFooterRetina2xOpticalAlignment() throws {
+        let state = AppState.shared
+        let orig = state.settings
+        defer { state.replaceSettings(orig) }
+
+        let customUI =
+            SystemFontCatalog.isFamilyInstalled("PingFang SC") ? "PingFang SC" : "Helvetica Neue"
+        state.applyUIFontFamily(customUI)
+        state.applyTheme(preset: .classic, appearance: .light)
+
+        func verticalSpan2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yPadPt: CGFloat = 3, bgPt: NSPoint) throws -> (
+            minY: Double, maxY: Double, midY: Double
+        ) {
+            let scale = Double(rep.pixelsHigh) / Double(rep.size.height)
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bx = min(rep.pixelsWide - 1, max(0, Int(round(bgPt.x * scale))))
+            let by = min(rep.pixelsHigh - 1, max(0, Int(round(bgPt.y * scale))))
+            let bgOff = by * bpr + bx * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            let xLo = max(0, Int(floor(xMinPt * scale)))
+            let xHi = min(rep.pixelsWide - 1, Int(ceil(xMaxPt * scale)))
+            let yLo = max(0, Int(floor(yPadPt * scale)))
+            let yHi = min(rep.pixelsHigh - 1, rep.pixelsHigh - 1 - Int(floor(yPadPt * scale)))
+            var lo = Int.max
+            var hi = Int.min
+            for x in xLo...xHi {
+                for y in yLo...yHi {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 55 && data[off + 3] > 60 {
+                        lo = min(lo, y)
+                        hi = max(hi, y)
+                    }
+                }
+            }
+            #expect(lo <= hi)
+            let normLo = Double(lo) / (scale / 2.0)
+            let normHi = Double(hi) / (scale / 2.0)
+            return (normLo, normHi, (normLo + normHi) / 2.0)
+        }
+
+        let footer = DualPaneHintFooterView(frame: NSRect(x: 0, y: 0, width: 520, height: DualPaneHintFooterView.barHeight))
+        var copyClicks = 0
+        var moveClicks = 0
+        footer.onCopyToOtherPane = { copyClicks += 1 }
+        footer.onMoveToOtherPane = { moveClicks += 1 }
+
+        // 1. Optical midline alignment across Copy, Move, Switch, arrow, and target folder label in standard & compact tiers
+        for tier in [TypographyTier.standard, TypographyTier.compact] {
+            footer.setTypographyTier(tier)
+            footer.configure(
+                targetFolderName: "QuarterlyReports",
+                hasSelection: true,
+                sourceIsReadOnlyArchive: false,
+                targetIsReadOnlyArchive: false,
+                targetIsLocal: true
+            )
+            footer.frame = NSRect(x: 0, y: 0, width: 520, height: DualPaneHintFooterView.barHeight)
+            let win = NSWindow(contentRect: footer.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            win.appearance = state.resolvedTheme.appearance
+            win.contentView = footer
+            footer.layoutSubtreeIfNeeded()
+
+            let rep = try #require(footer.bitmapImageRepForCachingDisplay(in: footer.bounds))
+            footer.cacheDisplay(in: footer.bounds, to: rep)
+
+            let copyF = footer.copyButtonFrameForTesting
+            let moveF = footer.moveButtonFrameForTesting
+            let targetF = footer.targetLabelFrameForTesting
+            #expect(copyF.width > 20 && moveF.width > 20 && targetF.width > 20)
+            #expect(footer.copyButtonTitleForTesting.contains("F5"))
+            #expect(footer.moveButtonTitleForTesting.contains("F6"))
+
+            let bgPt = NSPoint(x: moveF.maxX + 4, y: 12)
+            let copySpan = try verticalSpan2x(in: rep, xMinPt: copyF.minX + 2, xMaxPt: copyF.maxX - 2, bgPt: bgPt)
+            let moveSpan = try verticalSpan2x(in: rep, xMinPt: moveF.minX + 2, xMaxPt: moveF.maxX - 2, bgPt: bgPt)
+            let targetSpan = try verticalSpan2x(in: rep, xMinPt: targetF.minX + 1, xMaxPt: targetF.maxX - 1, bgPt: bgPt)
+            #expect(abs(copySpan.midY - moveSpan.midY) <= 1.0)
+            #expect(abs(copySpan.midY - targetSpan.midY) <= 1.0)
+        }
+
+        // 2. Narrow split width middle-truncates long target folder name without overlapping buttons
+        footer.configure(
+            targetFolderName: "VeryLongDestinationFolderNameForSplitWidthVerification2026",
+            hasSelection: true,
+            sourceIsReadOnlyArchive: false,
+            targetIsReadOnlyArchive: false,
+            targetIsLocal: true
+        )
+        footer.frame = NSRect(x: 0, y: 0, width: 260, height: DualPaneHintFooterView.barHeight)
+        footer.layoutSubtreeIfNeeded()
+        #expect(footer.targetLabelLineBreakModeForTesting == .byTruncatingMiddle)
+        #expect(footer.switchButtonFrameForTesting == .zero)
+        #expect(footer.targetArrowFrameForTesting.minX >= footer.moveButtonFrameForTesting.maxX)
+
+        // 3. Click callbacks and read-only archive / empty selection gating
+        footer.simulateCopyClickForTesting()
+        footer.simulateMoveClickForTesting()
+        #expect(copyClicks == 1 && moveClicks == 1)
+
+        footer.configure(
+            targetFolderName: "Dest",
+            hasSelection: false,
+            sourceIsReadOnlyArchive: false,
+            targetIsReadOnlyArchive: false,
+            targetIsLocal: true
+        )
+        #expect(footer.isCopyEnabledForTesting == false && footer.isMoveEnabledForTesting == false)
+        footer.simulateCopyClickForTesting()
+        footer.simulateMoveClickForTesting()
+        #expect(copyClicks == 1 && moveClicks == 1)
+
+        footer.configure(
+            targetFolderName: "Dest",
+            hasSelection: true,
+            sourceIsReadOnlyArchive: true,
+            targetIsReadOnlyArchive: false,
+            targetIsLocal: true
+        )
+        #expect(footer.isCopyEnabledForTesting == true && footer.isMoveEnabledForTesting == false)
+
+        footer.configure(
+            targetFolderName: "Archive.zip",
+            hasSelection: true,
+            sourceIsReadOnlyArchive: false,
+            targetIsReadOnlyArchive: true,
+            targetIsLocal: true
+        )
+        #expect(footer.isCopyEnabledForTesting == false && footer.isMoveEnabledForTesting == false)
+    }
 }

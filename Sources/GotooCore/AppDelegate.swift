@@ -665,6 +665,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 #selector(syncPaneFolder), key: "=", mods: [.command, .option], actionID: .syncPaneFolder))
         viewMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.view.copyToOtherPane", defaultValue: "Copy to Other Pane", comment: "Copy selected items to other pane menu item"),
+                #selector(copyToOtherPane), key: "\u{F708}", mods: [], actionID: .copyToOtherPane))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.moveToOtherPane", defaultValue: "Move to Other Pane", comment: "Move selected items to other pane menu item"),
+                #selector(moveToOtherPane), key: "\u{F709}", mods: [], actionID: .moveToOtherPane))
+        viewMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.view.maximizePane", defaultValue: "Maximize / Restore Pane", comment: "Maximize or restore pane menu item"),
                 #selector(maximizePane), key: "m", mods: [.command, .shift], actionID: .maximizePane))
         viewMenu.addItem(
@@ -1618,6 +1626,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return currentState.activeTab?.isMultiPane == true || currentState.tabs.count > 1
         case #selector(closeActivePane):
             return currentState.activeTab?.isMultiPane == true
+        case #selector(copyToOtherPane):
+            guard !editing else { return false }
+            return activeController?.canTransferSelectedToOtherPane(isMove: false) == true
+        case #selector(moveToOtherPane):
+            guard !editing else { return false }
+            return activeController?.canTransferSelectedToOtherPane(isMove: true) == true
         case #selector(nextTab), #selector(previousTab):
             return currentState.tabs.count > 1
         case #selector(nextPaneTab), #selector(previousPaneTab):
@@ -1768,6 +1782,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func cyclePane() { activeController?.cycleActivePane() }
     @objc private func swapPanes() { activeController?.swapDualPanes() }
     @objc private func syncPaneFolder() { activeController?.syncFolderToOtherPane() }
+    @objc private func copyToOtherPane() { activeController?.copySelectedToOtherPane() }
+    @objc private func moveToOtherPane() { activeController?.moveSelectedToOtherPane() }
     @objc private func maximizePane() { activeController?.toggleMaximizeActivePane() }
     @objc private func closeActivePane() { _ = activeController?.closePane() }
     @objc private func toggleSyncBrowsing() { activeState.toggleSyncBrowsing() }
