@@ -1160,6 +1160,10 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public let mimeType: String?
     public let cloudSyncState: CloudSyncState?
     public let sizeOnDisk: Int64?
+    public let posixPermissions: Int?
+    public let ownerName: String?
+    public let groupName: String?
+    public let symlinkTarget: String?
 
     public init(
         url: URL,
@@ -1182,7 +1186,11 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         remoteParentIDs: [String]? = nil,
         mimeType: String? = nil,
         cloudSyncState: CloudSyncState? = nil,
-        sizeOnDisk: Int64? = nil
+        sizeOnDisk: Int64? = nil,
+        posixPermissions: Int? = nil,
+        ownerName: String? = nil,
+        groupName: String? = nil,
+        symlinkTarget: String? = nil
     ) {
         let resolvedName = name ?? url.lastPathComponent
         let isVirtual = isRemote || !url.isFileURL
@@ -1213,6 +1221,10 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         self.mimeType = mimeType
         self.cloudSyncState = cloudSyncState
         self.sizeOnDisk = sizeOnDisk
+        self.posixPermissions = posixPermissions
+        self.ownerName = ownerName
+        self.groupName = groupName
+        self.symlinkTarget = symlinkTarget
     }
 
     public var isEffectiveFolder: Bool { isDirectory && !isPackage }
