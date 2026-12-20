@@ -1434,11 +1434,27 @@ struct ComprehensiveOptimizationTests {
         bar.layoutSubtreeIfNeeded()
         let barButtons = bar.subviews.compactMap { $0 as? GotooPillButton }.filter {
             $0 !== bar.statusActionButtonForTesting && $0 !== bar.searchTriggerButtonForTesting
+                && $0 !== bar.freeSpaceButtonForTesting
         }
         #expect(barButtons.count == 4)
         #expect(bar.searchTriggerButtonForTesting.isHidden == true)
         #expect(bar.searchTriggerButtonForTesting.compactIconOnly == true)
         #expect(barButtons.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
+        #expect(bar.freeSpaceButtonForTesting.isHidden == false)
+        try assertPillButtonAligned(bar.freeSpaceButtonForTesting)
+
+        let smartCleanCtrl = SmartCleanWindowController(undoService: nil, autoScan: false)
+        smartCleanCtrl.window?.layoutIfNeeded()
+        for btn in [
+            smartCleanCtrl.rescanButtonForTesting,
+            smartCleanCtrl.emptyTrashButtonForTesting,
+            smartCleanCtrl.cleanButtonForTesting,
+        ] {
+            let w = max(72, ceil(btn.intrinsicContentSize.width))
+            btn.frame = NSRect(x: 0, y: 0, width: w, height: 28)
+            btn.layoutSubtreeIfNeeded()
+            try assertPillButtonAligned(btn)
+        }
 
         func assertStatusBarRowAligned(_ statusBar: StatusBarView, label: String) throws {
             let rep = try renderComposite2x(statusBar)

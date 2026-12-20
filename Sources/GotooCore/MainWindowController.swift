@@ -147,6 +147,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var timelineWindow: TransactionTimelineWindowController?
     private var dedupeWindow: DedupeStudioWindowController?
     private var autoInboxWindow: AutoInboxRulesWindowController?
+    private var smartCleanWindow: SmartCleanWindowController?
     nonisolated(unsafe) private var activeAIIntentTask: Task<Void, Never>?
     private var aiIntentGeneration: UInt64 = 0
     private var indexActivityObserverID: UUID?
@@ -2675,6 +2676,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         statusBar.onOpenAIInbox = { [weak self] in self?.toggleBottomAIPanel(.inbox) }
         statusBar.onOpenAIDedupe = { [weak self] in self?.toggleBottomAIPanel(.dedupe) }
         statusBar.onOpenAITimeline = { [weak self] in self?.toggleBottomAIPanel(.timeline) }
+        statusBar.onOpenSmartClean = { [weak self] in self?.showSmartClean() }
         bottomAIPanel.onModeSelected = { [weak self] nextMode in
             self?.openBottomAIPanel(nextMode)
         }
@@ -12438,6 +12440,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             showDedupeStudio()
         case .aiTimeline:
             showTransactionTimeline()
+        case .smartClean:
+            showSmartClean()
         default:
             if let path = node.path {
                 if path.hasPrefix("\(HomeLocationURL.scheme)://") {
@@ -15693,6 +15697,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "aiDedupe": showDedupeStudio()
             case "aiInbox": showAutoInbox()
             case "aiTimeline": showTransactionTimeline()
+            case "smartClean": showSmartClean()
             case "cycleLayout": cyclePaneLayout()
             case "newPaneTab": newPaneTabInActivePane()
             case "nextPaneTab": selectNextPaneTab()
@@ -16776,6 +16781,51 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    public func showSmartClean() {
+        if let existing = smartCleanWindow {
+            existing.showWindow(nil)
+            existing.window?.makeKeyAndOrderFront(nil)
+            existing.runScan()
+            return
+        }
+        let ctrl = SmartCleanWindowController(undoService: state.undoService)
+        ctrl.onRevealURL = { [weak self] url in
+            guard let self, let pane = self.state.activePane else { return }
+            let parent = url.deletingLastPathComponent()
+            if pane.currentURL.standardizedFileURL.path != parent.standardizedFileURL.path {
+                self.navigatePane(pane.id, to: parent)
+            }
+            let sel: Set<URL> = [url]
+            self.state.updatePane(id: pane.id) { $0.selection = sel }
+            self.workspaceGrid.paneView(for: pane.id)?.browserView.selectURLs(sel)
+            self.syncWorkspace()
+        }
+        ctrl.onEmptyTrash = { [weak self] in
+            self?.emptyTrash(confirm: true)
+        }
+        ctrl.onCleanCompleted = { [weak self] result in
+            guard let self else { return }
+            if let err = result.errorMessage {
+                self.state.setStatus(err, severity: .error)
+            } else if !result.trashedPairs.isEmpty {
+                let msg = String(
+                    format: GotooL10n.text(
+                        "smartClean.status.cleanedSummary",
+                        defaultValue: "Moved %d items (%@) to Trash · Press ⌘Z to Undo"
+                    ),
+                    result.trashedPairs.count,
+                    FileSizeFormatter.formatSystem(result.reclaimedBytes)
+                )
+                self.state.setStatus(msg, severity: .success)
+            }
+            self.timelineWindow?.reload()
+            self.refresh()
+        }
+        smartCleanWindow = ctrl
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
     public func showDedupeStudio(directory: URL? = nil, precomputedGroups: [DuplicateGroup]? = nil) {
         guard let dir = directory ?? state.activePane?.currentURL else { return }
         if let existing = dedupeWindow {
@@ -17398,6 +17448,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public var currentTimelineWindow: TransactionTimelineWindowController? { timelineWindow }
     public var currentDedupeWindow: DedupeStudioWindowController? { dedupeWindow }
     public var currentAutoInboxWindow: AutoInboxRulesWindowController? { autoInboxWindow }
+    public var currentSmartCleanWindow: SmartCleanWindowController? { smartCleanWindow }
     public var paletteForTesting: CommandPaletteView { palette }
     public var goToFolderPanelForTesting: GoToFolderPanel { goToFolderPanel }
     public var currentCloudDriveWindow: CloudDriveWindowController? { cloudDriveController }

@@ -2685,6 +2685,17 @@ extension SidebarView: NSMenuDelegate {
             emptyItem.isEnabled = FileService.hasTrashItems()
             menu.addItem(emptyItem)
 
+        case .smartClean:
+            let openItem = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.openSmartClean", defaultValue: "Open Smart Clean…"),
+                action: #selector(ctxOpenNode(_:)),
+                keyEquivalent: ""
+            )
+            openItem.target = self
+            openItem.representedObject = node
+            openItem.applyShortcut(.smartClean)
+            menu.addItem(openItem)
+
         case .location, .cloud, .recent:
             if node.kind == .location {
                 let openItem = NSMenuItem(

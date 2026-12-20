@@ -767,6 +767,7 @@ public final class StatusBarView: NSView {
     public var onOpenAIInbox: (() -> Void)?
     public var onOpenAIDedupe: (() -> Void)?
     public var onOpenAITimeline: (() -> Void)?
+    public var onOpenSmartClean: (() -> Void)?
     public var onTasksInspected: (() -> Void)?
     public var onSearch: ((String, SearchScope) -> Void)?
     public var onExitSearch: (() -> Void)?
@@ -845,7 +846,7 @@ public final class StatusBarView: NSView {
         tooltip: "任务队列 (⇧⌘L)",
         isToggleable: true
     )
-    private let freeSpaceLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .right)
+    private let freeSpaceButton = GotooPillButton(title: "", style: .ghost)
     private let aiInboxBtn = GotooPillButton(
         title: "",
         symbol: "tray.2.fill",
@@ -902,10 +903,12 @@ public final class StatusBarView: NSView {
         let tier = typographyTier
         let scale = DesignTokens.typography(for: tier)
         let labelFont = DesignTokens.fontMonoDigits(tier == .standard ? 11.0 : 10.0)
-        for l in [summaryLabel, messageLabel, freeSpaceLabel] {
+        for l in [summaryLabel, messageLabel] {
             l.font = labelFont
             l.needsDisplay = true
         }
+        freeSpaceButton.font = labelFont
+        freeSpaceButton.needsDisplay = true
         let btnFont = (tier == .standard) ? DesignTokens.fontMicro(10.5) : scale.microFont
         let taskFont = DesignTokens.fontMonoDigits(tier == .standard ? 10.5 : scale.microSize, weight: .medium)
         messageActionButton.font = btnFont
@@ -943,7 +946,8 @@ public final class StatusBarView: NSView {
     public var visibleMessageIconAccessibilityLabelForTesting: String? { messageIconView.accessibilityLabel() }
     public var visibleMessageTextForTesting: String { messageLabel.stringValue }
     public var visibleTaskButtonFrame: NSRect { taskButton.frame }
-    public var visibleFreeSpaceFrame: NSRect { freeSpaceLabel.isHidden ? .zero : freeSpaceLabel.frame }
+    public var visibleFreeSpaceFrame: NSRect { freeSpaceButton.isHidden ? .zero : freeSpaceButton.frame }
+    public var freeSpaceButtonForTesting: GotooPillButton { freeSpaceButton }
     public var searchTriggerButtonForTesting: GotooPillButton { searchTriggerBtn }
     public var searchClearButtonForTesting: NSView { searchClearBtn }
     internal var compactSearchPopoverForTesting: CompactSearchPopoverController? { compactSearchHost.popover }
@@ -966,7 +970,7 @@ public final class StatusBarView: NSView {
     internal var aiTimelineButtonForTesting: GotooPillButton { aiTimelineBtn }
 
     public func setFreeSpaceTextForTesting(_ text: String) {
-        freeSpaceLabel.stringValue = text
+        freeSpaceButton.title = text
         needsLayout = true
     }
 
@@ -987,7 +991,7 @@ public final class StatusBarView: NSView {
         wantsLayer = true
         clipsToBounds = true
 
-        for l in [summaryLabel, messageLabel, freeSpaceLabel] {
+        for l in [summaryLabel, messageLabel] {
             l.font = DesignTokens.fontMonoDigits(11)
             l.lineBreakMode = .byTruncatingMiddle
         }
@@ -1033,8 +1037,13 @@ public final class StatusBarView: NSView {
         messageActionButton.isHidden = true
         messageActionButton.target = self
         messageActionButton.action = #selector(triggerStatusAction)
-        freeSpaceLabel.alignment = .right
-        freeSpaceLabel.setAccessibilityLabel("磁盘可用空间")
+        freeSpaceButton.font = DesignTokens.fontMonoDigits(11)
+        freeSpaceButton.cornerRadius = DesignTokens.radiusControl
+        freeSpaceButton.horizontalPadding = 6
+        freeSpaceButton.verticalPadding = 2
+        freeSpaceButton.setAccessibilityLabel("磁盘可用空间")
+        freeSpaceButton.target = self
+        freeSpaceButton.action = #selector(openSmartClean)
 
         taskProgress.style = .bar
         taskProgress.controlSize = .small
@@ -1124,7 +1133,7 @@ public final class StatusBarView: NSView {
         for v: NSView in [
             searchTriggerBtn, searchClearBtn,
             summaryLabel, pathBarView, folderNoteChip, messageIconView, messageLabel, messageActionButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn,
-            aiClusterSep, taskProgress, taskButton, freeSpaceLabel,
+            aiClusterSep, taskProgress, taskButton, freeSpaceButton,
         ] {
             addSubview(v)
         }
@@ -1227,7 +1236,7 @@ public final class StatusBarView: NSView {
         layer?.backgroundColor = NSColor.clear.cgColor
         refreshFontsForCurrentTier()
         summaryLabel.textColor = theme.inkSecondary
-        freeSpaceLabel.textColor = theme.inkSecondary
+        freeSpaceButton.needsDisplay = true
         aiClusterSep.lineColor = theme.hairline
         pathBarView.applyTheme()
         folderNoteChip.applyTheme()
@@ -1430,7 +1439,7 @@ public final class StatusBarView: NSView {
         aiClusterSep.isHidden = true
         aiClusterSep.frame = .zero
 
-        let labelFont = freeSpaceLabel.font ?? DesignTokens.fontMonoDigits(11)
+        let labelFont = freeSpaceButton.font ?? DesignTokens.fontMonoDigits(11)
         let fontLineH = ceil(labelFont.ascender - labelFont.descender + labelFont.leading)
         let scaledBaseH = max(20, ceil(20 * DesignTokens.activeTextScale))
         let itemH = min(max(20, h - 2), max(scaledBaseH, fontLineH + 4))
@@ -1653,9 +1662,9 @@ public final class StatusBarView: NSView {
             let rMaxX = floor(rightMaxX)
             let rightW = max(80, rMaxX - rMinX)
             let desiredSpaceW: CGFloat =
-                freeSpaceLabel.stringValue.isEmpty
+                freeSpaceButton.title.isEmpty
                 ? 0
-                : min(max(180, ceil(180 * DesignTokens.activeTextScale)), ceil(freeSpaceLabel.intrinsicContentSize.width) + 4)
+                : min(max(180, ceil(180 * DesignTokens.activeTextScale)), ceil(freeSpaceButton.intrinsicContentSize.width) + 4)
 
             super.layout()
 
@@ -1673,13 +1682,13 @@ public final class StatusBarView: NSView {
 
             let spaceMinX = (showProg ? taskProgress.frame.maxX : taskButton.frame.maxX) + 6
             let availSpaceW = rMaxX - spaceMinX
-            if !freeSpaceLabel.stringValue.isEmpty && availSpaceW >= 54 {
-                freeSpaceLabel.isHidden = false
+            if !freeSpaceButton.title.isEmpty && availSpaceW >= 54 {
+                freeSpaceButton.isHidden = false
                 let spaceW = min(availSpaceW, max(54, desiredSpaceW))
-                freeSpaceLabel.frame = NSRect(x: rMaxX - spaceW, y: btnY, width: spaceW, height: itemH)
+                freeSpaceButton.frame = NSRect(x: rMaxX - spaceW, y: btnY, width: spaceW, height: itemH)
             } else {
-                freeSpaceLabel.isHidden = true
-                freeSpaceLabel.frame = .zero
+                freeSpaceButton.isHidden = true
+                freeSpaceButton.frame = .zero
             }
             return
         }
@@ -1690,15 +1699,15 @@ public final class StatusBarView: NSView {
         let compactBar = w > 0 && w < 680
         super.layout()
 
-        let showFreeSpace = w >= 420 && !freeSpaceLabel.stringValue.isEmpty
-        freeSpaceLabel.isHidden = !showFreeSpace
+        let showFreeSpace = w >= 420 && !freeSpaceButton.title.isEmpty
+        freeSpaceButton.isHidden = !showFreeSpace
         let maxSpaceW = compactBar ? 136 : max(220, ceil(220 * DesignTokens.activeTextScale))
         let spaceW: CGFloat =
             showFreeSpace
-            ? min(maxSpaceW, max(92, ceil(freeSpaceLabel.intrinsicContentSize.width) + 6))
+            ? min(maxSpaceW, max(92, ceil(freeSpaceButton.intrinsicContentSize.width) + 6))
             : 0
         let spaceGap: CGFloat = spaceW > 0 ? 8 : 0
-        freeSpaceLabel.frame = NSRect(x: rightEdge - spaceW, y: btnY, width: spaceW, height: itemH)
+        freeSpaceButton.frame = NSRect(x: rightEdge - spaceW, y: btnY, width: spaceW, height: itemH)
 
         let taskX = rightEdge - spaceW - spaceGap - iconBtnW
         taskButton.frame = NSRect(x: taskX, y: btnY, width: iconBtnW, height: itemH)
@@ -1784,30 +1793,30 @@ public final class StatusBarView: NSView {
                     let usedStr = FileSizeFormatter.formatSystem(quota.usedBytes)
                     if let total = quota.totalBytes, total > 0 {
                         let totalStr = FileSizeFormatter.formatSystem(total)
-                        freeSpaceLabel.stringValue = "云端已用 \(usedStr) / \(totalStr)"
+                        freeSpaceButton.title = "云端已用 \(usedStr) / \(totalStr)"
                     } else {
-                        freeSpaceLabel.stringValue = "云端已用 \(usedStr)"
+                        freeSpaceButton.title = "云端已用 \(usedStr)"
                     }
                 } else {
-                    freeSpaceLabel.stringValue = "云端存储"
+                    freeSpaceButton.title = "云端存储"
                 }
             } else if pane.isBrowsingArchive {
                 capacityGeneration &+= 1
                 lastCapacityPath = pane.currentURL.absoluteString
                 let totalBytes = pane.entries.reduce(Int64(0)) { $0 + max(0, $1.fileSize ?? 0) }
                 if totalBytes > 0 {
-                    freeSpaceLabel.stringValue = "只读归档 · \(FileSizeFormatter.formatSystem(totalBytes))"
+                    freeSpaceButton.title = "只读归档 · \(FileSizeFormatter.formatSystem(totalBytes))"
                 } else {
-                    freeSpaceLabel.stringValue = "只读归档"
+                    freeSpaceButton.title = "只读归档"
                 }
             } else if pane.activeServerID != nil || !pane.currentURL.isFileURL {
                 capacityGeneration &+= 1
                 lastCapacityPath = pane.currentURL.absoluteString
-                freeSpaceLabel.stringValue = ""
+                freeSpaceButton.title = ""
             } else {
                 let targetURL = pane.currentURL
                 let path = targetURL.path
-                if path != lastCapacityPath || freeSpaceLabel.stringValue.isEmpty {
+                if path != lastCapacityPath || freeSpaceButton.title.isEmpty {
                     lastCapacityPath = path
                     capacityGeneration &+= 1
                     let gen = capacityGeneration
@@ -1816,9 +1825,9 @@ public final class StatusBarView: NSView {
                         DispatchQueue.main.async {
                             guard let self, self.capacityGeneration == gen else { return }
                             if let cap {
-                                self.freeSpaceLabel.stringValue = "可用 \(FileSizeFormatter.formatSystem(cap.available))"
+                                self.freeSpaceButton.title = "可用 \(FileSizeFormatter.formatSystem(cap.available))"
                             } else {
-                                self.freeSpaceLabel.stringValue = ""
+                                self.freeSpaceButton.title = ""
                             }
                             self.needsLayout = true
                         }
@@ -1972,11 +1981,16 @@ public final class StatusBarView: NSView {
             activeAIMode == .timeline ? "\(timelineBase) · 点击收起" : timelineBase,
             action: .aiTimeline
         )
+        freeSpaceButton.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("statusBar.freeSpace.tooltip", defaultValue: "Smart Clean — Inspect Storage & Clean Caches"),
+            action: .smartClean
+        )
     }
 
     @objc private func openAIInbox() { onOpenAIInbox?() }
     @objc private func openAIDedupe() { onOpenAIDedupe?() }
     @objc private func openAITimeline() { onOpenAITimeline?() }
+    @objc private func openSmartClean() { onOpenSmartClean?() }
     @objc private func triggerStatusAction() {
         if let inlineHandler = inlineActionHandler {
             inlineHandler()
@@ -2272,7 +2286,7 @@ public final class StatusBarView: NSView {
         (
             summaryLabel.accessibilityLabel(),
             messageLabel.accessibilityLabel(),
-            freeSpaceLabel.accessibilityLabel(),
+            freeSpaceButton.accessibilityLabel(),
             taskProgress.accessibilityLabel()
         )
     }
