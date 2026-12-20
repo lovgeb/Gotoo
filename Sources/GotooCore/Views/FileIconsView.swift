@@ -812,11 +812,11 @@ private final class FileIconCollectionView: FileBrowserCollectionView, NSSpringL
     weak var springLoadingDestination: (any NSSpringLoadingDestination)?
 
     func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        springLoadingDestination?.springLoadingEntered(draggingInfo) ?? []
+        springLoadingDestination?.springLoadingEntered?(draggingInfo) ?? []
     }
 
     func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        springLoadingDestination?.springLoadingUpdated(draggingInfo) ?? []
+        springLoadingDestination?.springLoadingUpdated?(draggingInfo) ?? []
     }
 
     func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
@@ -828,7 +828,7 @@ private final class FileIconCollectionView: FileBrowserCollectionView, NSSpringL
     }
 
     func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
-        springLoadingDestination?.springLoadingExited(draggingInfo)
+        springLoadingDestination?.springLoadingExited?(draggingInfo)
     }
 
     override func keyDown(with event: NSEvent) {

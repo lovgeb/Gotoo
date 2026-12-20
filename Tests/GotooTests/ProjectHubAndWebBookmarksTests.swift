@@ -67,7 +67,7 @@ struct ProjectHubAndWebBookmarksTests {
         #expect(ws.linkedHubID == nil)
 
         let emptySettingsJSON = "{}"
-        let settings = try JSONDecoder().decode(AppSettings.self, from: Data(emptySettingsJSON.utf8))
+        let settings = try JSONDecoder().decode(UserSettings.self, from: Data(emptySettingsJSON.utf8))
         #expect(settings.projectHubs.isEmpty)
         #expect(settings.bookmarkCollections.isEmpty)
         #expect(settings.showSidebar == true)
@@ -118,13 +118,13 @@ struct ProjectHubAndWebBookmarksTests {
             linkMetadata: meta
         )
 
-        var settings = AppSettings()
+        var settings = UserSettings()
         settings.projectHubs = [hub]
         settings.bookmarkCollections = [collection]
         settings.bookmarks = [webBookmark]
 
         let encoded = try JSONEncoder().encode(settings)
-        let decoded = try JSONDecoder().decode(AppSettings.self, from: encoded)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: encoded)
 
         #expect(decoded.projectHubs.count == 1)
         #expect(decoded.projectHubs[0].id == hubID)
@@ -193,10 +193,10 @@ struct ProjectHubAndWebBookmarksTests {
         defer { pb.releaseGlobally() }
         let service = ClipboardService(pasteboard: pb)
         pb.clearContents()
-        pb.setString("https://swift.org", forType: .string)
+        pb.setString("https://swift.org", forType: .URL)
 
         let payload = service.readPayload()
-        #expect(payload == .webURLs([URL(string: "https://swift.org")!]))
+        #expect(payload == .urls([URL(string: "https://swift.org")!]))
         #expect(service.hasPasteableContent == true)
 
         let hubID = UUID()
@@ -205,7 +205,7 @@ struct ProjectHubAndWebBookmarksTests {
             destination: .projectHub(hubID: hubID),
             mode: .copy
         )
-        #expect(hubPlan == .execute([.pinURLsToProjectHub(urls: [URL(string: "https://swift.org")!], hubID: hubID)]))
+        #expect(hubPlan == .execute([.pinURLsToProjectHub(hubID: hubID, urls: [URL(string: "https://swift.org")!])]))
 
         let collectionID = UUID()
         let bookmarkPlan = PasteRoutingService.plan(
@@ -225,6 +225,19 @@ struct ProjectHubAndWebBookmarksTests {
             mode: .copy
         )
         #expect(localPlan == .blocked(.noSupportedSources))
+
+        pb.clearContents()
+        pb.setString("https://swift.org", forType: .string)
+        let textPayload = service.readPayload()
+        #expect(textPayload == .plainText("https://swift.org"))
+        #expect(
+            PasteRoutingService.plan(payload: textPayload, destination: .projectHub(hubID: hubID), mode: .copy)
+                == .execute([.pinURLsToProjectHub(hubID: hubID, urls: [URL(string: "https://swift.org")!])])
+        )
+        #expect(
+            PasteRoutingService.plan(payload: textPayload, destination: .bookmarkCollection(collectionID: collectionID), mode: .copy)
+                == .execute([.addWebBookmarks(urls: [URL(string: "https://swift.org")!], collectionID: collectionID)])
+        )
     }
 
     // MARK: - 5. LinkMetadataService HTML Parsing & Offline Cache
@@ -243,7 +256,7 @@ struct ProjectHubAndWebBookmarksTests {
               <body>Hello</body>
             </html>
             """
-        let parsed = LinkMetadataService.parseHTMLMetadata(html: html, baseURL: baseURL)
+        let parsed = LinkMetadataService.parseHTMLMetadata(html, baseURL: baseURL)
         #expect(parsed.title == "Gotoo & Friends \"Guide\"")
         #expect(parsed.siteName == "Example Docs")
         #expect(parsed.imageURL?.absoluteString == "https://example.org/assets/og-card.png")
@@ -275,12 +288,12 @@ struct ProjectHubAndWebBookmarksTests {
         let state = AppState.shared
         let originalHubs = state.settings.projectHubs
         defer {
-            state.settings.projectHubs = originalHubs
-            state.rebuildSidebar()
+            state.updateSettings { $0.projectHubs = originalHubs }
+            state.rebuildSidebarNodes()
         }
 
-        state.settings.projectHubs = []
-        state.rebuildSidebar()
+        state.updateSettings { $0.projectHubs = [] }
+        state.rebuildSidebarNodes()
         #expect(state.sidebarNodes.contains(where: { $0.id == "sec-hub" }) == false)
 
         let hub = state.createProjectHub(name: "Unit Test Hub")

@@ -79,7 +79,7 @@ struct GoToFolderTests {
         #expect(tildeDot.hadTilde)
 
         let relativeParent = PathCompletionEngine.parsePathInput("../Li", baseDirectory: workDir, homeDirectory: fakeHome)
-        #expect(relativeParent.searchDirectory.standardizedFileURL == fakeHome.appendingPathComponent("Projects").standardizedFileURL)
+        #expect(relativeParent.searchDirectory.standardizedFileURL == fakeHome.appendingPathComponent("Projects", isDirectory: true).standardizedFileURL)
         #expect(relativeParent.querySegment == "Li")
         #expect(!relativeParent.hadTilde)
 
@@ -287,6 +287,7 @@ struct GoToFolderTests {
 
     // MARK: - 6. PathBarView Dotfile Completion
 
+    @MainActor
     @Test("PathBarView.completePathPrefix completes hidden dotfiles when segment starts with dot")
     func pathBarDotfileCompletion() throws {
         let dir = try makeTempDirectory(prefix: "gotoo-pathbar-dot")

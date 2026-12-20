@@ -1963,7 +1963,7 @@ public final class TabDragCoordinator {
             else { break }
             let promotedTab = targetController.state.makeWindowTab(from: extracted.tab, viewMode: extracted.viewMode)
             targetController.state.insertTab(promotedTab, at: insertionIndex, activate: true)
-            let newPaneIDs = promotedTab.activePaneID.map { [$0] } ?? []
+            let newPaneIDs = [promotedTab.activePaneID]
             targetController.refreshAfterPaneTabMutation(reloadingPaneIDs: newPaneIDs)
             if targetController.state !== session.sourceState {
                 targetController.window?.makeKeyAndOrderFront(nil)
@@ -1986,7 +1986,7 @@ public final class TabDragCoordinator {
                 edge: edge,
                 wrapRoot: false
             ) {
-                var reloadIDs = newWindowTab.activePaneID.map { [$0] } ?? []
+                var reloadIDs = [newWindowTab.activePaneID]
                 if targetController.state === session.sourceState {
                     reloadIDs.append(sourcePaneID)
                 }
@@ -2015,7 +2015,7 @@ public final class TabDragCoordinator {
                 edge: edge,
                 wrapRoot: true
             ) {
-                var reloadIDs = newWindowTab.activePaneID.map { [$0] } ?? []
+                var reloadIDs = [newWindowTab.activePaneID]
                 if targetController.state === session.sourceState {
                     reloadIDs.append(sourcePaneID)
                 }

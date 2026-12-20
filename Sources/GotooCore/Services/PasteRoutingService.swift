@@ -338,7 +338,7 @@ public enum PasteRoutingService {
         case .plainText(let text):
             baseName = "Clipboard_\(stamp).txt"
             data = Data(text.utf8)
-        case .urls, .webURLs, .empty:
+        case .urls, .empty:
             return .failure(
                 FileOpError(
                     message: GotooL10n.text(

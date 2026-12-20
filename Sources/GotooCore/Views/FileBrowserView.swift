@@ -351,8 +351,8 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         projectHubView.onOpenItem = { [weak self] item in self?.onOpenHubItem?(item) }
         projectHubView.onSelectItem = { [weak self] item in self?.onSelectHubItem?(item) }
         projectHubView.onDropURLs = { [weak self] hubID, urls in self?.onDropURLsToHub?(hubID, urls) }
-        projectHubView.onRemoveItem = { [weak self] itemID, hubID in self?.onRemoveHubItem?(itemID, hubID) }
-        projectHubView.onToggleStar = { [weak self] itemID, hubID in self?.onToggleHubItemStar?(itemID, hubID) }
+        projectHubView.onRemoveItem = { [weak self] itemID, hubID in self?.onRemoveHubItem?(hubID, itemID) }
+        projectHubView.onToggleStar = { [weak self] itemID, hubID in self?.onToggleHubItemStar?(hubID, itemID) }
         projectHubView.onPasteLinkRequested = { [weak self] hubID in self?.onPasteLinkToHub?(hubID) }
         projectHubView.onFocused = { [weak self] in self?.onFocused?() }
 

@@ -109,7 +109,7 @@ struct DownloadsTidyAndBarTests {
         bar.groupPillForTesting.onSelect?(2)
         #expect(selectedGroup == .dateAdded)
         bar.groupPillForTesting.onSelect?(0)
-        #expect(selectedGroup == .none)
+        #expect(selectedGroup == GroupByKey.none)
     }
 
     @MainActor

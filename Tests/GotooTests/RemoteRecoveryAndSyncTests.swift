@@ -1955,7 +1955,8 @@ extension RemoteRecoveryAndSyncTests {
             isCancelled: { false }
         ) { tempFile in
             #expect(FileManager.default.fileExists(atPath: tempFile.path))
-            #expect(try String(contentsOf: tempFile, encoding: .utf8) == "remote-payload")
+            let contents = try? String(contentsOf: tempFile, encoding: .utf8)
+            #expect(contents == "remote-payload")
             return tempFile.deletingLastPathComponent()
         }
         #expect(!FileManager.default.fileExists(atPath: successTempDir.path))

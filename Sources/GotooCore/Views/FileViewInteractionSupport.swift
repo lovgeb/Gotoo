@@ -78,11 +78,7 @@ class FileBrowserCollectionView: NSCollectionView {
                 delegate?.collectionView?(self, didSelectItemsAt: [ip])
             }
         } else {
-            let prev = selectionIndexPaths
             deselectAll(nil)
-            if !prev.isEmpty {
-                delegate?.collectionView?(self, didDeselectItemsAt: prev)
-            }
         }
         return super.menu(for: event)
     }
@@ -101,8 +97,9 @@ class FileBrowserTableView: NSTableView, NSSpringLoadingDestination {
     let marqueeController = TableMarqueeSelectionController()
 
     override func reloadData() {
+        let hadSelection = !selectedRowIndexes.isEmpty
         super.reloadData()
-        if selectedRowIndexes.isEmpty {
+        if !hadSelection || numberOfRows == 0 {
             marqueeController.resetAnchor()
         }
     }
@@ -141,11 +138,11 @@ class FileBrowserTableView: NSTableView, NSSpringLoadingDestination {
     }
 
     func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        springLoadingDestination?.springLoadingEntered(draggingInfo) ?? []
+        springLoadingDestination?.springLoadingEntered?(draggingInfo) ?? []
     }
 
     func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        springLoadingDestination?.springLoadingUpdated(draggingInfo) ?? []
+        springLoadingDestination?.springLoadingUpdated?(draggingInfo) ?? []
     }
 
     func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
@@ -157,7 +154,7 @@ class FileBrowserTableView: NSTableView, NSSpringLoadingDestination {
     }
 
     func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
-        springLoadingDestination?.springLoadingExited(draggingInfo)
+        springLoadingDestination?.springLoadingExited?(draggingInfo)
     }
 
     override func mouseDown(with event: NSEvent) {

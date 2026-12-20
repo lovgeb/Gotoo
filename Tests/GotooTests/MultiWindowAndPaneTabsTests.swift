@@ -880,7 +880,7 @@ struct MultiWindowAndPaneTabsTests {
         let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
 
         let expectedTitles = [
-            GotooL10n.text("paneTab.menu.newTab", defaultValue: "New Tab in Pane", comment: "Context menu item"),
+            GotooL10n.text("paneTab.menu.new", defaultValue: "New Tab in This Pane"),
             GotooL10n.text("paneTab.menu.duplicate", defaultValue: "Duplicate Tab", comment: "Context menu item"),
             GotooL10n.text("paneTab.menu.unpin", defaultValue: "Unpin Tab", comment: "Context menu item"),
             GotooL10n.text("paneTab.menu.lock", defaultValue: "Lock Tab", comment: "Context menu item"),
@@ -959,8 +959,12 @@ struct MultiWindowAndPaneTabsTests {
         // 1. Hover sibling right strip -> resolves .paneTabStrip, then cancelDrag restores untouched state
         TabDragCoordinator.shared.beginPaneTabDrag(
             paneTab: leftSecondTab,
-            paneID: leftPaneID,
-            windowTabID: winTab.id,
+            originalIndex: 1,
+            inPaneID: leftPaneID,
+            inTabID: winTab.id,
+            sourceViewMode: .list,
+            tabTitle: leftSecondTab.displayTitle,
+            tabSymbolName: "folder.fill",
             sourceStrip: leftPaneView.paneTabStrip,
             sourceState: state,
             tabRectInWindow: leftStripRectInWin,
@@ -990,8 +994,12 @@ struct MultiWindowAndPaneTabsTests {
         // 2. Drop onto sibling right strip -> transfers pane tab from left to right
         TabDragCoordinator.shared.beginPaneTabDrag(
             paneTab: leftSecondTab,
-            paneID: leftPaneID,
-            windowTabID: winTab.id,
+            originalIndex: 1,
+            inPaneID: leftPaneID,
+            inTabID: winTab.id,
+            sourceViewMode: .list,
+            tabTitle: leftSecondTab.displayTitle,
+            tabSymbolName: "folder.fill",
             sourceStrip: leftPaneView.paneTabStrip,
             sourceState: state,
             tabRectInWindow: leftStripRectInWin,
@@ -1014,8 +1022,12 @@ struct MultiWindowAndPaneTabsTests {
         let tabBarScreenPt = window.convertPoint(toScreen: tabBarWinPt)
         TabDragCoordinator.shared.beginPaneTabDrag(
             paneTab: leftSecondTab,
-            paneID: rightPaneID,
-            windowTabID: winTab.id,
+            originalIndex: 2,
+            inPaneID: rightPaneID,
+            inTabID: winTab.id,
+            sourceViewMode: .list,
+            tabTitle: leftSecondTab.displayTitle,
+            tabSymbolName: "folder.fill",
             sourceStrip: updatedRightPaneView.paneTabStrip,
             sourceState: state,
             tabRectInWindow: rightStripWinRect,
@@ -1031,7 +1043,7 @@ struct MultiWindowAndPaneTabsTests {
         }
         TabDragCoordinator.shared.endDrag(atScreenPoint: tabBarScreenPt)
         #expect(state.tabs.count == 3)
-        #expect(state.activeTab?.currentURL == dirC)
+        #expect(state.activeTab?.activePane?.currentURL == dirC)
 
         // Switch back to original tab and tear off a pane tab outside window frame -> opens second window
         state.selectTab(id: winTab.id)
@@ -1045,8 +1057,12 @@ struct MultiWindowAndPaneTabsTests {
 
         TabDragCoordinator.shared.beginPaneTabDrag(
             paneTab: tearOffTab,
-            paneID: rightPaneID,
-            windowTabID: winTab.id,
+            originalIndex: max(0, rightPaneAgain.paneTabs.count - 1),
+            inPaneID: rightPaneID,
+            inTabID: winTab.id,
+            sourceViewMode: .list,
+            tabTitle: tearOffTab.displayTitle,
+            tabSymbolName: "folder.fill",
             sourceStrip: rightPaneViewAgain.paneTabStrip,
             sourceState: state,
             tabRectInWindow: rightPaneViewAgain.paneTabStrip.convert(rightPaneViewAgain.paneTabStrip.bounds, to: nil),
@@ -1100,12 +1116,10 @@ struct MultiWindowAndPaneTabsTests {
         state.addTab(url: dir1, activate: true)
         let ws1 = try #require(state.saveCurrentWorkspace(name: "WS One"))
 
-        state.tabs.removeAll()
-        state.addTab(url: dir2, activate: true)
+        state.revertToWorkspaceSnapshot(tabs: [SavedWorkspaceTab(layout: .single, panePaths: [dir2.path])], activeTabIndex: 0)
         let ws2 = try #require(state.saveCurrentWorkspace(name: "WS Two"))
 
-        state.tabs.removeAll()
-        state.addTab(url: dir3, activate: true)
+        state.revertToWorkspaceSnapshot(tabs: [SavedWorkspaceTab(layout: .single, panePaths: [dir3.path])], activeTabIndex: 0)
         let ws3 = try #require(state.saveCurrentWorkspace(name: "WS Three"))
 
         let controller = MainWindowController(state: state)
@@ -1117,7 +1131,7 @@ struct MultiWindowAndPaneTabsTests {
         // Direct slot switching (0-based index)
         controller.switchToWorkspace(atIndex: 0)
         #expect(state.settings.activeWorkspaceID == ws1.id)
-        #expect(state.activeTab?.currentURL == dir1)
+        #expect(state.activeTab?.activePane?.currentURL == dir1)
 
         // Next workspace cycles 1 -> 2 -> 3 -> 1
         controller.switchToNextWorkspace()

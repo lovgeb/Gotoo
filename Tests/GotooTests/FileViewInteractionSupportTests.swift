@@ -190,7 +190,7 @@ struct FileViewInteractionSupportTests {
             resolveTarget: { _ in resolvedTarget },
             onRefresh: { events.append("refresh") },
             onActivate: { row in
-                let clearedBeforeActivate = (bridgeRef?.target == nil && bridgeRef?.highlight == .none)
+                let clearedBeforeActivate = (bridgeRef?.target == nil && bridgeRef?.highlight == NSSpringLoadingHighlight.none)
                 events.append("activate:\(row):cleared=\(clearedBeforeActivate)")
             }
         )

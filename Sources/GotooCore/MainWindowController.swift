@@ -3795,7 +3795,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.activeArchiveURL = nil
                 pane.archiveInternalPath = ""
                 pane.archiveAllEntries = []
-                pane.archiveErrorMessage = nil
                 pane.loadState = .idle
                 if let hubName = hub?.name {
                     pane.activePaneTab.customTitle = hubName
@@ -8109,7 +8108,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 expectedCutPaths: expectedCutPaths
             )
 
-        case .pinURLsToProjectHub(let urls, let hubID):
+        case .pinURLsToProjectHub(let hubID, let urls):
             pinURLsToProjectHub(urls, hubID: hubID)
 
         case .addWebBookmarks(let urls, let collectionID):

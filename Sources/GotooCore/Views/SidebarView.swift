@@ -4186,11 +4186,11 @@ private final class SidebarOutlineView: NSOutlineView, NSSpringLoadingDestinatio
     var hoveredRow: Int { hoverController.hoveredRow }
 
     func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        springLoadingDestination?.springLoadingEntered(draggingInfo) ?? []
+        springLoadingDestination?.springLoadingEntered?(draggingInfo) ?? []
     }
 
     func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        springLoadingDestination?.springLoadingUpdated(draggingInfo) ?? []
+        springLoadingDestination?.springLoadingUpdated?(draggingInfo) ?? []
     }
 
     func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
@@ -4202,7 +4202,7 @@ private final class SidebarOutlineView: NSOutlineView, NSSpringLoadingDestinatio
     }
 
     func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
-        springLoadingDestination?.springLoadingExited(draggingInfo)
+        springLoadingDestination?.springLoadingExited?(draggingInfo)
     }
 
     override func updateTrackingAreas() {

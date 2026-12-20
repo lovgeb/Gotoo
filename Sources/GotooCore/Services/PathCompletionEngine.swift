@@ -237,7 +237,7 @@ public enum PathCompletionEngine: Sendable {
             let dirPart = String(expanded[..<lastSlash])
             let segment = String(expanded[expanded.index(after: lastSlash)...])
             let dirPath = dirPart.isEmpty ? "/" : dirPart
-            let searchDir = URL(fileURLWithPath: dirPath).standardizedFileURL
+            let searchDir = URL(fileURLWithPath: dirPath, isDirectory: true).standardizedFileURL
             return ParsedPath(
                 rawInput: trimmed,
                 searchDirectory: searchDir,

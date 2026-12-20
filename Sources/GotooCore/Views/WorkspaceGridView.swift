@@ -678,20 +678,16 @@ public final class PaneView: GotooFocusableView {
             self.onSelectHubItem?(self.paneID, item)
         }
         browserView.onDropURLsToHub = { [weak self] hubID, urls in
-            guard let self else { return }
-            self.onDropURLsToHub?(self.paneID, hubID, urls)
+            self?.onDropURLsToHub?(hubID, urls)
         }
-        browserView.onRemoveHubItem = { [weak self] itemID, hubID in
-            guard let self else { return }
-            self.onRemoveHubItem?(self.paneID, itemID, hubID)
+        browserView.onRemoveHubItem = { [weak self] hubID, itemID in
+            self?.onRemoveHubItem?(hubID, itemID)
         }
-        browserView.onToggleHubItemStar = { [weak self] itemID, hubID in
-            guard let self else { return }
-            self.onToggleHubItemStar?(self.paneID, itemID, hubID)
+        browserView.onToggleHubItemStar = { [weak self] hubID, itemID in
+            self?.onToggleHubItemStar?(hubID, itemID)
         }
         browserView.onPasteLinkToHub = { [weak self] hubID in
-            guard let self else { return }
-            self.onPasteLinkToHub?(self.paneID, hubID)
+            self?.onPasteLinkToHub?(hubID)
         }
         browserView.onKeyViewLoopNeedsRebuild = { [weak self] in
             self?.onKeyViewLoopNeedsRebuild?()
@@ -2877,10 +2873,10 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onLoadStateAction = { [weak self] pid, action in self?.paneActionProxy?.onLoadStateAction?(pid, action) }
         pv.onOpenHubItem = { [weak self] pid, item in self?.paneActionProxy?.onOpenHubItem?(pid, item) }
         pv.onSelectHubItem = { [weak self] pid, item in self?.paneActionProxy?.onSelectHubItem?(pid, item) }
-        pv.onDropURLsToHub = { [weak self] pid, hubID, urls in self?.paneActionProxy?.onDropURLsToHub?(pid, hubID, urls) }
-        pv.onRemoveHubItem = { [weak self] pid, itemID, hubID in self?.paneActionProxy?.onRemoveHubItem?(pid, itemID, hubID) }
-        pv.onToggleHubItemStar = { [weak self] pid, itemID, hubID in self?.paneActionProxy?.onToggleHubItemStar?(pid, itemID, hubID) }
-        pv.onPasteLinkToHub = { [weak self] pid, hubID in self?.paneActionProxy?.onPasteLinkToHub?(pid, hubID) }
+        pv.onDropURLsToHub = { [weak self] hubID, urls in self?.paneActionProxy?.onDropURLsToHub?(hubID, urls) }
+        pv.onRemoveHubItem = { [weak self] hubID, itemID in self?.paneActionProxy?.onRemoveHubItem?(hubID, itemID) }
+        pv.onToggleHubItemStar = { [weak self] hubID, itemID in self?.paneActionProxy?.onToggleHubItemStar?(hubID, itemID) }
+        pv.onPasteLinkToHub = { [weak self] hubID in self?.paneActionProxy?.onPasteLinkToHub?(hubID) }
         pv.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
             self?.paneActionProxy?.onBeginPaneDrag?(pid, winPt, screenPt)
         }
