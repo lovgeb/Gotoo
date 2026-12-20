@@ -777,14 +777,18 @@ struct GotooAIPerformanceAndReliabilityTests {
     @Test("SemanticIndexStore bounds in-memory embeddingCache while preserving full SQLite search recall")
     func semanticIndexBoundedEmbeddingCache() async throws {
         let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: dbDir)
+        }
 
         for i in 0..<8 {
             let f = dir.appendingPathComponent("doc_\(i).txt")
             try Data("unique_token_\(i) quarterly report".utf8).write(to: f)
         }
 
-        let db = try SQLiteDatabase(url: dir.appendingPathComponent("bounded-cache.sqlite"))
+        let db = try SQLiteDatabase(url: dbDir.appendingPathComponent("bounded-cache.sqlite"))
         let store = SemanticIndexStore(database: db, maxCachedEmbeddings: 3)
         var settings = AISettings()
         settings.indexedRoots = [dir.path]

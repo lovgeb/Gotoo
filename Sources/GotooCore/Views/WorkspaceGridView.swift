@@ -1048,7 +1048,7 @@ public final class PaneHeaderBar: GotooFocusableView {
         weight: .medium
     )
     private let locationLabel = NSTextField.gotooOpticallyCenteredLabel(
-        "", font: DesignTokens.fontMedium(11), alignment: .left, lineBreakMode: .byTruncatingTail)
+        "", font: DesignTokens.fontMedium(11), alignment: .left, lineBreakMode: .byTruncatingTail, centerByInkContent: true)
     private let statsLabel = NSTextField.gotooOpticallyCenteredLabel(
         "", font: DesignTokens.fontMonoDigits(11), alignment: .left, lineBreakMode: .byTruncatingTail)
     private let aiOrganizeBtn = GotooPillButton(
@@ -1490,33 +1490,63 @@ public final class PaneHeaderBar: GotooFocusableView {
         let btnY = round(((h - btnSize) / 2) * 2) / 2
         locationSeparatorX = nil
 
+        let leftPad = DesignTokens.listPillInset + DesignTokens.listInnerPadding
+        let shouldShowOrganize = canShowAIOrganize || currentBrief != nil
+        let hasLocation = isMultiPane && !locationLabel.stringValue.isEmpty
         var rx = bounds.width - 10
         if isMultiPane {
+            let minLocReserve: CGFloat = hasLocation ? 54 : 0
+            let minOrgReserve: CGFloat = shouldShowOrganize ? (btnSize + 4) : 0
+            let secondaryFloor = leftPad + minLocReserve + minOrgReserve
+
             rx -= btnSize
-            closeBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
-            rx -= (btnGap + btnSize)
-            maxBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
-            if !splitLayoutBtn.isHidden {
+            closeBtn.isHidden = false
+            closeBtn.frame = NSRect(x: max(0, rx), y: btnY, width: btnSize, height: btnSize)
+            if rx - (btnGap + btnSize) >= leftPad {
+                rx -= (btnGap + btnSize)
+                maxBtn.isHidden = false
+                maxBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
+            } else {
+                maxBtn.isHidden = true
+                maxBtn.frame = .zero
+            }
+            if !splitLayoutBtn.isHidden && rx - (btnGap + btnSize) >= leftPad {
                 rx -= (btnGap + btnSize)
                 splitLayoutBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
             } else {
                 splitLayoutBtn.frame = .zero
             }
-            rx -= (btnGap + btnSize)
-            newPaneTabBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
-            if isActive {
+            if rx - (btnGap + btnSize) >= leftPad {
                 rx -= (btnGap + btnSize)
+                newPaneTabBtn.isHidden = false
+                newPaneTabBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
+            } else {
+                newPaneTabBtn.isHidden = true
+                newPaneTabBtn.frame = .zero
+            }
+            if isActive && rx - (btnGap + btnSize) * 2 >= secondaryFloor {
+                rx -= (btnGap + btnSize)
+                moveOtherBtn.isHidden = false
                 moveOtherBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
                 rx -= (btnGap + btnSize)
+                copyOtherBtn.isHidden = false
                 copyOtherBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
             } else {
+                moveOtherBtn.isHidden = true
+                copyOtherBtn.isHidden = true
                 moveOtherBtn.frame = .zero
                 copyOtherBtn.frame = .zero
             }
             if syncOn {
                 let badgeW = max(26, ceil(26 * DesignTokens.activeTextScale))
-                rx -= (badgeW + 4)
-                syncBadge.frame = NSRect(x: rx, y: 0, width: badgeW, height: h)
+                if rx - (badgeW + 4) >= leftPad {
+                    rx -= (badgeW + 4)
+                    syncBadge.isHidden = false
+                    syncBadge.frame = NSRect(x: rx, y: 0, width: badgeW, height: h)
+                } else {
+                    syncBadge.isHidden = true
+                    syncBadge.frame = .zero
+                }
             } else {
                 syncBadge.frame = .zero
             }
@@ -1524,6 +1554,7 @@ public final class PaneHeaderBar: GotooFocusableView {
             closeBtn.frame = .zero
             maxBtn.frame = .zero
             splitLayoutBtn.frame = .zero
+            newPaneTabBtn.isHidden = true
             newPaneTabBtn.frame = .zero
             moveOtherBtn.frame = .zero
             copyOtherBtn.frame = .zero
@@ -1543,8 +1574,6 @@ public final class PaneHeaderBar: GotooFocusableView {
             readOnlyArchiveBadge.frame = .zero
         }
 
-        let leftPad = DesignTokens.listPillInset + DesignTokens.listInnerPadding
-        let shouldShowOrganize = canShowAIOrganize || currentBrief != nil
         let hasStats = !statsLabel.stringValue.isEmpty
         let aiOrganizeTitle = "AI 整理"
 
@@ -1597,7 +1626,6 @@ public final class PaneHeaderBar: GotooFocusableView {
         }
 
         // Multi-pane mode: reserve leading location indicator before statsLabel / full aiOrganizeBtn
-        let hasLocation = !locationLabel.stringValue.isEmpty
         let locIconW: CGFloat = 13
         let locIconGap: CGFloat = 4
         let locGapAfter: CGFloat = 10

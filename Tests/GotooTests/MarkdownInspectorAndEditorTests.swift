@@ -202,7 +202,7 @@ struct MarkdownInspectorAndEditorTests {
 
     @MainActor
     @Test("PreviewPanelView renders Markdown, toggles Source, and switches controls to icon-only below 246pt")
-    func inspectorMarkdownAndCompactLayout() throws {
+    func inspectorMarkdownAndCompactLayout() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -229,7 +229,7 @@ struct MarkdownInspectorAndEditorTests {
         // Wait briefly for detached load task to populate Markdown preview
         let deadline = Date().addingTimeInterval(2.0)
         while !panel.isMarkdownPreviewActiveForTesting && Date() < deadline {
-            CFRunLoopRunInMode(.defaultMode, 0.05, false)
+            try? await Task.sleep(for: .milliseconds(25))
         }
 
         #expect(panel.isMarkdownPreviewActiveForTesting == true)

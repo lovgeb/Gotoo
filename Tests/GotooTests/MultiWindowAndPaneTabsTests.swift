@@ -648,15 +648,19 @@ struct MultiWindowAndPaneTabsTests {
     }
 
     @Test("FileContextMenu exposes localized Open in New Pane Tab for directories")
-    func fileContextMenuExposesOpenInNewPaneTab() {
-        let dirEntry = FileService.makeEntry(for: URL(fileURLWithPath: "/tmp"))
+    func fileContextMenuExposesOpenInNewPaneTab() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-ctx-panetab-\(UUID().uuidString)")
+        let realDir = root.appendingPathComponent("Folder")
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dirEntry = FileService.makeEntry(for: realDir)
         let contextMenu = FileContextMenu()
         var triggered: FileContextMenu.ContextAction?
         contextMenu.onAction = { triggered = $0 }
 
         let menu = contextMenu.buildMenu(
             for: [dirEntry],
-            directory: URL(fileURLWithPath: "/"),
+            directory: root,
             hasClipboard: false,
             hasOtherPane: true
         )
