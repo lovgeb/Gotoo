@@ -11822,370 +11822,336 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.setStatus("已通过系统挂载：\(config.name)", severity: .info, category: .remoteServer)
             }
 
-        case .ftp:
-            let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
-            let effectivePath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
-            let targetURL = RemoteLocationURL.make(serverID: config.id, remotePath: effectivePath)
-            let source = PaneLoadSource.ftp(serverID: config.id, path: effectivePath)
-            var hadSearchState = false
-            state.updatePane(id: paneID) { p in
-                hadSearchState = Self.hasActiveSearchUIState(p)
-                let isChangingFolder =
-                    p.currentURL.absoluteString != targetURL.absoluteString
-                    || p.activeServerID != config.id
-                    || p.remotePath != effectivePath
-                    || p.isSearching
-                if recordHistory && p.currentURL.absoluteString != targetURL.absoluteString {
-                    p.backStack.append(p.currentURL)
-                    p.forwardStack.removeAll()
-                }
-                p.currentURL = targetURL
-                p.resetSearchState()
-                p.selection = []
-                p.resolvedSelectedEntries = []
-                p.activeServerID = config.id
-                p.remotePath = effectivePath
-                p.activeCloudAccountID = nil
-                p.cloudFolderID = nil
-                p.cloudBreadcrumbs = []
-                if isChangingFolder {
-                    p.entries = []
-                }
-                p.loadState = .loading(source: source, message: "正在读取 FTP 目录：\(config.name)…")
-            }
-            clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
-            if propagateSync {
-                propagateSyncBrowsing(
-                    from: paneID,
-                    currentLocation: .remote(serverID: config.id, basePath: SyncBrowseAnchor.normalizeRemotePath(effectivePath))
-                )
-            }
-            syncTabBar()
-            syncWorkspace()
-            syncToolbarAndStatus()
-            state.setStatus("正在读取 FTP 目录…", severity: .info)
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let res = NetworkService.listFTP(
-                    config: config,
-                    remotePath: effectivePath,
-                    password: pwd,
-                    tailscaleRoute: tailscaleRoute
-                )
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
-                    switch res {
-                    case .success(let items):
-                        var resultCount = 0
-                        self.state.updatePane(id: paneID) { p in
-                            p.currentURL = targetURL
-                            p.resetSearchState()
-                            p.selection = []
-                            p.resolvedSelectedEntries = []
-                            p.activeServerID = config.id
-                            p.remotePath = effectivePath
-                            p.activeCloudAccountID = nil
-                            p.cloudFolderID = nil
-                            p.cloudBreadcrumbs = []
-                            p.localLoadError = nil
-                            if p.activeArchiveURL != nil {
-                                ArchivePreviewCache.shared.evictSession(paneID)
-                                ArchiveSessionPasswordStore.shared.clearSession(paneID)
-                            }
-                            p.activeArchiveURL = nil
-                            p.archiveInternalPath = ""
-                            p.archiveAllEntries = []
-                            p.archiveErrorMessage = nil
-                            p.loadState = .idle
-                            if self.state.settings.rememberFolderSort {
-                                let pref = self.state.settings.resolvedSortPreference(for: targetURL)
-                                p.sortKey = pref.sortKey
-                                p.sortAscending = pref.sortAscending
-                                p.groupBy = pref.groupBy
-                            }
-                            let sorted = FileService.sortEntries(
-                                items,
-                                by: p.sortKey,
-                                ascending: p.sortAscending,
-                                folderPlacement: self.state.settings.folderPlacement
-                            )
-                            p.entries = sorted
-                            resultCount = sorted.count
-                        }
-                        self.state.setRemoteServerHealth(.connected, for: config.id)
-                        self.syncTabBar()
-                        self.syncWorkspace()
-                        self.syncToolbarAndStatus()
-                        self.state.setStatus("FTP 已连接 · \(resultCount) 项", severity: .success, category: .remoteServer)
-                    case .failure(let err):
-                        self.state.setRemoteServerHealth(.failed(err.message), for: config.id)
-                        self.state.updatePane(id: paneID) { p in
-                            var actions: [PaneLoadAction] = [.retry, .editServer(serverID: config.id)]
-                            if p.canGoBack {
-                                actions.append(.goBack)
-                            }
-                            p.loadState = .failed(
-                                source: source,
-                                title: "FTP 读取失败",
-                                message: err.message,
-                                actions: actions
-                            )
-                        }
-                        self.syncWorkspace()
-                        self.syncToolbarAndStatus()
-                        self.state.setStatus(err.message, severity: .error, category: .remoteServer)
-                        NotificationService.shared.notifyRemoteEvent(
-                            eventTitle: "FTP 连接失败",
-                            body: "\(config.name)：\(err.message)",
-                            subtitle: "远程服务器",
-                            isError: true
-                        )
-                    }
-                }
-            }
-
-        case .webdav:
-            let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
-            let effectivePath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
-            let targetURL = RemoteLocationURL.make(serverID: config.id, remotePath: effectivePath)
-            let source = PaneLoadSource.webdav(serverID: config.id, path: effectivePath)
-            var hadSearchState = false
-            state.updatePane(id: paneID) { p in
-                hadSearchState = Self.hasActiveSearchUIState(p)
-                let isChangingFolder =
-                    p.currentURL.absoluteString != targetURL.absoluteString
-                    || p.activeServerID != config.id
-                    || p.remotePath != effectivePath
-                    || p.isSearching
-                if recordHistory && p.currentURL.absoluteString != targetURL.absoluteString {
-                    p.backStack.append(p.currentURL)
-                    p.forwardStack.removeAll()
-                }
-                p.currentURL = targetURL
-                p.resetSearchState()
-                p.searchScope = .remote
-                p.selection = []
-                p.resolvedSelectedEntries = []
-                p.activeServerID = config.id
-                p.remotePath = effectivePath
-                p.activeCloudAccountID = nil
-                p.cloudFolderID = nil
-                p.cloudBreadcrumbs = []
-                if isChangingFolder {
-                    p.entries = []
-                }
-                p.loadState = .loading(source: source, message: "正在连接 WebDAV：\(config.name)…")
-            }
-            clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
-            if propagateSync {
-                propagateSyncBrowsing(
-                    from: paneID,
-                    currentLocation: .remote(serverID: config.id, basePath: SyncBrowseAnchor.normalizeRemotePath(effectivePath))
-                )
-            }
-            syncTabBar()
-            syncWorkspace()
-            syncToolbarAndStatus()
-            state.setStatus("正在连接 WebDAV：\(config.name)…", severity: .info)
-            Task { [weak self] in
-                let res = await NetworkService.listWebDAV(
-                    config: config,
-                    remotePath: effectivePath,
-                    password: pwd,
-                    tailscaleRoute: tailscaleRoute
-                )
-                guard let self, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
-                switch res {
-                case .success(let items):
-                    var resultCount = 0
-                    self.state.updatePane(id: paneID) { p in
-                        p.currentURL = targetURL
-                        p.resetSearchState()
-                        p.searchScope = .remote
-                        p.selection = []
-                        p.resolvedSelectedEntries = []
-                        p.activeServerID = config.id
-                        p.remotePath = effectivePath
-                        p.activeCloudAccountID = nil
-                        p.cloudFolderID = nil
-                        p.cloudBreadcrumbs = []
-                        if p.activeArchiveURL != nil {
-                            ArchivePreviewCache.shared.evictSession(paneID)
-                            ArchiveSessionPasswordStore.shared.clearSession(paneID)
-                        }
-                        p.activeArchiveURL = nil
-                        p.archiveInternalPath = ""
-                        p.archiveAllEntries = []
-                        p.archiveErrorMessage = nil
-                        p.loadState = .idle
-                        if self.state.settings.rememberFolderSort {
-                            let pref = self.state.settings.resolvedSortPreference(for: targetURL)
-                            p.sortKey = pref.sortKey
-                            p.sortAscending = pref.sortAscending
-                            p.groupBy = pref.groupBy
-                        }
-                        let sorted = FileService.sortEntries(
-                            items,
-                            by: p.sortKey,
-                            ascending: p.sortAscending,
-                            folderPlacement: self.state.settings.folderPlacement
-                        )
-                        p.entries = sorted
-                        resultCount = sorted.count
-                    }
-                    self.state.setRemoteServerHealth(.connected, for: config.id)
-                    self.syncTabBar()
-                    self.syncWorkspace()
-                    self.syncToolbarAndStatus()
-                    self.state.setStatus("WebDAV 已连接 · \(resultCount) 项", severity: .success, category: .remoteServer)
-                case .failure(let err):
-                    self.state.setRemoteServerHealth(.failed(err.message), for: config.id)
-                    self.state.updatePane(id: paneID) { p in
-                        var actions: [PaneLoadAction] = [.retry, .editServer(serverID: config.id)]
-                        if p.canGoBack {
-                            actions.append(.goBack)
-                        }
-                        p.loadState = .failed(
-                            source: source,
-                            title: "WebDAV 连接失败",
-                            message: err.message,
-                            actions: actions
-                        )
-                    }
-                    self.syncWorkspace()
-                    self.syncToolbarAndStatus()
-                    self.state.setStatus(err.message, severity: .error, category: .remoteServer)
-                    NotificationService.shared.notifyRemoteEvent(
-                        eventTitle: "WebDAV 连接失败",
-                        body: "\(config.name)：\(err.message)",
-                        subtitle: "远程服务器",
-                        isError: true
-                    )
-                }
-            }
-
-        case .sftp:
+        case .ftp, .webdav, .sftp:
             let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
             let requestedPath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
-            let provisionalURL = RemoteLocationURL.make(serverID: config.id, remotePath: requestedPath)
-            let source = PaneLoadSource.sftp(serverID: config.id, path: requestedPath)
-            var hadSearchState = false
-            state.updatePane(id: paneID) { p in
-                hadSearchState = Self.hasActiveSearchUIState(p)
-                let isChangingFolder =
-                    p.activeServerID != config.id
-                    || p.remotePath != requestedPath
-                    || p.isSearching
-                if recordHistory && p.currentURL.absoluteString != provisionalURL.absoluteString {
-                    p.backStack.append(p.currentURL)
-                    p.forwardStack.removeAll()
-                }
-                p.currentURL = provisionalURL
-                p.resetSearchState()
-                p.searchScope = .remote
-                p.selection = []
-                p.resolvedSelectedEntries = []
-                p.activeServerID = config.id
-                p.remotePath = requestedPath
-                p.activeCloudAccountID = nil
-                p.cloudFolderID = nil
-                p.cloudBreadcrumbs = []
-                if isChangingFolder {
-                    p.entries = []
-                }
-                p.loadState = .loading(source: source, message: "正在读取 SFTP 目录：\(config.name)…")
+            let targetURL = RemoteLocationURL.make(serverID: config.id, remotePath: requestedPath)
+            guard let descriptor = RemoteDirectoryLoadDescriptor.make(for: config, requestedPath: requestedPath) else {
+                return
             }
-            clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
-            syncTabBar()
-            syncWorkspace()
-            syncToolbarAndStatus()
-            state.setStatus("正在读取 SFTP 目录…", severity: .info)
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let res = NetworkService.listSFTPWithResolvedPath(
-                    config: config,
-                    remotePath: path,
-                    password: pwd,
-                    tailscaleRoute: tailscaleRoute
-                )
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
+            prepareRemoteDirectoryLoad(
+                descriptor: descriptor,
+                config: config,
+                requestedPath: requestedPath,
+                targetURL: targetURL,
+                into: paneID,
+                recordHistory: recordHistory,
+                propagateSync: propagateSync
+            )
+            switch config.kind {
+            case .ftp:
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let res = NetworkService.listFTP(
+                        config: config,
+                        remotePath: requestedPath,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        switch res {
+                        case .success(let items):
+                            self.completeRemoteDirectoryLoadSuccess(
+                                descriptor: descriptor,
+                                config: config,
+                                paneID: paneID,
+                                reqToken: reqToken,
+                                resolvedPath: requestedPath,
+                                resolvedURL: targetURL,
+                                items: items,
+                                propagateSync: propagateSync
+                            )
+                        case .failure(let err):
+                            self.completeRemoteDirectoryLoadFailure(
+                                descriptor: descriptor,
+                                config: config,
+                                paneID: paneID,
+                                reqToken: reqToken,
+                                error: err
+                            )
+                        }
+                    }
+                }
+
+            case .webdav:
+                Task { [weak self] in
+                    let res = await NetworkService.listWebDAV(
+                        config: config,
+                        remotePath: requestedPath,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                    guard let self else { return }
                     switch res {
-                    case .success(let payload):
-                        let resolvedPath = payload.resolvedPath
-                        let url = RemoteLocationURL.make(serverID: config.id, remotePath: resolvedPath)
-                        var resultCount = 0
-                        self.state.updatePane(id: paneID) { p in
-                            p.currentURL = url
-                            p.resetSearchState()
-                            p.searchScope = .remote
-                            p.selection = []
-                            p.resolvedSelectedEntries = []
-                            p.activeServerID = config.id
-                            p.remotePath = resolvedPath
-                            p.activeCloudAccountID = nil
-                            p.cloudFolderID = nil
-                            p.cloudBreadcrumbs = []
-                            if p.activeArchiveURL != nil {
-                                ArchivePreviewCache.shared.evictSession(paneID)
-                                ArchiveSessionPasswordStore.shared.clearSession(paneID)
-                            }
-                            p.activeArchiveURL = nil
-                            p.archiveInternalPath = ""
-                            p.archiveAllEntries = []
-                            p.archiveErrorMessage = nil
-                            p.loadState = .idle
-                            if self.state.settings.rememberFolderSort {
-                                let pref = self.state.settings.resolvedSortPreference(for: url)
-                                p.sortKey = pref.sortKey
-                                p.sortAscending = pref.sortAscending
-                                p.groupBy = pref.groupBy
-                            }
-                            let sorted = FileService.sortEntries(
-                                payload.entries,
-                                by: p.sortKey,
-                                ascending: p.sortAscending,
-                                folderPlacement: self.state.settings.folderPlacement
-                            )
-                            p.entries = sorted
-                            resultCount = sorted.count
-                        }
-                        self.state.setRemoteServerHealth(.connected, for: config.id)
-                        if propagateSync {
-                            self.propagateSyncBrowsing(
-                                from: paneID,
-                                currentLocation: .remote(serverID: config.id, basePath: SyncBrowseAnchor.normalizeRemotePath(resolvedPath))
-                            )
-                        }
-                        self.syncTabBar()
-                        self.syncWorkspace()
-                        self.syncToolbarAndStatus()
-                        self.state.setStatus("SFTP 已连接 · \(resultCount) 项", severity: .success, category: .remoteServer)
+                    case .success(let items):
+                        self.completeRemoteDirectoryLoadSuccess(
+                            descriptor: descriptor,
+                            config: config,
+                            paneID: paneID,
+                            reqToken: reqToken,
+                            resolvedPath: requestedPath,
+                            resolvedURL: targetURL,
+                            items: items,
+                            propagateSync: propagateSync
+                        )
                     case .failure(let err):
-                        self.state.setRemoteServerHealth(.failed(err.message), for: config.id)
-                        self.state.updatePane(id: paneID) { p in
-                            var actions: [PaneLoadAction] = [.retry, .editServer(serverID: config.id)]
-                            if p.canGoBack {
-                                actions.append(.goBack)
-                            }
-                            p.loadState = .failed(
-                                source: source,
-                                title: "SFTP 读取失败",
-                                message: err.message,
-                                actions: actions
-                            )
-                        }
-                        self.syncWorkspace()
-                        self.syncToolbarAndStatus()
-                        self.state.setStatus(err.message, severity: .error, category: .remoteServer)
-                        NotificationService.shared.notifyRemoteEvent(
-                            eventTitle: "SFTP 连接失败",
-                            body: "\(config.name)：\(err.message)",
-                            subtitle: "远程服务器",
-                            isError: true
+                        self.completeRemoteDirectoryLoadFailure(
+                            descriptor: descriptor,
+                            config: config,
+                            paneID: paneID,
+                            reqToken: reqToken,
+                            error: err
                         )
                     }
                 }
+
+            case .sftp:
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let res = NetworkService.listSFTPWithResolvedPath(
+                        config: config,
+                        remotePath: path,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        switch res {
+                        case .success(let payload):
+                            let resolvedPath = payload.resolvedPath
+                            let resolvedURL = RemoteLocationURL.make(serverID: config.id, remotePath: resolvedPath)
+                            self.completeRemoteDirectoryLoadSuccess(
+                                descriptor: descriptor,
+                                config: config,
+                                paneID: paneID,
+                                reqToken: reqToken,
+                                resolvedPath: resolvedPath,
+                                resolvedURL: resolvedURL,
+                                items: payload.entries,
+                                propagateSync: propagateSync
+                            )
+                        case .failure(let err):
+                            self.completeRemoteDirectoryLoadFailure(
+                                descriptor: descriptor,
+                                config: config,
+                                paneID: paneID,
+                                reqToken: reqToken,
+                                error: err
+                            )
+                        }
+                    }
+                }
+
+            case .ssh, .smb:
+                break
             }
         }
+    }
+
+    private func prepareRemoteDirectoryLoad(
+        descriptor: RemoteDirectoryLoadDescriptor,
+        config: ServerConnectionConfig,
+        requestedPath: String,
+        targetURL: URL,
+        into paneID: UUID,
+        recordHistory: Bool,
+        propagateSync: Bool
+    ) {
+        var hadSearchState = false
+        state.updatePane(id: paneID) { p in
+            hadSearchState = Self.hasActiveSearchUIState(p)
+            let isChangingFolder =
+                (descriptor.checksCurrentURLForFolderChange && p.currentURL.absoluteString != targetURL.absoluteString)
+                || p.activeServerID != config.id
+                || p.remotePath != requestedPath
+                || p.isSearching
+            if recordHistory && p.currentURL.absoluteString != targetURL.absoluteString {
+                p.backStack.append(p.currentURL)
+                p.forwardStack.removeAll()
+            }
+            p.currentURL = targetURL
+            p.resetSearchState()
+            if descriptor.setsRemoteSearchScope {
+                p.searchScope = .remote
+            }
+            p.selection = []
+            p.resolvedSelectedEntries = []
+            p.activeServerID = config.id
+            p.remotePath = requestedPath
+            p.activeCloudAccountID = nil
+            p.cloudFolderID = nil
+            p.cloudBreadcrumbs = []
+            if isChangingFolder {
+                p.entries = []
+            }
+            p.loadState = .loading(source: descriptor.source, message: descriptor.loadingOverlayMessage)
+        }
+        clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
+        if propagateSync && descriptor.propagatesSyncBeforeFetch {
+            propagateSyncBrowsing(
+                from: paneID,
+                currentLocation: .remote(serverID: config.id, basePath: SyncBrowseAnchor.normalizeRemotePath(requestedPath))
+            )
+        }
+        syncTabBar()
+        syncWorkspace()
+        syncToolbarAndStatus()
+        state.setStatus(descriptor.loadingStatusMessage, severity: .info)
+    }
+
+    private func completeRemoteDirectoryLoadSuccess(
+        descriptor: RemoteDirectoryLoadDescriptor,
+        config: ServerConnectionConfig,
+        paneID: UUID,
+        reqToken: UUID,
+        resolvedPath: String,
+        resolvedURL: URL,
+        items: [FileEntry],
+        propagateSync: Bool
+    ) {
+        guard remoteLoadTokenByPane[paneID] == reqToken else { return }
+        var resultCount = 0
+        state.updatePane(id: paneID) { p in
+            p.currentURL = resolvedURL
+            p.resetSearchState()
+            if descriptor.setsRemoteSearchScope {
+                p.searchScope = .remote
+            }
+            p.selection = []
+            p.resolvedSelectedEntries = []
+            p.activeServerID = config.id
+            p.remotePath = resolvedPath
+            p.activeCloudAccountID = nil
+            p.cloudFolderID = nil
+            p.cloudBreadcrumbs = []
+            if p.activeArchiveURL != nil {
+                ArchivePreviewCache.shared.evictSession(paneID)
+                ArchiveSessionPasswordStore.shared.clearSession(paneID)
+            }
+            p.activeArchiveURL = nil
+            p.archiveInternalPath = ""
+            p.archiveAllEntries = []
+            p.archiveErrorMessage = nil
+            p.loadState = .idle
+            if state.settings.rememberFolderSort {
+                let pref = state.settings.resolvedSortPreference(for: resolvedURL)
+                p.sortKey = pref.sortKey
+                p.sortAscending = pref.sortAscending
+                p.groupBy = pref.groupBy
+            }
+            let sorted = FileService.sortEntries(
+                items,
+                by: p.sortKey,
+                ascending: p.sortAscending,
+                folderPlacement: state.settings.folderPlacement
+            )
+            p.entries = sorted
+            resultCount = sorted.count
+        }
+        state.setRemoteServerHealth(.connected, for: config.id)
+        if propagateSync && !descriptor.propagatesSyncBeforeFetch {
+            propagateSyncBrowsing(
+                from: paneID,
+                currentLocation: .remote(serverID: config.id, basePath: SyncBrowseAnchor.normalizeRemotePath(resolvedPath))
+            )
+        }
+        syncTabBar()
+        syncWorkspace()
+        syncToolbarAndStatus()
+        state.setStatus("\(descriptor.protocolDisplayName) 已连接 · \(resultCount) 项", severity: .success, category: .remoteServer)
+    }
+
+    private func completeRemoteDirectoryLoadFailure(
+        descriptor: RemoteDirectoryLoadDescriptor,
+        config: ServerConnectionConfig,
+        paneID: UUID,
+        reqToken: UUID,
+        error: FileOpError
+    ) {
+        guard remoteLoadTokenByPane[paneID] == reqToken else { return }
+        state.setRemoteServerHealth(.failed(error.message), for: config.id)
+        state.updatePane(id: paneID) { p in
+            var actions: [PaneLoadAction] = [.retry, .editServer(serverID: config.id)]
+            if p.canGoBack {
+                actions.append(.goBack)
+            }
+            p.loadState = .failed(
+                source: descriptor.source,
+                title: descriptor.failureOverlayTitle,
+                message: error.message,
+                actions: actions
+            )
+        }
+        syncWorkspace()
+        syncToolbarAndStatus()
+        state.setStatus(error.message, severity: .error, category: .remoteServer)
+        NotificationService.shared.notifyRemoteEvent(
+            eventTitle: descriptor.failureNotificationTitle,
+            body: "\(config.name)：\(error.message)",
+            subtitle: "远程服务器",
+            isError: true
+        )
+    }
+
+    internal func beginPaneLoadForTesting(for paneID: UUID) -> UUID {
+        beginPaneLoad(for: paneID)
+    }
+
+    internal func prepareRemoteDirectoryLoadForTesting(
+        descriptor: RemoteDirectoryLoadDescriptor,
+        config: ServerConnectionConfig,
+        requestedPath: String,
+        targetURL: URL,
+        into paneID: UUID,
+        recordHistory: Bool = true,
+        propagateSync: Bool = false
+    ) {
+        prepareRemoteDirectoryLoad(
+            descriptor: descriptor,
+            config: config,
+            requestedPath: requestedPath,
+            targetURL: targetURL,
+            into: paneID,
+            recordHistory: recordHistory,
+            propagateSync: propagateSync
+        )
+    }
+
+    internal func completeRemoteDirectoryLoadSuccessForTesting(
+        descriptor: RemoteDirectoryLoadDescriptor,
+        config: ServerConnectionConfig,
+        paneID: UUID,
+        reqToken: UUID,
+        resolvedPath: String,
+        resolvedURL: URL,
+        items: [FileEntry],
+        propagateSync: Bool = false
+    ) {
+        completeRemoteDirectoryLoadSuccess(
+            descriptor: descriptor,
+            config: config,
+            paneID: paneID,
+            reqToken: reqToken,
+            resolvedPath: resolvedPath,
+            resolvedURL: resolvedURL,
+            items: items,
+            propagateSync: propagateSync
+        )
+    }
+
+    internal func completeRemoteDirectoryLoadFailureForTesting(
+        descriptor: RemoteDirectoryLoadDescriptor,
+        config: ServerConnectionConfig,
+        paneID: UUID,
+        reqToken: UUID,
+        error: FileOpError
+    ) {
+        completeRemoteDirectoryLoadFailure(
+            descriptor: descriptor,
+            config: config,
+            paneID: paneID,
+            reqToken: reqToken,
+            error: error
+        )
     }
 
     private func retryRemoteLoad(inPane paneID: UUID) {
@@ -18295,5 +18261,65 @@ private final class GotooMainWindow: NSWindow {
             return
         }
         super.swipe(with: event)
+    }
+}
+
+internal struct RemoteDirectoryLoadDescriptor: Equatable, Sendable {
+    let source: PaneLoadSource
+    let protocolDisplayName: String
+    let loadingOverlayMessage: String
+    let loadingStatusMessage: String
+    let failureOverlayTitle: String
+    let failureNotificationTitle: String
+    let setsRemoteSearchScope: Bool
+    let checksCurrentURLForFolderChange: Bool
+    let propagatesSyncBeforeFetch: Bool
+
+    static func make(for config: ServerConnectionConfig, requestedPath: String) -> RemoteDirectoryLoadDescriptor? {
+        switch config.kind {
+        case .ftp:
+            return RemoteDirectoryLoadDescriptor(
+                source: .ftp(serverID: config.id, path: requestedPath),
+                protocolDisplayName: "FTP",
+                loadingOverlayMessage: "正在读取 FTP 目录：\(config.name)…",
+                loadingStatusMessage: "正在读取 FTP 目录…",
+                failureOverlayTitle: "FTP 读取失败",
+                failureNotificationTitle: "FTP 连接失败",
+                setsRemoteSearchScope: false,
+                checksCurrentURLForFolderChange: true,
+                propagatesSyncBeforeFetch: true
+            )
+
+        case .webdav:
+            let loadingMessage = "正在连接 WebDAV：\(config.name)…"
+            let failureTitle = "WebDAV 连接失败"
+            return RemoteDirectoryLoadDescriptor(
+                source: .webdav(serverID: config.id, path: requestedPath),
+                protocolDisplayName: "WebDAV",
+                loadingOverlayMessage: loadingMessage,
+                loadingStatusMessage: loadingMessage,
+                failureOverlayTitle: failureTitle,
+                failureNotificationTitle: failureTitle,
+                setsRemoteSearchScope: true,
+                checksCurrentURLForFolderChange: true,
+                propagatesSyncBeforeFetch: true
+            )
+
+        case .sftp:
+            return RemoteDirectoryLoadDescriptor(
+                source: .sftp(serverID: config.id, path: requestedPath),
+                protocolDisplayName: "SFTP",
+                loadingOverlayMessage: "正在读取 SFTP 目录：\(config.name)…",
+                loadingStatusMessage: "正在读取 SFTP 目录…",
+                failureOverlayTitle: "SFTP 读取失败",
+                failureNotificationTitle: "SFTP 连接失败",
+                setsRemoteSearchScope: true,
+                checksCurrentURLForFolderChange: false,
+                propagatesSyncBeforeFetch: false
+            )
+
+        case .ssh, .smb:
+            return nil
+        }
     }
 }
