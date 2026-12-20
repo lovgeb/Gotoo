@@ -56,6 +56,8 @@ public final class FileIconsView: NSView {
         }
     }
 
+    public var onEmptyStateAction: ((PaneEmptyAction) -> Void)?
+    internal var emptyStateViewForTesting: EmptyFolderView { emptyView }
     private let scrollView = GotooScrollView(frame: .zero)
     private let collection = FileIconCollectionView(frame: .zero)
     private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
@@ -69,6 +71,7 @@ public final class FileIconsView: NSView {
     private var lastGroupBy: GroupByKey = .none
     private var lastFolderPlacement: FolderPlacement = .top
     private var lastEmptyMessage: String?
+    private var lastEmptyState: PaneEmptyState?
     private var hasLoadedOnce: Bool = false
     private var dropHighlightIndexPath: IndexPath?
     private var dropHighlightAll: Bool = false
@@ -228,6 +231,9 @@ public final class FileIconsView: NSView {
         }
         addSubview(bottomFadeScrim)
         emptyView.isHidden = true
+        emptyView.onAction = { [weak self] action in
+            self?.onEmptyStateAction?(action)
+        }
         addSubview(emptyView)
         applyTheme()
     }
@@ -266,7 +272,8 @@ public final class FileIconsView: NSView {
         ascending: Bool = true,
         groupBy: GroupByKey = .none,
         folderPlacement: FolderPlacement = AppState.shared.settings.folderPlacement,
-        emptyMessage: String? = nil
+        emptyMessage: String? = nil,
+        emptyState: PaneEmptyState? = nil
     ) {
         if hasLoadedOnce,
             FileEntry.listContentEquals(newEntries, lastInputEntries),
@@ -274,7 +281,8 @@ public final class FileIconsView: NSView {
             lastSortAscending == ascending,
             lastGroupBy == groupBy,
             lastFolderPlacement == folderPlacement,
-            lastEmptyMessage == emptyMessage
+            lastEmptyMessage == emptyMessage,
+            lastEmptyState == emptyState
         {
             return
         }
@@ -285,6 +293,7 @@ public final class FileIconsView: NSView {
         lastGroupBy = groupBy
         lastFolderPlacement = folderPlacement
         lastEmptyMessage = emptyMessage
+        lastEmptyState = emptyState
 
         let prevSelectedIDs = Set(selectedEntries.map(\.id))
         if groupBy == .none {
@@ -319,10 +328,18 @@ public final class FileIconsView: NSView {
         }
         emptyView.isHidden = !newEntries.isEmpty
         if newEntries.isEmpty {
-            if let emptyMessage {
-                emptyView.setTitle(emptyMessage, subtitle: "尝试修改筛选关键词或新建文件/文件夹")
+            if let emptyState {
+                emptyView.configure(state: emptyState)
+            } else if let emptyMessage {
+                emptyView.setTitle(
+                    emptyMessage,
+                    subtitle: GotooL10n.text(
+                        "emptyState.quickFilterNoMatch.subtitle",
+                        defaultValue: "Clear the quick filter or try a different keyword."
+                    )
+                )
             } else {
-                emptyView.setTitle("此文件夹为空", subtitle: "按 ⇧⌘N 新建文件夹，或按 / 进行当前目录快速筛选")
+                emptyView.configure(state: .emptyFolder(canPaste: false))
             }
         }
         needsLayout = true

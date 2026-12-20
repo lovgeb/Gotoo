@@ -390,6 +390,7 @@ public final class PaneView: GotooFocusableView {
     public var onHomeQuickLookEntry: ((UUID, FileEntry) -> Void)?
     public var onHomeTrashEntry: ((UUID, FileEntry) -> Void)?
     public var onHomePerformSearch: ((UUID, String) -> Void)?
+    public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?
     public var onEndPaneDrag: ((NSPoint) -> Void)?
@@ -696,6 +697,10 @@ public final class PaneView: GotooFocusableView {
         }
         browserView.onPasteLinkToHub = { [weak self] hubID in
             self?.onPasteLinkToHub?(hubID)
+        }
+        browserView.onEmptyStateAction = { [weak self] action in
+            guard let self else { return }
+            self.onEmptyStateAction?(self.paneID, action)
         }
         browserView.onKeyViewLoopNeedsRebuild = { [weak self] in
             self?.onKeyViewLoopNeedsRebuild?()
@@ -3418,6 +3423,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onHomeQuickLookEntry = { [weak self] pid, entry in self?.paneActionProxy?.onHomeQuickLookEntry?(pid, entry) }
         pv.onHomeTrashEntry = { [weak self] pid, entry in self?.paneActionProxy?.onHomeTrashEntry?(pid, entry) }
         pv.onHomePerformSearch = { [weak self] pid, query in self?.paneActionProxy?.onHomePerformSearch?(pid, query) }
+        pv.onEmptyStateAction = { [weak self] pid, action in self?.paneActionProxy?.onEmptyStateAction?(pid, action) }
         pv.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
             self?.paneActionProxy?.onBeginPaneDrag?(pid, winPt, screenPt)
         }
@@ -3524,6 +3530,7 @@ public final class PaneViewActionProxy {
     public var onHomeQuickLookEntry: ((UUID, FileEntry) -> Void)?
     public var onHomeTrashEntry: ((UUID, FileEntry) -> Void)?
     public var onHomePerformSearch: ((UUID, String) -> Void)?
+    public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?
     public var onEndPaneDrag: ((NSPoint) -> Void)?

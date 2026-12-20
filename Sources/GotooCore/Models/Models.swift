@@ -3031,6 +3031,307 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
     }
 }
 
+public struct SearchContentSnippet: Equatable, Hashable, Sendable {
+    public let text: String
+    public let matchLocation: Int
+    public let matchLength: Int
+    public let matchedTerm: String
+
+    public var matchRange: NSRange {
+        NSRange(location: matchLocation, length: matchLength)
+    }
+
+    public init(text: String, matchRange: NSRange, matchedTerm: String) {
+        self.text = text
+        self.matchLocation = max(0, matchRange.location)
+        self.matchLength = max(0, matchRange.length)
+        self.matchedTerm = matchedTerm
+    }
+}
+
+public enum PaneEmptyAction: Equatable, Hashable, Sendable {
+    case newFolder
+    case newFile
+    case paste
+    case showHiddenFiles
+    case clearFilter
+    case searchThisMac
+    case enableContentSearch
+
+    public var title: String {
+        switch self {
+        case .newFolder:
+            return GotooL10n.text("emptyState.action.newFolder", defaultValue: "New Folder")
+        case .newFile:
+            return GotooL10n.text("emptyState.action.newFile", defaultValue: "New File")
+        case .paste:
+            return GotooL10n.text("emptyState.action.paste", defaultValue: "Paste")
+        case .showHiddenFiles:
+            return GotooL10n.text("emptyState.action.showHiddenFiles", defaultValue: "Show Hidden Files")
+        case .clearFilter:
+            return GotooL10n.text("emptyState.action.clearFilter", defaultValue: "Clear Filter")
+        case .searchThisMac:
+            return GotooL10n.text("emptyState.action.searchThisMac", defaultValue: "Search This Mac")
+        case .enableContentSearch:
+            return GotooL10n.text("emptyState.action.enableContentSearch", defaultValue: "Enable Content Search")
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .newFolder:
+            return "folder.badge.plus"
+        case .newFile:
+            return "doc.badge.plus"
+        case .paste:
+            return "doc.on.clipboard"
+        case .showHiddenFiles:
+            return "eye"
+        case .clearFilter:
+            return "xmark.circle"
+        case .searchThisMac:
+            return "magnifyingglass"
+        case .enableContentSearch:
+            return "doc.text.magnifyingglass"
+        }
+    }
+
+    public var accessibilityDescription: String {
+        switch self {
+        case .newFolder:
+            return GotooL10n.text("emptyState.a11y.newFolder", defaultValue: "Create a new folder in this directory")
+        case .newFile:
+            return GotooL10n.text("emptyState.a11y.newFile", defaultValue: "Create a new empty file in this directory")
+        case .paste:
+            return GotooL10n.text("emptyState.a11y.paste", defaultValue: "Paste files from the clipboard into this directory")
+        case .showHiddenFiles:
+            return GotooL10n.text("emptyState.a11y.showHiddenFiles", defaultValue: "Show hidden files in this directory")
+        case .clearFilter:
+            return GotooL10n.text("emptyState.a11y.clearFilter", defaultValue: "Clear the active quick filter")
+        case .searchThisMac:
+            return GotooL10n.text("emptyState.a11y.searchThisMac", defaultValue: "Expand the current search to This Mac")
+        case .enableContentSearch:
+            return GotooL10n.text("emptyState.a11y.enableContentSearch", defaultValue: "Search inside file contents for the current query")
+        }
+    }
+
+    public var tooltipText: String {
+        switch self {
+        case .newFolder:
+            return "\(title) ⇧⌘N"
+        case .newFile:
+            return title
+        case .paste:
+            return "\(title) ⌘V"
+        case .showHiddenFiles:
+            return "\(title) ⇧⌘."
+        case .clearFilter:
+            return "\(title) Esc"
+        case .searchThisMac:
+            return title
+        case .enableContentSearch:
+            return title
+        }
+    }
+
+    public var isPrimary: Bool {
+        switch self {
+        case .showHiddenFiles, .clearFilter, .searchThisMac:
+            return true
+        case .newFolder, .newFile, .paste, .enableContentSearch:
+            return false
+        }
+    }
+}
+
+public enum PaneEmptyState: Equatable, Hashable, Sendable {
+    case emptyFolder(canPaste: Bool)
+    case hiddenOnly(hiddenCount: Int)
+    case emptyTrash
+    case quickFilterNoMatch(query: String)
+    case searchNoMatch(query: String, canSearchThisMac: Bool, canEnableContentSearch: Bool)
+    case readOnlyEmpty
+
+    public var symbolName: String {
+        switch self {
+        case .emptyFolder:
+            return "folder"
+        case .hiddenOnly:
+            return "eye.slash"
+        case .emptyTrash:
+            return "trash"
+        case .quickFilterNoMatch:
+            return "line.3.horizontal.decrease.circle"
+        case .searchNoMatch:
+            return "magnifyingglass"
+        case .readOnlyEmpty:
+            return "lock.doc"
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .emptyFolder:
+            return GotooL10n.text("emptyState.emptyFolder.title", defaultValue: "This Folder Is Empty")
+        case .hiddenOnly(let hiddenCount):
+            if hiddenCount == 1 {
+                return GotooL10n.text("emptyState.hiddenOnly.title.one", defaultValue: "1 Hidden Item")
+            }
+            return String(
+                format: GotooL10n.text("emptyState.hiddenOnly.title.other", defaultValue: "%lld Hidden Items"),
+                Int64(hiddenCount)
+            )
+        case .emptyTrash:
+            return GotooL10n.text("emptyState.emptyTrash.title", defaultValue: "Trash Is Empty")
+        case .quickFilterNoMatch(let query):
+            return String(
+                format: GotooL10n.text("emptyState.quickFilterNoMatch.title", defaultValue: "No Items Matching \"%@\""),
+                query
+            )
+        case .searchNoMatch(let query, _, _):
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                return GotooL10n.text("emptyState.searchNoMatch.title.generic", defaultValue: "No Search Results")
+            }
+            return String(
+                format: GotooL10n.text("emptyState.searchNoMatch.title", defaultValue: "No Results for \"%@\""),
+                trimmed
+            )
+        case .readOnlyEmpty:
+            return GotooL10n.text("emptyState.readOnlyEmpty.title", defaultValue: "Read-Only Folder Is Empty")
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .emptyFolder:
+            return GotooL10n.text(
+                "emptyState.emptyFolder.subtitle",
+                defaultValue: "Create a folder or file, or drag items here to get started."
+            )
+        case .hiddenOnly(let hiddenCount):
+            if hiddenCount == 1 {
+                return GotooL10n.text(
+                    "emptyState.hiddenOnly.subtitle.one",
+                    defaultValue: "There is 1 hidden item in this folder while hidden files are turned off."
+                )
+            }
+            return String(
+                format: GotooL10n.text(
+                    "emptyState.hiddenOnly.subtitle.other",
+                    defaultValue: "There are %lld hidden items in this folder while hidden files are turned off."
+                ),
+                Int64(hiddenCount)
+            )
+        case .emptyTrash:
+            return GotooL10n.text(
+                "emptyState.emptyTrash.subtitle",
+                defaultValue: "Items you move to Trash will appear here."
+            )
+        case .quickFilterNoMatch:
+            return GotooL10n.text(
+                "emptyState.quickFilterNoMatch.subtitle",
+                defaultValue: "Clear the quick filter or try a different keyword."
+            )
+        case .searchNoMatch(_, let canSearchThisMac, let canEnableContentSearch):
+            if canSearchThisMac && canEnableContentSearch {
+                return GotooL10n.text(
+                    "emptyState.searchNoMatch.subtitle.both",
+                    defaultValue: "Try searching This Mac or enabling content search to match inside files."
+                )
+            }
+            if canSearchThisMac {
+                return GotooL10n.text(
+                    "emptyState.searchNoMatch.subtitle.thisMac",
+                    defaultValue: "No matches in this folder. Try expanding the search to This Mac."
+                )
+            }
+            if canEnableContentSearch {
+                return GotooL10n.text(
+                    "emptyState.searchNoMatch.subtitle.content",
+                    defaultValue: "No filename matches found. Try enabling content search."
+                )
+            }
+            return GotooL10n.text(
+                "emptyState.searchNoMatch.subtitle.generic",
+                defaultValue: "Try broadening your query or adjusting search filters."
+            )
+        case .readOnlyEmpty:
+            return GotooL10n.text(
+                "emptyState.readOnlyEmpty.subtitle",
+                defaultValue: "This location does not contain any items and cannot be modified."
+            )
+        }
+    }
+
+    public var actions: [PaneEmptyAction] {
+        switch self {
+        case .emptyFolder(let canPaste):
+            return canPaste ? [.newFolder, .newFile, .paste] : [.newFolder, .newFile]
+        case .hiddenOnly:
+            return [.showHiddenFiles]
+        case .emptyTrash:
+            return []
+        case .quickFilterNoMatch:
+            return [.clearFilter]
+        case .searchNoMatch(_, let canSearchThisMac, let canEnableContentSearch):
+            var result: [PaneEmptyAction] = []
+            if canSearchThisMac {
+                result.append(.searchThisMac)
+            }
+            if canEnableContentSearch {
+                result.append(.enableContentSearch)
+            }
+            return result
+        case .readOnlyEmpty:
+            return []
+        }
+    }
+
+    public var accessibilityLabel: String {
+        "\(title). \(subtitle)"
+    }
+
+    public static func resolve(
+        quickFilterQuery: String = "",
+        isSearching: Bool = false,
+        searchQuery: String = "",
+        searchScope: SearchScope = .currentFolder,
+        searchMatchContent: Bool = false,
+        allowsMatchContent: Bool = true,
+        allowsSpotlightScope: Bool = true,
+        isTrashDirectory: Bool = false,
+        hiddenItemCount: Int = 0,
+        showHiddenFiles: Bool = false,
+        isReadOnly: Bool = false,
+        canPaste: Bool = false
+    ) -> PaneEmptyState {
+        let trimmedFilter = quickFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedFilter.isEmpty {
+            return .quickFilterNoMatch(query: trimmedFilter)
+        }
+        if isSearching {
+            let canSearchThisMac = allowsSpotlightScope && searchScope != .spotlight
+            let canEnableContentSearch = allowsMatchContent && !searchMatchContent
+            return .searchNoMatch(
+                query: searchQuery,
+                canSearchThisMac: canSearchThisMac,
+                canEnableContentSearch: canEnableContentSearch
+            )
+        }
+        if isTrashDirectory {
+            return .emptyTrash
+        }
+        if !showHiddenFiles && hiddenItemCount > 0 {
+            return .hiddenOnly(hiddenCount: hiddenItemCount)
+        }
+        if isReadOnly {
+            return .readOnlyEmpty
+        }
+        return .emptyFolder(canPaste: canPaste)
+    }
+}
+
 public struct PaneState: Identifiable, Sendable {
     public let id: UUID
     public var paneTabs: [PaneTabItem]
@@ -3049,6 +3350,8 @@ public struct PaneState: Identifiable, Sendable {
     public var activeRawSpotlightPredicate: String? = nil
     public var activeRawSpotlightScopes: [String]? = nil
     public var entries: [FileEntry] = []
+    public var hiddenItemCount: Int = 0
+    public var searchSnippets: [URL: SearchContentSnippet] = [:]
     public var selection: Set<URL> = []
     public var resolvedSelectedEntries: [FileEntry] = []
     public var archiveAllEntries: [ArchiveEntry] = []
@@ -3197,6 +3500,7 @@ public struct PaneState: Identifiable, Sendable {
         isSearching = false
         searchQuery = ""
         searchMatchContent = false
+        searchSnippets = [:]
         isSearchFilterBarVisible = false
         activeSmartFolderID = nil
         activeSmartFolderName = nil

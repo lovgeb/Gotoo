@@ -571,27 +571,49 @@ public enum FileService {
         return !FileManager.default.fileExists(atPath: mountPath)
     }
 
-    public static func loadEntriesResult(
+    public struct DirectoryLoadPayload: Equatable, Sendable {
+        public let entries: [FileEntry]
+        public let hiddenItemCount: Int
+
+        public init(entries: [FileEntry], hiddenItemCount: Int = 0) {
+            self.entries = entries
+            self.hiddenItemCount = max(0, hiddenItemCount)
+        }
+    }
+
+    private static func isItemHidden(_ itemURL: URL, fileName: String, activePatterns: [String]) -> Bool {
+        if fileName.hasPrefix(".") {
+            return true
+        }
+        if (try? itemURL.resourceValues(forKeys: [.isHiddenKey]).isHidden) == true {
+            return true
+        }
+        if activePatterns.contains(where: { matchesGlob(fileName, pattern: $0) }) {
+            return true
+        }
+        return false
+    }
+
+    public static func loadEntriesWithMetadataResult(
         at url: URL,
         showHidden: Bool = false,
         sortKey: SortKey = .name,
         ascending: Bool = true,
         folderPlacement: FolderPlacement = .top,
         customHiddenPatterns: [String] = []
-    ) -> Result<[FileEntry], DirectoryLoadError> {
+    ) -> Result<DirectoryLoadPayload, DirectoryLoadError> {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         if fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
             return .failure(.notADirectory(path: url.path))
         }
 
-        let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
         let items: [URL]
         do {
             items = try fm.contentsOfDirectory(
                 at: url,
                 includingPropertiesForKeys: standardResourceKeys,
-                options: options
+                options: []
             )
         } catch {
             return .failure(classifyDirectoryError(error, path: url.path))
@@ -603,20 +625,38 @@ public enum FileService {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
-        let entries: [FileEntry] = items.compactMap { itemURL in
+        var entries: [FileEntry] = []
+        entries.reserveCapacity(items.count)
+        var hiddenCount = 0
+        for itemURL in items {
             let fileName = itemURL.lastPathComponent
-            if !showHidden {
-                if fileName.hasPrefix(".") {
-                    return nil
-                }
-                if activePatterns.contains(where: { matchesGlob(fileName, pattern: $0) }) {
-                    return nil
-                }
+            if !showHidden, isItemHidden(itemURL, fileName: fileName, activePatterns: activePatterns) {
+                hiddenCount += 1
+                continue
             }
-            return makeEntry(for: itemURL, keys: keySet)
+            entries.append(makeEntry(for: itemURL, keys: keySet))
         }
 
-        return .success(sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement))
+        let sorted = sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+        return .success(DirectoryLoadPayload(entries: sorted, hiddenItemCount: hiddenCount))
+    }
+
+    public static func loadEntriesResult(
+        at url: URL,
+        showHidden: Bool = false,
+        sortKey: SortKey = .name,
+        ascending: Bool = true,
+        folderPlacement: FolderPlacement = .top,
+        customHiddenPatterns: [String] = []
+    ) -> Result<[FileEntry], DirectoryLoadError> {
+        loadEntriesWithMetadataResult(
+            at: url,
+            showHidden: showHidden,
+            sortKey: sortKey,
+            ascending: ascending,
+            folderPlacement: folderPlacement,
+            customHiddenPatterns: customHiddenPatterns
+        ).map(\.entries)
     }
 
     public static func loadEntries(
@@ -660,6 +700,65 @@ public enum FileService {
         )
     }
 
+    public static func loadEntriesWithMetadataResultAsync(
+        at url: URL,
+        showHidden: Bool = false,
+        sortKey: SortKey = .name,
+        ascending: Bool = true,
+        folderPlacement: FolderPlacement = .top,
+        customHiddenPatterns: [String] = []
+    ) async -> Result<DirectoryLoadPayload, DirectoryLoadError> {
+        let workTask = Task.detached(priority: .userInitiated) { () -> Result<DirectoryLoadPayload, DirectoryLoadError> in
+            if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
+            let fm = FileManager()
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
+                return .failure(.notADirectory(path: url.path))
+            }
+            if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
+
+            let items: [URL]
+            do {
+                items = try fm.contentsOfDirectory(
+                    at: url,
+                    includingPropertiesForKeys: standardResourceKeys,
+                    options: []
+                )
+            } catch {
+                if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
+                return .failure(classifyDirectoryError(error, path: url.path))
+            }
+            if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
+
+            let keySet = Set(standardResourceKeys)
+            let activePatterns =
+                customHiddenPatterns
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+
+            var entries: [FileEntry] = []
+            entries.reserveCapacity(items.count)
+            var hiddenCount = 0
+            for itemURL in items {
+                if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
+                let fileName = itemURL.lastPathComponent
+                if !showHidden, isItemHidden(itemURL, fileName: fileName, activePatterns: activePatterns) {
+                    hiddenCount += 1
+                    continue
+                }
+                entries.append(makeEntry(for: itemURL, keys: keySet))
+            }
+            if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
+            let sorted = sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+            return .success(DirectoryLoadPayload(entries: sorted, hiddenItemCount: hiddenCount))
+        }
+        return await withTaskCancellationHandler {
+            await workTask.value
+        } onCancel: {
+            workTask.cancel()
+        }
+    }
+
     /// 异步、可协作取消的目录条目加载（返回类型化 Result）：在后台执行目录枚举、通配符过滤、元数据构造与排序，避免阻塞主线程。
     /// 任务取消时返回 `.success([])`，不将取消误判为 `DirectoryLoadError`。
     public static func loadEntriesResultAsync(
@@ -670,58 +769,15 @@ public enum FileService {
         folderPlacement: FolderPlacement = .top,
         customHiddenPatterns: [String] = []
     ) async -> Result<[FileEntry], DirectoryLoadError> {
-        let workTask = Task.detached(priority: .userInitiated) { () -> Result<[FileEntry], DirectoryLoadError> in
-            if Task.isCancelled { return .success([]) }
-            let fm = FileManager()
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
-                return .failure(.notADirectory(path: url.path))
-            }
-            if Task.isCancelled { return .success([]) }
-
-            let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
-            let items: [URL]
-            do {
-                items = try fm.contentsOfDirectory(
-                    at: url,
-                    includingPropertiesForKeys: standardResourceKeys,
-                    options: options
-                )
-            } catch {
-                if Task.isCancelled { return .success([]) }
-                return .failure(classifyDirectoryError(error, path: url.path))
-            }
-            if Task.isCancelled { return .success([]) }
-
-            let keySet = Set(standardResourceKeys)
-            let activePatterns =
-                customHiddenPatterns
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-
-            var entries: [FileEntry] = []
-            entries.reserveCapacity(items.count)
-            for itemURL in items {
-                if Task.isCancelled { return .success([]) }
-                let fileName = itemURL.lastPathComponent
-                if !showHidden {
-                    if fileName.hasPrefix(".") {
-                        continue
-                    }
-                    if activePatterns.contains(where: { matchesGlob(fileName, pattern: $0) }) {
-                        continue
-                    }
-                }
-                entries.append(makeEntry(for: itemURL, keys: keySet))
-            }
-            if Task.isCancelled { return .success([]) }
-            return .success(sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement))
-        }
-        return await withTaskCancellationHandler {
-            await workTask.value
-        } onCancel: {
-            workTask.cancel()
-        }
+        let result = await loadEntriesWithMetadataResultAsync(
+            at: url,
+            showHidden: showHidden,
+            sortKey: sortKey,
+            ascending: ascending,
+            folderPlacement: folderPlacement,
+            customHiddenPatterns: customHiddenPatterns
+        )
+        return result.map(\.entries)
     }
 
     /// 异步、可协作取消的目录条目加载：在后台执行目录枚举、通配符过滤、元数据构造与排序，避免阻塞主线程。

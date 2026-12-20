@@ -810,19 +810,22 @@ public struct SearchResultPage: Sendable {
     public let totalAvailableCount: Int?
     public let reachedLimit: Bool
     public let reachedDepthLimit: Bool
+    public let contentSnippets: [URL: SearchContentSnippet]
 
     public init(
         entries: [FileEntry],
         isTruncated: Bool = false,
         totalAvailableCount: Int? = nil,
         reachedLimit: Bool = false,
-        reachedDepthLimit: Bool = false
+        reachedDepthLimit: Bool = false,
+        contentSnippets: [URL: SearchContentSnippet] = [:]
     ) {
         self.entries = entries
         self.isTruncated = isTruncated || reachedLimit || reachedDepthLimit
         self.totalAvailableCount = totalAvailableCount
         self.reachedLimit = reachedLimit
         self.reachedDepthLimit = reachedDepthLimit
+        self.contentSnippets = contentSnippets
     }
 }
 
@@ -1433,11 +1436,13 @@ public final class SpotlightSearchSession {
 
     nonisolated(unsafe) private var metadataQuery: NSMetadataQuery?
     nonisolated(unsafe) private var observer: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var activeHydrationCancellation: CancellationToken?
     private var activeToken = UUID()
 
     public init() {}
 
     deinit {
+        activeHydrationCancellation?.cancel()
         if let observer {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -1452,6 +1457,8 @@ public final class SpotlightSearchSession {
 
     public func stop() {
         activeToken = UUID()
+        activeHydrationCancellation?.cancel()
+        activeHydrationCancellation = nil
         if let observer {
             NotificationCenter.default.removeObserver(observer)
             self.observer = nil
@@ -1579,18 +1586,44 @@ public final class SpotlightSearchSession {
                     }
                 }
                 self.stop()
+                let hydrationCancel = CancellationToken()
+                self.activeHydrationCancellation = hydrationCancel
                 let capturedPaths = paths
+                let snippetTerms: [String] =
+                    matchContent
+                    ? SearchContentSnippetExtractor.positiveTextTerms(from: searchQuery ?? SearchQuery(rawQuery: queryText))
+                    : []
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    if hydrationCancel.isCancelled { return }
                     let keys = Set(FileService.standardResourceKeys)
-                    let entries = capturedPaths.map { FileService.makeEntry(for: URL(fileURLWithPath: $0), keys: keys) }
+                    var entries: [FileEntry] = []
+                    entries.reserveCapacity(capturedPaths.count)
+                    for path in capturedPaths {
+                        if hydrationCancel.isCancelled { return }
+                        entries.append(FileService.makeEntry(for: URL(fileURLWithPath: path), keys: keys))
+                    }
+                    let snippets: [URL: SearchContentSnippet]
+                    if !snippetTerms.isEmpty && !hydrationCancel.isCancelled {
+                        snippets = SearchContentSnippetExtractor.extractSnippets(
+                            for: entries,
+                            terms: snippetTerms,
+                            maxEntries: SearchContentSnippetExtractor.defaultBatchLimit,
+                            isCancelled: { hydrationCancel.isCancelled }
+                        )
+                    } else {
+                        snippets = [:]
+                    }
+                    if hydrationCancel.isCancelled { return }
                     let page = SearchResultPage(
                         entries: entries,
                         isTruncated: reachedLimit,
                         totalAvailableCount: totalCount,
                         reachedLimit: reachedLimit,
-                        reachedDepthLimit: false
+                        reachedDepthLimit: false,
+                        contentSnippets: snippets
                     )
                     DispatchQueue.main.async {
+                        guard !hydrationCancel.isCancelled else { return }
                         onComplete(page)
                         _ = self
                     }

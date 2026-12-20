@@ -116,10 +116,14 @@ public final class FileListView: NSView {
         syncColumnsAndLayout()
         bottomFadeScrim.refreshVisibility()
     }
+    public var onEmptyStateAction: ((PaneEmptyAction) -> Void)?
+    internal var emptyStateViewForTesting: EmptyFolderView { emptyView }
     private var groupBy: GroupByKey = .none
     private var folderPlacement: FolderPlacement = .top
     private var lastInputEntries: [FileEntry] = []
     private var lastEmptyMessage: String?
+    private var lastEmptyState: PaneEmptyState?
+    private var contentSnippetsByPath: [String: SearchContentSnippet] = [:]
     private var hasLoadedOnce: Bool = false
     private var finderCommentCache: [String: String] = [:]
     internal var cachedFinderCommentCountForTesting: Int { finderCommentCache.count }
@@ -291,6 +295,9 @@ public final class FileListView: NSView {
         addSubview(bottomFadeScrim)
 
         emptyView.isHidden = true
+        emptyView.onAction = { [weak self] action in
+            self?.onEmptyStateAction?(action)
+        }
         addSubview(emptyView)
 
         applyTheme()
@@ -444,21 +451,32 @@ public final class FileListView: NSView {
         ascending: Bool,
         groupBy: GroupByKey = .none,
         folderPlacement: FolderPlacement = AppState.shared.settings.folderPlacement,
-        emptyMessage: String? = nil
+        emptyMessage: String? = nil,
+        emptyState: PaneEmptyState? = nil,
+        contentSnippets: [URL: SearchContentSnippet] = [:]
     ) {
+        let normalizedSnippets = Dictionary(
+            contentSnippets.map { ($0.key.standardizedFileURL.path, $0.value) },
+            uniquingKeysWith: { first, _ in first }
+        )
         if hasLoadedOnce,
             FileEntry.listContentEquals(newEntries, lastInputEntries),
             self.sortKey == sortKey,
             self.sortAscending == ascending,
             self.groupBy == groupBy,
             self.folderPlacement == folderPlacement,
-            self.lastEmptyMessage == emptyMessage
+            self.lastEmptyMessage == emptyMessage,
+            self.lastEmptyState == emptyState,
+            self.contentSnippetsByPath == normalizedSnippets
         {
             return
         }
+        let hadSnippets = !contentSnippetsByPath.isEmpty
         hasLoadedOnce = true
         lastInputEntries = newEntries
         lastEmptyMessage = emptyMessage
+        lastEmptyState = emptyState
+        contentSnippetsByPath = normalizedSnippets
         finderCommentCache.removeAll()
         pruneUnreachableExpansionState()
 
@@ -469,14 +487,25 @@ public final class FileListView: NSView {
         self.folderPlacement = folderPlacement
 
         rebuildDisplayRows(preserveSelection: false, explicitSelectionIDs: prevSelectedIDs)
+        if (hadSnippets || !normalizedSnippets.isEmpty) && table.numberOfRows > 0 {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+        }
         syncColumnsAndLayout()
         updateHeaderTitles()
         emptyView.isHidden = !newEntries.isEmpty
         if newEntries.isEmpty {
-            if let emptyMessage {
-                emptyView.setTitle(emptyMessage, subtitle: "尝试修改筛选关键词或新建文件/文件夹")
+            if let emptyState {
+                emptyView.configure(state: emptyState)
+            } else if let emptyMessage {
+                emptyView.setTitle(
+                    emptyMessage,
+                    subtitle: GotooL10n.text(
+                        "emptyState.quickFilterNoMatch.subtitle",
+                        defaultValue: "Clear the quick filter or try a different keyword."
+                    )
+                )
             } else {
-                emptyView.setTitle("此文件夹为空", subtitle: "按 ⇧⌘N 新建文件夹，或按 / 进行当前目录快速筛选")
+                emptyView.configure(state: .emptyFolder(canPaste: false))
             }
         }
         bottomFadeScrim.refreshVisibility()
@@ -1557,7 +1586,24 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
             let s = DesignTokens.activeTextScale
             return s <= 1.0 ? base : ceil(base * s)
         }
-        return AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
+        let baseHeight = AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
+        if case .entry(let entry, _, _, _, _) = displayRows[safe: row],
+            contentSnippetsByPath[entry.url.standardizedFileURL.path] != nil
+        {
+            let s = DesignTokens.activeTextScale
+            let extra: CGFloat = s <= 1.0 ? 16 : ceil(16 * s)
+            return baseHeight + extra
+        }
+        return baseHeight
+    }
+
+    internal func rowHeightForTesting(at row: Int) -> CGFloat {
+        tableView(table, heightOfRow: row)
+    }
+
+    internal func nameCellViewForTesting(at row: Int) -> FileNameCellView? {
+        guard let col = table.tableColumns.first(where: { $0.identifier.rawValue == "name" }) else { return nil }
+        return tableView(table, viewFor: col, row: row) as? FileNameCellView
     }
 
     public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -1598,6 +1644,7 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
         if colID == "name" {
             let cell = Reuse.cell(tableView, FileNameCellView.self)
             let canExpand = Self.isExpandableDirectory(entry) && depth < Self.maxExpansionDepth
+            let snippet = contentSnippetsByPath[entry.url.standardizedFileURL.path]
             cell.configure(
                 entry: entry,
                 selected: selected,
@@ -1607,7 +1654,8 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
                 depth: depth,
                 canExpand: canExpand,
                 isExpanded: isExpanded,
-                isLoading: isLoading
+                isLoading: isLoading,
+                snippet: snippet
             )
             cell.onToggleDisclosure = { [weak self] optionPressed in
                 self?.toggleFolderExpansion(for: entry, depth: depth, recursive: optionPressed)
@@ -1885,6 +1933,13 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     private var canExpandFolder: Bool = false
     private var isFolderExpanded: Bool = false
     private var isFolderLoading: Bool = false
+    private let snippetField = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontSmall(11),
+        alignment: .left,
+        lineBreakMode: .byTruncatingTail
+    )
+    private var hasSnippet: Bool = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1938,11 +1993,30 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.lineBreakMode = .byTruncatingMiddle
         nameField.delegate = self
 
+        snippetField.isBordered = false
+        snippetField.isEditable = false
+        snippetField.isSelectable = false
+        snippetField.drawsBackground = false
+        snippetField.focusRingType = .none
+        snippetField.isHidden = true
+
         tagStack.orientation = .horizontal
         tagStack.alignment = .centerY
         tagStack.spacing = 4
 
-        for v: NSView in [disclosureButton, expansionSpinner, iconView, symlinkBadge, nameField, cloudBadgeView, transferSpinner, transferLabel, tagStack] {
+        let subviews: [NSView] = [
+            disclosureButton,
+            expansionSpinner,
+            iconView,
+            symlinkBadge,
+            nameField,
+            snippetField,
+            cloudBadgeView,
+            transferSpinner,
+            transferLabel,
+            tagStack,
+        ]
+        for v in subviews {
             addSubview(v)
         }
     }
@@ -1997,8 +2071,18 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         }
 
         let textX = rail + iconSz + 8
-        let fieldH = max(16, h - 4)
-        nameField.frame = NSRect(x: textX, y: (h - fieldH) / 2, width: max(30, rightX - textX - 4), height: fieldH)
+        let textW = max(30, rightX - textX - 4)
+        if hasSnippet {
+            let s = DesignTokens.activeTextScale
+            let snippetH: CGFloat = s <= 1.0 ? 15 : ceil(15 * s)
+            let topH = max(16, h - snippetH - 4)
+            nameField.frame = NSRect(x: textX, y: snippetH + 2, width: textW, height: topH)
+            snippetField.frame = NSRect(x: textX, y: 2, width: textW, height: snippetH)
+        } else {
+            let fieldH = max(16, h - 4)
+            nameField.frame = NSRect(x: textX, y: (h - fieldH) / 2, width: textW, height: fieldH)
+            snippetField.frame = .zero
+        }
     }
 
     func configure(
@@ -2010,7 +2094,8 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         depth: Int = 0,
         canExpand: Bool = false,
         isExpanded: Bool = false,
-        isLoading: Bool = false
+        isLoading: Bool = false,
+        snippet: SearchContentSnippet? = nil
     ) {
         self.typographyTier = typographyTier
         self.treeDepth = max(0, depth)
@@ -2122,6 +2207,7 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.font = DesignTokens.fontBody(density.effectiveListFontSize(for: typographyTier))
         nameField.stringValue = entry.displayName(showExtension: showExtension)
         nameField.textColor = resolvedNameColor(selected: selected, entry: entry, theme: theme)
+        configureSnippet(snippet, selected: selected, theme: theme)
         alphaValue = isCut ? 0.42 : (entry.isHidden ? 0.54 : 1.0)
 
         tagStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -2194,6 +2280,45 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
 
     internal var disclosureButtonFrameForTesting: NSRect { disclosureButton.frame }
     internal var isDisclosureButtonVisibleForTesting: Bool { !disclosureButton.isHidden }
+    internal var isSnippetVisibleForTesting: Bool { !snippetField.isHidden }
+    internal var snippetTextForTesting: String { snippetField.stringValue }
+
+    private func configureSnippet(_ snippet: SearchContentSnippet?, selected: Bool, theme: ResolvedTheme) {
+        guard let snippet, !snippet.text.isEmpty else {
+            hasSnippet = false
+            snippetField.isHidden = true
+            snippetField.stringValue = ""
+            snippetField.toolTip = nil
+            return
+        }
+        hasSnippet = true
+        snippetField.isHidden = false
+        let baseFont = DesignTokens.fontSmall(11)
+        let highlightFont = NSFont.systemFont(ofSize: baseFont.pointSize, weight: .semibold)
+        let baseColor = selected ? theme.inkSecondary : theme.inkTertiary
+        let attributed = NSMutableAttributedString(
+            string: snippet.text,
+            attributes: [
+                .font: baseFont,
+                .foregroundColor: baseColor,
+            ]
+        )
+        let totalLen = (snippet.text as NSString).length
+        let range = snippet.matchRange
+        if range.location >= 0 && range.length > 0 && range.location + range.length <= totalLen {
+            let highlightBG = theme.accent.withAlphaComponent(theme.isDark ? 0.28 : 0.18)
+            attributed.addAttributes(
+                [
+                    .font: highlightFont,
+                    .foregroundColor: theme.inkPrimary,
+                    .backgroundColor: highlightBG,
+                ],
+                range: range
+            )
+        }
+        snippetField.attributedStringValue = attributed
+        snippetField.toolTip = snippet.text
+    }
 
     private func resolvedNameColor(selected: Bool, entry: FileEntry, theme: ResolvedTheme) -> NSColor {
         let settings = AppState.shared.settings
