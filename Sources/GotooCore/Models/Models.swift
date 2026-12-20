@@ -1188,19 +1188,22 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public var isEffectiveFolder: Bool { isDirectory && !isPackage }
     public var isArchiveMember: Bool { ArchiveLocationURL.isArchiveURL(url) }
 
+    internal static func archiveLocalizedKind(for entry: ArchiveEntry, fileExtension: String) -> String {
+        if entry.isDirectory {
+            return "文件夹"
+        } else if entry.linkKind == .symlink {
+            return "替身"
+        } else if fileExtension.isEmpty {
+            return "归档文稿"
+        } else {
+            return "\(fileExtension.uppercased()) 文件"
+        }
+    }
+
     public static func fromArchiveEntry(_ entry: ArchiveEntry, in archiveURL: URL) -> FileEntry {
         let memberURL = ArchiveLocationURL.make(archiveURL: archiveURL, internalPath: entry.path)
         let ext = (entry.name as NSString).pathExtension.lowercased()
-        let kind: String
-        if entry.isDirectory {
-            kind = "文件夹"
-        } else if entry.linkKind == .symlink {
-            kind = "替身"
-        } else if ext.isEmpty {
-            kind = "归档文稿"
-        } else {
-            kind = "\(ext.uppercased()) 文件"
-        }
+        let kind = archiveLocalizedKind(for: entry, fileExtension: ext)
         let modDate = ArchiveBrowseService.parseModifiedDate(entry.modifiedText)
         return FileEntry(
             url: memberURL,
