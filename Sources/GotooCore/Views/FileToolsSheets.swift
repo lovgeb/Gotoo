@@ -824,7 +824,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         title: GotooL10n.text("connectServer.importBookmarksBtn", defaultValue: "Import Bookmarks…"),
         symbol: "square.and.arrow.down",
         style: .neutral,
-        tooltip: GotooL10n.text("connectServer.importBookmarksTip", defaultValue: "Import bookmarks from FileZilla, Cyberduck, Transmit, ForkLift, or ~/.ssh/config")
+        tooltip: GotooL10n.text(
+            "connectServer.importBookmarksTip",
+            defaultValue: "Import bookmarks from FileZilla, Cyberduck, Transmit, ForkLift, or ~/.ssh/config"
+        )
     )
     public var announcementService: AccessibilityAnnouncementService = .shared
     public private(set) var lastValidationError: String?

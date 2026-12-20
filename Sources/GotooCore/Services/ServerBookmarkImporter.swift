@@ -438,11 +438,13 @@ public enum ServerBookmarkImporter {
     public static func parseCyberduckDirectory(at directoryURL: URL) throws -> BookmarkImportParseResult {
         let fm = FileManager.default
         let standardizedRoot = directoryURL.standardizedFileURL
-        guard let enumerator = fm.enumerator(
-            at: standardizedRoot,
-            includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else {
+        guard
+            let enumerator = fm.enumerator(
+                at: standardizedRoot,
+                includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            )
+        else {
             throw ServerBookmarkImportError.unreadableFile(directoryURL.lastPathComponent)
         }
 
