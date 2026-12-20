@@ -706,8 +706,7 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
     }
 }
 
-private final class GalleryFilmstripCollectionView: NSCollectionView {
-    var onDoubleClickItem: ((IndexPath) -> Void)?
+private final class GalleryFilmstripCollectionView: FileBrowserCollectionView {
     var onStep: ((Int, Bool) -> Void)?
     var onQuickLook: (() -> Void)?
     var onOpenSelected: (() -> Void)?
@@ -718,84 +717,6 @@ private final class GalleryFilmstripCollectionView: NSCollectionView {
     var onGoUp: (() -> Void)?
     var onDeleteRequested: (() -> Void)?
     var onRequestQuickFilter: (() -> Void)?
-    var onFocused: (() -> Void)?
-    var onSelectionDidChangeAfterMouse: (() -> Void)?
-    var onDropEnded: (() -> Void)?
-    var onEmptyDropValidate: ((NSDraggingInfo) -> NSDragOperation)?
-    var onEmptyDropPerform: ((NSDraggingInfo) -> Bool)?
-
-    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        if numberOfSections == 0 {
-            return onEmptyDropValidate?(sender) ?? []
-        }
-        return super.draggingEntered(sender)
-    }
-
-    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        if numberOfSections == 0 {
-            return onEmptyDropValidate?(sender) ?? []
-        }
-        return super.draggingUpdated(sender)
-    }
-
-    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        if numberOfSections == 0 {
-            return onEmptyDropPerform?(sender) ?? false
-        }
-        return super.performDragOperation(sender)
-    }
-
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingExited(_:))) == true {
-            super.draggingExited(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func draggingEnded(_ sender: any NSDraggingInfo) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:))) == true {
-            super.draggingEnded(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.concludeDragOperation(_:))) == true {
-            super.concludeDragOperation(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        onFocused?()
-        let before = selectionIndexPaths
-        super.mouseDown(with: event)
-        if selectionIndexPaths != before {
-            onSelectionDidChangeAfterMouse?()
-        }
-        if event.clickCount == 2 {
-            let pt = convert(event.locationInWindow, from: nil)
-            if let ip = indexPathForItem(at: pt) { onDoubleClickItem?(ip) }
-        }
-    }
-
-    override func menu(for event: NSEvent) -> NSMenu? {
-        onFocused?()
-        let pt = convert(event.locationInWindow, from: nil)
-        if let ip = indexPathForItem(at: pt) {
-            if !selectionIndexPaths.contains(ip) {
-                selectionIndexPaths = [ip]
-                delegate?.collectionView?(self, didSelectItemsAt: [ip])
-            }
-        } else {
-            let prev = selectionIndexPaths
-            deselectAll(nil)
-            if !prev.isEmpty {
-                delegate?.collectionView?(self, didDeselectItemsAt: prev)
-            }
-        }
-        return super.menu(for: event)
-    }
 
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])

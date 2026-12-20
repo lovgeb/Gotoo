@@ -74,7 +74,25 @@ public final class FileListView: NSView {
     nonisolated(unsafe) private var childLoadTasks: [String: Task<Void, Never>] = [:]
     private var cachedFolderSizes: [String: Int64] = [:]
     nonisolated(unsafe) private var folderSizeTask: Task<Void, Never>?
-    private var springLoadingState = SpringLoadingState<Int>()
+    private lazy var springLoadingBridge = SpringLoadingBridge<Int>(
+        refreshOnEnter: false,
+        refreshOnEmptyExit: false,
+        exitBeforeActivate: true,
+        resolveTarget: { [weak self] info in
+            self?.springLoadingTargetRow(for: info)
+        },
+        onRefresh: { [weak self] in
+            self?.refreshRowStates()
+        },
+        onActivate: { [weak self] row in
+            guard let self,
+                case .entry(let entry, let depth, _, _, _) = self.displayRows[safe: row]
+            else {
+                return
+            }
+            self.expandFolder(entry, depth: depth, recursive: false)
+        }
+    )
     public private(set) var typographyTier: TypographyTier = .standard
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -222,21 +240,7 @@ public final class FileListView: NSView {
         table.onDropEnded = { [weak self] in
             self?.clearDropHighlights()
         }
-        table.onSpringLoadingEntered = { [weak self] info in
-            self?.handleSpringLoadingEntered(info) ?? []
-        }
-        table.onSpringLoadingUpdated = { [weak self] info in
-            self?.handleSpringLoadingUpdated(info) ?? []
-        }
-        table.onSpringLoadingHighlightChanged = { [weak self] info in
-            self?.handleSpringLoadingHighlightChanged(info)
-        }
-        table.onSpringLoadingActivated = { [weak self] activated, info in
-            self?.handleSpringLoadingActivated(activated, draggingInfo: info)
-        }
-        table.onSpringLoadingExited = { [weak self] _ in
-            self?.handleSpringLoadingExited()
-        }
+        table.springLoadingDestination = springLoadingBridge
         table.isBlankRowPoint = { [weak self] row, pt in
             guard let self else { return false }
             let col = self.table.column(at: pt)
@@ -1008,7 +1012,7 @@ public final class FileListView: NSView {
             if let rv = table.rowView(atRow: row, makeIfNecessary: false) as? FileListRowView {
                 rv.isRowFocused = isFocused
                 rv.isDropTarget = (dropHighlightRow == row)
-                rv.springLoadingHighlight = (springLoadingState.target == row) ? springLoadingState.highlight : .none
+                rv.springLoadingHighlight = (springLoadingBridge.target == row) ? springLoadingBridge.highlight : .none
                 rv.isHovered = (row == table.hoveredRow)
                 rv.needsDisplay = true
             }
@@ -1318,7 +1322,7 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
         let rv = Reuse.row(tableView, FileListRowView.self)
         rv.isRowFocused = (window?.firstResponder === tableView)
         rv.isDropTarget = (dropHighlightRow == row)
-        rv.springLoadingHighlight = (springLoadingState.target == row) ? springLoadingState.highlight : .none
+        rv.springLoadingHighlight = (springLoadingBridge.target == row) ? springLoadingBridge.highlight : .none
         rv.isHovered = (row == table.hoveredRow)
         let settings = AppState.shared.settings
         if let entry = entryAtRow(row) {
@@ -1483,7 +1487,7 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func clearDropHighlights() {
-        let hadSpring = springLoadingState.exit()
+        let hadSpring = springLoadingBridge.exit()
         if dropHighlightRow != nil || dropHighlightAll || hadSpring {
             dropHighlightRow = nil
             dropHighlightAll = false
@@ -1514,257 +1518,54 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
         }
         return row
     }
-
-    private func handleSpringLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        let targetRow = springLoadingTargetRow(for: draggingInfo)
-        return springLoadingState.enter(target: targetRow)
-    }
-
-    private func handleSpringLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        let targetRow = springLoadingTargetRow(for: draggingInfo)
-        let result = springLoadingState.update(target: targetRow)
-        if result.targetChanged {
-            draggingInfo.resetSpringLoading()
-            refreshRowStates()
-        }
-        return result.options
-    }
-
-    private func handleSpringLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
-        if springLoadingState.updateHighlight(draggingInfo.springLoadingHighlight) {
-            refreshRowStates()
-        }
-    }
-
-    private func handleSpringLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
-        guard let row = springLoadingState.activate(activated),
-            case .entry(let entry, let depth, _, _, _) = displayRows[safe: row]
-        else {
-            return
-        }
-        springLoadingState.exit()
-        refreshRowStates()
-        expandFolder(entry, depth: depth, recursive: false)
-    }
-
-    private func handleSpringLoadingExited() {
-        if springLoadingState.exit() {
-            refreshRowStates()
-        }
-    }
 }
 
-private final class FileTableView: NSTableView, NSSpringLoadingDestination {
-    var onKeyAction: ((NSEvent) -> Bool)?
-    var onBecameFirstResponder: (() -> Void)?
-    var onDropEnded: (() -> Void)?
-    var onResignFirstResponder: (() -> Void)?
-    var isBlankRowPoint: ((Int, NSPoint) -> Bool)?
-    var onSpringLoadingEntered: ((any NSDraggingInfo) -> NSSpringLoadingOptions)?
-    var onSpringLoadingUpdated: ((any NSDraggingInfo) -> NSSpringLoadingOptions)?
-    var onSpringLoadingHighlightChanged: ((any NSDraggingInfo) -> Void)?
-    var onSpringLoadingActivated: ((Bool, any NSDraggingInfo) -> Void)?
-    var onSpringLoadingExited: ((any NSDraggingInfo) -> Void)?
-    let marqueeController = TableMarqueeSelectionController()
-    private(set) var hoveredRow: Int = -1
-    private var hoverTrackingArea: NSTrackingArea?
-    private weak var observedWindow: NSWindow?
-    private weak var observedClipView: NSClipView?
+private final class FileTableView: FileBrowserTableView {
+    private lazy var hoverController = TableRowHoverController(tableView: self)
 
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
+    var hoveredRow: Int { hoverController.hoveredRow }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let existing = hoverTrackingArea {
-            removeTrackingArea(existing)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        hoverTrackingArea = area
+        hoverController.updateTrackingAreas()
     }
 
     override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
-        if let oldClip = observedClipView {
-            NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: oldClip)
-            observedClipView = nil
-        }
-        if let clip = superview as? NSClipView {
-            clip.postsBoundsChangedNotifications = true
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleHoverInvalidation(_:)),
-                name: NSView.boundsDidChangeNotification,
-                object: clip
-            )
-            observedClipView = clip
-        }
-        clearHover()
+        hoverController.handleSuperviewChanged()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if let oldWin = observedWindow {
-            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: oldWin)
-            observedWindow = nil
-        }
-        if let newWindow {
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleHoverInvalidation(_:)),
-                name: NSWindow.didResignKeyNotification,
-                object: newWindow
-            )
-            observedWindow = newWindow
-        }
-        clearHover()
+        hoverController.handleWindowWillChange(to: newWindow)
     }
 
     override func reloadData() {
-        clearHover()
+        hoverController.clearHover()
         super.reloadData()
-        if selectedRowIndexes.isEmpty {
-            marqueeController.resetAnchor()
-        }
     }
 
     override func mouseEntered(with event: NSEvent) {
-        updateHover(with: event)
+        hoverController.handleMouseEvent(event)
         super.mouseEntered(with: event)
     }
 
     override func mouseMoved(with event: NSEvent) {
-        updateHover(with: event)
+        hoverController.handleMouseEvent(event)
         super.mouseMoved(with: event)
     }
 
     override func mouseExited(with event: NSEvent) {
-        clearHover()
+        hoverController.handleMouseExited()
         super.mouseExited(with: event)
     }
 
-    @objc private func handleHoverInvalidation(_ notification: Notification) {
-        clearHover()
-    }
-
-    private func updateHover(with event: NSEvent) {
-        let pt = convert(event.locationInWindow, from: nil)
-        let candidate = row(at: pt)
-        if candidate >= 0,
-            rowView(atRow: candidate, makeIfNecessary: false) is FileListRowView
-        {
-            setHoveredRow(candidate)
-        } else {
-            setHoveredRow(-1)
-        }
-    }
-
-    func setHoveredRow(_ newRow: Int) {
-        guard hoveredRow != newRow else { return }
-        let oldRow = hoveredRow
-        hoveredRow = newRow
-        if oldRow >= 0, oldRow < numberOfRows,
-            let oldRV = rowView(atRow: oldRow, makeIfNecessary: false) as? FileListRowView
-        {
-            oldRV.isHovered = false
-        }
-        if newRow >= 0, newRow < numberOfRows,
-            let newRV = rowView(atRow: newRow, makeIfNecessary: false) as? FileListRowView
-        {
-            newRV.isHovered = true
-        }
-    }
-
     func clearHover() {
-        setHoveredRow(-1)
-    }
-
-    override func becomeFirstResponder() -> Bool {
-        let ok = super.becomeFirstResponder()
-        if ok { onBecameFirstResponder?() }
-        return ok
-    }
-
-    override func resignFirstResponder() -> Bool {
-        let ok = super.resignFirstResponder()
-        if ok { onResignFirstResponder?() }
-        return ok
-    }
-
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingExited(_:))) == true {
-            super.draggingExited(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func draggingEnded(_ sender: any NSDraggingInfo) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:))) == true {
-            super.draggingEnded(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.concludeDragOperation(_:))) == true {
-            super.concludeDragOperation(sender)
-        }
-        onDropEnded?()
-    }
-
-    func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        onSpringLoadingEntered?(draggingInfo) ?? []
-    }
-
-    func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        onSpringLoadingUpdated?(draggingInfo) ?? []
-    }
-
-    func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingHighlightChanged?(draggingInfo)
-    }
-
-    func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingActivated?(activated, draggingInfo)
-    }
-
-    func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingExited?(draggingInfo)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        if window?.firstResponder !== self {
-            window?.makeFirstResponder(self)
-        }
-        onBecameFirstResponder?()
-        if marqueeController.handleMouseDown(
-            in: self, event: event,
-            isBlankRowPoint: { [weak self] row, pt in
-                self?.isBlankRowPoint?(row, pt) ?? false
-            })
-        {
-            return
-        }
-        super.mouseDown(with: event)
-        if selectedRowIndexes.count == 1, let single = selectedRowIndexes.first {
-            marqueeController.noteSingleRowSelection(single)
-        } else if selectedRowIndexes.isEmpty {
-            marqueeController.resetAnchor()
-        }
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if onKeyAction?(event) == true { return }
-        super.keyDown(with: event)
+        hoverController.clearHover()
     }
 }
+
+extension FileListRowView: HoverableRowView {}
 
 public final class FileListRowView: NSTableRowView {
     public var isRowFocused: Bool = true
