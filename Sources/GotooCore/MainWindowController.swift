@@ -2376,6 +2376,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         statusBar.onNavigate = { [weak self] url in
             self?.navigate(to: url)
         }
+        statusBar.onCommandRoute = { [weak self] route in
+            self?.handlePathBarCommandRoute(route)
+        }
+        statusBar.onOpenGitTerminal = { [weak self] repoRoot in
+            self?.invokeTerminalInCurrentFolder(targetDirectory: repoRoot, toggleIfAlreadyActive: false)
+        }
+        statusBar.onCopyGitBranch = { [weak self] branch in
+            self?.state.setStatus(
+                String(
+                    format: GotooL10n.text(
+                        "git.popover.copiedBranchStatus",
+                        defaultValue: "Copied branch name: %@"
+                    ),
+                    branch
+                ),
+                severity: .success
+            )
+        }
         statusBar.onPathEditingEnded = { [weak self] in
             guard let self else { return }
             self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView.focusContentView()
@@ -3283,6 +3301,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func navigate(to url: URL) {
         guard let pane = state.activePane else { return }
         navigatePane(pane.id, to: url)
+    }
+
+    public func handlePathBarCommandRoute(_ route: PathBarCommandRoute) {
+        switch route {
+        case .navigate(let url):
+            navigate(to: url)
+        case .openTerminal(let targetDirectory):
+            invokeTerminalInCurrentFolder(targetDirectory: targetDirectory, toggleIfAlreadyActive: false)
+        case .openEditor(_, let editorName, let appPath, let targetURL):
+            _ = QuickLaunchService.openInEditor(urls: [targetURL], configuredPath: appPath)
+            let displayTarget = targetURL.lastPathComponent.isEmpty ? targetURL.path : targetURL.lastPathComponent
+            state.setStatus(
+                String(
+                    format: GotooL10n.text(
+                        "pathbar.command.openedInEditor",
+                        defaultValue: "Opened %1$@ in %2$@"
+                    ),
+                    displayTarget,
+                    editorName
+                ),
+                severity: .success
+            )
+        case .launchQuickLaunchItem(let item, let targetDirectory):
+            switch QuickLaunchService.launch(item, folder: targetDirectory, selection: [], stash: state.stash) {
+            case .success(let msg):
+                state.setStatus(msg, severity: .success)
+            case .failure(let err):
+                state.setStatus(err.message, severity: .error)
+            }
+        case .error(let message):
+            state.setStatus(message, severity: .info)
+        }
     }
 
     @discardableResult

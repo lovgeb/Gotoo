@@ -88,8 +88,12 @@ public struct PanePathDisplayInfo: Equatable {
 public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
     public var onNavigate: ((URL) -> Void)?
+    public var onCommandRoute: ((PathBarCommandRoute) -> Void)?
+    public var onOpenGitTerminal: ((URL) -> Void)?
+    public var onCopyGitBranch: ((String) -> Void)?
     public var onPathEditingEnded: (() -> Void)?
     public var onEditingStateChanged: ((Bool) -> Void)?
+    public var gitStatusService: GitRepositoryStatusService = .shared
 
     private let locationIconView = GotooCenteredSymbolView(
         symbol: "folder",
@@ -103,6 +107,14 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         lineBreakMode: .byTruncatingMiddle
     )
     private let pathEditor = NSTextField(frame: .zero)
+    private let gitStatusChip = GitStatusChipButton(frame: .zero)
+    private let gitPopoverPresenter = GitStatusPopoverPresenter()
+    private var gitStatusTask: Task<Void, Never>?
+    private var gitStatusToken: UInt64 = 0
+    public private(set) var gitStatus: GitRepositoryStatus?
+    public var isShowingGitStatusChip: Bool { !gitStatusChip.isHidden && gitStatus != nil }
+    public var gitStatusChipForTesting: GitStatusChipButton { gitStatusChip }
+    public var gitPopoverPresenterForTesting: GitStatusPopoverPresenter { gitPopoverPresenter }
 
     private var currentURL: URL = FileManager.default.homeDirectoryForCurrentUser
     private var editablePathString: String = FileManager.default.homeDirectoryForCurrentUser.path
@@ -150,7 +162,11 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         pathEditor.delegate = self
         pathEditor.setAccessibilityLabel("工作路径输入框")
 
-        for v: NSView in [locationIconView, pathLabel, pathEditor] {
+        gitStatusChip.onClick = { [weak self] anchor in
+            self?.toggleGitStatusPopover(anchor: anchor)
+        }
+
+        for v: NSView in [locationIconView, pathLabel, pathEditor, gitStatusChip] {
             addSubview(v)
         }
         refreshShortcutTooltips()
@@ -176,6 +192,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         pathLabel.font = textFont
         pathEditor.font = textFont
         locationIconView.pointSize = (typographyTier == .standard) ? 11.0 : 10.0
+        gitStatusChip.typographyTier = typographyTier
+        gitStatusChip.applyTheme()
         if isEditingPath {
             pathEditor.textColor = AppState.shared.resolvedTheme.inkPrimary
         }
@@ -191,6 +209,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public func configure(with info: PanePathDisplayInfo) {
+        let urlChanged = currentURL != info.url
         currentURL = info.url
         editablePathString = info.editablePath
         activeServerID = info.activeServerID
@@ -202,12 +221,82 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         locationIconView.symbolName = info.locationSymbol
         pathTooltipText = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
 
+        if urlChanged {
+            gitPopoverPresenter.close()
+        }
+        refreshGitStatus(for: info)
+
         needsLayout = true
         needsDisplay = true
     }
 
+    public func setGitStatus(_ status: GitRepositoryStatus?) {
+        let changed = gitStatus != status
+        gitStatus = status
+        gitStatusChip.configure(with: status)
+        if status == nil {
+            gitPopoverPresenter.close()
+        }
+        if changed {
+            needsLayout = true
+            needsDisplay = true
+            superview?.needsLayout = true
+        }
+    }
+
+    private func refreshGitStatus(for info: PanePathDisplayInfo) {
+        gitStatusToken &+= 1
+        gitStatusTask?.cancel()
+        gitStatusTask = nil
+
+        let isLocalEligible =
+            info.url.isFileURL
+            && !info.isExternalOrRemote
+            && !info.isReadOnlyArchive
+            && info.activeServerID == nil
+            && CloudLocationURL.parse(info.url) == nil
+            && RemoteLocationURL.parse(info.url) == nil
+            && !ArchiveLocationURL.isArchiveURL(info.url)
+
+        guard isLocalEligible, GitRepositoryStatusService.discoverRepository(for: info.url) != nil else {
+            setGitStatus(nil)
+            return
+        }
+
+        let token = gitStatusToken
+        let targetURL = info.url
+        let service = gitStatusService
+        gitStatusTask = Task { @MainActor [weak self] in
+            let resolved = await service.status(for: targetURL)
+            guard let self, !Task.isCancelled, self.gitStatusToken == token, self.currentURL == targetURL else {
+                return
+            }
+            self.setGitStatus(resolved)
+        }
+    }
+
+    public func toggleGitStatusPopover(anchor: NSView? = nil) {
+        guard let status = gitStatus else { return }
+        let targetAnchor = anchor ?? gitStatusChip
+        gitPopoverPresenter.toggle(
+            status: status,
+            relativeTo: targetAnchor,
+            preferredEdge: .maxY,
+            onOpenInTerminal: { [weak self] repoRoot in
+                self?.onOpenGitTerminal?(repoRoot)
+            },
+            onCopyBranchName: { [weak self] branch in
+                self?.onCopyGitBranch?(branch)
+            }
+        )
+    }
+
     public func clearPath() {
         guard !isEditingPath else { return }
+        gitStatusToken &+= 1
+        gitStatusTask?.cancel()
+        gitStatusTask = nil
+        setGitStatus(nil)
         if !pathLabel.stringValue.isEmpty {
             pathLabel.stringValue = ""
             needsLayout = true
@@ -226,7 +315,13 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         let measuredTextW = ceil((pathLabel.stringValue as NSString).size(withAttributes: [.font: pathFont]).width) + 4
         let textW = max(24, max(measuredTextW, ceil(pathLabel.intrinsicContentSize.width)))
 
-        let desired = leftPad + iconW + iconGap + textW + rightPad
+        var desired = leftPad + iconW + iconGap + textW + rightPad
+        if !isEditingPath, gitStatus != nil, clampedMax >= 180 {
+            let chipW = gitStatusChip.idealWidth(maxWidth: 148)
+            if chipW > 0 {
+                desired += 6 + chipW
+            }
+        }
         return min(clampedMax, max(min(clampedMax, 68), desired))
     }
 
@@ -234,9 +329,11 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         isStartingPathEdit = true
         defer { isStartingPathEdit = false }
         GotooTooltipController.shared.hide(for: self)
+        gitPopoverPresenter.close()
         isEditingPath = true
         isPathHovered = false
         pathLabel.isHidden = true
+        gitStatusChip.isHidden = true
         pathEditor.isHidden = false
         pathEditor.stringValue = editablePathString
         let textFont = DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
@@ -316,25 +413,28 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         endPathEditing(restoreBrowserFocus: true)
         guard !raw.isEmpty else { return }
 
-        if raw.hasPrefix("\(CloudLocationURL.scheme)://"), let cloudURL = URL(string: raw) {
-            onNavigate?(cloudURL)
-        } else if raw.hasPrefix("\(RemoteLocationURL.scheme)://"), let remoteURL = URL(string: raw) {
-            onNavigate?(remoteURL)
-        } else if raw.hasPrefix("\(ArchiveLocationURL.scheme)://"), let archiveURL = URL(string: raw) {
-            onNavigate?(archiveURL)
-        } else if let serverID = activeServerID, raw.hasPrefix("/") {
-            onNavigate?(RemoteLocationURL.make(serverID: serverID, remotePath: raw))
-        } else {
-            let expanded = (raw as NSString).expandingTildeInPath
-            guard !expanded.isEmpty else { return }
-            let targetURL: URL
-            if expanded.hasPrefix("/") {
-                targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
-            } else if currentURL.isFileURL {
-                targetURL = currentURL.appendingPathComponent(expanded).standardizedFileURL
-            } else {
-                targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
-            }
+        let isLocal =
+            currentURL.isFileURL
+            && !isExternalOrRemoteLocation
+            && !isReadOnlyArchive
+            && activeServerID == nil
+        let settings = AppState.shared.settings
+        guard
+            let route = PathBarCommandRouter.resolve(
+                rawInput: raw,
+                currentURL: currentURL,
+                activeServerID: activeServerID,
+                isLocalLocation: isLocal,
+                customEditorPath: settings.customEditorApp,
+                quickLaunchItems: settings.quickLaunchItems
+            )
+        else {
+            return
+        }
+
+        if let onCommandRoute {
+            onCommandRoute(route)
+        } else if case .navigate(let targetURL) = route {
             onNavigate?(targetURL)
         }
     }
@@ -342,7 +442,11 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         guard control === pathEditor else { return false }
         if commandSelector == #selector(NSResponder.insertTab(_:)) {
-            if let completed = PathBarView.completePathPrefix(pathEditor.stringValue) {
+            if let completed = PathBarView.completePathPrefix(
+                pathEditor.stringValue,
+                baseURL: currentURL,
+                quickLaunchItems: AppState.shared.settings.quickLaunchItems
+            ) {
                 pathEditor.stringValue = completed
                 if let editor = window?.fieldEditor(false, for: pathEditor) {
                     editor.selectedRange = NSRange(location: (completed as NSString).length, length: 0)
@@ -374,6 +478,9 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         if isEditingPath {
             return super.hitTest(point)
         }
+        if !gitStatusChip.isHidden && gitStatusChip.frame.contains(local) {
+            return gitStatusChip
+        }
         return self
     }
 
@@ -402,7 +509,14 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     public override func resetCursorRects() {
         super.resetCursorRects()
         if !isEditingPath && bounds.width > 0 && bounds.height > 0 {
-            addCursorRect(bounds, cursor: .iBeam)
+            if !gitStatusChip.isHidden && gitStatusChip.frame.width > 0 {
+                let editRect = NSRect(x: 0, y: 0, width: max(0, gitStatusChip.frame.minX - 4), height: bounds.height)
+                if editRect.width > 0 {
+                    addCursorRect(editRect, cursor: .iBeam)
+                }
+            } else {
+                addCursorRect(bounds, cursor: .iBeam)
+            }
         }
     }
 
@@ -423,7 +537,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     private func updateHoverState(for point: NSPoint) {
-        let nextHover = !isEditingPath && bounds.contains(point)
+        let overGitChip = !gitStatusChip.isHidden && gitStatusChip.frame.contains(point)
+        let nextHover = !isEditingPath && !overGitChip && bounds.contains(point)
         if isPathHovered != nextHover {
             isPathHovered = nextHover
             needsDisplay = true
@@ -439,6 +554,9 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
             isPathHovered = false
+            gitStatusTask?.cancel()
+            gitStatusTask = nil
+            gitPopoverPresenter.close()
             GotooTooltipController.shared.hide(for: self)
         }
     }
@@ -517,12 +635,33 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
         if isEditingPath {
             pathLabel.isHidden = true
+            gitStatusChip.isHidden = true
+            gitStatusChip.frame = .zero
             pathEditor.isHidden = false
             pathEditor.frame = NSRect(x: textX, y: 0, width: max(40, bounds.width - textX - rightPad), height: h)
         } else {
             pathEditor.isHidden = true
             pathLabel.isHidden = false
-            pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, bounds.width - textX - rightPad), height: h)
+            if gitStatus != nil && bounds.width >= 180 {
+                let maxChipW = min(148, floor((bounds.width - textX - rightPad) * 0.45))
+                let chipW = gitStatusChip.idealWidth(maxWidth: maxChipW)
+                if chipW > 0 {
+                    let chipH = min(20, max(16, h - 4))
+                    let chipY = floor((h - chipH) / 2)
+                    let chipX = bounds.width - rightPad - chipW
+                    gitStatusChip.isHidden = false
+                    gitStatusChip.frame = NSRect(x: chipX, y: chipY, width: chipW, height: chipH)
+                    pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, chipX - 6 - textX), height: h)
+                } else {
+                    gitStatusChip.isHidden = true
+                    gitStatusChip.frame = .zero
+                    pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, bounds.width - textX - rightPad), height: h)
+                }
+            } else {
+                gitStatusChip.isHidden = true
+                gitStatusChip.frame = .zero
+                pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, bounds.width - textX - rightPad), height: h)
+            }
         }
         window?.invalidateCursorRects(for: self)
     }
@@ -597,6 +736,15 @@ public final class StatusBarView: NSView {
 
     public var onNavigate: ((URL) -> Void)? {
         didSet { pathBarView.onNavigate = onNavigate }
+    }
+    public var onCommandRoute: ((PathBarCommandRoute) -> Void)? {
+        didSet { pathBarView.onCommandRoute = onCommandRoute }
+    }
+    public var onOpenGitTerminal: ((URL) -> Void)? {
+        didSet { pathBarView.onOpenGitTerminal = onOpenGitTerminal }
+    }
+    public var onCopyGitBranch: ((String) -> Void)? {
+        didSet { pathBarView.onCopyGitBranch = onCopyGitBranch }
     }
     public var onPathEditingEnded: (() -> Void)? {
         didSet { pathBarView.onPathEditingEnded = onPathEditingEnded }
@@ -828,6 +976,19 @@ public final class StatusBarView: NSView {
         pathBarView.isHidden = true
         pathBarView.onNavigate = { [weak self] url in
             self?.onNavigate?(url)
+        }
+        pathBarView.onCommandRoute = { [weak self] route in
+            if let onCommandRoute = self?.onCommandRoute {
+                onCommandRoute(route)
+            } else if case .navigate(let url) = route {
+                self?.onNavigate?(url)
+            }
+        }
+        pathBarView.onOpenGitTerminal = { [weak self] dir in
+            self?.onOpenGitTerminal?(dir)
+        }
+        pathBarView.onCopyGitBranch = { [weak self] branch in
+            self?.onCopyGitBranch?(branch)
         }
         pathBarView.onPathEditingEnded = { [weak self] in
             self?.onPathEditingEnded?()

@@ -22,8 +22,12 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public var onNavigate: ((URL) -> Void)?
+    public var onCommandRoute: ((PathBarCommandRoute) -> Void)?
+    public var onOpenGitTerminal: ((URL) -> Void)?
+    public var onCopyGitBranch: ((String) -> Void)?
     public var onSelectCloudFolder: ((UUID, String) -> Void)?
     public var onDropURLsToDirectory: (([URL], URL, Bool) -> Void)?
+    public var gitStatusService: GitRepositoryStatusService = .shared
 
     private var currentURL: URL?
     private var cloudAccountID: UUID?
@@ -36,6 +40,14 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     private let textField = NSTextField(frame: .zero)
     private let ellipsisButton = EllipsisSegmentButton()
     private let readOnlyArchiveBadge = NSTextField.gotooOpticallyCenteredLabel("只读归档", font: DesignTokens.fontMicro(10), alignment: .center)
+    private let gitStatusChip = GitStatusChipButton(frame: .zero)
+    private let gitPopoverPresenter = GitStatusPopoverPresenter()
+    private var gitStatusTask: Task<Void, Never>?
+    private var gitStatusToken: UInt64 = 0
+    public private(set) var gitStatus: GitRepositoryStatus?
+    public var isShowingGitStatusChip: Bool { !gitStatusChip.isHidden && gitStatus != nil }
+    public var gitStatusChipForTesting: GitStatusChipButton { gitStatusChip }
+    public var gitPopoverPresenterForTesting: GitStatusPopoverPresenter { gitPopoverPresenter }
     private var segmentViews: [NSView] = []
     private var truncatedAncestors: [AncestorItem] = []
     private var overflowAncestors: [AncestorItem] = []
@@ -62,6 +74,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         ellipsisButton.invalidateIntrinsicContentSize()
         ellipsisButton.needsDisplay = true
         readOnlyArchiveBadge.font = DesignTokens.typography(for: tier).microFont
+        gitStatusChip.typographyTier = tier
         for v in segmentViews {
             if let btn = v as? SegmentButton {
                 btn.typographyTier = tier
@@ -150,6 +163,20 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         readOnlyArchiveBadge.setAccessibilityLabel("只读归档")
         readOnlyArchiveBadge.toolTip = "当前正在只读浏览压缩包内容"
         addSubview(readOnlyArchiveBadge)
+
+        gitStatusChip.onClick = { [weak self] anchor in
+            self?.toggleGitStatusPopover(anchor: anchor)
+        }
+        addSubview(gitStatusChip)
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            gitStatusTask?.cancel()
+            gitStatusTask = nil
+            gitPopoverPresenter.close()
+        }
     }
 
     public override func layout() {
@@ -201,6 +228,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         cloudProvider: CloudProviderKind? = nil,
         cloudBreadcrumbs: [CloudBreadcrumb] = []
     ) {
+        let urlChanged = currentURL != url
         siblingMenuToken &+= 1
         siblingMenuTask?.cancel()
         siblingMenuTask = nil
@@ -208,17 +236,82 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         self.cloudAccountID = cloudAccountID
         self.cloudProvider = cloudProvider
         self.cloudBreadcrumbs = cloudBreadcrumbs
+        if urlChanged {
+            gitPopoverPresenter.close()
+        }
+        refreshGitStatus(url: url, cloudAccountID: cloudAccountID)
         if !isEditing {
             rebuildSegments()
         }
     }
 
+    public func setGitStatus(_ status: GitRepositoryStatus?) {
+        let changed = gitStatus != status
+        gitStatus = status
+        gitStatusChip.configure(with: status)
+        if status == nil {
+            gitPopoverPresenter.close()
+        }
+        if changed {
+            layoutSegments()
+            needsDisplay = true
+        }
+    }
+
+    private func refreshGitStatus(url: URL?, cloudAccountID: UUID?) {
+        gitStatusToken &+= 1
+        gitStatusTask?.cancel()
+        gitStatusTask = nil
+
+        guard
+            let url,
+            cloudAccountID == nil,
+            url.isFileURL,
+            CloudLocationURL.parse(url) == nil,
+            RemoteLocationURL.parse(url) == nil,
+            !ArchiveLocationURL.isArchiveURL(url),
+            GitRepositoryStatusService.discoverRepository(for: url) != nil
+        else {
+            setGitStatus(nil)
+            return
+        }
+
+        let token = gitStatusToken
+        let targetURL = url
+        let service = gitStatusService
+        gitStatusTask = Task { @MainActor [weak self] in
+            let resolved = await service.status(for: targetURL)
+            guard let self, !Task.isCancelled, self.gitStatusToken == token, self.currentURL == targetURL else {
+                return
+            }
+            self.setGitStatus(resolved)
+        }
+    }
+
+    public func toggleGitStatusPopover(anchor: NSView? = nil) {
+        guard let status = gitStatus else { return }
+        let targetAnchor = anchor ?? gitStatusChip
+        gitPopoverPresenter.toggle(
+            status: status,
+            relativeTo: targetAnchor,
+            preferredEdge: .minY,
+            onOpenInTerminal: { [weak self] repoRoot in
+                self?.onOpenGitTerminal?(repoRoot)
+            },
+            onCopyBranchName: { [weak self] branch in
+                self?.onCopyGitBranch?(branch)
+            }
+        )
+    }
+
     public func beginEditing() {
         isStartingEdit = true
         defer { isStartingEdit = false }
+        gitPopoverPresenter.close()
         isEditing = true
         scrollContainer.isHidden = true
         readOnlyArchiveBadge.isHidden = true
+        gitStatusChip.isHidden = true
         textField.isHidden = false
         if let url = currentURL, !url.isFileURL {
             textField.stringValue = url.absoluteString
@@ -256,7 +349,11 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         clearKeyboardFocusRing()
         let pt = convert(event.locationInWindow, from: nil)
         if !isEditing {
-            // 如果未点到具体路径段按钮，在本地路径下进入编辑态
+            // 如果未点到具体路径段按钮或 Git 状态芯片，在本地路径下进入编辑态
+            if !gitStatusChip.isHidden && gitStatusChip.frame.contains(pt) {
+                super.mouseDown(with: event)
+                return
+            }
             if !ellipsisButton.isHidden && ellipsisButton.superview === scrollContainer && ellipsisButton.frame.contains(pt) {
                 super.mouseDown(with: event)
                 return
@@ -288,20 +385,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
             let raw = textField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             endEditing()
-            if !raw.isEmpty {
-                if raw.hasPrefix("\(CloudLocationURL.scheme)://"), let cloudURL = URL(string: raw) {
-                    onNavigate?(cloudURL)
-                } else if raw.hasPrefix("\(RemoteLocationURL.scheme)://"), let remoteURL = URL(string: raw) {
-                    onNavigate?(remoteURL)
-                } else if raw.hasPrefix("\(ArchiveLocationURL.scheme)://"), let archiveURL = URL(string: raw) {
-                    onNavigate?(archiveURL)
-                } else {
-                    let expanded = (raw as NSString).expandingTildeInPath
-                    if !expanded.isEmpty {
-                        onNavigate?(URL(fileURLWithPath: expanded))
-                    }
-                }
-            }
+            submitEditedInput(raw)
             return true
         }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
@@ -311,6 +395,32 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         return false
     }
 
+    public func submitEditedInput(_ rawInput: String) {
+        let raw = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        let isLocal =
+            cloudAccountID == nil
+            && currentURL?.isFileURL == true
+            && currentURL.map { CloudLocationURL.parse($0) == nil && RemoteLocationURL.parse($0) == nil && !ArchiveLocationURL.isArchiveURL($0) } == true
+        let settings = AppState.shared.settings
+        guard
+            let route = PathBarCommandRouter.resolve(
+                rawInput: raw,
+                currentURL: currentURL,
+                isLocalLocation: isLocal,
+                customEditorPath: settings.customEditorApp,
+                quickLaunchItems: settings.quickLaunchItems
+            )
+        else {
+            return
+        }
+        if let onCommandRoute {
+            onCommandRoute(route)
+        } else if case .navigate(let targetURL) = route {
+            onNavigate?(targetURL)
+        }
+    }
+
     public func controlTextDidEndEditing(_ obj: Notification) {
         if isEditing && !isStartingEdit {
             endEditing()
@@ -318,10 +428,25 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public func completePathPrefix(_ input: String) -> String? {
-        Self.completePathPrefix(input)
+        Self.completePathPrefix(
+            input,
+            baseURL: currentURL,
+            quickLaunchItems: AppState.shared.settings.quickLaunchItems
+        )
     }
 
-    public static func completePathPrefix(_ input: String) -> String? {
+    public static func completePathPrefix(
+        _ input: String,
+        baseURL: URL? = nil,
+        quickLaunchItems: [QuickLaunchItem] = []
+    ) -> String? {
+        if let completedCommand = PathBarCommandRouter.completeCommandArgument(
+            in: input,
+            baseURL: baseURL,
+            quickLaunchItems: quickLaunchItems
+        ) {
+            return completedCommand
+        }
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let hadTilde = trimmed.hasPrefix("~")
@@ -687,6 +812,8 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         let rightMargin: CGFloat = 8
         var maxX = max(56, bounds.width - rightMargin)
         if !readOnlyArchiveBadge.isHidden {
+            gitStatusChip.isHidden = true
+            gitStatusChip.frame = .zero
             if bounds.width >= 200 {
                 let badgeFont = readOnlyArchiveBadge.font ?? DesignTokens.fontMicro(10)
                 let textW = ceil((readOnlyArchiveBadge.stringValue as NSString).size(withAttributes: [.font: badgeFont]).width)
@@ -700,6 +827,23 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             }
         } else {
             readOnlyArchiveBadge.frame = .zero
+            if !isEditing, gitStatus != nil, bounds.width >= 200 {
+                let maxChipW = min(148, floor((bounds.width - rightMargin) * 0.42))
+                let chipW = gitStatusChip.idealWidth(maxWidth: maxChipW)
+                if chipW > 0 {
+                    let chipH = min(20, max(16, bounds.height - 6))
+                    let chipX = max(56, bounds.width - rightMargin - chipW)
+                    gitStatusChip.isHidden = false
+                    gitStatusChip.frame = NSRect(x: chipX, y: floor((bounds.height - chipH) / 2), width: chipW, height: chipH)
+                    maxX = max(56, chipX - 6)
+                } else {
+                    gitStatusChip.isHidden = true
+                    gitStatusChip.frame = .zero
+                }
+            } else {
+                gitStatusChip.isHidden = true
+                gitStatusChip.frame = .zero
+            }
         }
         let leftPad: CGFloat = 4
         overflowAncestors.removeAll()
