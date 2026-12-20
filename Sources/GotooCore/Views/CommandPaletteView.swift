@@ -389,6 +389,16 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("视觉与重复文件去重…", "按文件内容精确去重，并对比相似图片", "square.on.square.dashed", sc(.aiDedupe), "aiDedupe"),
             ("AI 智能收件箱与自动规则…", "查看待审队列并管理自然语言监控规则", "tray.2.fill", sc(.aiAutoInbox), "aiInbox"),
             ("操作时间轴 (时间旅行撤销)…", "查看已持久化批次并一键整批回滚", "clock.arrow.2.circlepath", sc(.aiTimeline), "aiTimeline"),
+            (
+                GotooL10n.text("commandPalette.smartClean.title", defaultValue: "Smart Clean…"),
+                GotooL10n.text(
+                    "commandPalette.smartClean.subtitle",
+                    defaultValue: "Inspect disk usage and safely clear developer caches, old .dmg installers, and duplicates"
+                ),
+                "sparkles.rectangle.stack",
+                sc(.smartClean),
+                "smartClean"
+            ),
             ("切换多窗格布局", "在单窗格/双栏/三分屏/四分屏间循环切换", PaneLayout.quartered.symbol, sc(.cycleLayout), "cycleLayout"),
             ("切换活动窗格", "在多窗格间循环移动焦点", "arrow.right.square", sc(.cyclePane), "cyclePane"),
             ("交换双窗格目录", "互换左右/上下两侧窗格所在路径", "arrow.left.arrow.right.square", sc(.swapPanes), "swapPanes"),

@@ -3620,6 +3620,13 @@ public final class AppState {
                 ))
         }
         favChildren.append(SidebarNode(id: "loc-trash", kind: .trash, title: "废纸篓", iconName: "trash.fill", path: trashURL.path))
+        favChildren.append(
+            SidebarNode(
+                id: "loc-smart-clean",
+                kind: .smartClean,
+                title: GotooL10n.text("sidebar.smartClean", defaultValue: "Smart Clean"),
+                iconName: "sparkles.rectangle.stack"
+            ))
         favChildren = favChildren.filter {
             matches($0.title)
                 || ($0.path.map { matches(URL(fileURLWithPath: $0).lastPathComponent) } ?? false)

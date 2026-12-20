@@ -1086,6 +1086,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.tools.aiTimeline", defaultValue: "Action Timeline (Time-Travel Undo)…", comment: "AI timeline menu item"),
                 #selector(aiTimeline), key: "t", mods: [.command, .option], actionID: .aiTimeline))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.smartClean", defaultValue: "Smart Clean…", comment: "Smart Clean menu item"),
+                #selector(showSmartClean), key: "k", mods: [.command, .option], actionID: .smartClean))
         toolsMenu.addItem(.separator())
         toolsMenu.addItem(
             makeItem(
@@ -1771,6 +1775,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func aiDedupeStudio() { activeController?.toggleBottomAIPanel(.dedupe) }
     @objc private func aiAutoInbox() { activeController?.toggleBottomAIPanel(.inbox) }
     @objc private func aiTimeline() { activeController?.toggleBottomAIPanel(.timeline) }
+    @objc private func showSmartClean() { activeController?.showSmartClean() }
     @objc private func saveWorkspace() { activeController?.promptSaveWorkspace() }
     @objc private func saveTabGroup() { activeController?.promptSaveTabGroup() }
 

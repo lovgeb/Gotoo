@@ -95,6 +95,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case aiDedupe
     case aiAutoInbox
     case aiTimeline
+    case smartClean
 }
 
 /// 快捷键预设方案（Gotoo 默认 vs Finder 兼容）。
@@ -747,6 +748,12 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.commandPalette", defaultValue: "Command Palette (Omnibar)"),
             category: catNavigation,
             defaultBinding: KeyBinding(key: "k", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .smartClean,
+            title: GotooL10n.text("shortcuts.action.smartClean", defaultValue: "Smart Clean"),
+            category: catTools,
+            defaultBinding: KeyBinding(key: "k", modifiers: [.command, .option])
         ),
         ShortcutDescriptor(
             action: .showTasks,

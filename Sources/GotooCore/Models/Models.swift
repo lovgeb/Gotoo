@@ -1894,6 +1894,7 @@ public enum SidebarItemKind: String, Codable, Sendable {
     case aiInbox
     case aiDedupe
     case aiTimeline
+    case smartClean
 }
 
 /// 远程服务器或云端账号的连接健康状态，用于侧栏状态徽标与低打扰异常提示。
