@@ -1,0 +1,424 @@
+import Foundation
+
+/// Resolved action produced by `PathBarCommandRouter` when the user submits input in the path bar.
+public enum PathBarCommandRoute: Equatable, Sendable {
+    case navigate(URL)
+    case openTerminal(targetDirectory: URL)
+    case openEditor(command: String, editorName: String, appPath: String, targetURL: URL)
+    case launchQuickLaunchItem(item: QuickLaunchItem, targetDirectory: URL)
+    case error(message: String)
+}
+
+/// Shared path-bar command parser, router, and command-prefix Tab completion helper
+/// used by both `StatusBarPathView` and `PathBarView`.
+public enum PathBarCommandRouter {
+
+    private struct BuiltInEditorSpec: Sendable {
+        let command: String
+        let displayName: String
+        let appBundleNames: [String]
+    }
+
+    private static let builtInEditors: [BuiltInEditorSpec] = [
+        BuiltInEditorSpec(
+            command: "code",
+            displayName: "Visual Studio Code",
+            appBundleNames: ["visual studio code.app", "visual studio code - insiders.app"]
+        ),
+        BuiltInEditorSpec(
+            command: "cursor",
+            displayName: "Cursor",
+            appBundleNames: ["cursor.app"]
+        ),
+        BuiltInEditorSpec(
+            command: "zed",
+            displayName: "Zed",
+            appBundleNames: ["zed.app", "zed preview.app"]
+        ),
+        BuiltInEditorSpec(
+            command: "xed",
+            displayName: "Xcode",
+            appBundleNames: ["xcode.app"]
+        ),
+        BuiltInEditorSpec(
+            command: "subl",
+            displayName: "Sublime Text",
+            appBundleNames: ["sublime text.app"]
+        ),
+    ]
+
+    /// Resolves path-bar Return input into either a tool command route, a navigation URL, or a user-facing error.
+    public static func resolve(
+        rawInput: String,
+        currentURL: URL?,
+        activeServerID: UUID? = nil,
+        isLocalLocation: Bool? = nil,
+        installedEditors: [(name: String, path: String)]? = nil,
+        customEditorPath: String? = nil,
+        quickLaunchItems: [QuickLaunchItem] = [],
+        itemExists: ((URL) -> (exists: Bool, isDirectory: Bool))? = nil
+    ) -> PathBarCommandRoute? {
+        let raw = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+
+        if raw.hasPrefix("\(CloudLocationURL.scheme)://"), let cloudURL = URL(string: raw) {
+            return .navigate(cloudURL)
+        }
+        if raw.hasPrefix("\(RemoteLocationURL.scheme)://"), let remoteURL = URL(string: raw) {
+            return .navigate(remoteURL)
+        }
+        if raw.hasPrefix("\(ArchiveLocationURL.scheme)://"), let archiveURL = URL(string: raw) {
+            return .navigate(archiveURL)
+        }
+        if let serverID = activeServerID, raw.hasPrefix("/") {
+            return .navigate(RemoteLocationURL.make(serverID: serverID, remotePath: raw))
+        }
+
+        let localAvailable: Bool
+        if let isLocalLocation {
+            localAvailable = isLocalLocation && (currentURL?.isFileURL == true)
+        } else {
+            localAvailable =
+                activeServerID == nil
+                && currentURL?.isFileURL == true
+                && currentURL.map { CloudLocationURL.parse($0) == nil && RemoteLocationURL.parse($0) == nil && !ArchiveLocationURL.isArchiveURL($0) } == true
+        }
+
+        let probeExists: (URL) -> (exists: Bool, isDirectory: Bool) =
+            itemExists ?? { url in
+                var isDir: ObjCBool = false
+                let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+                return (exists, isDir.boolValue)
+            }
+
+        // Explicit paths (absolute, home-relative, dot-relative) always navigate directly.
+        if isExplicitPathExpression(raw) {
+            return resolveAsNavigationURL(raw, currentURL: currentURL, isLocalLocation: localAvailable)
+        }
+
+        let (commandToken, argumentPart) = splitCommandAndArgument(raw)
+        let normalizedCommand = commandToken.lowercased()
+
+        let isTerminalCommand = normalizedCommand == "terminal"
+        let matchedBuiltInEditor = builtInEditors.first(where: { $0.command == normalizedCommand })
+        let matchedQuickLaunchItem = quickLaunchItems.first { item in
+            item.isEnabled && item.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedCommand
+        }
+
+        let isRecognizedCommand = isTerminalCommand || matchedBuiltInEditor != nil || matchedQuickLaunchItem != nil
+        if !isRecognizedCommand {
+            return resolveAsNavigationURL(raw, currentURL: currentURL, isLocalLocation: localAvailable)
+        }
+
+        // Disambiguation: when no explicit target argument is provided and a child directory
+        // with the exact same name exists in the current local folder, navigate to that directory.
+        if argumentPart == nil, localAvailable, let baseURL = currentURL {
+            let candidateChild = baseURL.appendingPathComponent(raw).standardizedFileURL
+            let childCheck = probeExists(candidateChild)
+            if childCheck.exists && childCheck.isDirectory {
+                return .navigate(candidateChild)
+            }
+        }
+
+        guard localAvailable, let baseURL = currentURL else {
+            return .error(
+                message: GotooL10n.text(
+                    "pathbar.command.localOnly",
+                    defaultValue: "Path-bar commands can only run in a local folder"
+                )
+            )
+        }
+
+        let targetURL = resolveTargetURL(argument: argumentPart, relativeTo: baseURL)
+        let targetCheck = probeExists(targetURL)
+
+        if isTerminalCommand {
+            guard targetCheck.exists && targetCheck.isDirectory else {
+                return .error(
+                    message: String(
+                        format: GotooL10n.text(
+                            "pathbar.command.directoryNotFound",
+                            defaultValue: "Folder not found: %@"
+                        ),
+                        argumentPart ?? targetURL.path
+                    )
+                )
+            }
+            return .openTerminal(targetDirectory: targetURL)
+        }
+
+        if let editorSpec = matchedBuiltInEditor {
+            guard targetCheck.exists else {
+                return .error(
+                    message: String(
+                        format: GotooL10n.text(
+                            "pathbar.command.targetNotFound",
+                            defaultValue: "Path not found: %@"
+                        ),
+                        argumentPart ?? targetURL.path
+                    )
+                )
+            }
+
+            let editors = installedEditors ?? QuickLaunchService.detectInstalledEditors(including: customEditorPath)
+            guard let matched = matchInstalledEditor(spec: editorSpec, installedEditors: editors) else {
+                return .error(
+                    message: String(
+                        format: GotooL10n.text(
+                            "pathbar.command.editorNotInstalled",
+                            defaultValue: "%@ is not installed"
+                        ),
+                        editorSpec.displayName
+                    )
+                )
+            }
+            return .openEditor(
+                command: editorSpec.command,
+                editorName: matched.name,
+                appPath: matched.path,
+                targetURL: targetURL
+            )
+        }
+
+        if let quickItem = matchedQuickLaunchItem {
+            guard targetCheck.exists && targetCheck.isDirectory else {
+                return .error(
+                    message: String(
+                        format: GotooL10n.text(
+                            "pathbar.command.directoryNotFound",
+                            defaultValue: "Folder not found: %@"
+                        ),
+                        argumentPart ?? targetURL.path
+                    )
+                )
+            }
+            return .launchQuickLaunchItem(item: quickItem, targetDirectory: targetURL)
+        }
+
+        return resolveAsNavigationURL(raw, currentURL: currentURL, isLocalLocation: localAvailable)
+    }
+
+    /// Returns `true` if `token` is a recognized built-in command or enabled `QuickLaunchItem` name.
+    public static func isRecognizedCommandName(
+        _ token: String,
+        quickLaunchItems: [QuickLaunchItem] = []
+    ) -> Bool {
+        let lower = token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        if lower == "terminal" { return true }
+        if builtInEditors.contains(where: { $0.command == lower }) { return true }
+        return quickLaunchItems.contains { item in
+            item.isEnabled && item.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower
+        }
+    }
+
+    /// Completes a relative child directory after a recognized command prefix (for example `zed Sou` -> `zed Sources/`).
+    public static func completeCommandArgument(
+        in input: String,
+        baseURL: URL?,
+        quickLaunchItems: [QuickLaunchItem] = []
+    ) -> String? {
+        guard let baseURL, baseURL.isFileURL else { return nil }
+        let leadingTrimmed = input.drop(while: { $0.isWhitespace })
+        guard let firstSpace = leadingTrimmed.firstIndex(where: { $0.isWhitespace }) else {
+            return nil
+        }
+
+        let commandToken = String(leadingTrimmed[..<firstSpace])
+        guard isRecognizedCommandName(commandToken, quickLaunchItems: quickLaunchItems) else {
+            return nil
+        }
+
+        let argSubstring = leadingTrimmed[firstSpace...].drop(while: { $0.isWhitespace })
+        let rawArg = String(argSubstring)
+
+        // If the user typed an absolute or home-relative argument, complete directly without MainActor hop.
+        if rawArg.hasPrefix("/") || rawArg.hasPrefix("~") {
+            guard let completedPath = completeAbsoluteOrHomePathPrefix(rawArg) else { return nil }
+            return "\(commandToken) \(completedPath)"
+        }
+
+        let fm = FileManager.default
+        let searchDir: URL
+        let prefix: String
+        let relativeParent: String
+
+        if rawArg.isEmpty {
+            searchDir = baseURL.standardizedFileURL
+            prefix = ""
+            relativeParent = ""
+        } else if rawArg.hasSuffix("/") {
+            searchDir = baseURL.appendingPathComponent(rawArg).standardizedFileURL
+            prefix = ""
+            relativeParent = rawArg
+        } else {
+            let nsArg = rawArg as NSString
+            let parent = nsArg.deletingLastPathComponent
+            let last = nsArg.lastPathComponent
+            if parent.isEmpty || parent == "." {
+                searchDir = baseURL.standardizedFileURL
+                relativeParent = ""
+            } else {
+                searchDir = baseURL.appendingPathComponent(parent).standardizedFileURL
+                relativeParent = parent.hasSuffix("/") ? parent : parent + "/"
+            }
+            prefix = last
+        }
+
+        let candidates =
+            (try? fm.contentsOfDirectory(
+                at: searchDir,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ))?.filter { url in
+                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                guard isDir else { return false }
+                if prefix.isEmpty { return true }
+                return url.lastPathComponent.lowercased().hasPrefix(prefix.lowercased())
+            }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending } ?? []
+
+        guard !candidates.isEmpty else { return nil }
+        let names = candidates.map(\.lastPathComponent)
+        let common = longestCommonPrefix(names)
+        guard !common.isEmpty else { return nil }
+
+        var completedArg = relativeParent + common
+        if candidates.count == 1 && !completedArg.hasSuffix("/") {
+            completedArg += "/"
+        }
+        return "\(commandToken) \(completedArg)"
+    }
+
+    // MARK: - Helpers
+
+    private static func isExplicitPathExpression(_ raw: String) -> Bool {
+        raw.hasPrefix("/")
+            || raw.hasPrefix("~")
+            || raw == "."
+            || raw == ".."
+            || raw.hasPrefix("./")
+            || raw.hasPrefix("../")
+    }
+
+    private static func splitCommandAndArgument(_ raw: String) -> (command: String, argument: String?) {
+        guard let spaceIdx = raw.firstIndex(where: { $0.isWhitespace }) else {
+            return (raw, nil)
+        }
+        let cmd = String(raw[..<spaceIdx])
+        let arg = raw[spaceIdx...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return (cmd, arg.isEmpty ? nil : unquoteArgument(arg))
+    }
+
+    private static func unquoteArgument(_ raw: String) -> String {
+        guard raw.count >= 2 else { return raw }
+        if (raw.first == "\"" && raw.last == "\"") || (raw.first == "'" && raw.last == "'") {
+            return String(raw.dropFirst().dropLast())
+        }
+        return raw
+    }
+
+    private static func resolveTargetURL(argument: String?, relativeTo baseURL: URL) -> URL {
+        guard let argument, !argument.isEmpty, argument != "." else {
+            return baseURL.standardizedFileURL
+        }
+        let expanded = (argument as NSString).expandingTildeInPath
+        if expanded.hasPrefix("/") {
+            return URL(fileURLWithPath: expanded).standardizedFileURL
+        }
+        return baseURL.appendingPathComponent(expanded).standardizedFileURL
+    }
+
+    private static func resolveAsNavigationURL(
+        _ raw: String,
+        currentURL: URL?,
+        isLocalLocation: Bool
+    ) -> PathBarCommandRoute? {
+        let expanded = (raw as NSString).expandingTildeInPath
+        guard !expanded.isEmpty else { return nil }
+        let targetURL: URL
+        if expanded.hasPrefix("/") {
+            targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
+        } else if isLocalLocation, let baseURL = currentURL {
+            targetURL = baseURL.appendingPathComponent(expanded).standardizedFileURL
+        } else {
+            targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
+        }
+        return .navigate(targetURL)
+    }
+
+    private static func matchInstalledEditor(
+        spec: BuiltInEditorSpec,
+        installedEditors: [(name: String, path: String)]
+    ) -> (name: String, path: String)? {
+        for editor in installedEditors {
+            let bundleFileName = URL(fileURLWithPath: editor.path).lastPathComponent.lowercased()
+            if spec.appBundleNames.contains(bundleFileName) {
+                return editor
+            }
+            if editor.name.lowercased() == spec.displayName.lowercased() {
+                return editor
+            }
+        }
+        return nil
+    }
+
+    private static func completeAbsoluteOrHomePathPrefix(_ input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let hadTilde = trimmed.hasPrefix("~")
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        let fm = FileManager.default
+
+        let searchDir: URL
+        let prefix: String
+        if expanded.hasSuffix("/") {
+            searchDir = URL(fileURLWithPath: expanded)
+            prefix = ""
+        } else {
+            let url = URL(fileURLWithPath: expanded)
+            searchDir = url.deletingLastPathComponent()
+            prefix = url.lastPathComponent
+        }
+
+        let candidates =
+            (try? fm.contentsOfDirectory(
+                at: searchDir,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ))?.filter { url in
+                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                guard isDir else { return false }
+                if prefix.isEmpty { return true }
+                return url.lastPathComponent.lowercased().hasPrefix(prefix.lowercased())
+            }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending } ?? []
+
+        guard !candidates.isEmpty else { return nil }
+        let matchedNames = candidates.map(\.lastPathComponent)
+        let common = longestCommonPrefix(matchedNames)
+        guard !common.isEmpty else { return nil }
+
+        let targetURL = searchDir.appendingPathComponent(common)
+        var outPath = targetURL.path
+        if candidates.count == 1 && !outPath.hasSuffix("/") {
+            outPath += "/"
+        }
+        if hadTilde {
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            if outPath.hasPrefix(home) {
+                outPath = "~" + String(outPath.dropFirst(home.count))
+            }
+        }
+        return outPath
+    }
+
+    private static func longestCommonPrefix(_ strings: [String]) -> String {
+        guard let first = strings.first else { return "" }
+        var prefix = first
+        for s in strings.dropFirst() {
+            while !s.lowercased().hasPrefix(prefix.lowercased()) && !prefix.isEmpty {
+                prefix.removeLast()
+            }
+        }
+        return prefix
+    }
+}
