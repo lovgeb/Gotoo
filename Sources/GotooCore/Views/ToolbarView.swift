@@ -73,69 +73,30 @@ public final class ToolbarView: NSView {
     public var onSelectThemePreset: ((ThemePreset) -> Void)?
 
     private let navGroupBg = BackgroundView(frame: .zero)
-    private let backBtn = IconToolButton(
-        symbol: "chevron.left",
-        tooltip: GotooL10n.text("toolbar.backInitialTooltip", defaultValue: "Back (⌘[)")
-    )
-    private let forwardBtn = IconToolButton(
-        symbol: "chevron.right",
-        tooltip: GotooL10n.text("toolbar.forwardInitialTooltip", defaultValue: "Forward (⌘])")
-    )
-    private let upBtn = IconToolButton(
-        symbol: "arrow.up",
-        tooltip: GotooL10n.text("toolbar.upInitialTooltip", defaultValue: "Enclosing Folder (⌘↑)")
-    )
+    private let backBtn = IconToolButton(symbol: "chevron.left", tooltip: "后退 (⌘[)")
+    private let forwardBtn = IconToolButton(symbol: "chevron.right", tooltip: "前进 (⌘])")
+    private let upBtn = IconToolButton(symbol: "arrow.up", tooltip: "上一级 (⌘↑)")
     private let navSep1 = HairlineView(frame: .zero)
     private let navSep2 = HairlineView(frame: .zero)
 
     private let viewModeSeg = GotooSegmentedPill(frame: .zero)
-    private let viewModeCompactBtn = IconToolButton(
-        symbol: "list.bullet",
-        tooltip: GotooL10n.text("toolbar.view", defaultValue: "View")
-    )
+    private let viewModeCompactBtn = IconToolButton(symbol: "list.bullet", tooltip: "视图")
 
-    private let sortBtn = IconToolButton(
-        symbol: "arrow.up.arrow.down",
-        tooltip: GotooL10n.text("toolbar.sort", defaultValue: "Sort")
-    )
+    private let sortBtn = IconToolButton(symbol: "arrow.up.arrow.down", tooltip: "排序")
     private let groupSep1 = HairlineView(frame: .zero)
-    private let layoutBtn = IconToolButton(
-        symbol: PaneLayout.vertical.symbol,
-        tooltip: GotooL10n.text("toolbar.layoutInitialTooltip", defaultValue: "Pane Layout (⌘D)")
-    )
-    private let syncBtn = IconToolButton(
-        symbol: "arrow.left.arrow.right",
-        tooltip: GotooL10n.text("toolbar.syncBrowsingInitialTooltip", defaultValue: "Sync Browsing (⌥⌘D)")
-    )
-    private let stashBtn = IconToolButton(
-        symbol: "tray.and.arrow.down",
-        tooltip: GotooL10n.text("toolbar.stashInitialTooltip", defaultValue: "File Stash (⇧⌘S)")
-    )
+    private let layoutBtn = IconToolButton(symbol: PaneLayout.vertical.symbol, tooltip: "窗格布局 (⌘D)")
+    private let syncBtn = IconToolButton(symbol: "arrow.left.arrow.right", tooltip: "同步浏览 (⌥⌘D)")
+    private let stashBtn = IconToolButton(symbol: "tray.and.arrow.down", tooltip: "暂存架 (⇧⌘S)")
     private let shareBtn = IconToolButton(
         symbol: "square.and.arrow.up",
         tooltip: GotooL10n.text("toolbar.share", defaultValue: "Share")
     )
-    private let appearanceBtn = IconToolButton(
-        symbol: "moon",
-        tooltip: GotooL10n.text("toolbar.darkMode", defaultValue: "Dark Mode")
-    )
-    private let overflowBtn = IconToolButton(
-        symbol: "ellipsis",
-        tooltip: GotooL10n.text("toolbar.moreTools", defaultValue: "More Tools")
-    )
+    private let appearanceBtn = IconToolButton(symbol: "moon", tooltip: "深色模式")
+    private let overflowBtn = IconToolButton(symbol: "ellipsis", tooltip: "更多工具")
     private let groupSep2 = HairlineView(frame: .zero)
-    private let pluginBtn = IconToolButton(
-        symbol: "puzzlepiece.extension",
-        tooltip: GotooL10n.text("toolbar.rightPluginInitialTooltip", defaultValue: "Right Panel Plugin (⌥⌘P)")
-    )
-    private let terminalBtn = IconToolButton(
-        symbol: "terminal",
-        tooltip: GotooL10n.text("toolbar.embeddedTerminalInitialTooltip", defaultValue: "Built-in Terminal (⌃`)")
-    )
-    private let previewBtn = IconToolButton(
-        symbol: "sidebar.right",
-        tooltip: GotooL10n.text("toolbar.inspectorInitialTooltip", defaultValue: "Inspector (⇧⌘P)")
-    )
+    private let pluginBtn = IconToolButton(symbol: "puzzlepiece.extension", tooltip: "右栏插件 (⌥⌘P)")
+    private let terminalBtn = IconToolButton(symbol: "terminal", tooltip: "内置终端 (⌃`)")
+    private let previewBtn = IconToolButton(symbol: "sidebar.right", tooltip: "检查器 (⇧⌘P)")
 
     private let neuralPulse = NeuralHairlinePulseView(frame: .zero)
     private var currentViewMode: ViewMode = .list
@@ -151,7 +112,7 @@ public final class ToolbarView: NSView {
     private var currentStashCount: Int = 0
     private var canShareSelection: Bool = false
     private var currentSyncBrowsing: Bool = false
-    private var lastSortSummary: String = GotooL10n.text("toolbar.defaultSortSummary", defaultValue: "Name ↑")
+    private var lastSortSummary: String = "名称 ↑"
     private var customLeadingInset: CGFloat?
     private var columnSplitMetrics: ColumnBarSplitMetrics?
     public private(set) var typographyTier: TypographyTier = .standard
@@ -408,54 +369,21 @@ public final class ToolbarView: NSView {
     }
 
     public func refreshShortcutTooltips() {
-        backBtn.toolTip = GotooTooltipController.tooltipText(
-            GotooL10n.text("toolbar.back", defaultValue: "Back"),
-            action: .goBack
-        )
-        forwardBtn.toolTip = GotooTooltipController.tooltipText(
-            GotooL10n.text("toolbar.forward", defaultValue: "Forward"),
-            action: .goForward
-        )
-        upBtn.toolTip = GotooTooltipController.tooltipText(
-            GotooL10n.text("toolbar.up", defaultValue: "Enclosing Folder"),
-            action: .goUp
-        )
+        backBtn.toolTip = GotooTooltipController.tooltipText("后退", action: .goBack)
+        forwardBtn.toolTip = GotooTooltipController.tooltipText("前进", action: .goForward)
+        upBtn.toolTip = GotooTooltipController.tooltipText("上一级", action: .goUp)
         viewModeSeg.configure(
             items: ViewMode.allCases.map {
                 GotooSegmentedPill.Item(symbol: $0.symbol, tooltip: $0.liveToolTip())
             })
         viewModeSeg.selectedIndex = ViewMode.allCases.firstIndex(of: currentViewMode) ?? 0
-        viewModeCompactBtn.toolTip = GotooTooltipController.tooltipText(
-            String(
-                format: GotooL10n.text("toolbar.viewFormat", defaultValue: "View: %@"),
-                currentViewMode.localizedTitle
-            ),
-            action: currentViewMode.shortcutActionID
-        )
-        sortBtn.toolTip = GotooTooltipController.tooltipText(
-            String(
-                format: GotooL10n.text("toolbar.sortFormat", defaultValue: "Sort: %@"),
-                lastSortSummary
-            ),
-            action: .toggleSortDirection
-        )
-        layoutBtn.toolTip = GotooTooltipController.tooltipText(
-            GotooL10n.text("toolbar.layout", defaultValue: "Pane Layout"),
-            action: .cycleLayout
-        )
-        syncBtn.toolTip = GotooTooltipController.tooltipText(
-            GotooL10n.text("toolbar.syncBrowsing", defaultValue: "Sync Browsing"),
-            action: .toggleSyncBrowsing
-        )
-        stashBtn.toolTip = GotooTooltipController.tooltipText(
-            GotooL10n.text("toolbar.stash", defaultValue: "File Stash"),
-            action: .toggleStash
-        )
+        viewModeCompactBtn.toolTip = GotooTooltipController.tooltipText("视图：\(currentViewMode.localizedTitle)", action: currentViewMode.shortcutActionID)
+        sortBtn.toolTip = GotooTooltipController.tooltipText("排序：\(lastSortSummary)", action: .toggleSortDirection)
+        layoutBtn.toolTip = GotooTooltipController.tooltipText("窗格布局", action: .cycleLayout)
+        syncBtn.toolTip = GotooTooltipController.tooltipText("同步浏览", action: .toggleSyncBrowsing)
+        stashBtn.toolTip = GotooTooltipController.tooltipText("暂存架", action: .toggleStash)
         shareBtn.toolTip = GotooL10n.text("toolbar.share", defaultValue: "Share")
-        previewBtn.toolTip = GotooTooltipController.tooltipText(
-            GotooL10n.text("toolbar.inspector", defaultValue: "Inspector"),
-            action: .togglePreview
-        )
+        previewBtn.toolTip = GotooTooltipController.tooltipText("检查器", action: .togglePreview)
         updateAppearanceButton()
         updatePluginButtonPresentation()
         updateTerminalTooltip()
@@ -471,31 +399,12 @@ public final class ToolbarView: NSView {
             pluginBtn.symbolName = primary.resolvedSymbolName
             let label =
                 unreadCount > 0
-                ? (summary.map { "\(primary.localizedName) · \($0)" }
-                    ?? String(
-                        format: GotooL10n.text(
-                            "toolbar.rightPluginUnreadFormat",
-                            defaultValue: "%@ (%d unread reminders)"
-                        ),
-                        primary.localizedName,
-                        unreadCount
-                    ))
+                ? (summary.map { "\(primary.localizedName) · \($0)" } ?? "\(primary.localizedName)（\(unreadCount) 条未读提醒）")
                 : primary.localizedName
             pluginBtn.toolTip = GotooTooltipController.tooltipText(label, action: .toggleRightPlugin)
         } else {
             pluginBtn.symbolName = PluginManifest.defaultSymbolName
-            let defaultTitle = GotooL10n.text("toolbar.rightPlugin", defaultValue: "Right Panel Plugin")
-            let label =
-                unreadCount > 0
-                ? String(
-                    format: GotooL10n.text(
-                        "toolbar.rightPluginUnreadFormat",
-                        defaultValue: "%@ (%d unread reminders)"
-                    ),
-                    defaultTitle,
-                    unreadCount
-                )
-                : defaultTitle
+            let label = unreadCount > 0 ? "右栏插件（\(unreadCount) 条未读提醒）" : "右栏插件"
             pluginBtn.toolTip = GotooTooltipController.tooltipText(label, action: .toggleRightPlugin)
         }
     }
@@ -506,24 +415,17 @@ public final class ToolbarView: NSView {
         let baseLabel: String
         switch settings.terminalLaunchMode {
         case .embedded:
-            let embeddedTitle = GotooL10n.text("toolbar.embeddedTerminal", defaultValue: "Built-in Terminal")
             if state.unreadSSHAlertCount > 0, let alert = state.latestSSHAlertSummary, !alert.isEmpty {
-                baseLabel = "\(embeddedTitle) · \(alert)"
+                baseLabel = "内置终端 · \(alert)"
             } else if state.activeSSHSessionCount > 0 {
-                baseLabel = String(
-                    format: GotooL10n.text(
-                        "toolbar.embeddedTerminalActiveSSH",
-                        defaultValue: "Built-in Terminal (%d active SSH sessions)"
-                    ),
-                    state.activeSSHSessionCount
-                )
+                baseLabel = "内置终端（\(state.activeSSHSessionCount) 个 SSH 会话活跃）"
             } else {
-                baseLabel = embeddedTitle
+                baseLabel = "内置终端"
             }
         case .externalApp:
             baseLabel = TerminalService.displayNameForApp(at: settings.customTerminalApp)
         case .customCommand:
-            baseLabel = GotooL10n.text("toolbar.customTerminal", defaultValue: "Custom Terminal")
+            baseLabel = "自定义终端"
         }
         terminalBtn.toolTip = GotooTooltipController.tooltipText(baseLabel, action: .openTerminal)
     }
@@ -944,13 +846,7 @@ public final class ToolbarView: NSView {
             viewModeSeg.selectedIndex = ViewMode.allCases.firstIndex(of: pane.viewMode) ?? 0
             currentViewMode = pane.viewMode
             viewModeCompactBtn.symbolName = pane.viewMode.symbol
-            viewModeCompactBtn.toolTip = GotooTooltipController.tooltipText(
-                String(
-                    format: GotooL10n.text("toolbar.viewFormat", defaultValue: "View: %@"),
-                    pane.viewMode.localizedTitle
-                ),
-                action: pane.viewMode.shortcutActionID
-            )
+            viewModeCompactBtn.toolTip = GotooTooltipController.tooltipText("视图：\(pane.viewMode.localizedTitle)", action: pane.viewMode.shortcutActionID)
             backBtn.isEnabled = pane.canGoBack
             forwardBtn.isEnabled = pane.canGoForward
             if pane.activeCloudAccountID != nil {
@@ -967,13 +863,7 @@ public final class ToolbarView: NSView {
             let dirArrow = pane.sortAscending ? "↑" : "↓"
             let grpHint = pane.groupBy == .none ? "" : " · \(pane.groupBy.localizedTitle)"
             lastSortSummary = "\(pane.sortKey.localizedTitle) \(dirArrow)\(grpHint)"
-            sortBtn.toolTip = GotooTooltipController.tooltipText(
-                String(
-                    format: GotooL10n.text("toolbar.sortFormat", defaultValue: "Sort: %@"),
-                    lastSortSummary
-                ),
-                action: .toggleSortDirection
-            )
+            sortBtn.toolTip = GotooTooltipController.tooltipText("排序：\(lastSortSummary)", action: .toggleSortDirection)
             sortBtn.isToggledOn = (pane.groupBy != .none)
         }
         isSidebarVisible = sidebarVisible
@@ -1058,7 +948,7 @@ public final class ToolbarView: NSView {
             },
             HoverMenuActionItem(
                 id: "sort-reverse",
-                title: GotooL10n.text("toolbar.sort.reverseDirection", defaultValue: "Reverse Sort Direction"),
+                title: "反转排序方向",
                 symbol: "arrow.up.arrow.down",
                 shortcut: shortcutDisplay(.toggleSortDirection)
             ) { [weak self] in
@@ -1095,7 +985,7 @@ public final class ToolbarView: NSView {
         let ruleItems: [HoverMenuActionItem] = [
             HoverMenuActionItem(
                 id: "sort-remember-folder",
-                title: GotooL10n.text("toolbar.sort.rememberFolder", defaultValue: "Remember Sort per Folder"),
+                title: "按文件夹记住排序",
                 symbol: "folder.badge.gearshape",
                 isToggledOn: settings.rememberFolderSort,
                 showsCheckmark: true
@@ -1104,14 +994,14 @@ public final class ToolbarView: NSView {
             },
             HoverMenuActionItem(
                 id: "sort-save-default",
-                title: GotooL10n.text("toolbar.sort.saveAsDefault", defaultValue: "Use Current Sort as Default"),
+                title: "将当前排序设为全局默认",
                 symbol: "square.and.arrow.down"
             ) { [weak self] in
                 self?.onSaveCurrentSortAsDefault?()
             },
             HoverMenuActionItem(
                 id: "sort-reset-folder",
-                title: GotooL10n.text("toolbar.sort.resetFolder", defaultValue: "Reset Folder to Default Sort"),
+                title: "恢复此目录为默认排序",
                 symbol: "arrow.uturn.backward",
                 isEnabled: canResetFolderSort
             ) { [weak self] in
@@ -1121,26 +1011,11 @@ public final class ToolbarView: NSView {
 
         return HoverActionMenuController(
             sections: [
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.sort.section.sortBy", defaultValue: "Sort By"),
-                    items: sortItems
-                ),
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.sort.section.direction", defaultValue: "Sort Direction"),
-                    items: dirItems
-                ),
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.sort.section.groupBy", defaultValue: "Group By"),
-                    items: groupItems
-                ),
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.sort.section.folderPlacement", defaultValue: "Folder Placement"),
-                    items: placeItems
-                ),
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.sort.section.folderRules", defaultValue: "Folder Rules"),
-                    items: ruleItems
-                ),
+                HoverMenuActionSection(title: "排序依据", items: sortItems),
+                HoverMenuActionSection(title: "排序方向", items: dirItems),
+                HoverMenuActionSection(title: "分组显示", items: groupItems),
+                HoverMenuActionSection(title: "文件夹位置", items: placeItems),
+                HoverMenuActionSection(title: "目录规则", items: ruleItems),
             ],
             width: 274,
             onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }
@@ -1175,7 +1050,7 @@ public final class ToolbarView: NSView {
         let cycleSection = [
             HoverMenuActionItem(
                 id: "layout-cycle",
-                title: GotooL10n.text("toolbar.layout.cycleNext", defaultValue: "Cycle Next Pane Layout"),
+                title: "切换下一窗格布局",
                 symbol: "arrow.triangle.2.circlepath",
                 shortcut: shortcutDisplay(.cycleLayout)
             ) { [weak self] in
@@ -1192,14 +1067,14 @@ public final class ToolbarView: NSView {
         var sidebarWidthItems: [HoverMenuActionItem] = [
             HoverMenuActionItem(
                 id: "sidebar-width-narrow",
-                title: GotooL10n.text("toolbar.layout.narrowSidebar", defaultValue: "Narrow Sidebar (-40pt)"),
+                title: "收窄侧栏 (-40pt)",
                 symbol: "sidebar.left"
             ) { [weak self] in
                 self?.onStepSidebarWidth?(-40)
             },
             HoverMenuActionItem(
                 id: "sidebar-width-widen",
-                title: GotooL10n.text("toolbar.layout.widenSidebar", defaultValue: "Widen Sidebar (+40pt)"),
+                title: "加宽侧栏 (+40pt)",
                 symbol: "sidebar.left"
             ) { [weak self] in
                 self?.onStepSidebarWidth?(40)
@@ -1209,10 +1084,7 @@ public final class ToolbarView: NSView {
             sidebarWidthItems.append(
                 HoverMenuActionItem(
                     id: "sidebar-ratio-\(code)",
-                    title: String(
-                        format: GotooL10n.text("toolbar.layout.sidebarRatio", defaultValue: "Sidebar Ratio %@"),
-                        label
-                    ),
+                    title: "侧栏比例 \(label)",
                     symbol: ""
                 ) { [weak self] in
                     self?.onSetSidebarRatio?(ratio)
@@ -1222,7 +1094,7 @@ public final class ToolbarView: NSView {
         sidebarWidthItems.append(
             HoverMenuActionItem(
                 id: "sidebar-equalize",
-                title: GotooL10n.text("toolbar.layout.equalizeMain", defaultValue: "Reset Main Split"),
+                title: "重置主分栏均分",
                 symbol: "rectangle.split.2x1"
             ) { [weak self] in
                 self?.onEqualizeMainSplit?()
@@ -1254,7 +1126,7 @@ public final class ToolbarView: NSView {
         var inspectorWidthItems: [HoverMenuActionItem] = [
             HoverMenuActionItem(
                 id: "inspector-width-narrow",
-                title: GotooL10n.text("toolbar.layout.narrowInspector", defaultValue: "Narrow Right Panel (-40pt)"),
+                title: "收窄右栏 (-40pt)",
                 symbol: "sidebar.right",
                 isEnabled: currentPreviewVisible
             ) { [weak self] in
@@ -1262,7 +1134,7 @@ public final class ToolbarView: NSView {
             },
             HoverMenuActionItem(
                 id: "inspector-width-widen",
-                title: GotooL10n.text("toolbar.layout.widenInspector", defaultValue: "Widen Right Panel (+40pt)"),
+                title: "加宽右栏 (+40pt)",
                 symbol: "sidebar.right",
                 isEnabled: currentPreviewVisible
             ) { [weak self] in
@@ -1273,10 +1145,7 @@ public final class ToolbarView: NSView {
             inspectorWidthItems.append(
                 HoverMenuActionItem(
                     id: "inspector-ratio-\(code)",
-                    title: String(
-                        format: GotooL10n.text("toolbar.layout.inspectorRatio", defaultValue: "Right Panel Ratio %@"),
-                        label
-                    ),
+                    title: "右栏比例 \(label)",
                     symbol: "",
                     isEnabled: currentPreviewVisible
                 ) { [weak self] in
@@ -1287,7 +1156,7 @@ public final class ToolbarView: NSView {
         inspectorWidthItems.append(
             HoverMenuActionItem(
                 id: "inspector-equalize",
-                title: GotooL10n.text("toolbar.layout.equalizeRight", defaultValue: "Reset Right Panel Split"),
+                title: "重置右栏均分",
                 symbol: "rectangle.split.2x1",
                 isEnabled: currentPreviewVisible
             ) { [weak self] in
@@ -1319,20 +1188,11 @@ public final class ToolbarView: NSView {
 
         return HoverActionMenuController(
             sections: [
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.layout", defaultValue: "Pane Layout"),
-                    items: primaryLayouts
-                ),
+                HoverMenuActionSection(title: "窗格布局", items: primaryLayouts),
                 HoverMenuActionSection(items: asymmetricLayouts),
                 HoverMenuActionSection(items: cycleSection),
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.layout.section.sidebarWidth", defaultValue: "Sidebar Width"),
-                    items: sidebarWidthItems
-                ),
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.layout.section.rightWidth", defaultValue: "Right Panel Width"),
-                    items: inspectorWidthItems
-                ),
+                HoverMenuActionSection(title: "侧栏宽度", items: sidebarWidthItems),
+                HoverMenuActionSection(title: "右栏宽度", items: inspectorWidthItems),
             ],
             width: 256,
             onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }
@@ -1349,12 +1209,7 @@ public final class ToolbarView: NSView {
     private func updateAppearanceButton() {
         let isDark = AppState.shared.resolvedTheme.isDark
         appearanceBtn.symbolName = isDark ? "sun.max" : "moon"
-        appearanceBtn.toolTip = GotooTooltipController.tooltipText(
-            isDark
-                ? GotooL10n.text("toolbar.appearance.switchToLight", defaultValue: "Switch to Light Mode")
-                : GotooL10n.text("toolbar.appearance.switchToDark", defaultValue: "Switch to Dark Mode"),
-            action: .toggleDarkMode
-        )
+        appearanceBtn.toolTip = GotooTooltipController.tooltipText(isDark ? "切换为浅色模式" : "切换为深色模式", action: .toggleDarkMode)
     }
 
     private func makeAppearanceMenuController() -> HoverActionMenuController {
@@ -1363,9 +1218,7 @@ public final class ToolbarView: NSView {
         let quickToggle = [
             HoverMenuActionItem(
                 id: "appearance-toggle-dark",
-                title: isDark
-                    ? GotooL10n.text("toolbar.appearance.switchToLight", defaultValue: "Switch to Light Mode")
-                    : GotooL10n.text("toolbar.appearance.switchToDark", defaultValue: "Switch to Dark Mode"),
+                title: isDark ? "切换为浅色模式" : "切换为深色模式",
                 symbol: isDark ? "sun.max" : "moon",
                 shortcut: shortcutDisplay(.toggleDarkMode)
             ) { [weak self] in
@@ -1375,10 +1228,7 @@ public final class ToolbarView: NSView {
         let modeItems = AppearanceMode.allCases.map { mode in
             HoverMenuActionItem(
                 id: "appearance-mode-\(mode.rawValue)",
-                title: String(
-                    format: GotooL10n.text("toolbar.appearance.modeFormat", defaultValue: "Appearance: %@"),
-                    mode.localizedTitle
-                ),
+                title: "外观：\(mode.localizedTitle)",
                 symbol: "",
                 isToggledOn: settings.appearanceMode == mode,
                 showsCheckmark: true
@@ -1400,14 +1250,8 @@ public final class ToolbarView: NSView {
         return HoverActionMenuController(
             sections: [
                 HoverMenuActionSection(items: quickToggle),
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.appearance.section.mode", defaultValue: "Appearance Mode"),
-                    items: modeItems
-                ),
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.appearance.section.presets", defaultValue: "Theme Presets"),
-                    items: presetItems
-                ),
+                HoverMenuActionSection(title: "外观模式", items: modeItems),
+                HoverMenuActionSection(title: "主题预设", items: presetItems),
             ],
             width: 248,
             onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }
@@ -1437,7 +1281,7 @@ public final class ToolbarView: NSView {
             pluginItems.append(
                 HoverMenuActionItem(
                     id: "plugin-empty",
-                    title: GotooL10n.text("toolbar.plugin.empty", defaultValue: "No enabled right-panel plugins"),
+                    title: "暂无已启用的右栏插件",
                     symbol: PluginManifest.defaultSymbolName,
                     isEnabled: false
                 ) {}
@@ -1449,7 +1293,7 @@ public final class ToolbarView: NSView {
             manageItems.append(
                 HoverMenuActionItem(
                     id: "plugin-reload",
-                    title: GotooL10n.text("toolbar.plugin.reloadAll", defaultValue: "Reload All Plugins"),
+                    title: "重载全部插件",
                     symbol: "arrow.clockwise"
                 ) { [weak self] in
                     self?.onReloadPlugins?()
@@ -1459,7 +1303,7 @@ public final class ToolbarView: NSView {
         manageItems.append(
             HoverMenuActionItem(
                 id: "plugin-manage",
-                title: GotooL10n.text("toolbar.plugin.manage", defaultValue: "Manage Plugins…"),
+                title: "管理插件…",
                 symbol: "puzzlepiece.extension",
                 shortcut: shortcutDisplay(.openPreferences)
             ) { [weak self] in
@@ -1469,10 +1313,7 @@ public final class ToolbarView: NSView {
 
         return HoverActionMenuController(
             sections: [
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.rightPlugin", defaultValue: "Right Panel Plugin"),
-                    items: pluginItems
-                ),
+                HoverMenuActionSection(title: "右栏插件", items: pluginItems),
                 HoverMenuActionSection(items: manageItems),
             ],
             width: 248,
@@ -1487,7 +1328,7 @@ public final class ToolbarView: NSView {
         let launchItems: [HoverMenuActionItem] = [
             HoverMenuActionItem(
                 id: "terminal-embedded",
-                title: GotooL10n.text("toolbar.terminal.openEmbedded", defaultValue: "Open in Right-Panel Terminal"),
+                title: "在右栏内置终端打开",
                 symbol: "terminal.fill",
                 shortcut: shortcutDisplay(.toggleRightTerminal)
             ) { [weak self] in
@@ -1495,13 +1336,7 @@ public final class ToolbarView: NSView {
             },
             HoverMenuActionItem(
                 id: "terminal-external",
-                title: String(
-                    format: GotooL10n.text(
-                        "toolbar.terminal.openExternal",
-                        defaultValue: "Open in External Terminal (%@)"
-                    ),
-                    extName
-                ),
+                title: "在外部终端中打开 (\(extName))",
                 symbol: "arrow.up.forward.app",
                 shortcut: shortcutDisplay(.openTerminal)
             ) { [weak self] in
@@ -1509,7 +1344,7 @@ public final class ToolbarView: NSView {
             },
             HoverMenuActionItem(
                 id: "terminal-ssh-quick",
-                title: GotooL10n.text("toolbar.terminal.sshQuickConnect", defaultValue: "SSH Quick Connect…"),
+                title: "SSH 快速连接…",
                 symbol: "bolt.shield",
                 shortcut: shortcutDisplay(.sshQuickConnect)
             ) { [weak self] in
@@ -1529,9 +1364,7 @@ public final class ToolbarView: NSView {
                             id: "ts-\(node.id)",
                             title: node.hostName,
                             symbol: node.symbolName,
-                            badgeText: node.supportsTailscaleSSH
-                                ? "TS-SSH"
-                                : (node.ipv4 ?? GotooL10n.text("toolbar.terminal.tsOnlineBadge", defaultValue: "Online"))
+                            badgeText: node.supportsTailscaleSSH ? "TS-SSH" : (node.ipv4 ?? "在线")
                         ) { [weak self] in
                             self?.onConnectTailscaleNode?(node)
                         }
@@ -1541,10 +1374,7 @@ public final class ToolbarView: NSView {
                 tsItems.append(
                     HoverMenuActionItem(
                         id: "ts-empty",
-                        title: GotooL10n.text(
-                            "toolbar.terminal.tsNoRemotePeers",
-                            defaultValue: "Tailscale Connected · No Online Remote Devices"
-                        ),
+                        title: "Tailscale 已连接 · 暂无在线远程设备",
                         symbol: "bolt.horizontal.circle",
                         isEnabled: false
                     ) {}
@@ -1554,10 +1384,7 @@ public final class ToolbarView: NSView {
             tsItems.append(
                 HoverMenuActionItem(
                     id: "ts-config",
-                    title: String(
-                        format: GotooL10n.text("toolbar.terminal.tsConfigure", defaultValue: "%@ · Configure Tailscale"),
-                        tsStatus.state.statusDescription
-                    ),
+                    title: "\(tsStatus.state.statusDescription) · 配置 Tailscale",
                     symbol: "exclamationmark.triangle"
                 ) { [weak self] in
                     self?.terminalOpenTailscaleClicked()
@@ -1566,7 +1393,7 @@ public final class ToolbarView: NSView {
             tsItems.append(
                 HoverMenuActionItem(
                     id: "ts-refresh",
-                    title: GotooL10n.text("toolbar.terminal.tsRefresh", defaultValue: "Refresh Tailscale Status"),
+                    title: "刷新 Tailscale 状态",
                     symbol: "arrow.clockwise",
                     keepsOpenOnTrigger: true
                 ) { [weak self] in
@@ -1608,7 +1435,7 @@ public final class ToolbarView: NSView {
         extAppItems.append(
             HoverMenuActionItem(
                 id: "terminal-browse-app",
-                title: GotooL10n.text("toolbar.terminal.browseApp", defaultValue: "Choose Another Terminal App (.app)…"),
+                title: "选择其他终端应用 (.app)…",
                 symbol: "folder"
             ) { [weak self] in
                 self?.onBrowseCustomTerminalApp?()
@@ -1617,7 +1444,7 @@ public final class ToolbarView: NSView {
         extAppItems.append(
             HoverMenuActionItem(
                 id: "terminal-prefs",
-                title: GotooL10n.text("toolbar.terminal.preferences", defaultValue: "Terminal Preferences…"),
+                title: "终端自定义设置…",
                 symbol: "gearshape"
             ) { [weak self] in
                 self?.onOpenTerminalPreferences?()
@@ -1626,22 +1453,10 @@ public final class ToolbarView: NSView {
 
         return HoverActionMenuController(
             sections: [
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.terminal.section.open", defaultValue: "Open Terminal"),
-                    items: launchItems
-                ),
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.terminal.section.tailscale", defaultValue: "Tailscale Online Servers"),
-                    items: tsItems
-                ),
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.terminal.section.launchMode", defaultValue: "Default Launch Mode"),
-                    items: modeItems
-                ),
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.terminal.section.externalApps", defaultValue: "External Terminal Apps"),
-                    items: extAppItems
-                ),
+                HoverMenuActionSection(title: "打开终端", items: launchItems),
+                HoverMenuActionSection(title: "Tailscale 在线服务器", items: tsItems),
+                HoverMenuActionSection(title: "默认调用方式", items: modeItems),
+                HoverMenuActionSection(title: "外部终端应用", items: extAppItems),
             ],
             width: 286,
             onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }
@@ -1678,12 +1493,7 @@ public final class ToolbarView: NSView {
             }
         }
         return HoverActionMenuController(
-            sections: [
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.viewMode.section", defaultValue: "View Mode"),
-                    items: items
-                )
-            ],
+            sections: [HoverMenuActionSection(title: "视图模式", items: items)],
             width: 236,
             onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }
         )
@@ -1709,19 +1519,14 @@ public final class ToolbarView: NSView {
             layoutItems.append(
                 HoverMenuActionItem(
                     id: "overflow-layout-cycle",
-                    title: GotooL10n.text("toolbar.layout.cycleNext", defaultValue: "Cycle Next Pane Layout"),
+                    title: "切换下一窗格布局",
                     symbol: "arrow.triangle.2.circlepath",
                     shortcut: shortcutDisplay(.cycleLayout)
                 ) { [weak self] in
                     self?.layoutCycleClicked()
                 }
             )
-            sections.append(
-                HoverMenuActionSection(
-                    title: GotooL10n.text("toolbar.layout", defaultValue: "Pane Layout"),
-                    items: layoutItems
-                )
-            )
+            sections.append(HoverMenuActionSection(title: "窗格布局", items: layoutItems))
         }
 
         var toolItems: [HoverMenuActionItem] = []
@@ -1729,7 +1534,7 @@ public final class ToolbarView: NSView {
             toolItems.append(
                 HoverMenuActionItem(
                     id: "overflow-sync",
-                    title: GotooL10n.text("toolbar.overflow.syncBrowsing", defaultValue: "Dual-Pane Sync Browsing"),
+                    title: "双窗格同步浏览",
                     symbol: "arrow.left.arrow.right",
                     shortcut: shortcutDisplay(.toggleSyncBrowsing),
                     isToggledOn: currentSyncBrowsing,
@@ -1742,7 +1547,7 @@ public final class ToolbarView: NSView {
         toolItems.append(
             HoverMenuActionItem(
                 id: "overflow-stash",
-                title: GotooL10n.text("toolbar.stash", defaultValue: "File Stash"),
+                title: "暂存架",
                 symbol: "tray.and.arrow.down",
                 shortcut: currentStashCount > 0 ? nil : shortcutDisplay(.toggleStash),
                 badgeText: currentStashCount > 0 ? "\(currentStashCount)" : nil,
@@ -1763,21 +1568,14 @@ public final class ToolbarView: NSView {
                 self.onShare?(self.overflowBtn)
             }
         )
-        sections.append(
-            HoverMenuActionSection(
-                title: GotooL10n.text("toolbar.overflow.section.tools", defaultValue: "Tools & Panels"),
-                items: toolItems
-            )
-        )
+        sections.append(HoverMenuActionSection(title: "工具与面板", items: toolItems))
 
         let isDark = AppState.shared.resolvedTheme.isDark
         let settings = AppState.shared.settings
         var themeItems: [HoverMenuActionItem] = [
             HoverMenuActionItem(
                 id: "overflow-toggle-dark",
-                title: isDark
-                    ? GotooL10n.text("toolbar.appearance.switchToLight", defaultValue: "Switch to Light Mode")
-                    : GotooL10n.text("toolbar.appearance.switchToDark", defaultValue: "Switch to Dark Mode"),
+                title: isDark ? "切换浅色模式" : "切换深色模式",
                 symbol: isDark ? "sun.max" : "moon",
                 shortcut: shortcutDisplay(.toggleDarkMode)
             ) { [weak self] in
@@ -1788,10 +1586,7 @@ public final class ToolbarView: NSView {
             themeItems.append(
                 HoverMenuActionItem(
                     id: "overflow-appearance-\(mode.rawValue)",
-                    title: String(
-                        format: GotooL10n.text("toolbar.appearance.modeFormat", defaultValue: "Appearance: %@"),
-                        mode.localizedTitle
-                    ),
+                    title: "外观：\(mode.localizedTitle)",
                     symbol: "",
                     isToggledOn: settings.appearanceMode == mode,
                     showsCheckmark: true
@@ -1800,12 +1595,7 @@ public final class ToolbarView: NSView {
                 }
             )
         }
-        sections.append(
-            HoverMenuActionSection(
-                title: GotooL10n.text("toolbar.appearance.section.mode", defaultValue: "Appearance Mode"),
-                items: themeItems
-            )
-        )
+        sections.append(HoverMenuActionSection(title: "外观模式", items: themeItems))
 
         let presetItems = ThemePreset.allCases.map { preset in
             HoverMenuActionItem(
@@ -1818,12 +1608,7 @@ public final class ToolbarView: NSView {
                 self?.onSelectThemePreset?(preset)
             }
         }
-        sections.append(
-            HoverMenuActionSection(
-                title: GotooL10n.text("toolbar.appearance.section.presets", defaultValue: "Theme Presets"),
-                items: presetItems
-            )
-        )
+        sections.append(HoverMenuActionSection(title: "主题预设", items: presetItems))
 
         return HoverActionMenuController(
             sections: sections,

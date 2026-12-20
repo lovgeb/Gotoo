@@ -23,24 +23,18 @@ public final class DirectoryErrorOverlayView: NSView {
     public init(frame frameRect: NSRect = .zero, compact: Bool = true) {
         _ = compact
         self.openSettingsButton = GotooPillButton(
-            title: GotooL10n.text("dirErrorOverlay.openSettings", defaultValue: "System Settings"),
+            title: "系统设置",
             symbol: "gearshape.fill",
             style: .accent,
             compactIconOnly: false,
-            tooltip: GotooL10n.text(
-                "dirErrorOverlay.openSettingsTooltip",
-                defaultValue: "Open Full Disk Access in macOS Privacy & Security"
-            )
+            tooltip: "打开 macOS 隐私与安全性中的完全磁盘访问权限"
         )
         self.retryButton = GotooPillButton(
-            title: GotooL10n.text("dirErrorOverlay.retry", defaultValue: "Retry"),
+            title: "重试",
             symbol: "arrow.clockwise",
             style: .neutral,
             compactIconOnly: false,
-            tooltip: GotooL10n.text(
-                "dirErrorOverlay.retryTooltip",
-                defaultValue: "Reload this folder (⌘R)"
-            )
+            tooltip: "重新读取此文件夹 (⌘R)"
         )
         super.init(frame: frameRect)
         setup()
@@ -70,24 +64,14 @@ public final class DirectoryErrorOverlayView: NSView {
         openSettingsButton.horizontalPadding = 10
         openSettingsButton.verticalPadding = 4
         openSettingsButton.setAccessibilityRole(.button)
-        openSettingsButton.setAccessibilityLabel(
-            GotooL10n.text(
-                "dirErrorOverlay.openSettingsAccessibility",
-                defaultValue: "Open Privacy & Security in System Settings"
-            )
-        )
+        openSettingsButton.setAccessibilityLabel("打开系统设置中的隐私与安全性")
 
         retryButton.target = self
         retryButton.action = #selector(handleRetry)
         retryButton.horizontalPadding = 10
         retryButton.verticalPadding = 4
         retryButton.setAccessibilityRole(.button)
-        retryButton.setAccessibilityLabel(
-            GotooL10n.text(
-                "dirErrorOverlay.retryAccessibility",
-                defaultValue: "Retry reading this folder"
-            )
-        )
+        retryButton.setAccessibilityLabel("重试读取此文件夹")
 
         buttonStack.orientation = .vertical
         buttonStack.alignment = .centerX
@@ -156,13 +140,7 @@ public final class DirectoryErrorOverlayView: NSView {
         titleLabel.stringValue = error.title
         detailLabel.stringValue =
             error.isPermissionDenied
-            ? String(
-                format: GotooL10n.text(
-                    "dirErrorOverlay.permissionDeniedDetail",
-                    defaultValue: "No permission to read \"%@\". Grant Full Disk Access in System Settings."
-                ),
-                error.displayName
-            )
+            ? "无权读取「\(error.displayName)」，请在系统设置中授予完全磁盘访问权限。"
             : error.shortReason
         openSettingsButton.isHidden = !error.showsPrivacySettingsAction
         applyTheme()

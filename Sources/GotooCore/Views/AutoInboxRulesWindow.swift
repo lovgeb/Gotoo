@@ -30,34 +30,16 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     public var isEdgeToEdgeEmbedded: Bool { isEmbedded }
 
-    private let tabSeg = GotooSegmentedPill(titles: [
-        GotooL10n.text("autoInbox.tab.pending", defaultValue: "Pending"),
-        GotooL10n.text("autoInbox.tab.rules", defaultValue: "Rules"),
-    ])
-    private let scanNowIconBtn = IconToolButton(
-        symbol: "arrow.clockwise",
-        tooltip: GotooL10n.text(
-            "autoInbox.scanNowTooltip",
-            defaultValue: "Scan watched folders now using enabled rules"
-        )
-    )
-    private let dismissAllIconBtn = IconToolButton(
-        symbol: "trash",
-        tooltip: GotooL10n.text(
-            "autoInbox.dismissAllTooltip",
-            defaultValue: "Clear pending suggestions (original files will not be deleted)"
-        )
-    )
+    private let tabSeg = GotooSegmentedPill(titles: ["待审", "规则"])
+    private let scanNowIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "立即按已启用的 AST 规则扫描监听目录")
+    private let dismissAllIconBtn = IconToolButton(symbol: "trash", tooltip: "清空待审建议（不会删除原文件）")
     private let inlineStatusLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5), alignment: .right)
 
     // Tab 0: Pending Inbox
     private let pendingContainer = NSView(frame: .zero)
     private let pendingTable = NSTableView(frame: .zero)
     private let emptyPendingBox: PanelEmptyOverlayView
-    private let approveAllBtn = GotooPillButton(
-        title: GotooL10n.text("autoInbox.reviewChanges", defaultValue: "Review Changes"),
-        style: .accent
-    )
+    private let approveAllBtn = GotooPillButton(title: "审阅 Diff", style: .accent)
 
     // Tab 1: Natural Language Rules
     private let rulesContainer = NSView(frame: .zero)
@@ -67,40 +49,16 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     private let astPreviewHairline = HairlineView(frame: .zero)
     private let promptField = GotooCapsuleTextField(frame: .zero)
     private let execModePop = GotooPopUpButton(frame: .zero)
-    private let cancelEditBtn = GotooPillButton(
-        title: GotooL10n.text("autoInbox.cancel", defaultValue: "Cancel"),
-        style: .ghost
-    )
-    private let addRuleBtn = GotooPillButton(
-        title: GotooL10n.text("autoInbox.addRule", defaultValue: "Add Rule"),
-        style: .accent
-    )
+    private let cancelEditBtn = GotooPillButton(title: "取消", style: .ghost)
+    private let addRuleBtn = GotooPillButton(title: "编译并添加", style: .accent)
     private let ruleActionStack = NSStackView(frame: .zero)
-    private let astPreviewLbl = NSTextField(
-        labelWithString: GotooL10n.text(
-            "autoInbox.rulePreviewPlaceholder",
-            defaultValue: "Describe a rule in plain language to create an automatic filter"
-        )
-    )
+    private let astPreviewLbl = NSTextField(labelWithString: "输入一句自然语言即可编译为低功耗确定性过滤规则")
     private let rulesTable = NSTableView(frame: .zero)
     private let emptyRulesBox = NSView(frame: .zero)
     private let emptyRulesIcon = NSImageView()
-    private let emptyRulesTitle = NSTextField(
-        labelWithString: GotooL10n.text(
-            "autoInbox.emptyRulesTitle",
-            defaultValue: "No auto-monitoring rules yet"
-        )
-    )
-    private let presetInvoiceBtn = GotooPillButton(
-        title: GotooL10n.text("autoInbox.preset.invoiceTitle", defaultValue: "Archive PDF invoices by year"),
-        symbol: "sparkles",
-        style: .neutral
-    )
-    private let presetInstallerBtn = GotooPillButton(
-        title: GotooL10n.text("autoInbox.preset.installerTitle", defaultValue: "Clean up installers older than 30 days"),
-        symbol: "sparkles",
-        style: .neutral
-    )
+    private let emptyRulesTitle = NSTextField(labelWithString: "尚未添加自动监控规则")
+    private let presetInvoiceBtn = GotooPillButton(title: "PDF 发票按年份归档", symbol: "sparkles", style: .neutral)
+    private let presetInstallerBtn = GotooPillButton(title: "清理 30 天前安装包", symbol: "sparkles", style: .neutral)
 
     private var embeddedRulesScrollTopToAstConstraint: NSLayoutConstraint?
     private var embeddedRulesScrollTopToInputConstraint: NSLayoutConstraint?
@@ -111,11 +69,8 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         self.isEmbedded = true
         self.emptyPendingBox = PanelEmptyOverlayView(
             symbolName: "tray",
-            title: GotooL10n.text("autoInbox.emptyPendingTitle", defaultValue: "No pending suggestions"),
-            subtitle: GotooL10n.text(
-                "autoInbox.emptyPendingSubtitle",
-                defaultValue: "Click the scan icon above, or switch to Rules to create a natural-language rule"
-            ),
+            title: "暂无待审归档建议",
+            subtitle: "点击顶部扫描图标，或切到「规则」新建自然语言规则",
             symbolPointSize: 18,
             iconBoxSize: 22,
             titleFontSize: 11.5
@@ -157,20 +112,8 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     private func buildEmbeddedUI(theme: ResolvedTheme) {
         // 1. Unified single-header accessory bar
         tabSeg.configure(items: [
-            GotooSegmentedPill.Item(
-                title: GotooL10n.text("autoInbox.tab.pending", defaultValue: "Pending"),
-                tooltip: GotooL10n.text(
-                    "autoInbox.tab.pendingTooltip",
-                    defaultValue: "View auto-matched suggestions awaiting review"
-                )
-            ),
-            GotooSegmentedPill.Item(
-                title: GotooL10n.text("autoInbox.tab.rules", defaultValue: "Rules"),
-                tooltip: GotooL10n.text(
-                    "autoInbox.tab.rulesTooltip",
-                    defaultValue: "Manage natural-language auto-monitoring rules"
-                )
-            ),
+            GotooSegmentedPill.Item(title: "待审", tooltip: "查看自动匹配待审建议"),
+            GotooSegmentedPill.Item(title: "规则", tooltip: "管理自然语言自动监控规则"),
         ])
         tabSeg.setContentHuggingPriority(.required, for: .horizontal)
         tabSeg.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -205,17 +148,14 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             dismissAllIconBtn.heightAnchor.constraint(equalToConstant: 22),
         ])
 
-        approveAllBtn.title = GotooL10n.text("autoInbox.reviewChanges", defaultValue: "Review Changes")
+        approveAllBtn.title = "审阅 Diff"
         approveAllBtn.symbolName = "checkmark.circle"
         approveAllBtn.font = DesignTokens.fontMicro(10.5)
         approveAllBtn.cornerRadius = DesignTokens.radiusControl
         approveAllBtn.horizontalPadding = 7
         approveAllBtn.verticalPadding = 2
         approveAllBtn.symbolPointSize = 10
-        approveAllBtn.toolTip = GotooL10n.text(
-            "autoInbox.reviewChangesTooltip",
-            defaultValue: "Review all pending suggestions together in the change preview window"
-        )
+        approveAllBtn.toolTip = "将所有待审建议汇总至变更预览窗口确认"
         approveAllBtn.isHidden = true
         approveAllBtn.target = self
         approveAllBtn.action = #selector(approveAllPending)
@@ -261,13 +201,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
         // Pending edge-to-edge list + empty state
         configureTable(pendingTable, identifier: "pending", rowHeight: 38)
-        GotooAccessibilityHelpers.labelTable(
-            pendingTable,
-            label: GotooL10n.text(
-                "autoInbox.pendingTable.accessibilityLabel",
-                defaultValue: "Pending auto-organize suggestions list"
-            )
-        )
+        GotooAccessibilityHelpers.labelTable(pendingTable, label: "待审核自动整理项列表")
         let pendingScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: pendingTable)
         pendingContainer.addSubview(pendingScroll)
         pendingContainer.addSubview(emptyPendingBox)
@@ -289,50 +223,35 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         rulesInputHairline.translatesAutoresizingMaskIntoConstraints = false
         rulesInputStrip.addSubview(rulesInputHairline)
 
-        promptField.placeholderString = GotooL10n.text(
-            "autoInbox.promptField.placeholder",
-            defaultValue: "Describe a rule in plain language, press ↵ to add…"
-        )
-        promptField.setAccessibilityLabel(
-            GotooL10n.text("autoInbox.promptField.accessibilityLabel", defaultValue: "Smart Inbox rule description")
-        )
+        promptField.placeholderString = "输入自然语言规则，按 ↵ 添加…"
+        promptField.setAccessibilityLabel("自动收件箱规则描述")
         promptField.font = DesignTokens.fontBody(12)
         promptField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         promptField.onTextChanged = { [weak self] _ in self?.promptTextChanged() }
         promptField.onSubmit = { [weak self] _ in self?.addRuleClicked() }
 
-        let execModeLabel = GotooL10n.text(
-            "autoInbox.execMode.accessibilityLabel",
-            defaultValue: "Action when rule matches"
-        )
         execModePop.setCases(RuleExecutionMode.allCases, selected: .reviewFirst, title: \.localizedTitle)
-        execModePop.setAccessibilityLabel(execModeLabel)
-        execModePop.toolTip = execModeLabel
+        execModePop.setAccessibilityLabel("规则命中后的处理方式")
+        execModePop.toolTip = "规则命中后的处理方式"
 
         cancelEditBtn.font = DesignTokens.fontMicro(10.5)
         cancelEditBtn.cornerRadius = 5
         cancelEditBtn.horizontalPadding = 7
         cancelEditBtn.verticalPadding = 2
-        cancelEditBtn.toolTip = GotooL10n.text(
-            "autoInbox.cancelEditTooltip",
-            defaultValue: "Cancel editing current rule (Esc)"
-        )
+        cancelEditBtn.toolTip = "取消编辑当前规则 (Esc)"
         cancelEditBtn.target = self
         cancelEditBtn.action = #selector(cancelEditingRuleAction)
         cancelEditBtn.isHidden = true
         cancelEditBtn.translatesAutoresizingMaskIntoConstraints = false
 
-        addRuleBtn.title = GotooL10n.text("autoInbox.addRuleShort", defaultValue: "Add")
+        addRuleBtn.title = "添加"
         addRuleBtn.symbolName = "plus"
         addRuleBtn.font = DesignTokens.fontMicro(10.5)
         addRuleBtn.cornerRadius = DesignTokens.radiusControl
         addRuleBtn.horizontalPadding = 7
         addRuleBtn.verticalPadding = 2
         addRuleBtn.symbolPointSize = 9.5
-        addRuleBtn.toolTip = GotooL10n.text(
-            "autoInbox.addRuleTooltip",
-            defaultValue: "Create a local monitoring rule from your description (↵)"
-        )
+        addRuleBtn.toolTip = "将自然语言编译为本地监控规则 (↵)"
         addRuleBtn.target = self
         addRuleBtn.action = #selector(addRuleClicked)
         addRuleBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -359,10 +278,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         astPreviewStrip.addSubview(astPreviewHairline)
 
         configureTable(rulesTable, identifier: "rule", rowHeight: 40)
-        GotooAccessibilityHelpers.labelTable(
-            rulesTable,
-            label: GotooL10n.text("autoInbox.rulesTable.accessibilityLabel", defaultValue: "Auto-organize rules list")
-        )
+        GotooAccessibilityHelpers.labelTable(rulesTable, label: "自动整理规则列表")
         let rulesScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: rulesTable)
         configureEmptyRulesBox()
 
@@ -390,7 +306,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
             execModePop.centerYAnchor.constraint(equalTo: rulesInputStrip.centerYAnchor),
             execModePop.trailingAnchor.constraint(equalTo: ruleActionStack.leadingAnchor, constant: -6),
-            execModePop.widthAnchor.constraint(equalToConstant: 148),
+            execModePop.widthAnchor.constraint(equalToConstant: 104),
             execModePop.heightAnchor.constraint(equalToConstant: 22),
 
             cancelEditBtn.heightAnchor.constraint(equalToConstant: 22),
@@ -454,22 +370,8 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         emptyRulesTitle.alignment = .center
 
         for (btn, sel, tip) in [
-            (
-                presetInvoiceBtn,
-                #selector(applyInvoicePreset),
-                GotooL10n.text(
-                    "autoInbox.preset.invoiceTooltip",
-                    defaultValue: "Fill in an example natural-language archiving rule"
-                )
-            ),
-            (
-                presetInstallerBtn,
-                #selector(applyInstallerPreset),
-                GotooL10n.text(
-                    "autoInbox.preset.installerTooltip",
-                    defaultValue: "Fill in an example scheduled installer cleanup rule"
-                )
-            ),
+            (presetInvoiceBtn, #selector(applyInvoicePreset), "点击填入自然语言归档规则示例"),
+            (presetInstallerBtn, #selector(applyInstallerPreset), "点击填入安装包定时清理规则示例"),
         ] {
             btn.font = DesignTokens.fontMicro(10.5)
             btn.cornerRadius = DesignTokens.radiusControl
@@ -584,24 +486,8 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         rulesTable.reloadData()
         emptyPendingBox.isHidden = !pendingItems.isEmpty
         emptyRulesBox.isHidden = !rules.isEmpty
-        tabSeg.setTitle(
-            pendingItems.isEmpty
-                ? GotooL10n.text("autoInbox.tab.pending", defaultValue: "Pending")
-                : String(
-                    format: GotooL10n.text("autoInbox.tab.pendingCount", defaultValue: "Pending %d"),
-                    pendingItems.count
-                ),
-            at: 0
-        )
-        tabSeg.setTitle(
-            rules.isEmpty
-                ? GotooL10n.text("autoInbox.tab.rules", defaultValue: "Rules")
-                : String(
-                    format: GotooL10n.text("autoInbox.tab.rulesCount", defaultValue: "Rules %d"),
-                    rules.count
-                ),
-            at: 1
-        )
+        tabSeg.setTitle(pendingItems.isEmpty ? "待审" : "待审 \(pendingItems.count)", at: 0)
+        tabSeg.setTitle(rules.isEmpty ? "规则" : "规则 \(rules.count)", at: 1)
         syncEmbeddedHeaderActions()
         rebuildKeyViewLoop()
     }
@@ -619,25 +505,13 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         let isEditing = editingRule != nil
         cancelEditBtn.isHidden = !isEditing
         if isEmbedded {
-            addRuleBtn.title =
-                isEditing
-                ? GotooL10n.text("autoInbox.saveRuleShort", defaultValue: "Save")
-                : GotooL10n.text("autoInbox.addRuleShort", defaultValue: "Add")
+            addRuleBtn.title = isEditing ? "保存" : "添加"
             addRuleBtn.symbolName = isEditing ? "checkmark" : "plus"
         } else {
-            addRuleBtn.title =
-                isEditing
-                ? GotooL10n.text("autoInbox.saveRuleChanges", defaultValue: "Save Changes")
-                : GotooL10n.text("autoInbox.addRule", defaultValue: "Add Rule")
+            addRuleBtn.title = isEditing ? "保存修改" : "编译并添加"
             addRuleBtn.symbolName = nil
         }
-        addRuleBtn.toolTip =
-            isEditing
-            ? GotooL10n.text("autoInbox.saveRuleTooltip", defaultValue: "Save changes to this monitoring rule (↵)")
-            : GotooL10n.text(
-                "autoInbox.addRuleTooltip",
-                defaultValue: "Create a local monitoring rule from your description (↵)"
-            )
+        addRuleBtn.toolTip = isEditing ? "保存对当前监控规则的修改 (↵)" : "将自然语言编译为本地监控规则 (↵)"
         addRuleBtn.needsDisplay = true
         cancelEditBtn.needsDisplay = true
     }
@@ -684,31 +558,16 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         let confirmTitle: String
         let cancelTitle: String
         if rule.ast.actionKind == .moveToTrash {
-            title = GotooL10n.text(
-                "autoInbox.confirmAutoTrash.title",
-                defaultValue: "Enable auto-execute for Trash rule?"
-            )
-            message = String(
-                format: GotooL10n.text(
-                    "autoInbox.confirmAutoTrash.message",
-                    defaultValue: "Files matching \"%@\" will automatically move to Trash and be logged in the Activity Timeline (you can undo anytime)."
-                ),
-                rule.name
-            )
-            confirmTitle = GotooL10n.text("autoInbox.confirmAutoTrash.confirm", defaultValue: "Enable Auto-Execute")
-            cancelTitle = GotooL10n.text("autoInbox.confirmAutoTrash.cancel", defaultValue: "Keep Review First")
+            title = "确认开启废纸篓规则自动执行？"
+            message = "规则「\(rule.name)」匹配的文件将自动移入废纸篓并记入事务时间轴（可随时在时间轴中回滚）。"
+            confirmTitle = "开启自动执行"
+            cancelTitle = "保持先审后行"
         } else {
-            title = GotooL10n.text("autoInbox.confirmAutoRule.title", defaultValue: "Enable auto-execute rule?")
-            message = String(
-                format: GotooL10n.text(
-                    "autoInbox.confirmAutoRule.message",
-                    defaultValue:
-                        "Files matching this rule will skip preview review and run automatically (%@). All completed changes are logged in the Activity Timeline and can be undone with one click."
-                ),
-                WatchRuleCompiler.describeAST(rule.ast)
-            )
-            confirmTitle = GotooL10n.text("autoInbox.confirmAutoRule.confirm", defaultValue: "Confirm & Add")
-            cancelTitle = GotooL10n.text("autoInbox.cancel", defaultValue: "Cancel")
+            title = "确认启用自动执行规则？"
+            message =
+                "命中该规则的文件将跳过 Ghost-Diff 审阅并自动执行（\(WatchRuleCompiler.describeAST(rule.ast))）。所有已执行变更均会记录在操作时间轴中，随时可一键撤销。"
+            confirmTitle = "确认添加"
+            cancelTitle = "取消"
         }
         return await WindowSheetCoordinator.confirm(
             in: self.promptField.window ?? self.window,
@@ -721,18 +580,12 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     @objc private func applyInvoicePreset() {
-        promptField.stringValue = GotooL10n.text(
-            "autoInbox.preset.invoicePrompt",
-            defaultValue: "Archive PDF invoices in ~/Downloads by year to ~/Documents/Finance/{YYYY}"
-        )
+        promptField.stringValue = "下载目录出现 PDF 发票时按年份归档到 ~/Documents/Finance/{YYYY}"
         promptTextChanged()
     }
 
     @objc private func applyInstallerPreset() {
-        promptField.stringValue = GotooL10n.text(
-            "autoInbox.preset.installerPrompt",
-            defaultValue: "Move dmg/pkg installers in ~/Downloads older than 30 days to Trash"
-        )
+        promptField.stringValue = "把 ~/Downloads 中超过 30 天的 dmg/pkg 安装包移入废纸篓"
         promptTextChanged()
     }
 
@@ -765,22 +618,16 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         hasCompiledMessage = false
         guard !p.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             astPreviewLbl.textColor = theme.inkTertiary
-            astPreviewLbl.stringValue = GotooL10n.text(
-                "autoInbox.rulePreviewPlaceholder",
-                defaultValue: "Describe a rule in plain language to create an automatic filter"
-            )
+            astPreviewLbl.stringValue = "输入一句自然语言即可编译为低功耗确定性过滤规则"
             announcementService.cancelPending(for: .autoInbox)
             updateAstPreviewVisibility()
             return
         }
         let compiled = WatchRuleCompiler.compile(prompt: p)
-        let previewFormat =
-            editingRule != nil
-            ? GotooL10n.text("autoInbox.preview.editPrefix", defaultValue: "Edit preview: %@")
-            : GotooL10n.text("autoInbox.preview.rulePrefix", defaultValue: "Rule preview: %@")
+        let prefix = editingRule != nil ? "编辑预览：" : "AST 预览："
         astPreviewLbl.textColor = theme.accent
         astPreviewLbl.setAccessibleStatus(
-            String(format: previewFormat, WatchRuleCompiler.describeAST(compiled.ast)),
+            prefix + WatchRuleCompiler.describeAST(compiled.ast),
             priority: .low,
             channel: .autoInbox,
             service: announcementService,
@@ -838,12 +685,8 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         updateEditingButtonState()
         hasCompiledMessage = true
         astPreviewLbl.textColor = AppState.shared.resolvedTheme.accent
-        let statusFormat =
-            wasEditing
-            ? GotooL10n.text("autoInbox.status.ruleUpdated", defaultValue: "Rule updated: %@")
-            : GotooL10n.text("autoInbox.status.ruleAdded", defaultValue: "Rule added: %@")
         astPreviewLbl.setAccessibleStatus(
-            String(format: statusFormat, WatchRuleCompiler.describeAST(ruleToSave.ast)),
+            "\(wasEditing ? "已更新规则" : "已编译规则")：\(WatchRuleCompiler.describeAST(ruleToSave.ast))",
             priority: .medium,
             channel: .autoInbox,
             service: announcementService,
@@ -860,22 +703,13 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         skippedCount: Int,
         errorCount: Int
     ) -> String {
-        String(
-            format: GotooL10n.text(
-                "autoInbox.scanSummary",
-                defaultValue: "Scan complete: %d pending · %d auto-run · %d skipped · %d failed"
-            ),
-            pendingCount,
-            succeededCount,
-            skippedCount,
-            errorCount
-        )
+        "扫描完成：待审 \(pendingCount) · 自动执行 \(succeededCount) · 跳过 \(skippedCount) · 失败 \(errorCount)"
     }
 
     @objc private func scanAllNow() {
         scanNowIconBtn.isEnabled = false
         inlineStatusLabel.setAccessibleStatus(
-            GotooL10n.text("autoInbox.scanning", defaultValue: "Scanning…"),
+            "扫描中…",
             priority: .low,
             channel: .autoInbox,
             service: announcementService,
@@ -942,21 +776,10 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             uniqueKeysWithValues: pendingItems.map { ($0.id, $0.proposedPlan.operations.map(\.id)) }
         )
         let combined = AIActionPlan(
-            origin: .autoInbox(
-                ruleName: GotooL10n.text("autoInbox.batchApproval.origin", defaultValue: "Inbox Batch Review")
-            ),
-            title: String(
-                format: GotooL10n.text(
-                    "autoInbox.batchApproval.title",
-                    defaultValue: "Smart Inbox Batch Review (%d items)"
-                ),
-                pendingItems.count
-            ),
-            summary: GotooL10n.text(
-                "autoInbox.batchApproval.summary",
-                defaultValue: "Combined file organization suggestions from all matched rules"
-            ),
-            providerName: GotooL10n.text("autoInbox.batchApproval.provider", defaultValue: "Smart Inbox Engine"),
+            origin: .autoInbox(ruleName: "收件箱批量审批"),
+            title: "智能收件箱批量审批（\(pendingItems.count) 项）",
+            summary: "汇总所有命中待审规则的文件归档建议",
+            providerName: "AutoInbox 引擎",
             operations: ops
         )
         if let onProposePendingPlan {
@@ -1172,18 +995,8 @@ extension AutoInboxRulesWindowController: NSTableViewDataSource, NSTableViewDele
 private final class InboxPendingCell: NSTableCellView {
     private let titleLbl = NSTextField(labelWithString: "")
     private let subLbl = NSTextField(labelWithString: "")
-    private let skipBtn = GotooPillButton(
-        title: GotooL10n.text("autoInbox.pendingCell.skip", defaultValue: "Skip"),
-        style: .ghost,
-        tooltip: GotooL10n.text(
-            "autoInbox.pendingCell.skipTooltip",
-            defaultValue: "Skip this suggestion without changing the original file"
-        )
-    )
-    private let reviewBtn = GotooPillButton(
-        title: GotooL10n.text("autoInbox.reviewChanges", defaultValue: "Review Changes"),
-        style: .accent
-    )
+    private let skipBtn = GotooPillButton(title: "跳过", style: .ghost, tooltip: "跳过此条建议（不改动原文件）")
+    private let reviewBtn = GotooPillButton(title: "审阅 Diff", style: .accent)
     private let divider = HairlineView(frame: .zero)
 
     override init(frame frameRect: NSRect) {
@@ -1236,11 +1049,7 @@ private final class InboxPendingCell: NSTableCellView {
     ) {
         titleLbl.stringValue = item.matchedURL.lastPathComponent
         titleLbl.textColor = theme.inkPrimary
-        subLbl.stringValue = String(
-            format: GotooL10n.text("autoInbox.pendingCell.subtitle", defaultValue: "Rule \"%@\" · %@"),
-            item.ruleName,
-            item.proposedPlan.summary
-        )
+        subLbl.stringValue = "规则「\(item.ruleName)」· \(item.proposedPlan.summary)"
         subLbl.textColor = theme.inkTertiary
         divider.isHidden = isLastRow
         divider.lineColor = theme.hairline.scalingAlpha(by: 0.95)
@@ -1258,29 +1067,10 @@ private final class InboxPendingCell: NSTableCellView {
 private final class InboxRuleCell: NSTableCellView {
     private let toggle = GotooToggleSwitch(isOn: false)
     private let titleLbl = NSTextField(labelWithString: "")
-    private let modeBtn = GotooPillButton(
-        title: "",
-        style: .neutral,
-        tooltip: GotooL10n.text(
-            "autoInbox.ruleCell.modeTooltip",
-            defaultValue: "Click to switch execution mode (Review First / Auto-Execute)"
-        )
-    )
+    private let modeBtn = GotooPillButton(title: "", style: .neutral, tooltip: "点击切换执行模式（先审后行 / 自动执行并记账）")
     private let astLbl = NSTextField(labelWithString: "")
-    private let editBtn = GotooPillButton(
-        title: "",
-        symbol: "pencil",
-        style: .ghost,
-        compactIconOnly: true,
-        tooltip: GotooL10n.text("autoInbox.ruleCell.editTooltip", defaultValue: "Edit rule")
-    )
-    private let deleteBtn = GotooPillButton(
-        title: "",
-        symbol: "trash",
-        style: .ghost,
-        compactIconOnly: true,
-        tooltip: GotooL10n.text("autoInbox.ruleCell.deleteTooltip", defaultValue: "Delete rule")
-    )
+    private let editBtn = GotooPillButton(title: "", symbol: "pencil", style: .ghost, compactIconOnly: true, tooltip: "编辑规则")
+    private let deleteBtn = GotooPillButton(title: "", symbol: "trash", style: .ghost, compactIconOnly: true, tooltip: "删除规则")
     private let divider = HairlineView(frame: .zero)
 
     override init(frame frameRect: NSRect) {

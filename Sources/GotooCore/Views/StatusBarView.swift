@@ -106,7 +106,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         symbol: "folder",
         pointSize: 11.0,
         weight: .medium,
-        accessibilityLabel: GotooL10n.text("statusBar.path.iconA11y", defaultValue: "Current Path")
+        accessibilityLabel: "当前路径"
     )
     private let pathLabel = NSTextField.gotooOpticallyCenteredLabel(
         "",
@@ -127,10 +127,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     private var editablePathString: String = FileManager.default.homeDirectoryForCurrentUser.path
     private var activeServerID: UUID?
     private var typographyTier: TypographyTier = .standard
-    private var pathTooltipText: String = GotooTooltipController.tooltipText(
-        GotooL10n.text("statusBar.path.clickToEdit", defaultValue: "Click to edit path"),
-        action: .focusPath
-    )
+    private var pathTooltipText: String = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
     private var isPathHovered = false
     private var isDropHighlighted = false
     private var isReadOnlyArchive = false
@@ -159,7 +156,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         registerForDraggedTypes([.fileURL])
 
         pathLabel.lineBreakMode = .byTruncatingMiddle
-        pathLabel.setAccessibilityLabel(GotooL10n.text("statusBar.path.labelA11y", defaultValue: "Current Working Path"))
+        pathLabel.setAccessibilityLabel("当前工作路径")
 
         pathEditor.cell = VerticallyCenteredTextFieldCell(textCell: "")
         pathEditor.isEditable = true
@@ -171,7 +168,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         pathEditor.font = DesignTokens.fontSmall(11.5)
         pathEditor.isHidden = true
         pathEditor.delegate = self
-        pathEditor.setAccessibilityLabel(GotooL10n.text("statusBar.path.editorA11y", defaultValue: "Working Path Input"))
+        pathEditor.setAccessibilityLabel("工作路径输入框")
 
         gitStatusChip.onClick = { [weak self] anchor in
             self?.toggleGitStatusPopover(anchor: anchor)
@@ -193,10 +190,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public func refreshShortcutTooltips() {
-        pathTooltipText = GotooTooltipController.tooltipText(
-            GotooL10n.text("statusBar.path.clickToEdit", defaultValue: "Click to edit path"),
-            action: .focusPath
-        )
+        pathTooltipText = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
         needsLayout = true
         needsDisplay = true
     }
@@ -234,10 +228,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
         pathLabel.stringValue = info.displayPath
         locationIconView.symbolName = info.locationSymbol
-        pathTooltipText = GotooTooltipController.tooltipText(
-            GotooL10n.text("statusBar.path.clickToEdit", defaultValue: "Click to edit path"),
-            action: .focusPath
-        )
+        pathTooltipText = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
 
         if urlChanged {
             gitPopoverPresenter.close()
@@ -391,9 +382,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .group }
-    public override func accessibilityLabel() -> String? {
-        GotooL10n.text("statusBar.path.barA11y", defaultValue: "Path Bar")
-    }
+    public override func accessibilityLabel() -> String? { "路径栏" }
 
     public override func accessibilityPerformPress() -> Bool {
         guard !isEditingPath else { return false }
@@ -412,16 +401,9 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
                     return self.bounds
                 },
                 label: { [weak self] in
-                    guard let self else {
-                        return GotooL10n.text("statusBar.path.editA11y", defaultValue: "Edit Path")
-                    }
+                    guard let self else { return "编辑路径" }
                     let path = self.currentDisplayPath.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return path.isEmpty
-                        ? GotooL10n.text("statusBar.path.editA11y", defaultValue: "Edit Path")
-                        : String(
-                            format: GotooL10n.text("statusBar.path.editWithPathA11y", defaultValue: "Edit Path: %@"),
-                            path
-                        )
+                    return path.isEmpty ? "编辑路径" : "编辑路径：\(path)"
                 },
                 help: { [weak self] in self?.pathTooltipText },
                 onPress: { [weak self] in
@@ -798,14 +780,14 @@ public final class StatusBarView: NSView {
         symbol: "magnifyingglass",
         style: .ghost,
         compactIconOnly: true,
-        tooltip: GotooL10n.text("statusBar.search.tooltip", defaultValue: "Search Files"),
+        tooltip: "搜索文件",
         isToggleable: true
     )
     private let searchClearBtn = SidebarSearchClearButton(
         symbol: "xmark.circle.fill",
         pointSize: 10.5,
         weight: .medium,
-        tooltip: GotooL10n.text("statusBar.search.clearTooltip", defaultValue: "Clear Search")
+        tooltip: "清除搜索"
     )
     private lazy var compactSearchHost = CompactSearchPopoverHost(
         configuration: CompactSearchPopoverHost.Configuration(
@@ -861,10 +843,7 @@ public final class StatusBarView: NSView {
         symbol: "checklist",
         style: .ghost,
         compactIconOnly: true,
-        tooltip: GotooTooltipController.tooltipText(
-            GotooL10n.text("statusBar.tasks.tooltip", defaultValue: "Task Queue"),
-            action: .showTasks
-        ),
+        tooltip: "任务队列 (⇧⌘L)",
         isToggleable: true
     )
     private let freeSpaceButton = GotooPillButton(title: "", style: .ghost)
@@ -873,10 +852,7 @@ public final class StatusBarView: NSView {
         symbol: "tray.2.fill",
         style: .ghost,
         compactIconOnly: true,
-        tooltip: GotooTooltipController.tooltipText(
-            GotooL10n.text("statusBar.aiInbox.tooltip", defaultValue: "AI Smart Inbox"),
-            action: .aiAutoInbox
-        ),
+        tooltip: "AI 智能收件箱 (⌥⌘I)",
         isToggleable: true
     )
     private let aiDedupeBtn = GotooPillButton(
@@ -884,10 +860,7 @@ public final class StatusBarView: NSView {
         symbol: "square.on.square.dashed",
         style: .ghost,
         compactIconOnly: true,
-        tooltip: GotooTooltipController.tooltipText(
-            GotooL10n.text("statusBar.aiDedupe.tooltip", defaultValue: "Visual & Byte Deduplication"),
-            action: .aiDedupe
-        ),
+        tooltip: "视觉与字节去重 (⌥⌘U)",
         isToggleable: true
     )
     private let aiTimelineBtn = GotooPillButton(
@@ -895,10 +868,7 @@ public final class StatusBarView: NSView {
         symbol: "clock.arrow.2.circlepath",
         style: .ghost,
         compactIconOnly: true,
-        tooltip: GotooTooltipController.tooltipText(
-            GotooL10n.text("statusBar.aiTimeline.tooltip", defaultValue: "Action Timeline"),
-            action: .aiTimeline
-        ),
+        tooltip: "操作时间轴 (⌥⌘T)",
         isToggleable: true
     )
     private let aiClusterSep = HairlineView(frame: .zero)
@@ -1026,7 +996,7 @@ public final class StatusBarView: NSView {
             l.lineBreakMode = .byTruncatingMiddle
         }
         summaryLabel.isHidden = true
-        summaryLabel.setAccessibilityLabel(GotooL10n.text("statusBar.a11y.summary", defaultValue: "Directory Item Summary"))
+        summaryLabel.setAccessibilityLabel("目录项目统计")
         pathBarView.isHidden = true
         pathBarView.onNavigate = { [weak self] url in
             self?.onNavigate?(url)
@@ -1056,7 +1026,7 @@ public final class StatusBarView: NSView {
         messageIconView.isHidden = true
         messageIconView.setAccessibilityElement(true)
         messageLabel.alignment = .center
-        messageLabel.setAccessibilityLabel(GotooL10n.text("statusBar.a11y.statusMessage", defaultValue: "Status Message"))
+        messageLabel.setAccessibilityLabel("状态消息")
         messageActionButton.font = DesignTokens.fontMicro(10.5)
         messageActionButton.style = .neutral
         messageActionButton.isToggledOn = true
@@ -1071,7 +1041,7 @@ public final class StatusBarView: NSView {
         freeSpaceButton.cornerRadius = DesignTokens.radiusControl
         freeSpaceButton.horizontalPadding = 6
         freeSpaceButton.verticalPadding = 2
-        freeSpaceButton.setAccessibilityLabel(GotooL10n.text("statusBar.a11y.freeSpace", defaultValue: "Available Disk Space"))
+        freeSpaceButton.setAccessibilityLabel("磁盘可用空间")
         freeSpaceButton.target = self
         freeSpaceButton.action = #selector(openSmartClean)
 
@@ -1080,7 +1050,7 @@ public final class StatusBarView: NSView {
         taskProgress.minValue = 0
         taskProgress.maxValue = 1
         taskProgress.isHidden = true
-        taskProgress.setAccessibilityLabel(GotooL10n.text("statusBar.a11y.taskProgress", defaultValue: "Background Task Progress"))
+        taskProgress.setAccessibilityLabel("后台任务进度")
 
         taskButton.font = DesignTokens.fontMonoDigits(10.5, weight: .medium)
         taskButton.cornerRadius = DesignTokens.radiusControl
@@ -1143,7 +1113,7 @@ public final class StatusBarView: NSView {
         searchTriggerBtn.horizontalPadding = 5
         searchTriggerBtn.verticalPadding = 2
         searchTriggerBtn.symbolPointSize = 10.5
-        searchTriggerBtn.setAccessibilityLabel(GotooL10n.text("statusBar.search.tooltip", defaultValue: "Search Files"))
+        searchTriggerBtn.setAccessibilityLabel("搜索文件")
         searchTriggerBtn.isHidden = true
         searchTriggerBtn.target = self
         searchTriggerBtn.action = #selector(searchTriggerClicked)
@@ -1401,31 +1371,15 @@ public final class StatusBarView: NSView {
 
     public static func compactBriefText(for brief: FolderBrief) -> String {
         if brief.visualDuplicateHintCount > 0 {
-            return String(
-                format: GotooL10n.text("statusBar.brief.similar", defaultValue: "%d items · %d similar groups"),
-                brief.totalCount,
-                brief.visualDuplicateHintCount
-            )
+            return "\(brief.totalCount) 项 · \(brief.visualDuplicateHintCount) 组相似"
         }
         if brief.recentCount > 0 {
-            return String(
-                format: GotooL10n.text("statusBar.brief.recent7Days", defaultValue: "%d items · %d in last 7 days"),
-                brief.totalCount,
-                brief.recentCount
-            )
+            return "\(brief.totalCount) 项 · 近 7 天 \(brief.recentCount) 项"
         }
         if let top = brief.topCategories.first {
-            return String(
-                format: GotooL10n.text("statusBar.brief.topCategory", defaultValue: "%d items · %d %@"),
-                brief.totalCount,
-                top.count,
-                top.label
-            )
+            return "\(brief.totalCount) 项 · \(top.count) \(top.label)"
         }
-        return String(
-            format: GotooL10n.text("statusBar.brief.total", defaultValue: "%d items"),
-            brief.totalCount
-        )
+        return "\(brief.totalCount) 项"
     }
 
     private func syncUnifiedActionButton() {
@@ -1839,31 +1793,21 @@ public final class StatusBarView: NSView {
                     let usedStr = FileSizeFormatter.formatSystem(quota.usedBytes)
                     if let total = quota.totalBytes, total > 0 {
                         let totalStr = FileSizeFormatter.formatSystem(total)
-                        freeSpaceButton.title = String(
-                            format: GotooL10n.text("statusBar.capacity.cloudUsedOfTotal", defaultValue: "Cloud %@ / %@"),
-                            usedStr,
-                            totalStr
-                        )
+                        freeSpaceButton.title = "云端已用 \(usedStr) / \(totalStr)"
                     } else {
-                        freeSpaceButton.title = String(
-                            format: GotooL10n.text("statusBar.capacity.cloudUsed", defaultValue: "Cloud %@ used"),
-                            usedStr
-                        )
+                        freeSpaceButton.title = "云端已用 \(usedStr)"
                     }
                 } else {
-                    freeSpaceButton.title = GotooL10n.text("statusBar.capacity.cloudStorage", defaultValue: "Cloud Storage")
+                    freeSpaceButton.title = "云端存储"
                 }
             } else if pane.isBrowsingArchive {
                 capacityGeneration &+= 1
                 lastCapacityPath = pane.currentURL.absoluteString
                 let totalBytes = pane.entries.reduce(Int64(0)) { $0 + max(0, $1.fileSize ?? 0) }
                 if totalBytes > 0 {
-                    freeSpaceButton.title = String(
-                        format: GotooL10n.text("statusBar.capacity.readOnlyArchiveSize", defaultValue: "Read-Only Archive · %@"),
-                        FileSizeFormatter.formatSystem(totalBytes)
-                    )
+                    freeSpaceButton.title = "只读归档 · \(FileSizeFormatter.formatSystem(totalBytes))"
                 } else {
-                    freeSpaceButton.title = GotooL10n.text("statusBar.capacity.readOnlyArchive", defaultValue: "Read-Only Archive")
+                    freeSpaceButton.title = "只读归档"
                 }
             } else if pane.activeServerID != nil || !pane.currentURL.isFileURL {
                 capacityGeneration &+= 1
@@ -1881,10 +1825,7 @@ public final class StatusBarView: NSView {
                         DispatchQueue.main.async {
                             guard let self, self.capacityGeneration == gen else { return }
                             if let cap {
-                                self.freeSpaceButton.title = String(
-                                    format: GotooL10n.text("statusBar.capacity.available", defaultValue: "%@ available"),
-                                    FileSizeFormatter.formatSystem(cap.available)
-                                )
+                                self.freeSpaceButton.title = "可用 \(FileSizeFormatter.formatSystem(cap.available))"
                             } else {
                                 self.freeSpaceButton.title = ""
                             }
@@ -1938,12 +1879,7 @@ public final class StatusBarView: NSView {
                 taskProgress.doubleValue = avgProg
             }
             taskProgress.isHidden = false
-            lastActiveTaskTooltipSummary =
-                activeItems.first?.transferSummary
-                ?? String(
-                    format: GotooL10n.text("statusBar.tasks.activeCount", defaultValue: "Active Tasks (%d)"),
-                    activeTasks
-                )
+            lastActiveTaskTooltipSummary = activeItems.first?.transferSummary ?? "进行中任务 (\(activeTasks))"
         } else if lastFailedTasks > 0 {
             taskButton.style = .destructive
             taskButton.symbolName = "exclamationmark.triangle.fill"
@@ -1979,17 +1915,11 @@ public final class StatusBarView: NSView {
         pathBarView.refreshShortcutTooltips()
         let trimmedQuery = compactSearchHost.state.query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedQuery.isEmpty {
-            searchTriggerBtn.toolTip = String(
-                format: GotooL10n.text("statusBar.search.activeTooltip", defaultValue: "Searching: \"%@\" · Click to edit"),
-                trimmedQuery
-            )
+            searchTriggerBtn.toolTip = "搜索中：「\(trimmedQuery)」· 点击编辑"
         } else {
-            searchTriggerBtn.toolTip = GotooTooltipController.tooltipText(
-                GotooL10n.text("statusBar.search.tooltip", defaultValue: "Search Files"),
-                action: .focusSearch
-            )
+            searchTriggerBtn.toolTip = GotooTooltipController.tooltipText("搜索文件", action: .focusSearch)
         }
-        searchClearBtn.toolTip = GotooL10n.text("statusBar.search.clearTooltipEsc", defaultValue: "Clear Search (Esc)")
+        searchClearBtn.toolTip = "清除搜索 (Esc)"
         let remoteCompletedSuffix: String? =
             lastUnreadRemoteTransferCompletedCount > 0
             ? String(
@@ -2001,30 +1931,17 @@ public final class StatusBarView: NSView {
             )
             : nil
         if lastActiveTasks > 0 {
-            let base =
-                lastActiveTaskTooltipSummary
-                ?? String(
-                    format: GotooL10n.text("statusBar.tasks.activeCount", defaultValue: "Active Tasks (%d)"),
-                    lastActiveTasks
-                )
+            let base = lastActiveTaskTooltipSummary ?? "进行中任务 (\(lastActiveTasks))"
             var parts = [base]
             if lastFailedTasks > 0 {
-                parts.append(
-                    String(
-                        format: GotooL10n.text("statusBar.tasks.failedSuffix", defaultValue: "%d failed"),
-                        lastFailedTasks
-                    )
-                )
+                parts.append("\(lastFailedTasks) 项失败")
             }
             if let remoteCompletedSuffix {
                 parts.append(remoteCompletedSuffix)
             }
             taskButton.toolTip = GotooTooltipController.tooltipText(parts.joined(separator: " · "), action: .showTasks)
         } else if lastFailedTasks > 0 {
-            var text = String(
-                format: GotooL10n.text("statusBar.tasks.failedTooltip", defaultValue: "Task Queue (%d failed)"),
-                lastFailedTasks
-            )
+            var text = "任务队列（\(lastFailedTasks) 项失败）"
             if let remoteCompletedSuffix {
                 text += " · \(remoteCompletedSuffix)"
             }
@@ -2039,66 +1956,29 @@ public final class StatusBarView: NSView {
             )
             taskButton.toolTip = GotooTooltipController.tooltipText(text, action: .showTasks)
         } else if lastTotalTasks > 0 {
-            taskButton.toolTip = GotooTooltipController.tooltipText(
-                String(
-                    format: GotooL10n.text("statusBar.tasks.totalRecordsTooltip", defaultValue: "Task Queue (%d records)"),
-                    lastTotalTasks
-                ),
-                action: .showTasks
-            )
+            taskButton.toolTip = GotooTooltipController.tooltipText("任务队列 (\(lastTotalTasks) 条记录)", action: .showTasks)
         } else {
-            taskButton.toolTip = GotooTooltipController.tooltipText(
-                GotooL10n.text("statusBar.tasks.tooltip", defaultValue: "Task Queue"),
-                action: .showTasks
-            )
+            taskButton.toolTip = GotooTooltipController.tooltipText("任务队列", action: .showTasks)
         }
         let inboxBase: String
         if lastUnreadAIInboxErrorCount > 0 {
-            inboxBase = String(
-                format: GotooL10n.text("statusBar.aiInbox.errorTooltip", defaultValue: "AI Smart Inbox (%d execution errors)"),
-                lastUnreadAIInboxErrorCount
-            )
+            inboxBase = "AI 智能收件箱（\(lastUnreadAIInboxErrorCount) 项执行异常）"
         } else if lastPendingInboxCount > 0 {
-            inboxBase = String(
-                format: GotooL10n.text("statusBar.aiInbox.pendingTooltip", defaultValue: "AI Smart Inbox (%d pending)"),
-                lastPendingInboxCount
-            )
+            inboxBase = "AI 智能收件箱 (\(lastPendingInboxCount) 待审)"
         } else {
-            inboxBase = GotooL10n.text("statusBar.aiInbox.tooltip", defaultValue: "AI Smart Inbox")
+            inboxBase = "AI 智能收件箱"
         }
         aiInboxBtn.toolTip = GotooTooltipController.tooltipText(
-            activeAIMode == .inbox
-                ? String(
-                    format: GotooL10n.text("statusBar.panel.clickToCollapse", defaultValue: "%@ · Click to collapse"),
-                    inboxBase
-                )
-                : inboxBase,
+            activeAIMode == .inbox ? "\(inboxBase) · 点击收起" : inboxBase,
             action: .aiAutoInbox
         )
-        let dedupeTitle = GotooL10n.text("statusBar.aiDedupe.tooltip", defaultValue: "Visual & Byte Deduplication")
         aiDedupeBtn.toolTip = GotooTooltipController.tooltipText(
-            activeAIMode == .dedupe
-                ? String(
-                    format: GotooL10n.text("statusBar.panel.clickToCollapse", defaultValue: "%@ · Click to collapse"),
-                    dedupeTitle
-                )
-                : dedupeTitle,
+            activeAIMode == .dedupe ? "视觉与字节去重 · 点击收起" : "视觉与字节去重",
             action: .aiDedupe
         )
-        let timelineBase =
-            lastUnreadAIAutoActionCount > 0
-            ? String(
-                format: GotooL10n.text("statusBar.aiTimeline.autoActionsTooltip", defaultValue: "Action Timeline · %d auto-applied by AI"),
-                lastUnreadAIAutoActionCount
-            )
-            : GotooL10n.text("statusBar.aiTimeline.tooltip", defaultValue: "Action Timeline")
+        let timelineBase = lastUnreadAIAutoActionCount > 0 ? "操作时间轴 · AI 自动执行 \(lastUnreadAIAutoActionCount) 项" : "操作时间轴"
         aiTimelineBtn.toolTip = GotooTooltipController.tooltipText(
-            activeAIMode == .timeline
-                ? String(
-                    format: GotooL10n.text("statusBar.panel.clickToCollapse", defaultValue: "%@ · Click to collapse"),
-                    timelineBase
-                )
-                : timelineBase,
+            activeAIMode == .timeline ? "\(timelineBase) · 点击收起" : timelineBase,
             action: .aiTimeline
         )
         freeSpaceButton.toolTip = GotooTooltipController.tooltipText(
@@ -2157,26 +2037,14 @@ public final class StatusBarView: NSView {
                 let subtitle: String
                 switch task.state {
                 case .waiting:
-                    badge = GotooL10n.text("statusBar.tasks.badge.waiting", defaultValue: "Waiting")
-                    subtitle = String(
-                        format: GotooL10n.text("statusBar.tasks.subtitle.clickCancel", defaultValue: "%@ · Click to cancel"),
-                        task.stateText
-                    )
+                    badge = "等待中"
+                    subtitle = "\(task.stateText) · 点击取消任务"
                 case .running:
-                    badge =
-                        task.progress > 0.01
-                        ? "\(Int(round(task.progress * 100)))%"
-                        : GotooL10n.text("statusBar.tasks.badge.running", defaultValue: "Running")
-                    subtitle = String(
-                        format: GotooL10n.text("statusBar.tasks.subtitle.clickPause", defaultValue: "%@ · Click to pause"),
-                        task.stateText
-                    )
+                    badge = task.progress > 0.01 ? "\(Int(round(task.progress * 100)))%" : "进行中"
+                    subtitle = "\(task.stateText) · 点击暂停任务"
                 case .paused:
-                    badge = GotooL10n.text("statusBar.tasks.badge.paused", defaultValue: "Paused")
-                    subtitle = String(
-                        format: GotooL10n.text("statusBar.tasks.subtitle.clickResume", defaultValue: "%@ · Click to resume"),
-                        task.stateText
-                    )
+                    badge = "已暂停"
+                    subtitle = "\(task.stateText) · 点击继续任务"
                 default:
                     badge = task.stateText
                     subtitle = task.stateText
@@ -2203,12 +2071,7 @@ public final class StatusBarView: NSView {
                     }
                 }
             }
-            sections.append(
-                HoverMenuActionSection(
-                    title: GotooL10n.text("statusBar.tasks.section.active", defaultValue: "Active Tasks"),
-                    items: activeMenuItems
-                )
-            )
+            sections.append(HoverMenuActionSection(title: "进行中任务", items: activeMenuItems))
         }
 
         if !finishedItems.isEmpty {
@@ -2220,29 +2083,23 @@ public final class StatusBarView: NSView {
                 let keepsOpen: Bool
                 switch task.state {
                 case .finished:
-                    badge = GotooL10n.text("statusBar.tasks.badge.finished", defaultValue: "Completed")
+                    badge = "已完成"
                     isFailed = false
                     canInteract = false
                     keepsOpen = false
                     subtitle = task.durationText == "—" ? task.stateText : "\(task.stateText) · \(task.durationText)"
                 case .cancelled:
-                    badge = GotooL10n.text("statusBar.tasks.badge.cancelled", defaultValue: "Cancelled")
+                    badge = "已取消"
                     isFailed = false
                     canInteract = task.canRetry
                     keepsOpen = task.canRetry
-                    subtitle =
-                        task.canRetry
-                        ? GotooL10n.text("statusBar.tasks.subtitle.cancelledRetry", defaultValue: "Cancelled · Click to retry")
-                        : task.stateText
+                    subtitle = task.canRetry ? "已取消 · 点击重试任务" : task.stateText
                 case .failed:
-                    badge = GotooL10n.text("statusBar.tasks.badge.failed", defaultValue: "Failed")
+                    badge = "失败"
                     isFailed = true
                     canInteract = true
                     keepsOpen = false
-                    subtitle = String(
-                        format: GotooL10n.text("statusBar.tasks.subtitle.failedInspect", defaultValue: "%@ · Click for error details"),
-                        task.stateText
-                    )
+                    subtitle = "\(task.stateText) · 点击查看错误详情"
                 default:
                     badge = task.stateText
                     isFailed = false
@@ -2277,20 +2134,15 @@ public final class StatusBarView: NSView {
                     }
                 }
             }
-            sections.append(
-                HoverMenuActionSection(
-                    title: GotooL10n.text("statusBar.tasks.section.recent", defaultValue: "Recent"),
-                    items: recentMenuItems
-                )
-            )
+            sections.append(HoverMenuActionSection(title: "最近记录", items: recentMenuItems))
         } else if activeItems.isEmpty {
             sections.append(
                 HoverMenuActionSection(
-                    title: GotooL10n.text("statusBar.tasks.section.status", defaultValue: "Task Status"),
+                    title: "任务状态",
                     items: [
                         HoverMenuActionItem(
                             id: "task-empty",
-                            title: GotooL10n.text("statusBar.tasks.empty", defaultValue: "No background tasks"),
+                            title: "当前无后台任务",
                             symbol: "checkmark.circle",
                             isEnabled: false
                         ) {}
@@ -2307,7 +2159,7 @@ public final class StatusBarView: NSView {
         var actionItems: [HoverMenuActionItem] = [
             HoverMenuActionItem(
                 id: "task-open-window",
-                title: GotooL10n.text("statusBar.tasks.openWindow", defaultValue: "Open Task Queue Window"),
+                title: "打开任务队列窗口",
                 symbol: "checklist",
                 shortcut: sc.isEmpty ? nil : sc
             ) { [weak self] in
@@ -2318,10 +2170,7 @@ public final class StatusBarView: NSView {
             actionItems.append(
                 HoverMenuActionItem(
                     id: "task-retry-failed",
-                    title: String(
-                        format: GotooL10n.text("statusBar.tasks.retryFailed", defaultValue: "Retry Failed Tasks (%d)"),
-                        retryableFailed.count
-                    ),
+                    title: "重试失败任务 (\(retryableFailed.count))",
                     symbol: "arrow.clockwise",
                     keepsOpenOnTrigger: true
                 ) { [weak self] in
@@ -2338,7 +2187,7 @@ public final class StatusBarView: NSView {
             actionItems.append(
                 HoverMenuActionItem(
                     id: "task-clear-finished",
-                    title: GotooL10n.text("statusBar.tasks.clearFinished", defaultValue: "Clear Completed Tasks"),
+                    title: "清除已完成记录",
                     symbol: "trash",
                     keepsOpenOnTrigger: true
                 ) { [weak self] in
@@ -2369,15 +2218,9 @@ public final class StatusBarView: NSView {
         if previousActive == 0 && currentActive > 0 {
             let message: String
             if currentActive == 1, let title = firstActiveTitle, !title.isEmpty {
-                message = String(
-                    format: GotooL10n.text("statusBar.a11y.taskStartedNamed", defaultValue: "Background task started: %@"),
-                    title
-                )
+                message = "后台任务已开始：\(title)"
             } else {
-                message = String(
-                    format: GotooL10n.text("statusBar.a11y.taskStartedCount", defaultValue: "Background tasks started, %d active"),
-                    currentActive
-                )
+                message = "后台任务已开始，共 \(currentActive) 个进行中任务"
             }
             lastTaskMilestoneAnnouncementAt = now
             lastAnnouncedTaskPercent = nil
@@ -2395,7 +2238,7 @@ public final class StatusBarView: NSView {
             lastTaskMilestoneAnnouncementAt = nil
             lastAnnouncedTaskPercent = nil
             announcementService.announce(
-                GotooL10n.text("statusBar.a11y.allTasksFinished", defaultValue: "All background tasks completed"),
+                "所有后台任务已完成",
                 priority: .medium,
                 channel: .tasks,
                 debounceInterval: 0,
@@ -2419,11 +2262,7 @@ public final class StatusBarView: NSView {
             lastTaskMilestoneAnnouncementAt = now
             lastAnnouncedTaskPercent = percent
             announcementService.announce(
-                String(
-                    format: GotooL10n.text("statusBar.a11y.taskProgressPercent", defaultValue: "Background task progress %d%%, %d active"),
-                    percent,
-                    currentActive
-                ),
+                "后台任务进度 \(percent)%，共 \(currentActive) 个进行中任务",
                 priority: .low,
                 channel: .tasks,
                 debounceInterval: 0,
@@ -2432,10 +2271,7 @@ public final class StatusBarView: NSView {
         } else {
             lastTaskMilestoneAnnouncementAt = now
             announcementService.announce(
-                String(
-                    format: GotooL10n.text("statusBar.a11y.taskInProgressCount", defaultValue: "Background tasks running, %d active"),
-                    currentActive
-                ),
+                "后台任务进行中，共 \(currentActive) 个进行中任务",
                 priority: .low,
                 channel: .tasks,
                 debounceInterval: 0,
