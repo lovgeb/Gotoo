@@ -1032,7 +1032,7 @@ struct SearchAndSmartFoldersTests {
                     state.listedPaths.append(path)
                 }
                 if delayNanoseconds > 0 {
-                    try? await Task.sleep(nanoseconds: delayNanoseconds)
+                    try? await Task.sleep(for: .nanoseconds(delayNanoseconds))
                 }
                 metrics.withLock { state in
                     state.currentInFlight -= 1
@@ -1171,7 +1171,7 @@ struct SearchAndSmartFoldersTests {
                 return path != "/srv"
             }
             if shouldDelay {
-                try? await Task.sleep(nanoseconds: 25_000_000)
+                try? await Task.sleep(for: .milliseconds(25))
             }
             return .success(immutableCancelTree[path] ?? [])
         }

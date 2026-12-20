@@ -332,7 +332,7 @@ struct MultiWindowAndPaneTabsTests {
         #expect(firstMenu.items[3].isEnabled == true)
 
         let midMenu = strip.reorderMenu(forTabAt: 1)
-        #expect(midMenu.items.allSatisfy(\.isEnabled))
+        #expect(midMenu.items.allSatisfy { $0.isEnabled })
 
         let lastMenu = strip.reorderMenu(forTabAt: 2)
         #expect(lastMenu.items[0].isEnabled == true)

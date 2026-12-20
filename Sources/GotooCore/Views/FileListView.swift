@@ -760,7 +760,7 @@ public final class FileListView: NSView {
         let flushInterval = folderSizeFlushIntervalNanosecondsForTesting
         folderSizeFlushTask = Task { @MainActor [weak self] in
             if flushInterval > 0 {
-                try? await Task.sleep(nanoseconds: flushInterval)
+                try? await Task.sleep(for: .nanoseconds(flushInterval))
             }
             guard let self, !Task.isCancelled else { return }
             self.flushPendingFolderSizeUpdates()
