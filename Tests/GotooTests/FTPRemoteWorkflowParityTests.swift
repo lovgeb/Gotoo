@@ -322,7 +322,7 @@ struct FTPRemoteWorkflowParityTests {
                     ])
                 case "/releases/notes":
                     return .success([
-                        FileEntry(url: noteFileURL, name: "v1.md", isDirectory: false, fileSize: 64, modificationDate: modified, isRemote: true),
+                        FileEntry(url: noteFileURL, name: "v1.md", isDirectory: false, fileSize: 64, modificationDate: modified, isRemote: true)
                     ])
                 default:
                     return .success([])
