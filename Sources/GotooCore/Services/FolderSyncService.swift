@@ -320,6 +320,12 @@ public protocol SyncEndpoint: Sendable {
     var maxConcurrentOperations: Int { get }
     func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot]
     func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL
+    func withReadableLocalFile<T>(
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        isCancelled: @escaping @Sendable () -> Bool,
+        body: @Sendable (URL) async throws -> T
+    ) async throws -> T
     func writeFromLocalFile(_ localURL: URL, relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws
     func writeFromLocalFile(
         _ localURL: URL,
@@ -334,6 +340,29 @@ public protocol SyncEndpoint: Sendable {
 public extension SyncEndpoint {
     var requiresSnapshotForReadOrDelete: Bool { false }
     var maxConcurrentOperations: Int { 4 }
+
+    func withReadableLocalFile<T>(
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        isCancelled: @escaping @Sendable () -> Bool,
+        body: @Sendable (URL) async throws -> T
+    ) async throws -> T {
+        let tempFile = try await readToLocalTempFile(
+            relativePath: relativePath,
+            snapshot: snapshot,
+            isCancelled: isCancelled
+        )
+        defer {
+            let parentDir = tempFile.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+            let tmpRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
+            if parentDir != tmpRoot {
+                try? FileManager.default.removeItem(at: parentDir)
+            } else {
+                try? FileManager.default.removeItem(at: tempFile)
+            }
+        }
+        return try await body(tempFile)
+    }
 
     func writeFromLocalFile(
         _ localURL: URL,
@@ -363,7 +392,7 @@ struct LocalFileOperations: Sendable {
     )
 }
 
-struct LocalSyncTrashRecord: Sendable {
+struct LocalSyncTrashRecord: Sendable, Equatable {
     let srcPath: String
     let trashedPath: String
     let replacedByOverwrite: Bool
@@ -422,14 +451,18 @@ public struct LocalSyncEndpoint: SyncEndpoint {
         }
     }
 
-    public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL {
-        _ = snapshot
+    private func validatedSourceURL(relativePath: String, isCancelled: () -> Bool) throws -> URL {
         if isCancelled() || Task.isCancelled {
             throw FileOpError(message: "同步已取消")
         }
         let segments = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
         let resolvedRoot = rootURL.resolvingSymlinksInPath().standardizedFileURL
-        let sourceURL = try FolderSyncService.validateContainedPath(segments: segments, under: resolvedRoot, relativePath: relativePath).get()
+        return try FolderSyncService.validateContainedPath(segments: segments, under: resolvedRoot, relativePath: relativePath).get()
+    }
+
+    public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL {
+        _ = snapshot
+        let sourceURL = try validatedSourceURL(relativePath: relativePath, isCancelled: isCancelled)
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-sync-read-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         let tempFile = tempDir.appendingPathComponent(sourceURL.lastPathComponent)
@@ -438,6 +471,17 @@ public struct LocalSyncEndpoint: SyncEndpoint {
             throw err
         }
         return tempFile
+    }
+
+    public func withReadableLocalFile<T>(
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        isCancelled: @escaping @Sendable () -> Bool,
+        body: @Sendable (URL) async throws -> T
+    ) async throws -> T {
+        _ = snapshot
+        let sourceURL = try validatedSourceURL(relativePath: relativePath, isCancelled: isCancelled)
+        return try await body(sourceURL)
     }
 
     public func writeFromLocalFile(
@@ -467,6 +511,9 @@ public struct LocalSyncEndpoint: SyncEndpoint {
         let segments = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
         let resolvedRoot = rootURL.resolvingSymlinksInPath().standardizedFileURL
         let targetURL = try FolderSyncService.validateContainedPath(segments: segments, under: resolvedRoot, relativePath: relativePath).get()
+        if FileService.isSameFile(localURL, targetURL) {
+            return nil
+        }
         let fm = FileManager.default
         let targetParent = targetURL.deletingLastPathComponent()
         try fm.createDirectory(at: targetParent, withIntermediateDirectories: true)
@@ -1612,56 +1659,54 @@ public enum FolderSyncService {
         do {
             switch item.action {
             case .copyToRight:
-                let tempFile = try await left.readToLocalTempFile(
+                let trashRecord: LocalSyncTrashRecord? = try await left.withReadableLocalFile(
                     relativePath: item.relativePath,
                     snapshot: leftSnapshot,
                     isCancelled: isCancelled
-                )
-                defer { try? FileManager.default.removeItem(at: tempFile.deletingLastPathComponent()) }
-                let trashRecord: LocalSyncTrashRecord?
-                if let localRight = right as? LocalSyncEndpoint {
-                    trashRecord = try await localRight.writeFromLocalFileReturningTrashRecord(
-                        tempFile,
-                        relativePath: item.relativePath,
-                        snapshot: rightSnapshot,
-                        isCancelled: isCancelled
-                    )
-                } else {
-                    try await right.writeFromLocalFile(
-                        tempFile,
-                        relativePath: item.relativePath,
-                        snapshot: rightSnapshot,
-                        directoryCache: rightDirectoryCache,
-                        isCancelled: isCancelled
-                    )
-                    trashRecord = nil
+                ) { localFile -> LocalSyncTrashRecord? in
+                    if let localRight = right as? LocalSyncEndpoint {
+                        return try await localRight.writeFromLocalFileReturningTrashRecord(
+                            localFile,
+                            relativePath: item.relativePath,
+                            snapshot: rightSnapshot,
+                            isCancelled: isCancelled
+                        )
+                    } else {
+                        try await right.writeFromLocalFile(
+                            localFile,
+                            relativePath: item.relativePath,
+                            snapshot: rightSnapshot,
+                            directoryCache: rightDirectoryCache,
+                            isCancelled: isCancelled
+                        )
+                        return nil
+                    }
                 }
                 return .succeeded(trashRecord: trashRecord)
 
             case .copyToLeft:
-                let tempFile = try await right.readToLocalTempFile(
+                let trashRecord: LocalSyncTrashRecord? = try await right.withReadableLocalFile(
                     relativePath: item.relativePath,
                     snapshot: rightSnapshot,
                     isCancelled: isCancelled
-                )
-                defer { try? FileManager.default.removeItem(at: tempFile.deletingLastPathComponent()) }
-                let trashRecord: LocalSyncTrashRecord?
-                if let localLeft = left as? LocalSyncEndpoint {
-                    trashRecord = try await localLeft.writeFromLocalFileReturningTrashRecord(
-                        tempFile,
-                        relativePath: item.relativePath,
-                        snapshot: leftSnapshot,
-                        isCancelled: isCancelled
-                    )
-                } else {
-                    try await left.writeFromLocalFile(
-                        tempFile,
-                        relativePath: item.relativePath,
-                        snapshot: leftSnapshot,
-                        directoryCache: leftDirectoryCache,
-                        isCancelled: isCancelled
-                    )
-                    trashRecord = nil
+                ) { localFile -> LocalSyncTrashRecord? in
+                    if let localLeft = left as? LocalSyncEndpoint {
+                        return try await localLeft.writeFromLocalFileReturningTrashRecord(
+                            localFile,
+                            relativePath: item.relativePath,
+                            snapshot: leftSnapshot,
+                            isCancelled: isCancelled
+                        )
+                    } else {
+                        try await left.writeFromLocalFile(
+                            localFile,
+                            relativePath: item.relativePath,
+                            snapshot: leftSnapshot,
+                            directoryCache: leftDirectoryCache,
+                            isCancelled: isCancelled
+                        )
+                        return nil
+                    }
                 }
                 return .succeeded(trashRecord: trashRecord)
 
