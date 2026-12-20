@@ -330,7 +330,7 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
             let oneShot = OneShotContinuation(continuation)
             let timeoutTask = Task { @MainActor in
                 let clampedSeconds = max(0.05, timeoutSeconds)
-                try? await Task.sleep(nanoseconds: UInt64(clampedSeconds * 1_000_000_000))
+                try? await Task.sleep(for: .seconds(clampedSeconds))
                 oneShot.resume(returning: .timedOut)
             }
 

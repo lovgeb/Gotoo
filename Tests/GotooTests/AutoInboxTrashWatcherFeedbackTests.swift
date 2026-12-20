@@ -132,7 +132,7 @@ struct AutoInboxTrashWatcherFeedbackTests {
 
         for _ in 0..<50 {
             if completedSummary != nil { break }
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
 
         let summary = try #require(completedSummary)
@@ -161,7 +161,7 @@ struct AutoInboxTrashWatcherFeedbackTests {
 
         for _ in 0..<50 {
             if standaloneDone { break }
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
 
         #expect(standaloneCtrl.standaloneStatusTextForTesting.contains("扫描完成："))
@@ -205,7 +205,7 @@ struct AutoInboxTrashWatcherFeedbackTests {
 
         for _ in 0..<50 {
             if receivedSummary != nil { break }
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
 
         let summary = try #require(receivedSummary)

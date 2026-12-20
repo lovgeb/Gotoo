@@ -474,7 +474,7 @@ struct RecoveryParityTests {
         let compressTask = queue.enqueue([FileService.makeEntry(for: srcFile)], kind: .compress, destination: dir, archiveFormat: .zip, archiveName: "bundle")
         let compressDeadline = Date().addingTimeInterval(5.0)
         while compressTask.state.isActive && Date() < compressDeadline {
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
 
         #expect(completedEvents.count == 1)
@@ -485,7 +485,7 @@ struct RecoveryParityTests {
         let extractTask = queue.enqueue([FileService.makeEntry(for: archiveURL)], kind: .extract, destination: dir)
         let extractDeadline = Date().addingTimeInterval(5.0)
         while extractTask.state.isActive && Date() < extractDeadline {
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
 
         #expect(completedEvents.count == 2)
@@ -544,7 +544,7 @@ struct RecoveryParityTests {
 
         let deadline = Date().addingTimeInterval(3.0)
         while TaskQueue.shared.activeCount > 0 && Date() < deadline {
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
 
         // Because the move failed, cut state and pasteboard must remain intact

@@ -2183,7 +2183,7 @@ struct GotooAIPerformanceAndReliabilityTests {
         }
 
         // Wait briefly so extractions enter the bounded off-pool executor
-        try await Task.sleep(nanoseconds: 10_000_000)
+        try await Task.sleep(for: .milliseconds(10))
 
         var concurrentHits: [SearchHit] = []
         let concurrentSearchDuration = await clock.measure {
@@ -2251,7 +2251,7 @@ struct GotooAIPerformanceAndReliabilityTests {
         let indexTask = Task {
             await store.indexSingleFile(url: heavyPDF, settings: settings)
         }
-        try await Task.sleep(nanoseconds: 10_000_000)
+        try await Task.sleep(for: .milliseconds(10))
 
         var hitsDuringIndex: [SearchHit] = []
         let searchDuringIndex = await clock.measure {
@@ -2269,7 +2269,7 @@ struct GotooAIPerformanceAndReliabilityTests {
         let visualTask = Task {
             await store.findSimilarImages(to: uncachedPNG, limit: 10, maxDistance: 0.72)
         }
-        try await Task.sleep(nanoseconds: 5_000_000)
+        try await Task.sleep(for: .milliseconds(5))
 
         var hitsDuringVisual: [SearchHit] = []
         let searchDuringVisual = await clock.measure {
@@ -2303,10 +2303,10 @@ struct GotooAIPerformanceAndReliabilityTests {
         let clock = ContinuousClock()
         let waitStart = clock.now
         while ContentExtractor.activeExtractionsForTesting() == 0 && waitStart.duration(to: clock.now) < .milliseconds(250) {
-            try await Task.sleep(nanoseconds: 2_000_000)
+            try await Task.sleep(for: .milliseconds(2))
         }
         // Give indexSingleFile a brief moment to have captured clearGeneration and suspended
-        try await Task.sleep(nanoseconds: 10_000_000)
+        try await Task.sleep(for: .milliseconds(10))
 
         try await store.clearAll()
 

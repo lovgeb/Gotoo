@@ -940,7 +940,7 @@ public enum FTPService {
         let waitWhilePaused: @Sendable () async -> Bool = {
             guard let taskItem else { return !Task.isCancelled }
             while taskItem.isPaused && !taskItem.isCancelled && !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 50_000_000)
+                try? await Task.sleep(for: .milliseconds(50))
             }
             return !taskItem.isCancelled && !Task.isCancelled
         }

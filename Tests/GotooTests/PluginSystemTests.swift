@@ -28,7 +28,7 @@ struct PluginSystemTests {
         var activeDir: URL?
         var selectedEntries: [FileEntry] = []
         var chosenFolderToReturn: URL?
-        var chooseFolderAsyncDelayNanoseconds: UInt64 = 0
+        var chooseFolderAsyncDelay: Duration = .zero
         var lastChooseFolderDefault: URL?
         var lastChooseFolderTitle: String?
         var revealedURLs: [URL] = []
@@ -43,8 +43,8 @@ struct PluginSystemTests {
         func chooseFolder(defaultDirectory: URL?, title: String?) async -> URL? {
             lastChooseFolderDefault = defaultDirectory
             lastChooseFolderTitle = title
-            if chooseFolderAsyncDelayNanoseconds > 0 {
-                try? await Task.sleep(nanoseconds: chooseFolderAsyncDelayNanoseconds)
+            if chooseFolderAsyncDelay > .zero {
+                try? await Task.sleep(for: chooseFolderAsyncDelay)
             }
             return chosenFolderToReturn
         }
@@ -875,7 +875,7 @@ struct PluginSystemTests {
 
         // 2.5) workspace.chooseFolder 正常选择（含异步挂起）与取消
         hostContext.chosenFolderToReturn = saveDir
-        hostContext.chooseFolderAsyncDelayNanoseconds = 1_000_000
+        hostContext.chooseFolderAsyncDelay = .milliseconds(1)
         let chosenRes = try await bridge.handleRequest(
             method: "workspace.chooseFolder",
             params: ["defaultPath": saveDir.path, "title": "选择保存目录"]
@@ -885,7 +885,7 @@ struct PluginSystemTests {
         #expect(hostContext.lastChooseFolderTitle == "选择保存目录")
 
         hostContext.chosenFolderToReturn = nil
-        hostContext.chooseFolderAsyncDelayNanoseconds = 0
+        hostContext.chooseFolderAsyncDelay = .zero
         let cancelledRes = try await bridge.handleRequest(method: "workspace.chooseFolder", params: [:]).get()
         #expect((cancelledRes["cancelled"] as? Bool) == true)
         #expect(cancelledRes["path"] is NSNull)
@@ -1226,7 +1226,7 @@ struct PluginSystemTests {
         #expect((disabledRes["reason"] as? String) == "disabled_by_user")
 
         for _ in 0..<25 where delivery.delivered.count < 3 {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
         }
         #expect(delivery.delivered.count == 3)
         #expect(delivery.delivered.map(\.title) == ["喝水", "仅系统", "紧急"])
@@ -1756,7 +1756,7 @@ struct PluginSystemTests {
                 if try await condition() {
                     return true
                 }
-                try? await Task.sleep(nanoseconds: 25_000_000)
+                try? await Task.sleep(for: .milliseconds(25))
             }
             return try await condition()
         }
@@ -3471,7 +3471,7 @@ struct PluginSystemTests {
         // 1) Rapid selection change cancels stale load for first.calc.md and delivers only second.calc.md
         controller.fileAssociationLoaderForTesting = { url in
             if url.lastPathComponent == "first.calc.md" {
-                try? await Task.sleep(nanoseconds: 80_000_000)
+                try? await Task.sleep(for: .milliseconds(80))
             }
             return await PluginBridgeHandler.makeOpenedFileEntryAsync(for: url)
         }
@@ -3485,7 +3485,7 @@ struct PluginSystemTests {
             entries: [FileEntry(url: secondFile, isDirectory: false)]
         )
         await controller.waitForPendingFileAssociationLoadForTesting()
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        try? await Task.sleep(for: .milliseconds(100))
 
         let activeHost = try #require(controller.rightPanelContainer.activePluginWebViewHost)
         #expect((activeHost.bridgeHandler.currentOpenedFilePayload()?["fileName"] as? String) == "second.calc.md")
@@ -3494,7 +3494,7 @@ struct PluginSystemTests {
         // 2) Failed async load restores previous right-panel mode (.preview)
         controller.rightPanelContainer.setMode(.preview, notify: true)
         controller.fileAssociationLoaderForTesting = { _ in
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
             return nil
         }
 
@@ -3530,7 +3530,7 @@ struct PluginSystemTests {
         let okTask = MockURLSchemeTask(url: entryURL)
         handler.webView(webView, start: okTask)
         for _ in 0..<50 where okTask.didFinishCount == 0 && okTask.receivedErrors.isEmpty {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
         }
         #expect(okTask.didFinishCount == 1)
         #expect(okTask.receivedErrors.isEmpty)
@@ -3541,7 +3541,7 @@ struct PluginSystemTests {
 
         // 2) Task stopped while in flight must never receive didReceive, didFinish, or didFailWithError
         handler.resolveOverrideForTesting = { _ in
-            try? await Task.sleep(nanoseconds: 60_000_000)
+            try? await Task.sleep(for: .milliseconds(60))
             return .success(
                 PluginSchemeResponse(
                     data: Data("late".utf8),
@@ -3554,7 +3554,7 @@ struct PluginSystemTests {
         let stoppedTask = MockURLSchemeTask(url: entryURL)
         handler.webView(webView, start: stoppedTask)
         handler.webView(webView, stop: stoppedTask)
-        try? await Task.sleep(nanoseconds: 120_000_000)
+        try? await Task.sleep(for: .milliseconds(120))
 
         #expect(stoppedTask.receivedResponses.isEmpty)
         #expect(stoppedTask.receivedData.isEmpty)

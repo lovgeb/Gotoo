@@ -903,7 +903,7 @@ struct GotooTests {
         // Poll up to 3s until all 4 finish cleanly
         for _ in 0..<60 {
             if q.activeCount == 0 { break }
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
         #expect(q.activeCount == 0)
         #expect(q.tasks.count == 4)
@@ -4005,7 +4005,7 @@ struct GotooTests {
             if snap.text.contains(dir.lastPathComponent) && snap.exited {
                 break
             }
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
 
         let finalOutput = capture.snapshot().text
@@ -8858,7 +8858,7 @@ struct GotooTests {
 
         let deadline = Date().addingTimeInterval(2.0)
         while state.stashEntries.isEmpty && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
 
         #expect(state.stashEntries.contains(where: { $0.url.standardizedFileURL.path == downloaded.standardizedFileURL.path }))
@@ -10133,13 +10133,13 @@ struct GotooTests {
 
         ctrl.handleBubbleHoverChanged(true)
         #expect(ctrl.isPointerInsideBubble == true)
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await Task.sleep(for: .milliseconds(100))
         #expect(ctrl.isVisible == true)
 
         // 2. Exiting bubble after exiting anchor hides after grace period
         ctrl.handleBubbleHoverChanged(false)
         #expect(ctrl.isPointerInsideBubble == false)
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await Task.sleep(for: .milliseconds(250))
         #expect(ctrl.isVisible == false)
 
         // 3. Plain Escape consumes event only when tooltip is visible
@@ -11414,7 +11414,7 @@ struct GotooTests {
         AppState.shared.addTab(url: dir)
 
         controller.aiIntentPlannerOverrideForTesting = { intent, _, _ in
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(for: .milliseconds(300))
             return AIActionPlan(
                 origin: .intentOmnibar,
                 title: intent,
@@ -11431,7 +11431,7 @@ struct GotooTests {
         #expect(controller.isAIIntentRunning == false)
 
         // Wait past the cancelled task's sleep to verify no stale Ghost-Diff window opens
-        try await Task.sleep(nanoseconds: 400_000_000)
+        try await Task.sleep(for: .milliseconds(400))
         #expect(controller.activeGhostDiffWindowForTesting == nil)
     }
 
