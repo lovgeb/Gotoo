@@ -252,7 +252,7 @@ struct LivePreviewAndMillerColumnsTests {
         let rightArrow = try #require(makeKeyEvent(keyCode: 124))
         gallery.forwardKeyDown(rightArrow)
         #expect(gallery.heroTitleTextForTesting == "b-readme.txt")
-        try await Task.sleep(nanoseconds: 120_000_000)
+        try await Task.sleep(for: .milliseconds(120))
         #expect(gallery.heroDisplayModeForTesting == .textSnippet)
         #expect(gallery.heroSurfaceForTesting.displayedTextSnippetForTesting?.contains("Gallery snippet line 1") == true)
 

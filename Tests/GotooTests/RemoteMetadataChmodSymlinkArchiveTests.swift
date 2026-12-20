@@ -13,7 +13,8 @@ struct RemoteMetadataChmodSymlinkArchiveTests {
         #expect(FileService.parsePOSIXPermissionString("drwxr-xr-x") == 0o755)
         #expect(FileService.parsePOSIXPermissionString("lrwxrwxrwx") == 0o777)
         #expect(FileService.parsePOSIXPermissionString("-rwsr-xr-t") == 0o5755)
-        #expect(FileService.parsePOSIXPermissionString("-r-Sr-x--T") == 0o5550)
+        #expect(FileService.parsePOSIXPermissionString("-r-Sr-x--T") == 0o5450)
+        #expect(FileService.parsePOSIXPermissionString("-r-sr-x--T") == 0o5550)
         #expect(FileService.parsePOSIXPermissionString("drwxr-sr-x@") == 0o2755)
         #expect(FileService.parsePOSIXPermissionString("rwx------") == 0o700)
         #expect(FileService.parsePOSIXPermissionString("invalid") == nil)
@@ -302,7 +303,9 @@ struct RemoteMetadataChmodSymlinkArchiveTests {
         #expect(infoWC.displayedOctalText == "0740")
 
         infoWC.triggerApplyPermissionsForTesting()
-        try await Task.sleep(for: .milliseconds(50))
+        for _ in 0..<40 where box.appliedMode == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
         #expect(box.appliedMode == 0o740)
         #expect(box.appliedRecursive == false)
 

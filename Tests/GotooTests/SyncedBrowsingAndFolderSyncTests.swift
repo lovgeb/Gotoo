@@ -610,7 +610,7 @@ struct SyncedBrowsingAndFolderSyncTests {
         #expect(titles.contains(where: { $0.contains("窗格 1：") }))
         #expect(titles.contains(where: { $0.contains("Edge SFTP") && $0.contains("SFTP") }))
         #expect(titles.contains(where: { $0.contains("Docs WebDAV") && $0.contains("WebDAV") }))
-        #expect(!titles.contains(where: { $0.contains("Legacy FTP") }))
+        #expect(titles.contains(where: { $0.contains("Legacy FTP") && $0.contains("FTP") }))
         #expect(titles.contains(where: { $0.contains("Work Drive") }))
         #expect(controller.isCancelSyncButtonHidden == true)
         #expect(controller.isProgressBarHidden == true)
@@ -1154,7 +1154,7 @@ struct SyncedBrowsingAndFolderSyncTests {
         let controller = FolderSyncWindowController(leftEndpoint: left, rightEndpoint: right)
         defer { controller.window?.close() }
         for _ in 0..<100 where controller.isSyncOperationActive {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
         }
 
         let staleFailedItem = FolderSyncItem(
@@ -1199,7 +1199,7 @@ struct SyncedBrowsingAndFolderSyncTests {
         )
 
         for _ in 0..<100 where controller.isSyncOperationActive {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
         }
 
         #expect(controller.retryFailedItemPathsForTesting.isEmpty)

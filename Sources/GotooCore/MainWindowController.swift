@@ -3910,7 +3910,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.activeArchiveURL = nil
                 pane.archiveInternalPath = ""
                 pane.archiveAllEntries = []
-                pane.archiveErrorMessage = nil
                 pane.resetSearchState()
                 pane.entries = []
                 pane.selection = []
@@ -4874,8 +4873,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return false
         }
         let panes = tab.visiblePanes
-        guard let activeID = tab.activePaneID,
-            let srcIdx = panes.firstIndex(where: { $0.id == activeID }),
+        let activeID = tab.activePaneID
+        guard let srcIdx = panes.firstIndex(where: { $0.id == activeID }),
             panes.count >= 2
         else {
             return false
@@ -4893,17 +4892,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func copySelectedToOtherPane() {
-        guard let tab = state.activeTab, tab.isMultiPane, workspaceGrid.maximizedPaneID == nil,
-            let paneID = tab.activePaneID
-        else { return }
-        transferToOtherPane(from: paneID, isMove: false)
+        guard let tab = state.activeTab, tab.isMultiPane, workspaceGrid.maximizedPaneID == nil else { return }
+        transferToOtherPane(from: tab.activePaneID, isMove: false)
     }
 
     public func moveSelectedToOtherPane() {
-        guard let tab = state.activeTab, tab.isMultiPane, workspaceGrid.maximizedPaneID == nil,
-            let paneID = tab.activePaneID
-        else { return }
-        transferToOtherPane(from: paneID, isMove: true)
+        guard let tab = state.activeTab, tab.isMultiPane, workspaceGrid.maximizedPaneID == nil else { return }
+        transferToOtherPane(from: tab.activePaneID, isMove: true)
     }
 
     public func toggleMaximizeActivePane() {

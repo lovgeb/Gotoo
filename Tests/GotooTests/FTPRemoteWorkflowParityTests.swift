@@ -88,11 +88,11 @@ struct FTPRemoteWorkflowParityTests {
         #expect(watcher.isWatching(url: fileURL) == true)
         #expect(watcher.activeSessionCount == 1)
 
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await Task.sleep(for: .milliseconds(100))
         try Data("worker_processes 4;\n".utf8).write(to: fileURL)
 
         for _ in 0..<40 where detectedSession == nil {
-            try await Task.sleep(nanoseconds: 25_000_000)
+            try await Task.sleep(for: .milliseconds(25))
         }
 
         let observed = try #require(detectedSession)

@@ -2145,7 +2145,8 @@ public final class DualPaneHintFooterView: NSView {
         "",
         font: DesignTokens.fontMedium(10.5),
         alignment: .right,
-        lineBreakMode: .byTruncatingMiddle
+        lineBreakMode: .byTruncatingMiddle,
+        centerByInkContent: true
     )
 
     private var typographyTier: TypographyTier = .standard
@@ -2933,8 +2934,8 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         let shouldShow: Bool
         if let tab, tab.isMultiPane, maximizedPaneID == nil {
             let panes = tab.visiblePanes
-            if let activeID = tab.activePaneID,
-                let srcIdx = panes.firstIndex(where: { $0.id == activeID }),
+            let activeID = tab.activePaneID
+            if let srcIdx = panes.firstIndex(where: { $0.id == activeID }),
                 panes.count >= 2
             {
                 let src = panes[srcIdx]
