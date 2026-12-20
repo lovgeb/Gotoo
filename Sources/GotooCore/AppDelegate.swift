@@ -29,7 +29,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         activeController?.state ?? AppState.activeWindowState
     }
     private var shortcutMenuItems: [ShortcutActionID: NSMenuItem] = [:]
-    private var shortcutsObserverID: UUID?
     private var sortSubMenu = NSMenu(title: GotooL10n.text("menu.view.sort", defaultValue: "Sort By", comment: "Sort submenu title"))
     private var groupSubMenu = NSMenu(title: GotooL10n.text("menu.view.group", defaultValue: "Group By", comment: "Group submenu title"))
     private var sortKeyMenuItems: [(SortKey, NSMenuItem)] = []
@@ -152,7 +151,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         buildMainMenu()
         NSApplication.shared.registerServicesMenuSendTypes([.fileURL, .string], returnTypes: [])
         QuickActionsService.shared.refreshExternalActionsAsync()
-        shortcutsObserverID = state.observe(.shortcuts) { [weak self] in
+        state.observe(.shortcuts) { [weak self] in
             self?.applyShortcuts(from: AppState.shared.settings)
         }
 

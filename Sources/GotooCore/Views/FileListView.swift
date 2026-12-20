@@ -1930,9 +1930,6 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     private var originalName = ""
     var onToggleDisclosure: ((Bool) -> Void)?
     private var treeDepth: Int = 0
-    private var canExpandFolder: Bool = false
-    private var isFolderExpanded: Bool = false
-    private var isFolderLoading: Bool = false
     private let snippetField = NSTextField.gotooOpticallyCenteredLabel(
         "",
         font: DesignTokens.fontSmall(11),
@@ -2099,9 +2096,6 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     ) {
         self.typographyTier = typographyTier
         self.treeDepth = max(0, depth)
-        self.canExpandFolder = canExpand
-        self.isFolderExpanded = isExpanded
-        self.isFolderLoading = isLoading
         let theme = AppState.shared.resolvedTheme
         let density = AppState.shared.settings.density
         let scale = DesignTokens.typography(for: typographyTier)

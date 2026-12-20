@@ -25,7 +25,6 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
     private var daemonProcess: Process?
     private var daemonStdinPipe: Pipe?
     private var activeSocketPath: String?
-    private var activeHelperPath: String?
 
     public let stateRootURL: URL
     public let defaultSocketURL: URL
@@ -441,7 +440,6 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
             self.daemonProcess = proc
             self.daemonStdinPipe = inPipe
             self.activeSocketPath = sockPath
-            self.activeHelperPath = validatedHelperPath
         }
 
         let deadline = Date().addingTimeInterval(3.0)

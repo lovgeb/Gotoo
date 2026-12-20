@@ -39,7 +39,6 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private var lastPlan: FolderSyncPlan?
     private var items: [FolderSyncItem] = []
     private var presets: [SyncPreset] = []
-    private var lastExecutedItems: [FolderSyncItem] = []
     private var lastErrors: [String] = []
     private var failedItemsForRetry: [FolderSyncItem] = []
     private var isErrorDrawerOpen = false
@@ -1291,7 +1290,6 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         let token = ToolOperationCancelToken()
         let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
         activeExecuteToken = token
-        lastExecutedItems = snapshotItems
 
         let left = leftEndpoint
         let right = rightEndpoint

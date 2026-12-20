@@ -53,7 +53,6 @@ public final class SpatialCanvasView: NSView {
     private var clusters: [SemanticCluster] = []
     private var selectedEntriesList: [FileEntry] = []
     private var focusEntry: FileEntry?
-    private var relations: [RelationEdge] = []
     public private(set) var submode: Submode = .smartClusters
 
     private let headerBar = BackgroundView(frame: .zero)
@@ -439,7 +438,6 @@ public final class SpatialCanvasView: NSView {
     public func applyAsyncRelations(_ edges: [RelationEdge], for targetURL: URL) {
         guard focusEntry?.url.standardizedFileURL == targetURL.standardizedFileURL else { return }
         guard !edges.isEmpty else { return }
-        relations = edges
         let pairs: [(FileEntry, RelationEdge)] = edges.compactMap { edge in
             let entry = entryByPath[edge.targetURL.standardizedFileURL.path] ?? FileService.makeEntry(for: edge.targetURL)
             return (entry, edge)

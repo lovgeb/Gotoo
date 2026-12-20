@@ -27,8 +27,6 @@ public final class StashHoverLoadingController: NSViewController {
 
     private let message: String
     private let symbolName: String
-    private var iconView: GotooCenteredSymbolView?
-    private var labelField: NSTextField?
 
     public init(message: String = "正在分析智能归类建议…", symbol: String = "wand.and.stars") {
         self.message = message
@@ -51,7 +49,6 @@ public final class StashHoverLoadingController: NSViewController {
         )
         icon.frame = NSRect(x: 16, y: 0, width: 20, height: size.height)
         root.addSubview(icon)
-        iconView = icon
 
         let lbl = NSTextField.gotooOpticallyCenteredLabel(
             message,
@@ -62,7 +59,6 @@ public final class StashHoverLoadingController: NSViewController {
         lbl.textColor = theme.inkPrimary
         lbl.frame = NSRect(x: 42, y: 0, width: size.width - 56, height: size.height)
         root.addSubview(lbl)
-        labelField = lbl
 
         self.view = root
         self.preferredContentSize = size
@@ -342,7 +338,6 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
     private var rowViews: [StashHoverFileRowView] = []
     internal var rowViewsForTesting: [StashHoverFileRowView] { rowViews }
     private var keyboardSelectedIndex: Int?
-    private var currentTotalHeight: CGFloat = 150
 
     public init(
         items: [StashItem],
@@ -375,7 +370,6 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
         let width = Self.defaultWidth
         let listH = min(maxListHeight, max(Self.rowHeight, CGFloat(items.count) * Self.rowHeight))
         let totalH = Self.headerHeight + listH + Self.footerHeight
-        currentTotalHeight = totalH
 
         let root = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: totalH))
         let theme = AppState.shared.resolvedTheme
@@ -423,7 +417,6 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
     public func applyHostedSize(_ size: NSSize) {
         guard isViewLoaded else { return }
         let clampedH = max(Self.headerHeight + Self.rowHeight + Self.footerHeight, size.height)
-        currentTotalHeight = clampedH
         let w = max(280, size.width)
         view.frame.size = NSSize(width: w, height: clampedH)
         layoutChrome(for: NSSize(width: w, height: clampedH))
