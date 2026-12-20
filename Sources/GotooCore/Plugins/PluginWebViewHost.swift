@@ -288,7 +288,7 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
             stateOverlayView.update(state: nextState)
         } else {
             pendingLoadingOverlayTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: delay)
+                try? await Task.sleep(for: .nanoseconds(delay))
                 guard !Task.isCancelled, let self else { return }
                 guard self.loadGeneration == generation, case .loading = self.loadState else { return }
                 self.stateOverlayView.update(state: self.loadState)

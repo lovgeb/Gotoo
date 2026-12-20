@@ -226,6 +226,7 @@ struct AIPathPermissionMenuAndStatusTests {
         #expect(allowItem.state == .on)
     }
 
+    @MainActor
     @Test("Tilde abbreviation, readiness badge, and en/zh-Hans catalog entries stay consistent")
     func formatterAbbreviationReadinessAndLocalization() throws {
         let home = FileManager.default.homeDirectoryForCurrentUser

@@ -3324,7 +3324,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 severity: .success
             )
         case .launchQuickLaunchItem(let item, let targetDirectory):
-            switch QuickLaunchService.launch(item, folder: targetDirectory, selection: [], stash: state.stash) {
+            switch QuickLaunchService.launch(item, folder: targetDirectory, selection: [], stash: state.stashEntries) {
             case .success(let msg):
                 state.setStatus(msg, severity: .success)
             case .failure(let err):

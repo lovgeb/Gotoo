@@ -237,7 +237,7 @@ public actor GitRepositoryStatusService {
 
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: standardized.path, isDirectory: &isDir) else { return nil }
-        var current = isDir.boolValue ? standardized : standardized.deletingLastPathComponent()
+        var current = isDir.boolValue ? standardized : standardized.deletingLastPathComponent().standardizedFileURL
 
         while true {
             let dotGit = current.appendingPathComponent(".git", isDirectory: false)
@@ -259,8 +259,12 @@ public actor GitRepositoryStatusService {
                 }
             }
 
-            let parent = current.deletingLastPathComponent()
-            if parent.path == current.path || parent.path.isEmpty {
+            let currentPath = current.path
+            if currentPath == "/" || currentPath.isEmpty {
+                return nil
+            }
+            let parent = current.deletingLastPathComponent().standardizedFileURL
+            if parent.path == currentPath || parent.path.isEmpty {
                 return nil
             }
             current = parent

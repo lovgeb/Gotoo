@@ -390,6 +390,7 @@ public enum PrivacyGuard {
         let rule: AIPathPermissionRule
         let stdLower: String
         let canLower: String?
+        let isSymlink: Bool
     }
 
     private static func normalizePathRules(_ rules: [AIPathPermissionRule]) -> [NormalizedPathRule] {
@@ -399,7 +400,9 @@ public enum PrivacyGuard {
             let ruleURL = URL(fileURLWithPath: normalized, isDirectory: true)
             let stdLower = ruleURL.standardizedFileURL.path.lowercased()
             let canLower = canonicalFileURL(ruleURL)?.path.lowercased()
-            return NormalizedPathRule(rule: rule, stdLower: stdLower, canLower: canLower)
+            var st = stat()
+            let isSymlink = lstat(normalized, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK
+            return NormalizedPathRule(rule: rule, stdLower: stdLower, canLower: canLower, isSymlink: isSymlink)
         }
     }
 
@@ -413,6 +416,11 @@ public enum PrivacyGuard {
             var best: AIPathPermissionRule?
             var bestLen = -1
             for item in normalizedRules {
+                // Fail-closed: an .allowCloud rule placed on a symlink path must not project onto
+                // the canonical target and shadow a .localOnly rule governing the real directory.
+                if useCanonical && item.isSymlink && item.rule.permission == .allowCloud {
+                    continue
+                }
                 let targetPrefix = useCanonical ? (item.canLower ?? item.stdLower) : item.stdLower
                 guard isPath(candidateLower, withinNormalizedRoot: targetPrefix) else { continue }
                 let len = targetPrefix.count

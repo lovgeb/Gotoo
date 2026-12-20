@@ -3566,8 +3566,8 @@ struct PluginSystemTests {
     @MainActor
     @Test("Preferences search omits dead GitHub community registry entry for registry and store queries")
     func preferencesCatalogOmitsStubRegistrySearchEntry() {
-        let registryMatches = PreferencesCatalog.search("registry")
-        let storeMatches = PreferencesCatalog.search("store")
+        let registryMatches = PreferenceSearchIndex.search("registry")
+        let storeMatches = PreferenceSearchIndex.search("store")
         #expect(!registryMatches.contains { $0.pageID == .plugins })
         #expect(!storeMatches.contains { $0.pageID == .plugins })
     }
@@ -3741,6 +3741,7 @@ struct PluginSystemTests {
         )
         #expect(informCalls.count == 1)
         #expect(informCalls[0].title == GotooL10n.text("prefs.plugins.error.uninstallTitle", defaultValue: "Could Not Uninstall Plugin"))
+    }
 
     @MainActor
     @Test("PluginWebViewHost shows localized error overlay on missing entry URL and scheme errors, ignoring NSURLErrorCancelled")
