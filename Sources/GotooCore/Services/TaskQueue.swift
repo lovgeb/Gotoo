@@ -1829,4 +1829,3 @@ private final class LockedBandwidthLimits: @unchecked Sendable {
         lock.withLock { downloadKBps = max(0, value) }
     }
 }
-
