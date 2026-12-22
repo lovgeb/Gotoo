@@ -33260,6 +33260,182 @@
           }
         }
       }
+    },
+    "settings.import.stripped.diffToolPreset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom or unrecognized diff tool preset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义或未识别的对比工具预设"
+          }
+        }
+      }
+    },
+    "settings.import.stripped.customDiffToolCommand": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom diff tool command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义对比工具命令"
+          }
+        }
+      }
+    },
+    "settings.import.stripped.pluginApprovedPermissions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pre-approved plugin permissions (%d)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预授权的插件权限（%d 项）"
+          }
+        }
+      }
+    },
+    "settings.import.stripped.pluginDeveloperMode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin developer mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件开发者模式"
+          }
+        }
+      }
+    },
+    "settings.import.stripped.pluginWebViewInspector": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin WebView inspector"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件 WebView 检查器"
+          }
+        }
+      }
+    },
+    "settings.import.sensitive.diffToolPreset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom or unrecognized diff tool preset: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义或未识别的对比工具预设：%@"
+          }
+        }
+      }
+    },
+    "settings.import.sensitive.customDiffToolCommand": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom diff tool command: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义对比工具命令：%@"
+          }
+        }
+      }
+    },
+    "settings.import.sensitive.moreCountSuffix": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " (+%d more)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "（另有 %d 项）"
+          }
+        }
+      }
+    },
+    "settings.import.sensitive.pluginApprovedPermissions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pre-approved plugin permissions (%d): %@%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预授权的插件权限（%d 项）：%@%@"
+          }
+        }
+      }
+    },
+    "settings.import.sensitive.pluginDeveloperMode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin developer mode enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用插件开发者模式"
+          }
+        }
+      }
+    },
+    "settings.import.sensitive.pluginWebViewInspector": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugin WebView inspector enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用插件 WebView 检查器"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
