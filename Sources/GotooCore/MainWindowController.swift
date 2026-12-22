@@ -27,6 +27,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public var appInstallerService: AppInstallerService = .shared
     public var appUninstallService: AppUninstallService = .shared
+    private var activeUninstallTask: Task<Void, Never>?
+    private var activeUninstallID: UUID?
     public var autoStashService: AutoStashService = .shared
     public var diskImageEjectService: DiskImageEjectService = .shared
     public var stashSmartClassifier = StashSmartClassifierService()
@@ -17606,6 +17608,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     // MARK: - App Uninstall & Leftover Cleanup
 
+    private func makeUninstallCancelAction(for operationID: UUID) -> StatusAction {
+        StatusAction(title: GotooL10n.text("common.cancel", defaultValue: "Cancel")) { [weak self] in
+            self?.cancelActiveUninstall(id: operationID)
+        }
+    }
+
+    private func cancelActiveUninstall(id: UUID) {
+        guard activeUninstallID == id else { return }
+        activeUninstallTask?.cancel()
+        state.setStatus(
+            GotooL10n.text("appUninstall.status.cancelling", defaultValue: "Cancelling uninstall…"),
+            severity: .info
+        )
+    }
+
     @discardableResult
     public func uninstallApps(
         entries: [FileEntry],
@@ -17616,15 +17633,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let resolvedPaneID = targetPaneID ?? state.activePane?.id
         let service = appUninstallService
         let appURLs = entries.map(\.url)
+        let operationID = UUID()
+        activeUninstallID = operationID
+        let cancelAction = makeUninstallCancelAction(for: operationID)
         state.setStatus(
             GotooL10n.text("appUninstall.status.scanning", defaultValue: "Scanning application leftovers…"),
-            severity: .info
+            severity: .info,
+            action: cancelAction
         )
-        return Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.activeUninstallID == operationID {
+                    self.activeUninstallID = nil
+                    self.activeUninstallTask = nil
+                }
+            }
             let plans = await Task.detached(priority: .userInitiated) {
                 service.scanPlans(for: appURLs)
             }.value
             guard let self else { return }
+            if Task.isCancelled {
+                self.state.setStatus(
+                    GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"),
+                    severity: .info
+                )
+                return
+            }
 
             let blockedPlans = plans.filter { $0.app.protection != .none }
             let removablePlans = plans.filter { $0.app.protection == .none }
@@ -17641,11 +17675,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
             let decision = await AppUninstallSheetController.present(
                 plans: removablePlans,
+                accompanyingNonAppEntries: accompanyingNonAppEntries,
                 mode: mode,
                 in: self.window
             )
+            if Task.isCancelled {
+                self.state.setStatus(
+                    GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"),
+                    severity: .info
+                )
+                return
+            }
 
             let selectedTraceURLsByPlanID: [String: [URL]]
+            let confirmedNonAppKeys: Set<String>
             switch decision {
             case .cancel:
                 self.state.setStatus(
@@ -17653,9 +17696,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     severity: .info
                 )
                 return
-            case .appOnly:
+            case .appOnly(let confirmedNonAppURLs):
                 selectedTraceURLsByPlanID = [:]
-            case .appAndTraces(let pickedURLs):
+                confirmedNonAppKeys = Set(confirmedNonAppURLs.map { AppUninstallService.normalizedPathKey(for: $0) })
+            case .appAndTraces(let pickedURLs, let confirmedNonAppURLs):
                 let pickedKeys = Set(pickedURLs.map { AppUninstallService.normalizedPathKey(for: $0) })
                 var mapping: [String: [URL]] = [:]
                 for plan in removablePlans {
@@ -17663,17 +17707,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     mapping[planKey] = plan.traces.filter { pickedKeys.contains($0.id) }.map(\.url)
                 }
                 selectedTraceURLsByPlanID = mapping
+                confirmedNonAppKeys = Set(confirmedNonAppURLs.map { AppUninstallService.normalizedPathKey(for: $0) })
+            }
+            let confirmedNonAppEntries = accompanyingNonAppEntries.filter {
+                confirmedNonAppKeys.contains(AppUninstallService.normalizedPathKey(for: $0.url))
             }
 
             await self.executeUninstallPlans(
                 removablePlans: removablePlans,
                 blockedPlans: blockedPlans,
                 selectedTraceURLsByPlanID: selectedTraceURLsByPlanID,
-                accompanyingNonAppEntries: accompanyingNonAppEntries,
+                accompanyingNonAppEntries: confirmedNonAppEntries,
                 mode: mode,
-                targetPaneID: resolvedPaneID
+                targetPaneID: resolvedPaneID,
+                cancelAction: cancelAction
             )
         }
+        activeUninstallTask = task
+        return task
     }
 
     @discardableResult
@@ -17686,11 +17737,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let resolvedPaneID = targetPaneID ?? state.activePane?.id
         let service = appUninstallService
         let appURLs = appEntries.map(\.url)
-        return Task { @MainActor [weak self] in
+        let operationID = UUID()
+        activeUninstallID = operationID
+        let cancelAction = makeUninstallCancelAction(for: operationID)
+        state.setStatus(
+            GotooL10n.text("appUninstall.status.scanning", defaultValue: "Scanning application leftovers…"),
+            severity: .info,
+            action: cancelAction
+        )
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.activeUninstallID == operationID {
+                    self.activeUninstallID = nil
+                    self.activeUninstallTask = nil
+                }
+            }
             let plans = await Task.detached(priority: .userInitiated) {
                 service.scanPlans(for: appURLs)
             }.value
             guard let self else { return }
+            if Task.isCancelled {
+                self.state.setStatus(
+                    GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"),
+                    severity: .info
+                )
+                return
+            }
 
             let blockedPlans = plans.filter { $0.app.protection != .none }
             let removablePlans = plans.filter { $0.app.protection == .none }
@@ -17711,9 +17783,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 selectedTraceURLsByPlanID: [:],
                 accompanyingNonAppEntries: accompanyingNonAppEntries,
                 mode: mode,
-                targetPaneID: resolvedPaneID
+                targetPaneID: resolvedPaneID,
+                cancelAction: cancelAction
             )
         }
+        activeUninstallTask = task
+        return task
     }
 
     private func executeUninstallPlans(
@@ -17722,12 +17797,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         selectedTraceURLsByPlanID: [String: [URL]],
         accompanyingNonAppEntries: [FileEntry],
         mode: AppUninstallMode,
-        targetPaneID: UUID?
+        targetPaneID: UUID?,
+        cancelAction: StatusAction? = nil
     ) async {
         let service = appUninstallService
         var plansToRun: [AppUninstallPlan] = []
         for plan in removablePlans {
-            let ready = await ensureAppNotRunning(plan.app, service: service)
+            if Task.isCancelled {
+                state.setStatus(
+                    GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"),
+                    severity: .info
+                )
+                return
+            }
+            let ready = await ensureAppNotRunning(plan.app, service: service, cancelAction: cancelAction)
+            if Task.isCancelled {
+                state.setStatus(
+                    GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"),
+                    severity: .info
+                )
+                return
+            }
             if ready {
                 plansToRun.append(plan)
             }
@@ -17748,13 +17838,34 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         var results: [AppUninstallResult] = []
         var anyCancelled = false
         for plan in plansToRun {
+            if Task.isCancelled {
+                anyCancelled = true
+                break
+            }
             let planKey = AppUninstallService.normalizedPathKey(for: plan.app.appURL)
             let picked = selectedTraceURLsByPlanID[planKey] ?? []
+            let removeStatus: String
+            if picked.isEmpty {
+                removeStatus = String(
+                    format: GotooL10n.text("appUninstall.status.removingAppFormat", defaultValue: "Removing \"%@\"…"),
+                    plan.app.displayName
+                )
+            } else {
+                removeStatus = String(
+                    format: GotooL10n.text(
+                        "appUninstall.status.removingAppAndTracesFormat",
+                        defaultValue: "Removing \"%@\" and %lld leftover item(s)…"
+                    ),
+                    plan.app.displayName,
+                    Int64(picked.count)
+                )
+            }
+            state.setStatus(removeStatus, severity: .info, action: cancelAction)
             let result = await Task.detached(priority: .userInitiated) {
                 service.uninstall(plan: plan, selectedTraceURLs: picked, mode: mode)
             }.value
             results.append(result)
-            if result.userCancelled {
+            if result.userCancelled || Task.isCancelled {
                 anyCancelled = true
                 break
             }
@@ -17764,14 +17875,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             res.trashedPairs.map { ($0.original, $0.trashed) }
         }
         var nonAppFailure: FileOpError?
-        if !anyCancelled && !accompanyingNonAppEntries.isEmpty {
+        var removedNonAppCount = 0
+        if !anyCancelled && !Task.isCancelled && !accompanyingNonAppEntries.isEmpty {
             let nonAppURLs = accompanyingNonAppEntries.map(\.url)
+            state.setStatus(
+                String(
+                    format: GotooL10n.text(
+                        "appUninstall.status.removingNonAppItemsFormat",
+                        defaultValue: "Removing %lld co-selected item(s)…"
+                    ),
+                    Int64(nonAppURLs.count)
+                ),
+                severity: .info,
+                action: cancelAction
+            )
             if mode == .moveToTrash {
                 let res = await Task.detached(priority: .userInitiated) {
                     FileService.trashURLsReturningTrashed(nonAppURLs)
                 }.value
                 switch res {
                 case .success(let pairs):
+                    removedNonAppCount = pairs.count
                     allTrashedPairs.append(contentsOf: pairs)
                 case .failure(let err):
                     nonAppFailure = err
@@ -17780,9 +17904,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let res = await Task.detached(priority: .userInitiated) {
                     FileService.deleteURLs(nonAppURLs, directly: true)
                 }.value
-                if case .failure(let err) = res {
+                switch res {
+                case .success:
+                    removedNonAppCount = nonAppURLs.count
+                case .failure(let err):
                     nonAppFailure = err
                 }
+            }
+            if Task.isCancelled {
+                anyCancelled = true
             }
         }
 
@@ -17793,6 +17923,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             )
             state.undoService.record(.trashed(allTrashedPairs, label: undoLabel))
         }
+
+        let undoAction: StatusAction? =
+            allTrashedPairs.isEmpty
+            ? nil
+            : StatusAction(title: GotooL10n.text("common.undo", defaultValue: "Undo")) { [weak self] in
+                self?.undoLastFileOp()
+            }
 
         if let pid = targetPaneID, paneExists(id: pid) {
             state.updatePane(id: pid) {
@@ -17811,40 +17948,80 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if anyCancelled {
             state.setStatus(
                 GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"),
-                severity: .info
-            )
-            return
-        }
-
-        let needsAppManagement = results.contains { $0.needsAppManagementPermission }
-        if needsAppManagement {
-            presentAppManagementPermissionAlert(for: results)
-            return
-        }
-
-        let failedDetails = results.flatMap { res in
-            res.failedItems.map { "\($0.url.lastPathComponent): \($0.errorMessage ?? GotooL10n.text("common.unknownError", defaultValue: "Unknown error"))" }
-        }
-        if !failedDetails.isEmpty || nonAppFailure != nil {
-            var lines = failedDetails
-            if let nonAppFailure {
-                lines.append(nonAppFailure.message)
-            }
-            let message = lines.joined(separator: "\n")
-            let err = FileOpError(message: message)
-            state.setStatus(err.inlineSummary, severity: .error)
-            UserFacingErrorMapper.presentAlert(
-                title: GotooL10n.text("appUninstall.alert.failedTitle", defaultValue: "Uninstall Failed"),
-                error: err,
-                for: window
+                severity: .info,
+                action: undoAction
             )
             return
         }
 
         let removedAppCount = results.filter(\.appRemoved).count
         let removedTraceCount = results.reduce(0) { $0 + $1.removedTraceURLs.count }
+        let totalSucceededCount = removedAppCount + removedTraceCount + removedNonAppCount
+
+        let needsAppManagement = results.contains { $0.needsAppManagementPermission }
+        let failedDetails = results.flatMap { res in
+            res.failedItems.map { "\($0.url.lastPathComponent): \($0.errorMessage ?? GotooL10n.text("common.unknownError", defaultValue: "Unknown error"))" }
+        }
+        var allFailureLines = failedDetails
+        if let nonAppFailure {
+            allFailureLines.append(nonAppFailure.message)
+        }
+
+        if needsAppManagement {
+            let additionalFailureLines =
+                results.flatMap { res in
+                    res.failedItems
+                        .filter { !$0.needsAppManagementPermission }
+                        .map { "\($0.url.lastPathComponent): \($0.errorMessage ?? GotooL10n.text("common.unknownError", defaultValue: "Unknown error"))" }
+                } + (nonAppFailure.map { [$0.message] } ?? [])
+            await presentAppManagementPermissionAlert(
+                for: results,
+                additionalFailureLines: additionalFailureLines,
+                succeededCount: totalSucceededCount,
+                undoAction: undoAction
+            )
+            return
+        }
+
+        if !allFailureLines.isEmpty {
+            let message: String
+            if totalSucceededCount > 0 {
+                let header = String(
+                    format: GotooL10n.text(
+                        "appUninstall.alert.partialFailedHeaderFormat",
+                        defaultValue: "Removed %lld item(s), but %lld item(s) failed:"
+                    ),
+                    Int64(totalSucceededCount),
+                    Int64(allFailureLines.count)
+                )
+                message = ([header] + allFailureLines).joined(separator: "\n")
+            } else {
+                message = allFailureLines.joined(separator: "\n")
+            }
+            let err = FileOpError(message: message)
+            state.setStatus(err.inlineSummary, severity: .error, action: undoAction)
+            WindowSheetCoordinator.inform(
+                in: window,
+                title: GotooL10n.text("appUninstall.alert.failedTitle", defaultValue: "Uninstall Failed"),
+                message: message,
+                okTitle: GotooL10n.text("common.ok", defaultValue: "OK"),
+                style: .warning
+            )
+            return
+        }
+
         let summary: String
-        if removedTraceCount > 0 {
+        if removedTraceCount > 0 && removedNonAppCount > 0 {
+            summary = String(
+                format: GotooL10n.text(
+                    "appUninstall.status.succeededWithTracesAndNonApp",
+                    defaultValue: "Removed %lld app(s), %lld leftover item(s), and %lld other item(s)"
+                ),
+                Int64(removedAppCount),
+                Int64(removedTraceCount),
+                Int64(removedNonAppCount)
+            )
+        } else if removedTraceCount > 0 {
             summary = String(
                 format: GotooL10n.text(
                     "appUninstall.status.succeededWithTraces",
@@ -17852,6 +18029,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 ),
                 Int64(removedAppCount),
                 Int64(removedTraceCount)
+            )
+        } else if removedNonAppCount > 0 {
+            summary = String(
+                format: GotooL10n.text(
+                    "appUninstall.status.succeededAppAndNonApp",
+                    defaultValue: "Removed %lld app(s) and %lld other item(s)"
+                ),
+                Int64(removedAppCount),
+                Int64(removedNonAppCount)
             )
         } else {
             summary = String(
@@ -17873,26 +18059,39 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 summary,
                 Int64(blockedPlans.count)
             )
-        let undoAction: StatusAction? =
-            allTrashedPairs.isEmpty
-            ? nil
-            : StatusAction(title: GotooL10n.text("common.undo", defaultValue: "Undo")) { [weak self] in
-                self?.undoLastFileOp()
-            }
         state.setStatus(finalStatus, severity: .success, action: undoAction)
     }
 
-    private func ensureAppNotRunning(_ app: AppBundleIdentity, service: AppUninstallService) async -> Bool {
+    private func ensureAppNotRunning(
+        _ app: AppBundleIdentity,
+        service: AppUninstallService,
+        cancelAction: StatusAction? = nil
+    ) async -> Bool {
         let initialPIDs = service.backend.runningProcessIDs(forBundleIdentifier: app.bundleIdentifier, appURL: app.appURL)
         guard !initialPIDs.isEmpty else { return true }
 
+        state.setStatus(
+            String(
+                format: GotooL10n.text("appUninstall.status.waitingForQuitFormat", defaultValue: "Waiting for \"%@\" to quit…"),
+                app.displayName
+            ),
+            severity: .info,
+            action: cancelAction
+        )
         _ = service.backend.terminateRunningApps(bundleIdentifier: app.bundleIdentifier, appURL: app.appURL, force: false)
         for _ in 0..<14 {
-            try? await Task.sleep(for: .milliseconds(150))
+            if Task.isCancelled { return false }
+            do {
+                try await Task.sleep(for: .milliseconds(150))
+            } catch {
+                return false
+            }
+            if Task.isCancelled { return false }
             if service.backend.runningProcessIDs(forBundleIdentifier: app.bundleIdentifier, appURL: app.appURL).isEmpty {
                 return true
             }
         }
+        if Task.isCancelled { return false }
 
         let confirmedForce = await WindowSheetCoordinator.confirm(
             in: window,
@@ -17909,16 +18108,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             style: .warning,
             isDestructive: true
         )
-        guard confirmedForce else { return false }
+        guard confirmedForce, !Task.isCancelled else { return false }
 
+        state.setStatus(
+            String(
+                format: GotooL10n.text("appUninstall.status.waitingForQuitFormat", defaultValue: "Waiting for \"%@\" to quit…"),
+                app.displayName
+            ),
+            severity: .info,
+            action: cancelAction
+        )
         _ = service.backend.terminateRunningApps(bundleIdentifier: app.bundleIdentifier, appURL: app.appURL, force: true)
         for _ in 0..<8 {
-            try? await Task.sleep(for: .milliseconds(125))
+            if Task.isCancelled { return false }
+            do {
+                try await Task.sleep(for: .milliseconds(125))
+            } catch {
+                return false
+            }
+            if Task.isCancelled { return false }
             if service.backend.runningProcessIDs(forBundleIdentifier: app.bundleIdentifier, appURL: app.appURL).isEmpty {
                 return true
             }
         }
-        return true
+        return !Task.isCancelled
     }
 
     private func removeNonAppEntries(_ entries: [FileEntry], mode: AppUninstallMode, targetPaneID: UUID?) async {
@@ -17962,10 +18175,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
     }
 
-    private func presentAppManagementPermissionAlert(for results: [AppUninstallResult]) {
+    private func presentAppManagementPermissionAlert(
+        for results: [AppUninstallResult],
+        additionalFailureLines: [String] = [],
+        succeededCount: Int = 0,
+        undoAction: StatusAction? = nil
+    ) async {
         let blockedNames = results.filter(\.needsAppManagementPermission).map(\.appDisplayName).joined(separator: ", ")
         let title = GotooL10n.text("appUninstall.permission.title", defaultValue: "App Management Permission Required")
-        let message = String(
+        let baseMessage = String(
             format: GotooL10n.text(
                 "appUninstall.permission.message",
                 defaultValue:
@@ -17973,36 +18191,45 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             ),
             blockedNames.isEmpty ? "the app" : blockedNames
         )
+        var messageParts: [String] = [baseMessage]
+        if succeededCount > 0 {
+            messageParts.append(
+                String(
+                    format: GotooL10n.text(
+                        "appUninstall.permission.partialSucceededFormat",
+                        defaultValue: "Removed %lld other item(s)."
+                    ),
+                    Int64(succeededCount)
+                )
+            )
+        }
+        if !additionalFailureLines.isEmpty {
+            let extraHeader = GotooL10n.text(
+                "appUninstall.permission.additionalFailuresHeader",
+                defaultValue: "Additional errors:"
+            )
+            messageParts.append(([extraHeader] + additionalFailureLines).joined(separator: "\n"))
+        }
+        let fullMessage = messageParts.joined(separator: "\n\n")
+
         let settingsAction = StatusAction(
             title: GotooL10n.text("appUninstall.permission.openSettings", defaultValue: "Open App Management Settings")
         ) {
             FileService.openAppManagementSettings()
         }
-        state.setStatus(message, severity: .error, action: settingsAction)
+        state.setStatus(baseMessage, severity: .error, action: undoAction ?? settingsAction)
 
-        guard
-            let hostWindow = window
-                ?? NSApp?.keyWindow
-                ?? NSApp?.mainWindow
-                ?? NSApp?.windows.first(where: { $0.isVisible && !$0.isSheet && $0.attachedSheet == nil })
-        else {
-            return
-        }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = title
-        alert.informativeText = message
-        let openBtn = alert.addButton(
-            withTitle: GotooL10n.text("appUninstall.permission.openSettings", defaultValue: "Open App Management Settings")
+        let openSettings = await WindowSheetCoordinator.confirm(
+            in: window,
+            title: title,
+            message: fullMessage,
+            confirmTitle: GotooL10n.text("appUninstall.permission.openSettings", defaultValue: "Open App Management Settings"),
+            cancelTitle: GotooL10n.text("common.ok", defaultValue: "OK"),
+            style: .warning,
+            isDestructive: false
         )
-        openBtn.keyEquivalent = "\r"
-        let okBtn = alert.addButton(withTitle: GotooL10n.text("common.ok", defaultValue: "OK"))
-        okBtn.keyEquivalent = "\u{1b}"
-        alert.window.appearance = AppState.shared.resolvedTheme.appearance
-        alert.beginSheetModal(for: hostWindow) { response in
-            if response == .alertFirstButtonReturn {
-                FileService.openAppManagementSettings()
-            }
+        if openSettings {
+            FileService.openAppManagementSettings()
         }
     }
 

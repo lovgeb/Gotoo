@@ -517,6 +517,9 @@ public struct SystemAppUninstallBackend: AppUninstallBackend, Sendable {
         {
             return .automationDenied
         }
+        if stderr.contains(AppUninstallService.privilegedItemErrorMarker) {
+            return .failed(stderr)
+        }
         if lower.contains("operation not permitted") || lower.contains("permission denied") || lower.contains("eperm") {
             return .permissionDenied
         }
@@ -551,6 +554,8 @@ public final class AppUninstallService: Sendable {
         "pro", "lite", "free", "beta", "mac", "gotoo",
     ]
 
+    internal static let privilegedItemErrorMarker = "GOTOO_ITEM_ERROR\t"
+
     private static let privilegedShellScript = """
         mode="$1"
         trash="$2"
@@ -566,6 +571,7 @@ public final class AppUninstallService: Sendable {
         if [ "$mode" = "trash" ] && [ ! -d "$trash" ]; then
             /bin/mkdir -p -- "$trash" && /usr/sbin/chown "$owner" "$trash" 2>/dev/null || true
         fi
+        status=0
         for p in "$@"; do
             [ -e "$p" ] || [ -L "$p" ] || continue
             if [ "$mode" = "trash" ]; then
@@ -578,12 +584,24 @@ public final class AppUninstallService: Sendable {
                     done
                     dest="$trash/$base $n"
                 fi
-                /bin/mv -- "$p" "$dest" || exit 1
-                /usr/sbin/chown -hR "$owner" "$dest" 2>/dev/null || true
+                err="$(/bin/mv -- "$p" "$dest" 2>&1)"
+                if [ $? -ne 0 ]; then
+                    status=1
+                    err="$(printf '%s' "$err" | /usr/bin/tr '\\r\\n\\t' '   ')"
+                    printf 'GOTOO_ITEM_ERROR\\t%s\\t%s\\n' "$p" "$err" >&2
+                else
+                    /usr/sbin/chown -hR "$owner" "$dest" 2>/dev/null || true
+                fi
             else
-                /bin/rm -rf -- "$p" || exit 1
+                err="$(/bin/rm -rf -- "$p" 2>&1)"
+                if [ $? -ne 0 ]; then
+                    status=1
+                    err="$(printf '%s' "$err" | /usr/bin/tr '\\r\\n\\t' '   ')"
+                    printf 'GOTOO_ITEM_ERROR\\t%s\\t%s\\n' "$p" "$err" >&2
+                fi
             fi
         done
+        exit "$status"
         """
 
     public let backend: any AppUninstallBackend
@@ -1188,6 +1206,13 @@ public final class AppUninstallService: Sendable {
                 fallbackMessage = ""
             }
 
+            let perItemErrors: [String: String]
+            if case .failed(let detail) = adminOutcome {
+                perItemErrors = Self.parsePrivilegedItemErrors(from: detail)
+            } else {
+                perItemErrors = [:]
+            }
+
             for url in uniquePrivileged {
                 let key = Self.normalizedPathKey(for: url)
                 if !FileService.itemExistsAtPath(url.path, fm: fm) {
@@ -1197,18 +1222,23 @@ public final class AppUninstallService: Sendable {
                         method: .administratorPrivileges
                     )
                 } else {
+                    let specificMessage = perItemErrors[key]
+                    let itemMessage = specificMessage ?? fallbackMessage
+                    let itemPermissionDenied =
+                        adminOutcome == .permissionDenied
+                        || Self.isPermissionDeniedMessage(itemMessage)
                     let isAppPermBlocked =
                         (key == primaryKey)
-                        && (adminOutcome == .permissionDenied
+                        && (itemPermissionDenied
                             || (needsAutomation && adminOutcome != .succeeded))
-                    if isAppPermBlocked || (key == primaryKey && adminOutcome == .permissionDenied) {
+                    if isAppPermBlocked {
                         needsAppManagement = true
                     }
                     outcomesByKey[key] = AppUninstallItemOutcome(
                         url: url,
                         succeeded: false,
                         method: .administratorPrivileges,
-                        errorMessage: fallbackMessage,
+                        errorMessage: itemMessage,
                         needsAppManagementPermission: isAppPermBlocked,
                         needsAutomationPermission: needsAutomation
                     )
@@ -1355,6 +1385,35 @@ public final class AppUninstallService: Sendable {
             args.append(posixSingleQuote(targetURL.path))
         }
         return args.joined(separator: " ")
+    }
+
+    public static func parsePrivilegedItemErrors(from detail: String) -> [String: String] {
+        var result: [String: String] = [:]
+        let lines = detail.components(separatedBy: CharacterSet.newlines)
+        for rawLine in lines {
+            guard let markerRange = rawLine.range(of: privilegedItemErrorMarker) else { continue }
+            let payload = String(rawLine[markerRange.upperBound...])
+            guard let tabIdx = payload.firstIndex(of: "\t") else { continue }
+            let rawPath = String(payload[..<tabIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            var rawMsg = String(payload[payload.index(after: tabIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let suffixRange = rawMsg.range(of: #"\s+\(\d+\)$"#, options: .regularExpression) {
+                rawMsg.removeSubrange(suffixRange)
+                rawMsg = rawMsg.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard !rawPath.isEmpty else { continue }
+            let key = normalizedPathKey(for: URL(fileURLWithPath: rawPath))
+            if !rawMsg.isEmpty {
+                result[key] = rawMsg
+            }
+        }
+        return result
+    }
+
+    internal static func isPermissionDeniedMessage(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("operation not permitted")
+            || lower.contains("permission denied")
+            || lower.contains("eperm")
     }
 
     public static func posixSingleQuote(_ value: String) -> String {
