@@ -4667,16 +4667,52 @@ public enum FileService {
         }
     }
 
+    public static func sanitizedSinglePathComponent(_ raw: String) -> String {
+        let withoutNul = raw.replacingOccurrences(of: "\0", with: "")
+        let slashAndWhitespace = CharacterSet(charactersIn: "/\\").union(.whitespacesAndNewlines)
+        let core = withoutNul.trimmingCharacters(in: slashAndWhitespace)
+        if core.isEmpty || core == "." || core == ".." {
+            return "untitled"
+        }
+        let replaced =
+            withoutNul
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if replaced.isEmpty || replaced == "." || replaced == ".." {
+            return "untitled"
+        }
+        return replaced
+    }
+
+    public static func isStrictlyContained(_ candidate: URL, in directory: URL) -> Bool {
+        let resolvedDir = directory.resolvingSymlinksInPath().standardizedFileURL.path
+        let resolvedCandidateURL = candidate.resolvingSymlinksInPath().standardizedFileURL
+        let resolvedCandidate = resolvedCandidateURL.path
+        let resolvedParent = resolvedCandidateURL.deletingLastPathComponent().path
+        let dirPrefix = resolvedDir.hasSuffix("/") ? resolvedDir : resolvedDir + "/"
+        return resolvedParent == resolvedDir && resolvedCandidate.hasPrefix(dirPrefix) && resolvedCandidate != resolvedDir
+    }
+
     public static func uniqueTarget(_ dest: URL, _ name: String, _ fm: FileManager = .default) -> URL {
-        let ext = (name as NSString).pathExtension
-        let base = ext.isEmpty ? name : (name as NSString).deletingPathExtension
-        let candidate = dest.appendingPathComponent(name)
-        if !itemExistsAtPath(candidate.path, fm: fm) { return candidate }
+        var safeName = sanitizedSinglePathComponent(name)
+        var candidate = dest.appendingPathComponent(safeName, isDirectory: false)
+        if !isStrictlyContained(candidate, in: dest) {
+            safeName = "untitled"
+            candidate = dest.appendingPathComponent(safeName, isDirectory: false)
+        }
+        let ext = (safeName as NSString).pathExtension
+        let base = ext.isEmpty ? safeName : (safeName as NSString).deletingPathExtension
+        if !itemExistsAtPath(candidate.path, fm: fm) && isStrictlyContained(candidate, in: dest) {
+            return candidate
+        }
         var i = 1
         while true {
             let alt = "\(base) \(i)" + (ext.isEmpty ? "" : ".\(ext)")
-            let url = dest.appendingPathComponent(alt)
-            if !itemExistsAtPath(url.path, fm: fm) { return url }
+            let url = dest.appendingPathComponent(alt, isDirectory: false)
+            if !itemExistsAtPath(url.path, fm: fm) && isStrictlyContained(url, in: dest) {
+                return url
+            }
             i += 1
         }
     }
