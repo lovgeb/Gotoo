@@ -128,6 +128,7 @@ public final class AppState {
         case interactionSettings
         case tailscale
         case pluginSettings
+        case menuBarSettings
     }
 
     public private(set) var settings: UserSettings
@@ -1468,6 +1469,9 @@ public final class AppState {
         let prevAutoStashDirs = settings.autoStashDirectories
         let prevHoverBarMenus = settings.hoverBarMenusEnabled
         let prevShowSSHConfigHosts = settings.showSSHConfigHosts
+        let prevMenuBarEnabled = settings.menuBarEnabled
+        let prevMenuBarFolders = settings.menuBarQuickAccessFolders
+        let prevMenuBarWorkspaces = settings.menuBarPinnedWorkspaceIDs
         mutate(&settings)
         deferredSettingsSaveWork?.cancel()
         deferredSettingsSaveWork = nil
@@ -1481,6 +1485,12 @@ public final class AppState {
         }
         if settings.hoverBarMenusEnabled != prevHoverBarMenus {
             emit(.interactionSettings)
+        }
+        if settings.menuBarEnabled != prevMenuBarEnabled
+            || settings.menuBarQuickAccessFolders != prevMenuBarFolders
+            || settings.menuBarPinnedWorkspaceIDs != prevMenuBarWorkspaces
+        {
+            emit(.menuBarSettings)
         }
         if settings.showSSHConfigHosts != prevShowSSHConfigHosts {
             rebuildSidebarNodes()

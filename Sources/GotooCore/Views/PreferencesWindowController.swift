@@ -1749,6 +1749,217 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading(
+            GotooL10n.text("prefs.section.general.menuBar", defaultValue: "Menu Bar & Apple Shortcuts"),
+            to: doc, x: cardX, y: y, width: cardW, theme: theme
+        )
+        let addMenuBarFolderBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.general.menuBar.addFolderBtn", defaultValue: "Add Folder…"),
+            symbol: "plus",
+            style: .neutral
+        )
+        addMenuBarFolderBtn.font = DesignTokens.fontSmall(11.5)
+        addMenuBarFolderBtn.cornerRadius = DesignTokens.radiusControl
+        addMenuBarFolderBtn.horizontalPadding = 10
+        addMenuBarFolderBtn.verticalPadding = 3
+        addMenuBarFolderBtn.toolTip = GotooL10n.text(
+            "prefs.general.menuBar.addFolderTooltip",
+            defaultValue: "Pin up to 6 folders to the Menu Bar Quick Access list"
+        )
+        addMenuBarFolderBtn.isEnabled = settings.menuBarQuickAccessFolders.count < UserSettings.maxMenuBarQuickAccessFolders
+        addMenuBarFolderBtn.target = self
+        addMenuBarFolderBtn.action = #selector(addMenuBarQuickAccessFolderClicked)
+
+        var menuBarFolderButtons: [GotooPillButton] = [addMenuBarFolderBtn]
+        if !settings.menuBarQuickAccessFolders.isEmpty {
+            let clearMenuBarFoldersBtn = GotooPillButton(
+                title: GotooL10n.text("prefs.common.resetDefault", defaultValue: "Reset Default"),
+                style: .neutral
+            )
+            clearMenuBarFoldersBtn.font = DesignTokens.fontSmall(11.5)
+            clearMenuBarFoldersBtn.cornerRadius = DesignTokens.radiusControl
+            clearMenuBarFoldersBtn.horizontalPadding = 10
+            clearMenuBarFoldersBtn.verticalPadding = 3
+            clearMenuBarFoldersBtn.toolTip = GotooL10n.text(
+                "prefs.general.menuBar.resetFoldersTooltip",
+                defaultValue: "Clear all pinned Quick Access folders"
+            )
+            clearMenuBarFoldersBtn.target = self
+            clearMenuBarFoldersBtn.action = #selector(resetMenuBarQuickAccessFoldersClicked)
+            menuBarFolderButtons.append(clearMenuBarFoldersBtn)
+        }
+
+        let openShortcutsAppBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.general.shortcutsApp.openBtn", defaultValue: "Open Shortcuts App"),
+            symbol: "bolt.horizontal.circle",
+            style: .neutral
+        )
+        openShortcutsAppBtn.font = DesignTokens.fontSmall(11.5)
+        openShortcutsAppBtn.cornerRadius = DesignTokens.radiusControl
+        openShortcutsAppBtn.horizontalPadding = 10
+        openShortcutsAppBtn.verticalPadding = 3
+        openShortcutsAppBtn.toolTip = GotooL10n.text(
+            "prefs.general.shortcutsApp.openTooltip",
+            defaultValue: "Launch the macOS Shortcuts app to browse Gotoo actions"
+        )
+        openShortcutsAppBtn.target = self
+        openShortcutsAppBtn.action = #selector(openAppleShortcutsAppClicked)
+
+        var menuBarRows: [SettingRow] = [
+            .toggle(
+                title: GotooL10n.text("prefs.general.menuBar.enableTitle", defaultValue: "Show Gotoo in Menu Bar"),
+                subtitle: GotooL10n.text(
+                    "prefs.general.menuBar.enableSub",
+                    defaultValue: "Access recent Downloads, Quick Access folders and workspaces, or drop files onto the icon to stage in Stash Shelf"
+                ),
+                isOn: settings.menuBarEnabled
+            ) { _ in
+                AppState.shared.updateSettings { $0.menuBarEnabled.toggle() }
+            },
+            .action(
+                title: GotooL10n.text("prefs.general.menuBar.foldersTitle", defaultValue: "Quick Access Folders"),
+                subtitle: settings.menuBarQuickAccessFolders.isEmpty
+                    ? GotooL10n.text(
+                        "prefs.general.menuBar.foldersEmptySub",
+                        defaultValue: "Pin up to 6 folders (up to 2 recent folders are shown automatically)"
+                    )
+                    : String(
+                        format: GotooL10n.text("prefs.general.menuBar.foldersCountSub", defaultValue: "%lld of 6 pinned folders"),
+                        Int64(settings.menuBarQuickAccessFolders.count)
+                    ),
+                buttons: menuBarFolderButtons
+            ),
+        ]
+
+        for (index, dirPath) in settings.menuBarQuickAccessFolders.enumerated() {
+            let expanded = (dirPath as NSString).expandingTildeInPath
+            let stdPath = URL(fileURLWithPath: expanded).standardizedFileURL.path
+            let shortPath = (stdPath as NSString).abbreviatingWithTildeInPath
+            let btnSize = max(24, DesignTokens.scaledDimension(24))
+            let controlsW = btnSize * 3 + 12
+            let rowMetrics = computeRowLayoutMetrics(
+                title: shortPath,
+                subtitle: nil,
+                x: 14,
+                textW: max(100, cardW - 14 - controlsW - 24),
+                baseMinRowH: 36,
+                minControlH: btnSize
+            )
+            let rowH = rowMetrics.rowHeight
+            let isFirst = index == 0
+            let isLast = index == settings.menuBarQuickAccessFolders.count - 1
+            menuBarRows.append(
+                .customView(height: rowH) { [weak self] rowView, rowW, t in
+                    let removeBtn = GotooPillButton(
+                        title: "", symbol: "trash", style: .ghost, compactIconOnly: true,
+                        tooltip: GotooL10n.text("prefs.general.menuBar.removeFolderTooltip", defaultValue: "Remove Quick Access folder")
+                    )
+                    removeBtn.controlSize = .small
+                    removeBtn.frame = NSRect(
+                        x: rowW - 14 - btnSize,
+                        y: rowMetrics.centeredY(forControlHeight: btnSize),
+                        width: btnSize,
+                        height: btnSize
+                    )
+                    removeBtn.identifier = NSUserInterfaceItemIdentifier("menubarfolder:\(stdPath)")
+                    removeBtn.target = self
+                    removeBtn.action = #selector(self?.deleteManageItemClicked(_:))
+                    rowView.addSubview(removeBtn)
+
+                    let downBtn = GotooPillButton(
+                        title: "", symbol: "chevron.down", style: .ghost, compactIconOnly: true,
+                        tooltip: GotooL10n.text("prefs.general.menuBar.moveDownTooltip", defaultValue: "Move folder down")
+                    )
+                    downBtn.controlSize = .small
+                    downBtn.frame = NSRect(
+                        x: removeBtn.frame.minX - 6 - btnSize,
+                        y: rowMetrics.centeredY(forControlHeight: btnSize),
+                        width: btnSize,
+                        height: btnSize
+                    )
+                    downBtn.tag = index
+                    downBtn.isEnabled = !isLast
+                    downBtn.target = self
+                    downBtn.action = #selector(self?.moveMenuBarFolderDownClicked(_:))
+                    rowView.addSubview(downBtn)
+
+                    let upBtn = GotooPillButton(
+                        title: "", symbol: "chevron.up", style: .ghost, compactIconOnly: true,
+                        tooltip: GotooL10n.text("prefs.general.menuBar.moveUpTooltip", defaultValue: "Move folder up")
+                    )
+                    upBtn.controlSize = .small
+                    upBtn.frame = NSRect(
+                        x: downBtn.frame.minX - 6 - btnSize,
+                        y: rowMetrics.centeredY(forControlHeight: btnSize),
+                        width: btnSize,
+                        height: btnSize
+                    )
+                    upBtn.tag = index
+                    upBtn.isEnabled = !isFirst
+                    upBtn.target = self
+                    upBtn.action = #selector(self?.moveMenuBarFolderUpClicked(_:))
+                    rowView.addSubview(upBtn)
+
+                    let textW = max(100, upBtn.frame.minX - 24)
+                    self?.addRowLabelsFlipped(
+                        title: shortPath,
+                        subtitle: nil,
+                        in: rowView,
+                        x: 14,
+                        rowH: rowH,
+                        textW: textW,
+                        theme: t
+                    )
+                }
+            )
+        }
+
+        if settings.workspaces.isEmpty {
+            menuBarRows.append(
+                .info(
+                    title: GotooL10n.text("prefs.general.menuBar.workspacesTitle", defaultValue: "Workspaces in Menu Bar"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.menuBar.workspacesEmptySub",
+                        defaultValue: "Save a workspace first to pin up to 4 workspaces in the Menu Bar popover"
+                    ),
+                    valueText: "0 / 4"
+                )
+            )
+        } else {
+            let pinnedSet = Set(settings.menuBarPinnedWorkspaceIDs)
+            for workspace in settings.workspaces {
+                let isPinned = pinnedSet.contains(workspace.id)
+                let workspaceID = workspace.id
+                let tabSub = String(
+                    format: GotooL10n.text("prefs.general.menuBar.workspaceItemSub", defaultValue: "Show in Menu Bar (%lld tabs, max 4 workspaces)"),
+                    Int64(workspace.tabs.count)
+                )
+                menuBarRows.append(
+                    .toggle(
+                        title: workspace.name,
+                        subtitle: tabSub,
+                        isOn: isPinned
+                    ) { [weak self] nextState in
+                        AppState.shared.updateSettings { $0.setMenuBarWorkspacePinned(workspaceID, pinned: nextState) }
+                        self?.showPage(.general, preserveScroll: true)
+                    }
+                )
+            }
+        }
+
+        menuBarRows.append(
+            .action(
+                title: GotooL10n.text("prefs.general.shortcutsApp.title", defaultValue: "Apple Shortcuts & Siri"),
+                subtitle: GotooL10n.text(
+                    "prefs.general.shortcutsApp.sub",
+                    defaultValue: "Use Open Workspace, Open Folder, New Workspace, Add Files to Stash, and Open Dedupe Studio in macOS Shortcuts"
+                ),
+                buttons: [openShortcutsAppBtn]
+            )
+        )
+
+        y = addSettingGroup(menuBarRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading(
             GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"), to: doc, x: cardX, y: y, width: cardW,
             theme: theme)
         y = addSettingGroup(
@@ -6878,6 +7089,48 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         showPage(.general, preserveScroll: true)
     }
 
+    @objc private func addMenuBarQuickAccessFolderClicked() {
+        let panel = NSOpenPanel()
+        panel.title = GotooL10n.text("prefs.panel.addMenuBarFolderTitle", defaultValue: "Add Quick Access Folder for Menu Bar")
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let urls = await WindowSheetCoordinator.presentOpenPanel(panel, in: hostWindow) else { return }
+            let paths = urls.map { $0.standardizedFileURL.path }
+            AppState.shared.updateSettings { $0.addMenuBarQuickAccessFolders(paths) }
+            self?.showPage(.general, preserveScroll: true)
+        }
+    }
+
+    @objc private func resetMenuBarQuickAccessFoldersClicked() {
+        AppState.shared.updateSettings { $0.menuBarQuickAccessFolders = [] }
+        showPage(.general, preserveScroll: true)
+    }
+
+    @objc private func moveMenuBarFolderUpClicked(_ sender: NSButton) {
+        let index = sender.tag
+        guard index > 0 else { return }
+        AppState.shared.updateSettings { $0.moveMenuBarQuickAccessFolder(from: index, to: index - 1) }
+        showPage(.general, preserveScroll: true)
+    }
+
+    @objc private func moveMenuBarFolderDownClicked(_ sender: NSButton) {
+        let index = sender.tag
+        AppState.shared.updateSettings { $0.moveMenuBarQuickAccessFolder(from: index, to: index + 1) }
+        showPage(.general, preserveScroll: true)
+    }
+
+    @objc private func openAppleShortcutsAppClicked() {
+        let shortcutsAppURL = URL(fileURLWithPath: "/System/Applications/Shortcuts.app")
+        if FileManager.default.fileExists(atPath: shortcutsAppURL.path) {
+            NSWorkspace.shared.openApplication(at: shortcutsAppURL, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+        } else if let schemeURL = URL(string: "shortcuts://") {
+            NSWorkspace.shared.open(schemeURL)
+        }
+    }
+
     @objc private func addCloudAIPathRuleClicked() {
         presentAddAIPathRulePanel(permission: .allowCloud)
     }
@@ -7117,6 +7370,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         } else if raw.hasPrefix("autostash:") {
             let path = String(raw.dropFirst("autostash:".count))
             AppState.shared.updateSettings { $0.removeAutoStashDirectory(path) }
+            showPage(.general, preserveScroll: true)
+        } else if raw.hasPrefix("menubarfolder:") {
+            let path = String(raw.dropFirst("menubarfolder:".count))
+            AppState.shared.updateSettings { $0.removeMenuBarQuickAccessFolder(path) }
             showPage(.general, preserveScroll: true)
         } else if raw.hasPrefix("aipathrule:"), let id = UUID(uuidString: String(raw.dropFirst("aipathrule:".count))) {
             AppState.shared.updateSettings { s in

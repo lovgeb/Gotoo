@@ -5290,6 +5290,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         setStashVisible(next)
     }
 
+    public func showStashShelf() {
+        stashOpenedByAutoDetect = false
+        stashShelf.cancelAutoHideCountdown()
+        state.touchStashInteraction()
+        setStashVisible(true)
+    }
+
     private func setStashVisible(_ visible: Bool) {
         if !visible {
             stashOpenedByAutoDetect = false
