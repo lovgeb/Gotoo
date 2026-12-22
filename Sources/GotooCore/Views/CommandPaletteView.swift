@@ -416,7 +416,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("显示/隐藏侧栏", "展开或收起左侧导航栏", "sidebar.left", sc(.toggleSidebar), "toggleSidebar"),
             (
                 GotooL10n.text("commandPalette.showViewOptions.title", defaultValue: "Show View Options"),
-                GotooL10n.text("commandPalette.showViewOptions.subtitle", defaultValue: "Configure per-folder view mode, icon size, list columns, and folder sizes"),
+                GotooL10n.text(
+                    "commandPalette.showViewOptions.subtitle",
+                    defaultValue: "Configure per-folder view mode, icon size, list columns, and folder sizes"
+                ),
                 "slider.horizontal.3",
                 sc(.showViewOptions),
                 "showViewOptions"
