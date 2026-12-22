@@ -22,6 +22,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     private let state = AppState.shared
     private var mainController: MainWindowController?
+    private var welcomeController: WelcomeWindowController?
     private var activeController: MainWindowController? {
         GotooWindowManager.shared.activeController ?? mainController
     }
@@ -169,7 +170,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             DebugCapture.runVerificationAndCapture(controller: controller, prefix: snapshotPrefix)
         } else {
             NSApp.activate()
-            presentSettingsRecoveryAlertIfNeeded()
+            let didPresentRecovery = presentSettingsRecoveryAlertIfNeeded()
+            presentWelcomeWindowIfNeeded(didPresentSettingsRecovery: didPresentRecovery)
         }
     }
 
@@ -1131,6 +1133,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let helpMenu = NSMenu(title: GotooL10n.text("menu.help.title", defaultValue: "Help", comment: "Help menu title"))
         helpMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.help.setupGuide", defaultValue: "Setup Guide…", comment: "Setup guide menu item"),
+                #selector(openWelcomeWindow)))
+        helpMenu.addItem(.separator())
+        helpMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.help.documentation", defaultValue: "Gotoo Documentation", comment: "Documentation menu item"), #selector(openDocumentation)
             ))
         helpMenu.addItem(
@@ -1830,8 +1837,59 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         NSWorkspace.shared.activateFileViewerSelecting([dir])
     }
 
-    private func presentSettingsRecoveryAlertIfNeeded() {
-        guard let failure = state.consumeSettingsLoadFailure() else { return }
+    internal static func shouldAutoPresentWelcomeWindow(
+        hasCompletedOnboarding: Bool,
+        snapshotEnvironmentValue: String?,
+        didPresentSettingsRecovery: Bool
+    ) -> Bool {
+        if hasCompletedOnboarding || didPresentSettingsRecovery || snapshotEnvironmentValue != nil {
+            return false
+        }
+        return true
+    }
+
+    internal var welcomeControllerForTesting: WelcomeWindowController? {
+        welcomeController
+    }
+
+    private func presentWelcomeWindowIfNeeded(didPresentSettingsRecovery: Bool) {
+        let shouldShow = Self.shouldAutoPresentWelcomeWindow(
+            hasCompletedOnboarding: state.settings.hasCompletedPermissionOnboarding,
+            snapshotEnvironmentValue: ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"],
+            didPresentSettingsRecovery: didPresentSettingsRecovery
+        )
+        guard shouldShow else { return }
+        showWelcomeWindow()
+    }
+
+    internal func showWelcomeWindow() {
+        if let existing = welcomeController {
+            existing.refreshLiveStatus()
+            existing.showWindow(nil)
+            existing.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        let controller = WelcomeWindowController(
+            state: state,
+            onOpenAIPreferences: { [weak self] in
+                self?.ensurePrimaryController().showPreferences(page: .ai)
+            },
+            onDismissed: { [weak self] in
+                self?.welcomeController = nil
+            }
+        )
+        welcomeController = controller
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func openWelcomeWindow() {
+        showWelcomeWindow()
+    }
+
+    @discardableResult
+    private func presentSettingsRecoveryAlertIfNeeded() -> Bool {
+        guard let failure = state.consumeSettingsLoadFailure() else { return false }
         let hostWindow = activeController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -1895,6 +1953,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 )
             }
         }
+        return true
     }
 
     @objc private func showAbout() {
