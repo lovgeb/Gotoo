@@ -50,6 +50,9 @@ public final class FileContextMenu: NSObject {
         case convertImages
         case setTag(String?)
         case editTags
+        case chooseFolderSymbol
+        case setFolderColor(String?)
+        case resetFolderAppearance
         case compress
         case compressWithOptions
         case browseArchive
@@ -419,6 +422,9 @@ public final class FileContextMenu: NSObject {
             }
             if single && entries[0].isDirectory {
                 add(menu, GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"), #selector(actOpenNewTab), enabled: true)
+            }
+            if !entries.isEmpty && entries.allSatisfy(FolderAppearanceService.isLocalFolderCandidate) {
+                addFolderAppearanceItems(to: menu, entries: entries)
             }
             add(menu, GotooL10n.text("contextMenu.quickLook", defaultValue: "Quick Look"), #selector(actQuickLook), enabled: true, actionID: .quickLook)
 
@@ -1445,6 +1451,52 @@ public final class FileContextMenu: NSObject {
     }
     @objc private func actEditTags() { onAction?(.editTags) }
     @objc private func actClearTag() { onAction?(.setTag(nil)) }
+    @objc private func actChooseFolderSymbol() { onAction?(.chooseFolderSymbol) }
+    @objc private func actResetFolderAppearance() { onAction?(.resetFolderAppearance) }
+
+    private func addFolderAppearanceItems(to menu: NSMenu, entries: [FileEntry]) {
+        let overrides = entries.map { FolderAppearanceService.readOverride(for: $0.url) }
+        let hasAnyOverride = overrides.contains { $0 != nil }
+        let firstHex = overrides.first??.colorHex
+        let commonColorHex: String? =
+            if let firstHex,
+                overrides.allSatisfy({ ($0?.colorHex)?.caseInsensitiveCompare(firstHex) == .orderedSame })
+            {
+                firstHex
+            } else {
+                nil
+            }
+
+        menu.addItem(.separator())
+        add(
+            menu,
+            GotooL10n.text("contextMenu.chooseFolderSymbol", defaultValue: "Choose Symbol…"),
+            #selector(actChooseFolderSymbol),
+            enabled: true
+        )
+
+        let colorRowItem = NSMenuItem()
+        let colorRowView = FolderColorMenuRowView(
+            frame: NSRect(x: 0, y: 0, width: 268, height: 48),
+            selectedHex: commonColorHex
+        )
+        colorRowView.onSelectHex = { [weak self, weak menu] hex in
+            menu?.cancelTracking()
+            self?.onAction?(.setFolderColor(hex))
+        }
+        colorRowItem.view = colorRowView
+        menu.addItem(colorRowItem)
+
+        if hasAnyOverride {
+            add(
+                menu,
+                GotooL10n.text("contextMenu.resetFolderAppearance", defaultValue: "Back to Automatic Symbol"),
+                #selector(actResetFolderAppearance),
+                enabled: true
+            )
+        }
+        menu.addItem(.separator())
+    }
     @objc private func actCompress() { onAction?(.compress) }
     @objc private func actCompressOpts() { onAction?(.compressWithOptions) }
     @objc private func actBrowseArchive() { onAction?(.browseArchive) }

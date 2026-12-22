@@ -8951,6 +8951,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func undoLastFileOp() {
         switch state.undoService.undo() {
         case .success(let msg):
+            ThumbnailService.shared.clearFolderAppearanceCache()
+            Task {
+                await FolderAppearanceService.shared.clear()
+            }
             state.setStatus(msg, severity: .success)
             reloadAllVisiblePanes()
             syncWorkspace()
@@ -8962,6 +8966,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func redoLastFileOp() {
         switch state.undoService.redo() {
         case .success(let msg):
+            ThumbnailService.shared.clearFolderAppearanceCache()
+            Task {
+                await FolderAppearanceService.shared.clear()
+            }
             state.setStatus(msg, severity: .success)
             reloadAllVisiblePanes()
             syncWorkspace()
@@ -10080,6 +10088,131 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         reportTagOperation(report)
         if report.affectedCount > 0 || report.hasFailures {
             refresh()
+        }
+    }
+
+    private func showFolderSymbolPicker(for entries: [FileEntry]) {
+        let localFolders = entries.filter(FolderAppearanceService.isLocalFolderCandidate)
+        guard let primary = localFolders.first else {
+            state.setStatus(
+                GotooL10n.text("folderAppearance.error.nonLocal", defaultValue: "Folder symbols and colors can only be customized for local folders."),
+                severity: .info
+            )
+            return
+        }
+        let hostWindow = window
+        let autoEnabled = state.settings.automaticFolderSymbolsEnabled
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let primaryAppearance =
+                await FolderAppearanceService.shared.appearance(for: primary, automaticEnabled: autoEnabled)
+                ?? FolderAppearanceService.classifyDirectory(at: primary.url, automaticEnabled: autoEnabled)
+            let existingOverrides = localFolders.map { FolderAppearanceService.readOverride(for: $0.url) }
+            let initialSymbol: String? =
+                if let firstSym = existingOverrides.first??.symbolName,
+                    existingOverrides.allSatisfy({ $0?.symbolName == firstSym })
+                {
+                    firstSym
+                } else {
+                    nil
+                }
+            let initialColor: String? =
+                if let firstCol = existingOverrides.first??.colorHex,
+                    existingOverrides.allSatisfy({ $0?.colorHex?.caseInsensitiveCompare(firstCol) == .orderedSame })
+                {
+                    firstCol
+                } else {
+                    nil
+                }
+            let initialOverride = FolderAppearanceOverride(symbolName: initialSymbol, colorHex: initialColor)
+            let decision = await FolderSymbolPickerSheetController.present(
+                entries: localFolders,
+                primaryAppearance: primaryAppearance,
+                initialOverride: initialOverride.isEmpty ? nil : initialOverride,
+                in: hostWindow
+            )
+            switch decision {
+            case .cancel:
+                return
+            case .automatic:
+                self.resetFolderAppearance(for: localFolders)
+            case .apply(let symbolName, let colorHex):
+                let updated = FolderAppearanceOverride(symbolName: symbolName, colorHex: colorHex)
+                self.applyFolderAppearanceUpdates(
+                    entries: localFolders,
+                    label: GotooL10n.text("folderAppearance.undo.changeSymbol", defaultValue: "Change Folder Symbol")
+                ) { _ in
+                    updated.isEmpty ? nil : updated
+                }
+            }
+        }
+    }
+
+    private func applyFolderColor(_ colorHex: String?, to entries: [FileEntry]) {
+        let localFolders = entries.filter(FolderAppearanceService.isLocalFolderCandidate)
+        guard !localFolders.isEmpty else {
+            state.setStatus(
+                GotooL10n.text("folderAppearance.error.nonLocal", defaultValue: "Folder symbols and colors can only be customized for local folders."),
+                severity: .info
+            )
+            return
+        }
+        let label =
+            colorHex != nil
+            ? GotooL10n.text("folderAppearance.undo.changeColor", defaultValue: "Change Folder Color")
+            : GotooL10n.text("folderAppearance.undo.clearColor", defaultValue: "Clear Folder Color")
+        applyFolderAppearanceUpdates(entries: localFolders, label: label) { existing in
+            let next = FolderAppearanceOverride(symbolName: existing?.symbolName, colorHex: colorHex)
+            return next.isEmpty ? nil : next
+        }
+    }
+
+    private func resetFolderAppearance(for entries: [FileEntry]) {
+        let localFolders = entries.filter(FolderAppearanceService.isLocalFolderCandidate)
+        guard !localFolders.isEmpty else { return }
+        applyFolderAppearanceUpdates(
+            entries: localFolders,
+            label: GotooL10n.text("folderAppearance.undo.resetAutomatic", defaultValue: "Reset Folder Symbol")
+        ) { _ in nil }
+    }
+
+    private func applyFolderAppearanceUpdates(
+        entries: [FileEntry],
+        label: String,
+        transform: (FolderAppearanceOverride?) -> FolderAppearanceOverride?
+    ) {
+        var changes: [(url: URL, previous: FolderAppearanceOverride?, updated: FolderAppearanceOverride?)] = []
+        var firstError: String?
+
+        for entry in entries {
+            let previous = FolderAppearanceService.readOverride(for: entry.url)
+            let updated = transform(previous)
+            if previous == updated { continue }
+            do {
+                try FolderAppearanceService.writeOverride(updated, for: entry.url)
+                changes.append((url: entry.url, previous: previous, updated: updated))
+            } catch let opErr as FileOpError {
+                if firstError == nil { firstError = opErr.message }
+            } catch {
+                if firstError == nil { firstError = error.localizedDescription }
+            }
+        }
+
+        if !changes.isEmpty {
+            state.undoService.record(.folderAppearanceChanges(changes, label: label))
+            let affectedURLs = changes.map(\.url)
+            ThumbnailService.shared.invalidateFolderAppearance(for: affectedURLs)
+            Task {
+                await FolderAppearanceService.shared.invalidate(urls: affectedURLs)
+            }
+            reloadAllVisiblePanes()
+            syncWorkspace()
+        }
+
+        if let firstError {
+            state.setStatus(firstError, severity: .error)
+        } else if !changes.isEmpty {
+            state.setStatus(label, severity: .success)
         }
     }
 
@@ -13384,6 +13517,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             flattenSelectedFolders(sel)
         case .setTag(let tag): applyTag(tag, to: sel)
         case .editTags: showTagEditorPopover(for: sel)
+        case .chooseFolderSymbol: showFolderSymbolPicker(for: sel)
+        case .setFolderColor(let hex): applyFolderColor(hex, to: sel)
+        case .resetFolderAppearance: resetFolderAppearance(for: sel)
         case .invertSelection: invertSelection()
         case .imageTransform(let tr): transformSelectedImages(tr)
         case .convertImages: showConvertImages(entries: sel)

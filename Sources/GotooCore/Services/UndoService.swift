@@ -11,6 +11,10 @@ public final class UndoService: @unchecked Sendable {
         case createdCopies([URL], label: String)
         case trashed([(original: URL, trashed: URL)], label: String)
         case tagChanges([(url: URL, previous: [String], updated: [String])], label: String)
+        case folderAppearanceChanges(
+            [(url: URL, previous: FolderAppearanceOverride?, updated: FolderAppearanceOverride?)],
+            label: String
+        )
         case composite([Action], label: String)
 
         public var label: String {
@@ -20,6 +24,7 @@ public final class UndoService: @unchecked Sendable {
                 .createdCopies(_, let l),
                 .trashed(_, let l),
                 .tagChanges(_, let l),
+                .folderAppearanceChanges(_, let l),
                 .composite(_, let l):
                 return l
             }
@@ -105,6 +110,8 @@ public final class UndoService: @unchecked Sendable {
                     prevMetadataJSON: prevJSON
                 )
             }
+        case .folderAppearanceChanges:
+            return []
         case .composite(let steps, _):
             var result: [TransactionOpRecord] = []
             var nextSeq = startingSeq
@@ -243,6 +250,26 @@ public final class UndoService: @unchecked Sendable {
             } catch {
                 for done in applied.reversed() {
                     try? (done.url as NSURL).setResourceValue(done.previous, forKey: .tagNamesKey)
+                }
+                return .failure(FileOpError(message: error.localizedDescription))
+            }
+
+        case .folderAppearanceChanges(let changes, let label):
+            var applied: [(url: URL, previous: FolderAppearanceOverride?, updated: FolderAppearanceOverride?)] = []
+            do {
+                for change in changes {
+                    try FolderAppearanceService.writeOverride(change.previous, for: change.url)
+                    applied.append((url: change.url, previous: change.updated, updated: change.previous))
+                }
+                return .success(.folderAppearanceChanges(applied, label: label))
+            } catch let opErr as FileOpError {
+                for done in applied.reversed() {
+                    try? FolderAppearanceService.writeOverride(done.previous, for: done.url)
+                }
+                return .failure(opErr)
+            } catch {
+                for done in applied.reversed() {
+                    try? FolderAppearanceService.writeOverride(done.previous, for: done.url)
                 }
                 return .failure(FileOpError(message: error.localizedDescription))
             }

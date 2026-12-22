@@ -1641,6 +1641,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.calculateAllFolderSizes.toggle() }
                     AppState.shared.applyDensity(AppState.shared.settings.density)
                 },
+                .toggle(
+                    title: GotooL10n.text("prefs.interface.list.autoFolderSymbolsTitle", defaultValue: "Automatic Folder Symbols"),
+                    subtitle: GotooL10n.text(
+                        "prefs.interface.list.autoFolderSymbolsSub",
+                        defaultValue: "Show semantic symbols on local folders automatically while preserving custom symbols and colors"),
+                    isOn: settings.automaticFolderSymbolsEnabled
+                ) { _ in
+                    AppState.shared.updateSettings { $0.automaticFolderSymbolsEnabled.toggle() }
+                    ThumbnailService.shared.clearFolderAppearanceCache()
+                    Task {
+                        await FolderAppearanceService.shared.clear()
+                    }
+                    AppState.shared.applyDensity(AppState.shared.settings.density)
+                },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading(

@@ -2169,6 +2169,15 @@ private final class MillerCellView: NSTableCellView {
     private var tagBadgeWidth: CGFloat = 0
     private var isHiddenEntry: Bool = false
     private var currentTypographyTier: TypographyTier = .standard
+    private var currentEntryID: String = ""
+    private var folderAppearanceTask: Task<Void, Never>?
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        folderAppearanceTask?.cancel()
+        folderAppearanceTask = nil
+        currentEntryID = ""
+    }
 
     var highlightSnapshot: (backgroundColor: NSColor, borderWidth: CGFloat) {
         (pillBg.backgroundColor, pillBg.borderWidth)
@@ -2224,9 +2233,23 @@ private final class MillerCellView: NSTableCellView {
     func configure(
         entry: FileEntry, selected: Bool, isActiveColumn: Bool, isDropTarget: Bool = false, isCut: Bool = false, typographyTier: TypographyTier = .standard
     ) {
+        folderAppearanceTask?.cancel()
+        folderAppearanceTask = nil
+        currentEntryID = entry.id
+        let targetID = entry.id
         currentTypographyTier = typographyTier
         isHiddenEntry = entry.isHidden
         icon.image = ThumbnailService.shared.immediateIcon(for: entry, size: 15)
+        if FolderAppearanceService.isLocalFolderCandidate(entry) {
+            let automaticEnabled = AppState.shared.settings.automaticFolderSymbolsEnabled
+            folderAppearanceTask = Task { @MainActor [weak self] in
+                guard let appearance = await FolderAppearanceService.shared.appearance(for: entry, automaticEnabled: automaticEnabled) else {
+                    return
+                }
+                guard !Task.isCancelled, let self, self.currentEntryID == targetID else { return }
+                self.icon.image = ThumbnailService.shared.folderIcon(for: entry, size: 15, appearance: appearance)
+            }
+        }
         let displayName = entry.displayName(showExtension: AppState.shared.settings.showFileExtensions)
         titleLabel.stringValue = displayName
         titleLabel.toolTip = displayName

@@ -1839,6 +1839,15 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     private var canExpandFolder: Bool = false
     private var isFolderExpanded: Bool = false
     private var isFolderLoading: Bool = false
+    private var currentEntryID: String = ""
+    private var folderAppearanceTask: Task<Void, Never>?
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        folderAppearanceTask?.cancel()
+        folderAppearanceTask = nil
+        currentEntryID = ""
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1966,6 +1975,10 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         isExpanded: Bool = false,
         isLoading: Bool = false
     ) {
+        folderAppearanceTask?.cancel()
+        folderAppearanceTask = nil
+        currentEntryID = entry.id
+        let targetID = entry.id
         self.typographyTier = typographyTier
         self.treeDepth = max(0, depth)
         self.canExpandFolder = canExpand
@@ -1974,7 +1987,18 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         let theme = AppState.shared.resolvedTheme
         let density = AppState.shared.settings.density
         let scale = DesignTokens.typography(for: typographyTier)
-        iconView.image = ThumbnailService.shared.immediateIcon(for: entry, size: density.effectiveIconSize(for: typographyTier))
+        let iconSize = density.effectiveIconSize(for: typographyTier)
+        iconView.image = ThumbnailService.shared.immediateIcon(for: entry, size: iconSize)
+        if FolderAppearanceService.isLocalFolderCandidate(entry) {
+            let automaticEnabled = AppState.shared.settings.automaticFolderSymbolsEnabled
+            folderAppearanceTask = Task { @MainActor [weak self] in
+                guard let appearance = await FolderAppearanceService.shared.appearance(for: entry, automaticEnabled: automaticEnabled) else {
+                    return
+                }
+                guard !Task.isCancelled, let self, self.currentEntryID == targetID else { return }
+                self.iconView.image = ThumbnailService.shared.folderIcon(for: entry, size: iconSize, appearance: appearance)
+            }
+        }
         transferLabel.font = scale.microFont
         symlinkBadge.isHidden = !entry.isSymlink
 
