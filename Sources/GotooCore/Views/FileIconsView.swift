@@ -19,10 +19,16 @@ public final class FileIconsView: NSView {
     public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
     public var onFocused: (() -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
+    public var onIconScaleLevelChanged: ((Int) -> Void)?
+
+    public var isSearchResultsMode: Bool = false
 
     public var currentDirectory: URL? {
         didSet {
             updateDraggingSourceOperationMasks()
+            if currentDirectory != oldValue, let dir = currentDirectory {
+                syncIconScaleFromSettings(for: dir)
+            }
         }
     }
     private func updateDraggingSourceOperationMasks() {
@@ -88,22 +94,35 @@ public final class FileIconsView: NSView {
         }
     }
 
+    public func syncIconScaleFromSettings(for url: URL? = nil) {
+        let settings = AppState.shared.settings
+        let targetLevel: Int
+        if isSearchResultsMode {
+            targetLevel = settings.defaultIconScaleLevel
+        } else if let dir = url ?? currentDirectory {
+            targetLevel = settings.resolvedIconScaleLevel(for: dir)
+        } else {
+            targetLevel = settings.defaultIconScaleLevel
+        }
+        _ = setIconScaleLevel(targetLevel, persist: false)
+    }
+
     @discardableResult
     public func zoomIn() -> Bool {
-        setIconScaleLevel(iconScaleLevel + 1)
+        setIconScaleLevel(iconScaleLevel + 1, persist: true)
     }
 
     @discardableResult
     public func zoomOut() -> Bool {
-        setIconScaleLevel(iconScaleLevel - 1)
+        setIconScaleLevel(iconScaleLevel - 1, persist: true)
     }
 
     public func resetZoom() {
-        _ = setIconScaleLevel(0)
+        _ = setIconScaleLevel(0, persist: true)
     }
 
     @discardableResult
-    public func setIconScaleLevel(_ level: Int) -> Bool {
+    public func setIconScaleLevel(_ level: Int, persist: Bool = true) -> Bool {
         let clamped = max(-2, min(4, level))
         guard clamped != iconScaleLevel else { return false }
         iconScaleLevel = clamped
@@ -120,6 +139,14 @@ public final class FileIconsView: NSView {
         }
         needsLayout = true
         layoutSubtreeIfNeeded()
+        if persist, !isSearchResultsMode, let dir = currentDirectory, AppState.shared.settings.rememberFolderSort {
+            AppState.shared.updateSettings { s in
+                s.updateFolderPreference(for: dir) { pref in
+                    pref.iconScaleLevel = clamped
+                }
+            }
+        }
+        onIconScaleLevelChanged?(clamped)
         return true
     }
 

@@ -42,6 +42,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case viewGallery
     case viewColumns
     case viewSpatial
+    case showViewOptions
     case sortByName
     case sortByKind
     case sortByDate
@@ -499,6 +500,12 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.viewSpatial", defaultValue: "Spatial View"),
             category: catView,
             defaultBinding: KeyBinding(key: "5", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .showViewOptions,
+            title: GotooL10n.text("shortcuts.action.showViewOptions", defaultValue: "Show View Options"),
+            category: catView,
+            defaultBinding: KeyBinding(key: "j", modifiers: [.command])
         ),
         ShortcutDescriptor(
             action: .zoomIn,

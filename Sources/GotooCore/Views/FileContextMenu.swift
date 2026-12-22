@@ -79,6 +79,7 @@ public final class FileContextMenu: NSObject {
         case toggleRememberFolderSort
         case saveCurrentSortAsDefault
         case resetFolderSortToDefault
+        case showViewOptions
         case toggleDualPane
         case detachPaneToTab
         case detachPaneToNewWindow
@@ -542,6 +543,13 @@ public final class FileContextMenu: NSObject {
 
             menu.addItem(.separator())
             addSortSubmenu(to: menu, directory: directory, pane: pane)
+            add(
+                menu,
+                GotooL10n.text("contextMenu.showViewOptions", defaultValue: "Show View Options"),
+                #selector(actShowViewOptions),
+                enabled: directory != nil,
+                actionID: .showViewOptions
+            )
             add(menu, GotooL10n.text("contextMenu.refresh", defaultValue: "Refresh"), #selector(actRefresh), enabled: true, actionID: .refresh)
             add(
                 menu,
@@ -1568,4 +1576,5 @@ public final class FileContextMenu: NSObject {
     @objc private func actToggleRememberFolderSort() { onAction?(.toggleRememberFolderSort) }
     @objc private func actSaveSortAsDefault() { onAction?(.saveCurrentSortAsDefault) }
     @objc private func actResetFolderSort() { onAction?(.resetFolderSortToDefault) }
+    @objc private func actShowViewOptions() { onAction?(.showViewOptions) }
 }

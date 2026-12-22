@@ -2844,6 +2844,40 @@
         }
       }
     },
+    "commandPalette.showViewOptions.subtitle": {
+      "comment": "Command palette subtitle for Show View Options",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configure per-folder view mode, icon size, list columns, and folder sizes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置按文件夹保存的视图模式、图标大小、列表列与文件夹大小计算"
+          }
+        }
+      }
+    },
+    "commandPalette.showViewOptions.title": {
+      "comment": "Command palette title for Show View Options",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show View Options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示查看选项"
+          }
+        }
+      }
+    },
     "common.cancel": {
       "localizations": {
         "en": {
@@ -4936,6 +4970,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "显示包内容"
+          }
+        }
+      }
+    },
+    "contextMenu.showViewOptions": {
+      "comment": "Folder context menu item for Show View Options",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show View Options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示查看选项"
           }
         }
       }
@@ -12872,6 +12923,23 @@
         }
       }
     },
+    "menu.view.hideViewOptions": {
+      "comment": "Hide view options menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide View Options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏查看选项"
+          }
+        }
+      }
+    },
     "menu.view.inspectorCompactMin": {
       "comment": "Set right inspector to minimum width menu item",
       "localizations": {
@@ -13157,6 +13225,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "显示隐藏项 (%d)"
+          }
+        }
+      }
+    },
+    "menu.view.showViewOptions": {
+      "comment": "Show view options menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show View Options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示查看选项"
           }
         }
       }
@@ -31080,6 +31165,23 @@
         }
       }
     },
+    "shortcuts.action.showViewOptions": {
+      "comment": "Shortcut action title for Show View Options",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show View Options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示查看选项"
+          }
+        }
+      }
+    },
     "shortcuts.action.sortByDate": {
       "localizations": {
         "en": {
@@ -33049,6 +33151,448 @@
           "stringUnit": {
             "state": "translated",
             "value": "创建本地目录"
+          }
+        }
+      }
+    },
+    "viewOptions.alwaysOpenInDefault": {
+      "comment": "Default checkbox label for always open in view mode",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always open in current view"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终以此视图打开"
+          }
+        }
+      }
+    },
+    "viewOptions.alwaysOpenInFormat": {
+      "comment": "Checkbox label format for always open in specific view mode",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always open in %@ view"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终以%@视图打开"
+          }
+        }
+      }
+    },
+    "viewOptions.calculateAllSizes": {
+      "comment": "Checkbox label for calculating all folder sizes",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calculate all sizes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计算所有大小"
+          }
+        }
+      }
+    },
+    "viewOptions.column.availability": {
+      "comment": "List column checkbox for Availability",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Availability"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用性"
+          }
+        }
+      }
+    },
+    "viewOptions.column.comments": {
+      "comment": "List column checkbox for Comments",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comments"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备注"
+          }
+        }
+      }
+    },
+    "viewOptions.column.dateAdded": {
+      "comment": "List column checkbox for Date Added",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Date Added"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加时间"
+          }
+        }
+      }
+    },
+    "viewOptions.column.dateCreated": {
+      "comment": "List column checkbox for Date Created",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Date Created"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建时间"
+          }
+        }
+      }
+    },
+    "viewOptions.column.dateModified": {
+      "comment": "List column checkbox for Date Modified",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Date Modified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改时间"
+          }
+        }
+      }
+    },
+    "viewOptions.column.kind": {
+      "comment": "List column checkbox for Kind",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kind"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "类型"
+          }
+        }
+      }
+    },
+    "viewOptions.column.location": {
+      "comment": "List column checkbox for Location",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Location"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位置"
+          }
+        }
+      }
+    },
+    "viewOptions.column.size": {
+      "comment": "List column checkbox for Size",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Size"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大小"
+          }
+        }
+      }
+    },
+    "viewOptions.column.sizeOnDisk": {
+      "comment": "List column checkbox for Size on Disk",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Size on Disk"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "占用空间"
+          }
+        }
+      }
+    },
+    "viewOptions.column.tags": {
+      "comment": "List column checkbox for Tags",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tags"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标签"
+          }
+        }
+      }
+    },
+    "viewOptions.groupBy": {
+      "comment": "Group by picker label in View Options",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Group By"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分组方式"
+          }
+        }
+      }
+    },
+    "viewOptions.iconSize": {
+      "comment": "Icon size slider label in View Options",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Icon Size"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图标大小"
+          }
+        }
+      }
+    },
+    "viewOptions.resetFolder": {
+      "comment": "Reset current folder view options button",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset Folder to Defaults"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复默认设置"
+          }
+        }
+      }
+    },
+    "viewOptions.searchReadOnlyHint": {
+      "comment": "Notice shown in View Options when active pane displays search results",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-folder overrides are disabled while viewing search results."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览搜索结果时已禁用按文件夹覆盖设置。"
+          }
+        }
+      }
+    },
+    "viewOptions.searchResultsHeader": {
+      "comment": "Subtitle shown in View Options for search results",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Results (Read-Only)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索结果（只读）"
+          }
+        }
+      }
+    },
+    "viewOptions.searchResultsTitle": {
+      "comment": "Panel title when active pane is showing search results",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Results"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索结果"
+          }
+        }
+      }
+    },
+    "viewOptions.showColumns": {
+      "comment": "Section heading for list columns in View Options",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Columns"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示列"
+          }
+        }
+      }
+    },
+    "viewOptions.sortBy": {
+      "comment": "Sort by picker label in View Options",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sort By"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "排序方式"
+          }
+        }
+      }
+    },
+    "viewOptions.sortOrder": {
+      "comment": "Sort order picker label in View Options",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sort Order"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "排序方向"
+          }
+        }
+      }
+    },
+    "viewOptions.status.savedAsDefaults": {
+      "comment": "Status bar message after saving folder view options as global defaults",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved current folder view options as global defaults"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将当前文件夹的查看选项设为全局默认"
+          }
+        }
+      }
+    },
+    "viewOptions.useAsDefaults": {
+      "comment": "Use current folder view options as global defaults button",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use as Defaults"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用作默认"
+          }
+        }
+      }
+    },
+    "viewOptions.viewMode": {
+      "comment": "View mode picker label in View Options",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视图模式"
+          }
+        }
+      }
+    },
+    "viewOptions.windowTitle": {
+      "comment": "Default title for View Options floating panel",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看选项"
           }
         }
       }

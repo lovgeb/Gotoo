@@ -371,6 +371,7 @@ public struct UserSettings: Codable, Sendable {
     public var sortDefaultsVersion: Int = UserSettings.currentSortDefaultsVersion
     public var rememberFolderSort: Bool = true
     public var folderSortPreferences: [String: FolderSortPreference] = [:]
+    public var folderPreferenceLRUOrder: [String] = []
     public var showFileExtensions: Bool = true
 
     /// 向后兼容计算属性：置顶返回 `true`，其余状态返回 `false`；写入时映射到 `.top` / `.mixed`。
@@ -410,6 +411,7 @@ public struct UserSettings: Codable, Sendable {
     public var tailscaleEmbeddedOutbound: Bool = true
 
     public var defaultViewMode: ViewMode = .list
+    public var defaultIconScaleLevel: Int = 0
     public var sidebarWidth: Double = Double(DesignTokens.sidebarDefaultWidth)
     public var sidebarCompactRail: Bool = false
     public var previewWidth: Double = Double(DesignTokens.previewDefaultWidth)
@@ -471,6 +473,8 @@ public struct UserSettings: Codable, Sendable {
         case themePreset, appearanceMode, density, textScale, motionSpeed, uiFontFamily, terminalFontFamily
         case showHiddenFiles
         case defaultSortKey, defaultSortAscending, defaultGroupBy, folderPlacement, sortDefaultsVersion, rememberFolderSort, folderSortPreferences
+        case folderPreferenceLRUOrder
+        case defaultIconScaleLevel
         case showFileExtensions, confirmDelete, promptAppUninstallCleanup, sameVolumeMove, openArchivesInline
         case defaultConflictPolicy, maxConcurrentTasks, customHiddenPatterns, customTerminalApp
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
@@ -560,6 +564,7 @@ public struct UserSettings: Codable, Sendable {
         sortDefaultsVersion = Self.currentSortDefaultsVersion
         rememberFolderSort = try c.decodeIfPresent(Bool.self, forKey: .rememberFolderSort) ?? true
         folderSortPreferences = try c.decodeIfPresent([String: FolderSortPreference].self, forKey: .folderSortPreferences) ?? [:]
+        folderPreferenceLRUOrder = try c.decodeIfPresent([String].self, forKey: .folderPreferenceLRUOrder) ?? []
         showFileExtensions = try c.decodeIfPresent(Bool.self, forKey: .showFileExtensions) ?? true
         confirmDelete = try c.decodeIfPresent(Bool.self, forKey: .confirmDelete) ?? false
         promptAppUninstallCleanup = try c.decodeIfPresent(Bool.self, forKey: .promptAppUninstallCleanup) ?? true
@@ -598,6 +603,8 @@ public struct UserSettings: Codable, Sendable {
         tailscaleEmbeddedOutbound = try c.decodeIfPresent(Bool.self, forKey: .tailscaleEmbeddedOutbound) ?? true
 
         defaultViewMode = try c.decodeIfPresent(ViewMode.self, forKey: .defaultViewMode) ?? .list
+        let decodedIconScale = try c.decodeIfPresent(Int.self, forKey: .defaultIconScaleLevel) ?? 0
+        defaultIconScaleLevel = max(-2, min(4, decodedIconScale))
         sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? Double(DesignTokens.sidebarDefaultWidth)
         sidebarCompactRail = try c.decodeIfPresent(Bool.self, forKey: .sidebarCompactRail) ?? false
         previewWidth = try c.decodeIfPresent(Double.self, forKey: .previewWidth) ?? Double(DesignTokens.previewDefaultWidth)
@@ -742,23 +749,106 @@ public struct UserSettings: Codable, Sendable {
         return defaultSortPreference
     }
 
+    public func resolvedViewMode(for url: URL, fallback: ViewMode? = nil) -> ViewMode {
+        if rememberFolderSort {
+            let key = Self.sortLocationKey(for: url)
+            if let saved = folderSortPreferences[key],
+                let savedMode = saved.viewMode,
+                saved.alwaysOpenInViewMode != false
+            {
+                return savedMode
+            }
+        }
+        return fallback ?? defaultViewMode
+    }
+
+    public func resolvedIconScaleLevel(for url: URL) -> Int {
+        if rememberFolderSort {
+            let key = Self.sortLocationKey(for: url)
+            if let level = folderSortPreferences[key]?.iconScaleLevel {
+                return max(-2, min(4, level))
+            }
+        }
+        return max(-2, min(4, defaultIconScaleLevel))
+    }
+
+    public func resolvedVisibleListColumns(for url: URL?) -> [String] {
+        let base: [String]
+        if rememberFolderSort,
+            let url,
+            let cols = folderSortPreferences[Self.sortLocationKey(for: url)]?.visibleListColumns,
+            !cols.isEmpty
+        {
+            base = cols
+        } else {
+            base = visibleListColumns
+        }
+        if base.contains("name") {
+            return base
+        }
+        return ["name"] + base
+    }
+
+    public func resolvedCalculateAllFolderSizes(for url: URL?) -> Bool {
+        if rememberFolderSort,
+            let url,
+            let flag = folderSortPreferences[Self.sortLocationKey(for: url)]?.calculateAllFolderSizes
+        {
+            return flag
+        }
+        return calculateAllFolderSizes
+    }
+
     public func hasCustomSortPreference(for url: URL) -> Bool {
         folderSortPreferences[Self.sortLocationKey(for: url)] != nil
     }
 
+    public mutating func touchFolderPreferenceAccess(for url: URL) {
+        let key = Self.sortLocationKey(for: url)
+        guard folderSortPreferences[key] != nil else { return }
+        folderPreferenceLRUOrder.removeAll { $0 == key }
+        folderPreferenceLRUOrder.append(key)
+    }
+
+    public mutating func updateFolderPreference(for url: URL, maxCount: Int = 200, _ mutate: (inout FolderSortPreference) -> Void) {
+        let key = Self.sortLocationKey(for: url)
+        var pref = folderSortPreferences[key] ?? defaultSortPreference
+        mutate(&pref)
+        setFolderSortPreference(pref, for: url, maxCount: maxCount)
+    }
+
     public mutating func setFolderSortPreference(_ pref: FolderSortPreference, for url: URL, maxCount: Int = 200) {
+        guard maxCount > 0 else {
+            folderSortPreferences.removeAll()
+            folderPreferenceLRUOrder.removeAll()
+            return
+        }
         let key = Self.sortLocationKey(for: url)
         folderSortPreferences[key] = pref
+        folderPreferenceLRUOrder.removeAll { $0 == key || folderSortPreferences[$0] == nil }
+        folderPreferenceLRUOrder.append(key)
+
         if folderSortPreferences.count > maxCount {
             let overflow = folderSortPreferences.count - maxCount
-            for staleKey in folderSortPreferences.keys.sorted().prefix(overflow) where staleKey != key {
+            let tracked = Set(folderPreferenceLRUOrder)
+            let untracked = folderSortPreferences.keys.filter { !tracked.contains($0) && $0 != key }.sorted()
+            let orderedCandidates = untracked + folderPreferenceLRUOrder.filter { $0 != key }
+            for staleKey in orderedCandidates.prefix(overflow) {
                 folderSortPreferences.removeValue(forKey: staleKey)
             }
+            folderPreferenceLRUOrder.removeAll { folderSortPreferences[$0] == nil }
         }
     }
 
     public mutating func clearFolderSortPreference(for url: URL) {
-        folderSortPreferences.removeValue(forKey: Self.sortLocationKey(for: url))
+        let key = Self.sortLocationKey(for: url)
+        folderSortPreferences.removeValue(forKey: key)
+        folderPreferenceLRUOrder.removeAll { $0 == key }
+    }
+
+    public mutating func clearAllFolderPreferences() {
+        folderSortPreferences.removeAll()
+        folderPreferenceLRUOrder.removeAll()
     }
 
     public mutating func rememberSSHUsername(_ username: String, forHostKey key: String, maxCount: Int = 128) {

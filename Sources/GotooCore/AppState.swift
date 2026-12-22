@@ -509,6 +509,10 @@ public final class AppState {
             let globalLayoutChanged =
                 previousSettings.showHiddenFiles != parent.settings.showHiddenFiles
                 || previousSettings.defaultSortPreference != parent.settings.defaultSortPreference
+                || previousSettings.defaultViewMode != parent.settings.defaultViewMode
+                || previousSettings.defaultIconScaleLevel != parent.settings.defaultIconScaleLevel
+                || previousSettings.visibleListColumns != parent.settings.visibleListColumns
+                || previousSettings.calculateAllFolderSizes != parent.settings.calculateAllFolderSizes
                 || previousSettings.folderSortPreferences != parent.settings.folderSortPreferences
             let forwardedTopics: [ChangeTopic] = [
                 .theme,
@@ -1789,7 +1793,7 @@ public final class AppState {
         let pref = settings.resolvedSortPreference(for: url)
         return PaneState(
             currentURL: url,
-            viewMode: viewMode ?? settings.defaultViewMode,
+            viewMode: viewMode ?? settings.resolvedViewMode(for: url),
             sortKey: pref.sortKey,
             sortAscending: pref.sortAscending,
             groupBy: pref.groupBy
@@ -1835,6 +1839,7 @@ public final class AppState {
                 // 保留最后一个标签页并回到主目录（重置全部窗格状态）
                 let home = FileManager.default.homeDirectoryForCurrentUser
                 let pref = settings.resolvedSortPreference(for: home)
+                let resolvedMode = settings.resolvedViewMode(for: home)
                 updateActiveTab { tab in
                     tab.customTitle = nil
                     tab.isPinned = false
@@ -1847,6 +1852,7 @@ public final class AppState {
                         tab.panes[pIdx].selection = []
                         tab.panes[pIdx].resolvedSelectedEntries = []
                         tab.panes[pIdx].loadState = .idle
+                        tab.panes[pIdx].viewMode = resolvedMode
                         tab.panes[pIdx].sortKey = pref.sortKey
                         tab.panes[pIdx].sortAscending = pref.sortAscending
                         tab.panes[pIdx].groupBy = pref.groupBy

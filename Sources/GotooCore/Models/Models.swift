@@ -246,11 +246,34 @@ public struct FolderSortPreference: Codable, Equatable, Sendable {
     public var sortKey: SortKey
     public var sortAscending: Bool
     public var groupBy: GroupByKey
+    public var viewMode: ViewMode?
+    public var alwaysOpenInViewMode: Bool?
+    public var iconScaleLevel: Int?
+    public var visibleListColumns: [String]?
+    public var calculateAllFolderSizes: Bool?
 
-    public init(sortKey: SortKey = .dateAdded, sortAscending: Bool = false, groupBy: GroupByKey = .dateAdded) {
+    public init(
+        sortKey: SortKey = .dateAdded,
+        sortAscending: Bool = false,
+        groupBy: GroupByKey = .dateAdded,
+        viewMode: ViewMode? = nil,
+        alwaysOpenInViewMode: Bool? = nil,
+        iconScaleLevel: Int? = nil,
+        visibleListColumns: [String]? = nil,
+        calculateAllFolderSizes: Bool? = nil
+    ) {
         self.sortKey = sortKey
         self.sortAscending = sortAscending
         self.groupBy = groupBy
+        self.viewMode = viewMode
+        self.alwaysOpenInViewMode = alwaysOpenInViewMode
+        self.iconScaleLevel = iconScaleLevel.map { max(-2, min(4, $0)) }
+        if let cols = visibleListColumns, !cols.isEmpty {
+            self.visibleListColumns = cols
+        } else {
+            self.visibleListColumns = nil
+        }
+        self.calculateAllFolderSizes = calculateAllFolderSizes
     }
 
     public init(from decoder: Decoder) throws {
@@ -258,6 +281,19 @@ public struct FolderSortPreference: Codable, Equatable, Sendable {
         sortKey = try c.decodeIfPresent(SortKey.self, forKey: .sortKey) ?? .dateAdded
         sortAscending = try c.decodeIfPresent(Bool.self, forKey: .sortAscending) ?? sortKey.defaultAscending
         groupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .groupBy) ?? .dateAdded
+        viewMode = try c.decodeIfPresent(ViewMode.self, forKey: .viewMode)
+        alwaysOpenInViewMode = try c.decodeIfPresent(Bool.self, forKey: .alwaysOpenInViewMode)
+        if let decodedScale = try c.decodeIfPresent(Int.self, forKey: .iconScaleLevel) {
+            iconScaleLevel = max(-2, min(4, decodedScale))
+        } else {
+            iconScaleLevel = nil
+        }
+        if let decodedColumns = try c.decodeIfPresent([String].self, forKey: .visibleListColumns), !decodedColumns.isEmpty {
+            visibleListColumns = decodedColumns
+        } else {
+            visibleListColumns = nil
+        }
+        calculateAllFolderSizes = try c.decodeIfPresent(Bool.self, forKey: .calculateAllFolderSizes)
     }
 }
 

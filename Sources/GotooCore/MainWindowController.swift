@@ -133,6 +133,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var timelineWindow: TransactionTimelineWindowController?
     private var dedupeWindow: DedupeStudioWindowController?
     private var autoInboxWindow: AutoInboxRulesWindowController?
+    private var viewOptionsPanelController: ViewOptionsPanelController?
+    public var isViewOptionsPanelVisible: Bool { viewOptionsPanelController?.isVisible == true }
+    internal var viewOptionsPanelForTesting: ViewOptionsPanelController? { viewOptionsPanelController }
     nonisolated(unsafe) private var activeAIIntentTask: Task<Void, Never>?
     private var aiIntentGeneration: UInt64 = 0
     private var indexActivityObserverID: UUID?
@@ -749,6 +752,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.dismissHoverMenus()
         statusBar.dismissHoverMenus()
         workspacePopover?.closePopover()
+        viewOptionsPanelController?.close(restoreFocus: false)
         stashShelf.dismissAllHoverPanels()
         if let id = indexActivityObserverID {
             state.aiCoordinator.removeIndexActivityObserver(id)
@@ -2819,6 +2823,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarZoomButton.needsDisplay = true
         workspaceSwitcher.applyTheme()
         workspacePopover?.applyTheme()
+        viewOptionsPanelController?.applyTheme()
         tabBarView.applyTheme()
         sidebarView.applyTheme()
         rightPanelContainer.applyTheme()
@@ -2941,6 +2946,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         refreshSpatialClustersIfNeeded(tab: tab)
         schedulePruneClosedRemoteSessions()
         publishExternalContext()
+        syncViewOptionsPanelIfVisible()
     }
 
     private func refreshSpatialClustersIfNeeded(tab: WindowTab) {
@@ -3603,6 +3609,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.sortKey = pref.sortKey
                 pane.sortAscending = pref.sortAscending
                 pane.groupBy = pref.groupBy
+                pane.viewMode = state.settings.resolvedViewMode(for: std)
             }
             if prevPath != nextPath {
                 pane.entries = []
@@ -3624,6 +3631,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             syncToolbarAndStatus()
         }
         state.recordRecentLocation(std)
+        touchFolderPreferenceLRUIfNeeded(for: std)
 
         let settings = state.settings
         scheduleLocalDirectoryLoad(
@@ -4307,16 +4315,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func zoomInIcons() {
         guard let pid = state.activePane?.id else { return }
         _ = workspaceGrid.paneView(for: pid)?.browserView.zoomInIcons()
+        syncViewOptionsPanelIfVisible()
     }
 
     public func zoomOutIcons() {
         guard let pid = state.activePane?.id else { return }
         _ = workspaceGrid.paneView(for: pid)?.browserView.zoomOutIcons()
+        syncViewOptionsPanelIfVisible()
     }
 
     public func resetIconZoom() {
         guard let pid = state.activePane?.id else { return }
         workspaceGrid.paneView(for: pid)?.browserView.resetIconZoom()
+        syncViewOptionsPanelIfVisible()
     }
 
     @discardableResult
@@ -4464,21 +4475,52 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func setViewMode(_ mode: ViewMode, paneID: UUID? = nil) {
         guard let pid = paneID ?? state.activePane?.id else { return }
-        state.updatePane(id: pid) { $0.viewMode = mode }
+        var updatedPane: PaneState?
+        state.updatePane(id: pid) {
+            $0.viewMode = mode
+            updatedPane = $0
+        }
+        if let pane = updatedPane,
+            state.settings.rememberFolderSort,
+            !pane.isSearching,
+            pane.activeSmartFolderID == nil
+        {
+            let key = UserSettings.sortLocationKey(for: pane.currentURL)
+            if state.settings.folderSortPreferences[key]?.alwaysOpenInViewMode == true {
+                let targetURL = pane.currentURL
+                state.updateSettings { s in
+                    s.updateFolderPreference(for: targetURL) { pref in
+                        pref.viewMode = mode
+                        pref.alwaysOpenInViewMode = true
+                    }
+                }
+            }
+        }
         syncWorkspace()
         syncToolbarAndStatus()
     }
 
+    private func touchFolderPreferenceLRUIfNeeded(for url: URL) {
+        guard state.settings.rememberFolderSort, state.settings.hasCustomSortPreference(for: url) else { return }
+        let key = UserSettings.sortLocationKey(for: url)
+        guard state.settings.folderPreferenceLRUOrder.last != key else { return }
+        state.updateSettings { s in
+            s.touchFolderPreferenceAccess(for: url)
+        }
+    }
+
     private func persistSortPreferenceIfEnabled(for pane: PaneState) {
-        guard state.settings.rememberFolderSort, !pane.isSearching else { return }
-        let pref = FolderSortPreference(
-            sortKey: pane.sortKey,
-            sortAscending: pane.sortAscending,
-            groupBy: pane.groupBy
-        )
+        guard state.settings.rememberFolderSort, !pane.isSearching, pane.activeSmartFolderID == nil else { return }
+        let sortKey = pane.sortKey
+        let sortAscending = pane.sortAscending
+        let groupBy = pane.groupBy
         let targetURL = pane.currentURL
         state.updateSettings { s in
-            s.setFolderSortPreference(pref, for: targetURL)
+            s.updateFolderPreference(for: targetURL) { pref in
+                pref.sortKey = sortKey
+                pref.sortAscending = sortAscending
+                pref.groupBy = groupBy
+            }
         }
     }
 
@@ -4598,7 +4640,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let targetURL = pane.currentURL
         state.updateSettings { $0.clearFolderSortPreference(for: targetURL) }
         let def = state.settings.defaultSortPreference
+        let defViewMode = state.settings.defaultViewMode
         state.updatePane(id: pid) { p in
+            p.viewMode = defViewMode
             p.sortKey = def.sortKey
             p.sortAscending = def.sortAscending
             p.groupBy = def.groupBy
@@ -4609,9 +4653,240 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 folderPlacement: state.settings.folderPlacement
             )
         }
+        if let pv = workspaceGrid.paneView(for: pid) {
+            pv.browserView.iconsView.syncIconScaleFromSettings(for: targetURL)
+            pv.browserView.listView.refreshViewPreferencesFromSettings()
+        }
         syncWorkspace()
         syncToolbarAndStatus()
         state.setStatus("已恢复当前目录为默认排序", severity: .info)
+    }
+
+    // MARK: - View Options Inspector (Command-J)
+
+    public func toggleViewOptionsPanel() {
+        let controller = ensureViewOptionsPanelController()
+        controller.toggle(relativeTo: window, pane: state.activePane, settings: state.settings)
+    }
+
+    public func showViewOptionsPanel() {
+        let controller = ensureViewOptionsPanelController()
+        controller.show(relativeTo: window, pane: state.activePane, settings: state.settings)
+    }
+
+    public func hideViewOptionsPanel(restoreFocus: Bool = true) {
+        viewOptionsPanelController?.close(restoreFocus: restoreFocus)
+    }
+
+    private func ensureViewOptionsPanelController() -> ViewOptionsPanelController {
+        if let existing = viewOptionsPanelController {
+            return existing
+        }
+        let controller = ViewOptionsPanelController()
+        controller.onAlwaysOpenInViewModeChanged = { [weak self] alwaysOpen in
+            self?.setAlwaysOpenInViewMode(alwaysOpen)
+        }
+        controller.onViewModeChanged = { [weak self] mode in
+            self?.setViewMode(mode)
+        }
+        controller.onGroupByChanged = { [weak self] groupBy in
+            self?.setGroupBy(groupBy)
+        }
+        controller.onSortKeyChanged = { [weak self] key in
+            self?.setSortKeyFromViewOptions(key)
+        }
+        controller.onSortAscendingChanged = { [weak self] asc in
+            self?.setSortAscending(asc)
+        }
+        controller.onIconScaleLevelChanged = { [weak self] level in
+            self?.setFolderIconScaleLevel(level)
+        }
+        controller.onToggleListColumn = { [weak self] colID, visible in
+            self?.setFolderListColumnVisible(colID, visible: visible)
+        }
+        controller.onCalculateAllSizesChanged = { [weak self] enabled in
+            self?.setFolderCalculateAllSizes(enabled)
+        }
+        controller.onUseAsDefaults = { [weak self] in
+            self?.applyActiveFolderViewOptionsAsDefaults()
+        }
+        controller.onResetFolderToDefaults = { [weak self] in
+            self?.resetFolderSortToDefault()
+        }
+        viewOptionsPanelController = controller
+        return controller
+    }
+
+    private func syncViewOptionsPanelIfVisible() {
+        guard let controller = viewOptionsPanelController, controller.isVisible else { return }
+        controller.sync(pane: state.activePane, settings: state.settings)
+    }
+
+    private func setSortKeyFromViewOptions(_ key: SortKey) {
+        guard let pid = state.activePane?.id else { return }
+        var updatedPane: PaneState?
+        state.updatePane(id: pid) { pane in
+            if pane.sortKey != key {
+                pane.sortKey = key
+                pane.sortAscending = key.defaultAscending
+                pane.entries = FileService.sortEntries(
+                    pane.entries,
+                    by: pane.sortKey,
+                    ascending: pane.sortAscending,
+                    folderPlacement: state.settings.folderPlacement
+                )
+            }
+            updatedPane = pane
+        }
+        if let p = updatedPane {
+            persistSortPreferenceIfEnabled(for: p)
+        }
+        syncWorkspace()
+        syncToolbarAndStatus()
+    }
+
+    public func setAlwaysOpenInViewMode(_ alwaysOpen: Bool, paneID: UUID? = nil) {
+        guard let pid = paneID ?? state.activePane?.id,
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
+            !pane.isSearching,
+            pane.activeSmartFolderID == nil
+        else { return }
+        let targetURL = pane.currentURL
+        let currentMode = pane.viewMode
+        state.updateSettings { s in
+            s.updateFolderPreference(for: targetURL) { pref in
+                pref.alwaysOpenInViewMode = alwaysOpen
+                pref.viewMode = alwaysOpen ? currentMode : nil
+            }
+        }
+        syncViewOptionsPanelIfVisible()
+    }
+
+    public func setFolderIconScaleLevel(_ level: Int, paneID: UUID? = nil) {
+        guard let pid = paneID ?? state.activePane?.id,
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
+            !pane.isSearching,
+            pane.activeSmartFolderID == nil
+        else { return }
+        let clamped = max(-2, min(4, level))
+        let targetURL = pane.currentURL
+        if state.settings.rememberFolderSort {
+            state.updateSettings { s in
+                s.updateFolderPreference(for: targetURL) { pref in
+                    pref.iconScaleLevel = clamped
+                }
+            }
+        } else {
+            state.updateSettings { s in
+                s.defaultIconScaleLevel = clamped
+            }
+        }
+        if let pv = workspaceGrid.paneView(for: pid) {
+            _ = pv.browserView.iconsView.setIconScaleLevel(clamped, persist: false)
+        }
+        syncViewOptionsPanelIfVisible()
+    }
+
+    public func setFolderListColumnVisible(_ columnID: String, visible: Bool, paneID: UUID? = nil) {
+        guard columnID != "name",
+            let pid = paneID ?? state.activePane?.id,
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
+            !pane.isSearching,
+            pane.activeSmartFolderID == nil
+        else { return }
+        let targetURL = pane.currentURL
+        if state.settings.rememberFolderSort {
+            state.updateSettings { s in
+                var cols = s.resolvedVisibleListColumns(for: targetURL)
+                if !cols.contains("name") {
+                    cols.insert("name", at: 0)
+                }
+                if visible {
+                    if !cols.contains(columnID) {
+                        cols.append(columnID)
+                    }
+                } else {
+                    cols.removeAll { $0 == columnID }
+                }
+                s.updateFolderPreference(for: targetURL) { pref in
+                    pref.visibleListColumns = cols
+                }
+            }
+        } else {
+            state.updateSettings { s in
+                var cols = s.visibleListColumns
+                if !cols.contains("name") {
+                    cols.insert("name", at: 0)
+                }
+                if visible {
+                    if !cols.contains(columnID) {
+                        cols.append(columnID)
+                    }
+                } else {
+                    cols.removeAll { $0 == columnID }
+                }
+                s.visibleListColumns = cols
+            }
+        }
+        for visiblePane in state.activeTab?.visiblePanes ?? [] {
+            workspaceGrid.paneView(for: visiblePane.id)?.browserView.listView.refreshViewPreferencesFromSettings()
+        }
+        syncViewOptionsPanelIfVisible()
+    }
+
+    public func setFolderCalculateAllSizes(_ enabled: Bool, paneID: UUID? = nil) {
+        guard let pid = paneID ?? state.activePane?.id,
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
+            !pane.isSearching,
+            pane.activeSmartFolderID == nil
+        else { return }
+        let targetURL = pane.currentURL
+        if state.settings.rememberFolderSort {
+            state.updateSettings { s in
+                s.updateFolderPreference(for: targetURL) { pref in
+                    pref.calculateAllFolderSizes = enabled
+                }
+            }
+        } else {
+            state.updateSettings { s in
+                s.calculateAllFolderSizes = enabled
+            }
+        }
+        for visiblePane in state.activeTab?.visiblePanes ?? [] {
+            workspaceGrid.paneView(for: visiblePane.id)?.browserView.listView.refreshViewPreferencesFromSettings()
+        }
+        syncViewOptionsPanelIfVisible()
+    }
+
+    public func applyActiveFolderViewOptionsAsDefaults() {
+        guard let pane = state.activePane, !pane.isSearching, pane.activeSmartFolderID == nil else { return }
+        let targetURL = pane.currentURL
+        let effectiveScale = state.settings.resolvedIconScaleLevel(for: targetURL)
+        let effectiveCols = state.settings.resolvedVisibleListColumns(for: targetURL)
+        let effectiveCalcSizes = state.settings.resolvedCalculateAllFolderSizes(for: targetURL)
+
+        state.updateSettings { s in
+            s.defaultViewMode = pane.viewMode
+            s.defaultSortKey = pane.sortKey
+            s.defaultSortAscending = pane.sortAscending
+            s.defaultGroupBy = pane.groupBy
+            s.defaultIconScaleLevel = effectiveScale
+            s.visibleListColumns = effectiveCols
+            s.calculateAllFolderSizes = effectiveCalcSizes
+        }
+        state.applyGlobalSortDefaults(applyToActivePane: false)
+        for visiblePane in state.activeTab?.visiblePanes ?? [] {
+            if let pv = workspaceGrid.paneView(for: visiblePane.id) {
+                pv.browserView.iconsView.syncIconScaleFromSettings(for: visiblePane.currentURL)
+                pv.browserView.listView.refreshViewPreferencesFromSettings()
+            }
+        }
+        syncWorkspace()
+        syncToolbarAndStatus()
+        state.setStatus(
+            GotooL10n.text("viewOptions.status.savedAsDefaults", defaultValue: "Saved current folder view options as global defaults"),
+            severity: .success
+        )
     }
 
     public func setPaneLayout(_ layout: PaneLayout) {
@@ -11901,6 +12176,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 p.sortKey = pref.sortKey
                                 p.sortAscending = pref.sortAscending
                                 p.groupBy = pref.groupBy
+                                p.viewMode = self.state.settings.resolvedViewMode(for: targetURL)
                             }
                             let sorted = FileService.sortEntries(
                                 items,
@@ -12022,6 +12298,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             p.sortKey = pref.sortKey
                             p.sortAscending = pref.sortAscending
                             p.groupBy = pref.groupBy
+                            p.viewMode = self.state.settings.resolvedViewMode(for: targetURL)
                         }
                         let sorted = FileService.sortEntries(
                             items,
@@ -12138,6 +12415,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 p.sortKey = pref.sortKey
                                 p.sortAscending = pref.sortAscending
                                 p.groupBy = pref.groupBy
+                                p.viewMode = self.state.settings.resolvedViewMode(for: url)
                             }
                             let sorted = FileService.sortEntries(
                                 payload.entries,
@@ -13448,6 +13726,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .toggleRememberFolderSort: toggleRememberFolderSort()
         case .saveCurrentSortAsDefault: saveCurrentSortAsDefault()
         case .resetFolderSortToDefault: resetFolderSortToDefault()
+        case .showViewOptions: toggleViewOptionsPanel()
         case .toggleDualPane: cyclePaneLayout()
         case .detachPaneToTab:
             state.detachPaneToNewTab(id: pid, activate: true)
@@ -14310,6 +14589,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "smartClassifyStash": presentSmartClassifyStash()
             case "installSelectedPackages": installSelectedPackages()
             case "toggleSidebar": toggleSidebar()
+            case "showViewOptions": toggleViewOptionsPanel()
             case "togglePreview": togglePreview()
             case "toggleHidden": state.toggleShowHiddenFiles()
             case "connectServer": showConnectServer()
@@ -16079,6 +16359,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.sortKey = pref.sortKey
                 p.sortAscending = pref.sortAscending
                 p.groupBy = pref.groupBy
+                p.viewMode = state.settings.resolvedViewMode(for: targetURL)
             }
             p.activeCloudAccountID = account.id
             p.cloudFolderID = resolvedFolderID

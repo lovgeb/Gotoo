@@ -7032,7 +7032,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func clearFolderSortPreferencesClicked() {
-        AppState.shared.updateSettings { $0.folderSortPreferences.removeAll() }
+        AppState.shared.updateSettings { $0.clearAllFolderPreferences() }
         AppState.shared.applyGlobalSortDefaults(applyToActivePane: true)
         showPage(.interface)
     }
