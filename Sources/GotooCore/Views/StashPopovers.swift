@@ -27,10 +27,16 @@ public final class StashHoverLoadingController: NSViewController {
 
     private let message: String
     private let symbolName: String
+    private let announcementService: AccessibilityAnnouncementService
 
-    public init(message: String = "正在分析智能归类建议…", symbol: String = "wand.and.stars") {
+    public init(
+        message: String = "正在分析智能归类建议…",
+        symbol: String = "wand.and.stars",
+        announcementService: AccessibilityAnnouncementService = .shared
+    ) {
         self.message = message
         self.symbolName = symbol
+        self.announcementService = announcementService
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -62,6 +68,16 @@ public final class StashHoverLoadingController: NSViewController {
 
         self.view = root
         self.preferredContentSize = size
+    }
+
+    public override func viewDidAppear() {
+        super.viewDidAppear()
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .stash,
+            element: view.window ?? view
+        )
     }
 }
 
@@ -225,8 +241,14 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
         case 51, 117:  // Delete / Forward Delete
             onRemove?(item.id)
             return
+        case 123:  // Left arrow from inline action button -> return focus to row
+            if window?.firstResponder !== self {
+                _ = window?.makeFirstResponder(self)
+                return
+            }
+            super.keyDown(with: event)
         case 124:  // Right arrow -> move focus to inline action button
-            window?.makeFirstResponder(moveBtn)
+            _ = window?.makeFirstResponder(moveBtn)
             return
         case 125:  // Down arrow
             onMoveFocus?(1)
@@ -308,7 +330,7 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
 // MARK: - 暂存架堆叠明细浮层（30 分钟生命周期清单）
 
 @MainActor
-public final class StashItemsPopoverController: NSViewController, StashHoverResizableContent, StashHoverKeyboardNavigable {
+public final class StashItemsPopoverController: NSViewController, StashHoverResizableContent, StashHoverKeyboardNavigable, HoverMenuKeyFocusProviding {
 
     static let defaultWidth: CGFloat = 412
     static let headerHeight: CGFloat = 36
@@ -337,6 +359,8 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
 
     private var rowViews: [StashHoverFileRowView] = []
     internal var rowViewsForTesting: [StashHoverFileRowView] { rowViews }
+    internal var clearAllButtonForTesting: GotooPillButton { clearAllBtn }
+    public var initialKeyFocusView: NSView? { clearAllBtn }
     private var keyboardSelectedIndex: Int?
 
     public init(
@@ -495,7 +519,7 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
             chainViews.append(row)
             chainViews.append(contentsOf: [row.moveBtn, row.copyBtn, row.removeBtn])
         }
-        GotooKeyViewLoop.chain(chainViews)
+        GotooKeyViewLoop.chain(chainViews, closeLoop: true)
     }
 
     private func removeItemLocally(id: String) {
@@ -511,18 +535,23 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
 
     public func moveSelection(delta: Int) {
         guard !rowViews.isEmpty else { return }
+        let target: Int
         if let current = keyboardSelectedIndex {
-            let next = (current + delta + rowViews.count) % rowViews.count
-            setKeyboardSelection(next)
-            scrollView.contentView.scrollToVisible(rowViews[next].frame)
+            target = (current + delta + rowViews.count) % rowViews.count
         } else {
-            let target = delta >= 0 ? 0 : (rowViews.count - 1)
-            setKeyboardSelection(target)
-            scrollView.contentView.scrollToVisible(rowViews[target].frame)
+            target = delta >= 0 ? 0 : (rowViews.count - 1)
+        }
+        setKeyboardSelection(target)
+        scrollView.contentView.scrollToVisible(rowViews[target].frame)
+        if view.window?.isKeyWindow == true {
+            _ = view.window?.makeFirstResponder(rowViews[target])
         }
     }
 
     public func activateKeyboardSelection() -> Bool {
+        if view.window?.firstResponder is NSButton {
+            return false
+        }
         guard let idx = keyboardSelectedIndex, items.indices.contains(idx) else { return false }
         onRevealItem(items[idx].entry)
         onClose()
@@ -554,7 +583,12 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
 // MARK: - 暂存架智能分类移动建议浮层
 
 @MainActor
-public final class StashSmartClassifyPopoverController: NSViewController, StashHoverResizableContent {
+public final class StashSmartClassifyPopoverController: NSViewController, StashHoverResizableContent, StashHoverKeyboardNavigable, HoverMenuKeyFocusProviding {
+
+    private struct RowControls {
+        let checkBtn: GotooPillButton
+        let pickBtn: GotooPillButton
+    }
 
     static let defaultWidth: CGFloat = 508
     static let headerHeight: CGFloat = 56
@@ -581,7 +615,23 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
     private let confirmBtn = GotooPillButton(title: "确认移动 ↵", symbol: "wand.and.stars", style: .accent)
     private let ghostDiffBtn = GotooPillButton(title: "预览并审批", style: .neutral)
     private let hintLabel = NSTextField.gotooOpticallyCenteredLabel("↵ 确认移动 · Esc 关闭", font: DesignTokens.fontSmall(10.5))
+    private var rowControls: [RowControls] = []
+    private var keyboardSelectedRowIndex: Int?
     nonisolated(unsafe) private var keyMonitor: Any?
+
+    public var suggestionCount: Int { suggestions.count }
+    internal var scopeSegmentedControlForTesting: GotooSegmentedPill { scopeSeg }
+    internal var ghostDiffButtonForTesting: GotooPillButton { ghostDiffBtn }
+    internal var confirmButtonForTesting: GotooPillButton { confirmBtn }
+    internal var rowControlsForTesting: [(checkBtn: GotooPillButton, pickBtn: GotooPillButton)] {
+        rowControls.map { ($0.checkBtn, $0.pickBtn) }
+    }
+    public var initialKeyFocusView: NSView? {
+        if !scopeSeg.isHidden {
+            return scopeSeg
+        }
+        return rowControls.first?.checkBtn ?? ghostDiffBtn
+    }
 
     public init(
         suggestions: [StashMoveSuggestion],
@@ -769,6 +819,9 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
             return event
         }
         if event.keyCode == 36 || event.keyCode == 76 {
+            if let fr = view.window?.firstResponder, (fr is NSButton || fr is GotooSegmentedPill) {
+                return event
+            }
             confirmClicked()
             return nil
         }
@@ -777,6 +830,34 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
             return nil
         }
         return event
+    }
+
+    public func moveSelection(delta: Int) {
+        guard !rowControls.isEmpty else { return }
+        let target: Int
+        if let current = keyboardSelectedRowIndex, rowControls.indices.contains(current) {
+            target = (current + delta + rowControls.count) % rowControls.count
+        } else {
+            target = delta >= 0 ? 0 : (rowControls.count - 1)
+        }
+        keyboardSelectedRowIndex = target
+        let rowRect = NSRect(x: 0, y: CGFloat(target) * Self.rowHeight, width: listDoc.bounds.width, height: Self.rowHeight)
+        scrollView.contentView.scrollToVisible(rowRect)
+        if let win = view.window, win.isKeyWindow {
+            let preferPick = rowControls.contains { $0.pickBtn === win.firstResponder }
+            let targetControl = preferPick ? rowControls[target].pickBtn : rowControls[target].checkBtn
+            _ = win.makeFirstResponder(targetControl)
+        }
+    }
+
+    public func activateKeyboardSelection() -> Bool {
+        if let fr = view.window?.firstResponder, (fr is NSButton || fr is GotooSegmentedPill) {
+            return false
+        }
+        if managesKeyEventsExternally {
+            return false
+        }
+        return triggerConfirmFromHover()
     }
 
     @discardableResult
@@ -791,6 +872,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         let theme = AppState.shared.resolvedTheme
         let rowH = Self.rowHeight
         listDoc.subviews.forEach { $0.removeFromSuperview() }
+        rowControls.removeAll()
 
         for (idx, item) in suggestions.enumerated() {
             let y = CGFloat(idx) * rowH
@@ -801,8 +883,10 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
                 symbol: item.isSelected ? "checkmark" : nil,
                 style: item.isSelected ? .accent : .neutral,
                 compactIconOnly: true,
-                tooltip: item.isSelected ? "取消勾选此项" : "勾选此项"
+                tooltip: item.isSelected ? "取消勾选此项" : "勾选此项",
+                isToggleable: true
             )
+            checkBtn.isToggledOn = item.isSelected
             checkBtn.symbolPointSize = 9.5
             checkBtn.cornerRadius = DesignTokens.radiusControl
             checkBtn.tracksHoverWhenInactive = true
@@ -810,10 +894,20 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
             checkBtn.tag = idx
             checkBtn.target = self
             checkBtn.action = #selector(toggleRowClicked(_:))
+            checkBtn.setAccessibilityLabel(
+                String(
+                    format: GotooL10n.text(
+                        "stash.a11y.smartClassify.selectItem",
+                        defaultValue: "Include %@ in Smart Organize"
+                    ),
+                    item.entry.name
+                )
+            )
             row.addSubview(checkBtn)
 
             let iconView = NSImageView(frame: NSRect(x: 42, y: 15, width: 24, height: 24))
             iconView.imageScaling = .scaleProportionallyUpOrDown
+            iconView.setAccessibilityElement(false)
             iconView.image = ThumbnailService.shared.immediateIcon(for: item.entry, size: 24)
             row.addSubview(iconView)
 
@@ -827,7 +921,18 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
             pickBtn.tag = idx
             pickBtn.target = self
             pickBtn.action = #selector(pickCustomFolderClicked(_:))
+            pickBtn.setAccessibilityLabel(
+                String(
+                    format: GotooL10n.text(
+                        "stash.a11y.smartClassify.pickFolder",
+                        defaultValue: "Choose custom folder for %@"
+                    ),
+                    item.entry.name
+                )
+            )
             row.addSubview(pickBtn)
+
+            rowControls.append(RowControls(checkBtn: checkBtn, pickBtn: pickBtn))
 
             let textW = max(120, pickBtn.frame.minX - 74 - 10)
             let titleLbl = NSTextField.gotooOpticallyCenteredLabel(
@@ -860,6 +965,18 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
 
         let docH = max(scrollView.bounds.height, CGFloat(suggestions.count) * rowH)
         listDoc.frame = NSRect(x: 0, y: 0, width: width, height: docH)
+
+        var chainViews: [NSView] = []
+        if !scopeSeg.isHidden {
+            chainViews.append(scopeSeg)
+        }
+        for controls in rowControls {
+            chainViews.append(controls.checkBtn)
+            chainViews.append(controls.pickBtn)
+        }
+        chainViews.append(ghostDiffBtn)
+        chainViews.append(confirmBtn)
+        GotooKeyViewLoop.chain(chainViews, closeLoop: true)
     }
 
     private func updateFooterButtonStates() {
@@ -872,9 +989,15 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         onInteractionPin?()
         let idx = sender.tag
         guard suggestions.indices.contains(idx) else { return }
+        let win = view.window
+        let wasFocused = (win?.firstResponder === sender)
+        keyboardSelectedRowIndex = idx
         suggestions[idx].isSelected.toggle()
         rebuildRows(width: view.bounds.width)
         updateFooterButtonStates()
+        if wasFocused, rowControls.indices.contains(idx) {
+            _ = win?.makeFirstResponder(rowControls[idx].checkBtn)
+        }
     }
 
     @objc private func pickCustomFolderClicked(_ sender: NSButton) {
@@ -884,6 +1007,8 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         let entryName = suggestions[idx].entry.name
         let initialDir = suggestions[idx].effectiveDestinationDirectory
         let hostWindow = view.window?.parent ?? view.window
+        let shouldRestorePickFocus = (view.window?.firstResponder === sender) || (view.window?.isKeyWindow == true)
+        keyboardSelectedRowIndex = idx
         onModalPickerStateChanged?(true)
 
         let panel = NSOpenPanel()
@@ -895,12 +1020,27 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
 
         Task { @MainActor [weak self] in
             defer { self?.onModalPickerStateChanged?(false) }
-            guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
-            guard let self, self.suggestions.indices.contains(idx) else { return }
-            self.suggestions[idx].customDestinationDirectory = url.standardizedFileURL
-            self.suggestions[idx].isSelected = true
-            self.rebuildRows(width: self.view.bounds.width)
-            self.updateFooterButtonStates()
+            guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else {
+                if let self, shouldRestorePickFocus, self.rowControls.indices.contains(idx) {
+                    _ = self.view.window?.makeFirstResponder(self.rowControls[idx].pickBtn)
+                }
+                return
+            }
+            self?.applyCustomFolder(url, at: idx, restorePickFocus: shouldRestorePickFocus)
+        }
+    }
+
+    internal func applyCustomFolder(_ url: URL, at idx: Int, restorePickFocus: Bool) {
+        guard suggestions.indices.contains(idx) else { return }
+        suggestions[idx].customDestinationDirectory = url.standardizedFileURL
+        suggestions[idx].isSelected = true
+        rebuildRows(width: view.bounds.width)
+        updateFooterButtonStates()
+        if restorePickFocus, rowControls.indices.contains(idx) {
+            if let win = view.window, win.canBecomeKey {
+                win.makeKey()
+            }
+            _ = view.window?.makeFirstResponder(rowControls[idx].pickBtn)
         }
     }
 
@@ -953,6 +1093,11 @@ public final class StashHoverCoordinator {
     public var isPanelVisible: Bool { core.isPanelVisible }
 
     public var panelForTesting: NSPanel? { core.panelForTesting }
+    public var allowsKeyFocusForTesting: Bool { core.allowsKeyFocusForTesting }
+    internal var isPanelKeyOverrideForTesting: (() -> Bool)? {
+        get { core.isPanelKeyOverrideForTesting }
+        set { core.isPanelKeyOverrideForTesting = newValue }
+    }
     public var activeContentControllerForTesting: NSViewController? { core.activeContentControllerForTesting }
     public var pendingOpenTriggerForTesting: StashHoverTrigger? { core.pendingOpenTriggerForTesting }
     public var onActiveTriggerChanged: ((StashHoverTrigger?) -> Void)? {
@@ -1057,5 +1202,9 @@ public final class StashHoverCoordinator {
 
     public func dismiss() {
         core.dismiss()
+    }
+
+    internal func handleWindowNotificationForTesting(_ name: Notification.Name) {
+        core.handleWindowNotification(name)
     }
 }
