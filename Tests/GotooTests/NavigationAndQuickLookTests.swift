@@ -272,7 +272,10 @@ struct NavigationAndQuickLookTests {
         #expect(browser.galleryView.heroTitleTextForTesting == "没有匹配「bar」的项目")
 
         browser.galleryView.setEntries([], emptyMessage: nil)
-        #expect(browser.galleryView.heroTitleTextForTesting == "空目录")
+        #expect(
+            browser.galleryView.heroTitleTextForTesting
+                == GotooL10n.text("emptyState.emptyFolder.title", defaultValue: "This Folder Is Empty")
+        )
 
         // 2. Local entry inline rename via FileBrowserView
         var renamed: (FileEntry, String)?

@@ -37,6 +37,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
+          RUN_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
@@ -55,8 +56,48 @@ jobs:
           fi
 
           TAG_REF="refs/tags/${TAG}"
-          if ! RESOLVED_REF="$(gh api "repos/${REPO}/git/ref/tags/${TAG}" --jq 'if type == "object" then .ref // "" else "" end')" || [ "$RESOLVED_REF" != "$TAG_REF" ]; then
+          if ! REF_PAYLOAD="$(gh api "repos/${REPO}/git/ref/tags/${TAG}")"; then
             echo "::error::Release tag '${TAG_REF}' does not exist in ${REPO}"
+            exit 1
+          fi
+
+          if ! RESOLVED_REF="$(jq -r 'if type == "object" then .ref // "" else "" end' <<< "$REF_PAYLOAD")" || [ "$RESOLVED_REF" != "$TAG_REF" ]; then
+            echo "::error::Release tag '${TAG_REF}' does not exist in ${REPO}"
+            exit 1
+          fi
+
+          OBJECT_TYPE="$(jq -r '.object.type // ""' <<< "$REF_PAYLOAD")"
+          OBJECT_SHA="$(jq -r '.object.sha // ""' <<< "$REF_PAYLOAD")"
+
+          MAX_TAG_PEEL_DEPTH=10
+          PEEL_DEPTH=0
+          while [ "$OBJECT_TYPE" = "tag" ]; do
+            if [ -z "$OBJECT_SHA" ]; then
+              echo "::error::Release tag '${TAG_REF}' resolved to an empty tag object SHA"
+              exit 1
+            fi
+            if [ "$PEEL_DEPTH" -ge "$MAX_TAG_PEEL_DEPTH" ]; then
+              echo "::error::Release tag '${TAG_REF}' exceeded maximum annotated tag peel depth (${MAX_TAG_PEEL_DEPTH})"
+              exit 1
+            fi
+            PEEL_DEPTH=$((PEEL_DEPTH + 1))
+
+            if ! TAG_OBJECT_PAYLOAD="$(gh api "repos/${REPO}/git/tags/${OBJECT_SHA}")"; then
+              echo "::error::Failed to dereference annotated tag object '${OBJECT_SHA}' for '${TAG_REF}'"
+              exit 1
+            fi
+            OBJECT_TYPE="$(jq -r 'if type == "object" then .object.type // "" else "" end' <<< "$TAG_OBJECT_PAYLOAD")"
+            OBJECT_SHA="$(jq -r 'if type == "object" then .object.sha // "" else "" end' <<< "$TAG_OBJECT_PAYLOAD")"
+          done
+
+          if [ "$OBJECT_TYPE" != "commit" ] || [ -z "$OBJECT_SHA" ]; then
+            echo "::error::Release tag '${TAG_REF}' does not resolve to a commit (type='${OBJECT_TYPE}', sha='${OBJECT_SHA}')"
+            exit 1
+          fi
+          TAG_COMMIT_SHA="$OBJECT_SHA"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$RUN_SHA" != "$TAG_COMMIT_SHA" ]; then
+            echo "::error::Workflow run commit (${RUN_SHA}) does not match release tag '${TAG}' commit (${TAG_COMMIT_SHA}). Dispatch release.yml directly against the tag ref (e.g., gh workflow run release.yml --ref ${TAG} -f tag=${TAG}) so GitHub binds GITHUB_SHA and GITHUB_REF to the tag commit."
             exit 1
           fi
 
@@ -98,8 +139,8 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-26
-          # Note: macos-26 runners are Apple Silicon (arm64) only.
+            runner: xcode-27
+          # Note: xcode-27 runners are Apple Silicon (arm64) only.
     outputs:
       signing_mode: ${{ steps.signing_config.outputs.signing_mode }}
       notarized: ${{ steps.signing_config.outputs.notarized }}

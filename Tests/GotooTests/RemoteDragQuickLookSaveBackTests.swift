@@ -284,10 +284,10 @@ struct RemoteDragQuickLookSaveBackTests {
         #expect(cache.isPinned(fileURL: watchedFile))
 
         // 1. In-place write
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await Task.sleep(for: .milliseconds(50))
         try Data("{\"v\":2,\"updated\":true}".utf8).write(to: watchedFile, options: [])
         for _ in 0..<30 where saveCount < 1 {
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
         #expect(saveCount == 1)
 
@@ -296,7 +296,7 @@ struct RemoteDragQuickLookSaveBackTests {
         try Data("{\"v\":3,\"atomic\":true}".utf8).write(to: atomicTemp)
         _ = try fm.replaceItemAt(watchedFile, withItemAt: atomicTemp)
         for _ in 0..<40 where saveCount < 2 {
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
         #expect(saveCount == 2)
         #expect(watcher.isWatching(url: watchedFile))
@@ -351,12 +351,12 @@ struct RemoteDragQuickLookSaveBackTests {
         #expect(watcher.activeSessionCount == 1)
 
         // Rapid writes within debounce window should coalesce into a single save callback
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await Task.sleep(for: .milliseconds(50))
         try Data("v2".utf8).write(to: watchedFile, options: [])
-        try await Task.sleep(nanoseconds: 20_000_000)
+        try await Task.sleep(for: .milliseconds(20))
         try Data("v3-coalesced".utf8).write(to: watchedFile, options: [])
         for _ in 0..<30 where detectedSessions.isEmpty {
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
         #expect(detectedSessions.count == 1)
         if let detected = detectedSessions.first,
@@ -701,14 +701,14 @@ struct RemoteDragQuickLookSaveBackTests {
         let firstBatchTask = try #require(controller.remoteQuickLookTaskForTesting)
 
         for _ in 0..<60 where panelEvents.isEmpty {
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         #expect(panelEvents == [.open(itemCount: 1)])
         #expect(controller.resolvedQuickLookURLs().count == 1)
 
         midGate.signal()
         for _ in 0..<60 where panelEvents.count < 2 {
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         #expect(panelEvents == [.open(itemCount: 1), .reload(itemCount: 2)])
 
@@ -742,7 +742,7 @@ struct RemoteDragQuickLookSaveBackTests {
         controller.toggleQuickLookPanel()
         let secondBatchTask = try #require(controller.remoteQuickLookTaskForTesting)
         for _ in 0..<60 where panelEvents.isEmpty {
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         #expect(panelEvents == [.open(itemCount: 1)])
 
@@ -823,7 +823,7 @@ struct RemoteDragQuickLookSaveBackTests {
         let batchTask = try #require(controller.remoteQuickLookTaskForTesting)
 
         for _ in 0..<80 where controller.activeRemoteQuickLookTaskIDsForTesting.count < 3 || probe.startedCount < 3 {
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         let activeIDsBeforeCancel = controller.activeRemoteQuickLookTaskIDsForTesting
         #expect(activeIDsBeforeCancel.count >= 2)
@@ -838,7 +838,7 @@ struct RemoteDragQuickLookSaveBackTests {
 
         await batchTask.value
         for _ in 0..<40 where probe.recordedPartialURLs.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
 
         #expect(probe.startedCount < 6)

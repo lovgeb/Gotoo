@@ -19,13 +19,13 @@ struct AutoStashTests {
 
     private func waitUntil(
         timeout: TimeInterval = 2.0,
-        pollIntervalNanos: UInt64 = 15_000_000,
+        pollInterval: Duration = .milliseconds(15),
         condition: @MainActor () -> Bool
     ) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
-            try? await Task.sleep(nanoseconds: pollIntervalNanos)
+            try? await Task.sleep(for: pollInterval)
         }
         return condition()
     }
@@ -51,7 +51,7 @@ struct AutoStashTests {
         service.configure(enabled: true, directories: [dir])
         service.scanNowForTesting()
 
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await Task.sleep(for: .milliseconds(150))
 
         #expect(emittedEntries.isEmpty)
         #expect(emittedURLs.isEmpty)
@@ -93,7 +93,7 @@ struct AutoStashTests {
 
         // 再次扫描不应重复发射
         service.scanNowForTesting()
-        try await Task.sleep(nanoseconds: 120_000_000)
+        try await Task.sleep(for: .milliseconds(120))
         #expect(entryBatches.flatMap { $0 }.count == 2)
     }
 
@@ -126,7 +126,7 @@ struct AutoStashTests {
         }
 
         service.scanNowForTesting()
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await Task.sleep(for: .milliseconds(150))
         #expect(emittedNames.isEmpty)
 
         // 模拟下载完成后浏览器重命名为最终文件
@@ -166,13 +166,13 @@ struct AutoStashTests {
         try Data("off".utf8).write(to: addedWhileDisabled)
         service.scanNowForTesting()
 
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await Task.sleep(for: .milliseconds(150))
         #expect(emittedNames.isEmpty)
 
         // 重新启用时，关闭期间产生的文件属于既有快照，不应淹没暂存架
         service.configure(enabled: true, directories: [dir])
         service.scanNowForTesting()
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await Task.sleep(for: .milliseconds(150))
         #expect(emittedNames.isEmpty)
     }
 
@@ -198,14 +198,14 @@ struct AutoStashTests {
         await service.waitForPendingScansForTesting()
 
         // 在 stabilityDelay 到达前继续追加写入，文件大小变化应推迟发射
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await Task.sleep(for: .milliseconds(50))
         let handle = try FileHandle(forWritingTo: growingFile)
         try handle.seekToEnd()
         try handle.write(contentsOf: Data(repeating: 0x42, count: 64))
         try handle.close()
 
         // 此时第一次检查（~400ms）应检测到大小变化并推迟到 ~800ms，而非立即发射
-        try await Task.sleep(nanoseconds: 380_000_000)
+        try await Task.sleep(for: .milliseconds(380))
         #expect(emittedEntries.isEmpty)
 
         // 停止写入后，下一次稳定性检查应发射最终完整大小的文件
@@ -236,7 +236,7 @@ struct AutoStashTests {
         service.scanNowForTesting()
         try FileManager.default.removeItem(at: ephemeral)
 
-        try await Task.sleep(nanoseconds: 140_000_000)
+        try await Task.sleep(for: .milliseconds(140))
         #expect(emittedNames.isEmpty)
 
         // 2. 正常发射后删除，再重新创建同名文件应能再次被检测
@@ -288,7 +288,7 @@ struct AutoStashTests {
         service.configure(enabled: true, directories: [dir])
 
         // 给 DirectoryWatcher 一点点挂载时间，然后直接写入真实文件
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await Task.sleep(for: .milliseconds(50))
         let liveFile = dir.appendingPathComponent("live-drop.png")
         try Data([0x89, 0x50, 0x4E, 0x47]).write(to: liveFile)
 
@@ -319,7 +319,7 @@ struct AutoStashTests {
 
         service.configure(enabled: true, directories: [dir])
         service.scanNowForTesting()
-        try await Task.sleep(nanoseconds: 120_000_000)
+        try await Task.sleep(for: .milliseconds(120))
         #expect(emittedEntries.count == 1)
 
         // Firefox 风格：0 字节目标文件 + 伴生 `.part` 同时存在时应暂缓，`.part` 移除后发射最终文件
@@ -328,7 +328,7 @@ struct AutoStashTests {
         try Data().write(to: target)
         try Data("downloading...".utf8).write(to: companion)
         service.scanNowForTesting()
-        try await Task.sleep(nanoseconds: 130_000_000)
+        try await Task.sleep(for: .milliseconds(130))
         #expect(emittedEntries.count == 1)
 
         try Data("final-dmg-bytes".utf8).write(to: target)
@@ -361,7 +361,7 @@ struct AutoStashTests {
 
         service.configure(enabled: true, directories: [targetDir])
         service.ensureWatchersActiveAndScan()
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await Task.sleep(for: .milliseconds(100))
         #expect(emittedNames.isEmpty)
 
         let fresh = targetDir.appendingPathComponent("new-download.pdf")
@@ -411,7 +411,7 @@ struct AutoStashTests {
         #expect(ticksAfterHealthy == 0)
 
         // 等待多个轮询周期，确认健康状态下不会产生任何空闲轮询唤醒
-        try await Task.sleep(nanoseconds: 220_000_000)
+        try await Task.sleep(for: .milliseconds(220))
         #expect(service.isFallbackPollLoopActiveForTesting == false)
         #expect(service.fallbackPollTickCountForTesting == ticksAfterHealthy)
     }
@@ -456,7 +456,7 @@ struct AutoStashTests {
         #expect(recovered)
 
         let ticksAtRecovery = service.fallbackPollTickCountForTesting
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await Task.sleep(for: .milliseconds(150))
         #expect(emittedNames.isEmpty)
         #expect(service.isFallbackPollLoopActiveForTesting == false)
         #expect(service.fallbackPollTickCountForTesting == ticksAtRecovery)
@@ -536,18 +536,18 @@ struct AutoStashTests {
         let initialHealthy = await waitUntil { service.isDirectoryHealthyForTesting(dir) }
         #expect(initialHealthy)
 
-        service.backgroundWorkDelayNanosForTesting = 80_000_000
+        service.backgroundWorkDelayForTesting = .milliseconds(80)
         try Data("stale-scan".utf8).write(to: dir.appendingPathComponent("stale-scan.txt"))
         service.scanNowForTesting()
-        try await Task.sleep(nanoseconds: 15_000_000)
+        try await Task.sleep(for: .milliseconds(15))
         service.stop()
 
-        try await Task.sleep(nanoseconds: 180_000_000)
+        try await Task.sleep(for: .milliseconds(180))
         #expect(emittedEntries.isEmpty)
         #expect(emittedURLs.isEmpty)
 
         // 2. 后台稳定性检查执行期间调用 configure(enabled: false)，过期结果不得触发回调
-        service.backgroundWorkDelayNanosForTesting = 0
+        service.backgroundWorkDelayForTesting = .zero
         service.configure(enabled: true, directories: [dir])
         let reHealthy = await waitUntil { service.isDirectoryHealthyForTesting(dir) }
         #expect(reHealthy)
@@ -556,11 +556,11 @@ struct AutoStashTests {
         service.scanNowForTesting()
         await service.waitForPendingScansForTesting()
 
-        service.backgroundWorkDelayNanosForTesting = 90_000_000
-        try await Task.sleep(nanoseconds: 45_000_000)
+        service.backgroundWorkDelayForTesting = .milliseconds(90)
+        try await Task.sleep(for: .milliseconds(45))
         service.configure(enabled: false, directories: [dir])
 
-        try await Task.sleep(nanoseconds: 200_000_000)
+        try await Task.sleep(for: .milliseconds(200))
         #expect(emittedEntries.isEmpty)
         #expect(emittedURLs.isEmpty)
     }
@@ -616,15 +616,15 @@ struct AutoStashTests {
         await service.waitForPendingScansForTesting()
 
         // 延长稳定性评估后台耗时，同时在评估进行期间触发目录复扫（模拟 DirectoryWatcher 180ms 防抖撞上稳定复检）
-        service.backgroundWorkDelayNanosForTesting = 80_000_000
-        try await Task.sleep(nanoseconds: 55_000_000)
-        service.backgroundWorkDelayNanosForTesting = 0
+        service.backgroundWorkDelayForTesting = .milliseconds(80)
+        try await Task.sleep(for: .milliseconds(55))
+        service.backgroundWorkDelayForTesting = .zero
         service.processChange(in: dir)
         await service.waitForPendingScansForTesting()
 
         let received = await waitUntil(timeout: 2.0) { !emittedEntries.isEmpty }
         #expect(received)
-        try await Task.sleep(nanoseconds: 160_000_000)
+        try await Task.sleep(for: .milliseconds(160))
         #expect(emittedEntries.count == 1)
         #expect(emittedEntries.first?.name == "overlap.bin")
         #expect(emittedEntries.first?.fileSize == 64)
@@ -644,12 +644,12 @@ struct AutoStashTests {
         await service.waitForPendingScansForTesting()
 
         // 触发一个耗时较长的旧代际扫描，在其尚未返回时立刻 stop() 并重新 configure(enabled: true)
-        service.backgroundWorkDelayNanosForTesting = 250_000_000
+        service.backgroundWorkDelayForTesting = .milliseconds(250)
         service.scanNowForTesting()
-        try await Task.sleep(nanoseconds: 25_000_000)
+        try await Task.sleep(for: .milliseconds(25))
         service.stop()
 
-        service.backgroundWorkDelayNanosForTesting = 0
+        service.backgroundWorkDelayForTesting = .zero
         service.configure(enabled: true, directories: [dir])
         let reHealthy = await waitUntil(timeout: 1.5) { service.isDirectoryHealthyForTesting(dir) }
         #expect(reHealthy)

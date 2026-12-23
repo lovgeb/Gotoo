@@ -777,14 +777,18 @@ struct GotooAIPerformanceAndReliabilityTests {
     @Test("SemanticIndexStore bounds in-memory embeddingCache while preserving full SQLite search recall")
     func semanticIndexBoundedEmbeddingCache() async throws {
         let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: dbDir)
+        }
 
         for i in 0..<8 {
             let f = dir.appendingPathComponent("doc_\(i).txt")
             try Data("unique_token_\(i) quarterly report".utf8).write(to: f)
         }
 
-        let db = try SQLiteDatabase(url: dir.appendingPathComponent("bounded-cache.sqlite"))
+        let db = try SQLiteDatabase(url: dbDir.appendingPathComponent("bounded-cache.sqlite"))
         let store = SemanticIndexStore(database: db, maxCachedEmbeddings: 3)
         var settings = AISettings()
         settings.indexedRoots = [dir.path]
@@ -2186,7 +2190,7 @@ struct GotooAIPerformanceAndReliabilityTests {
         }
 
         // Wait briefly so extractions enter the bounded off-pool executor
-        try await Task.sleep(nanoseconds: 10_000_000)
+        try await Task.sleep(for: .milliseconds(10))
 
         var concurrentHits: [SearchHit] = []
         let concurrentSearchDuration = await clock.measure {
@@ -2254,7 +2258,7 @@ struct GotooAIPerformanceAndReliabilityTests {
         let indexTask = Task {
             await store.indexSingleFile(url: heavyPDF, settings: settings)
         }
-        try await Task.sleep(nanoseconds: 10_000_000)
+        try await Task.sleep(for: .milliseconds(10))
 
         var hitsDuringIndex: [SearchHit] = []
         let searchDuringIndex = await clock.measure {
@@ -2272,7 +2276,7 @@ struct GotooAIPerformanceAndReliabilityTests {
         let visualTask = Task {
             await store.findSimilarImages(to: uncachedPNG, limit: 10, maxDistance: 0.72)
         }
-        try await Task.sleep(nanoseconds: 5_000_000)
+        try await Task.sleep(for: .milliseconds(5))
 
         var hitsDuringVisual: [SearchHit] = []
         let searchDuringVisual = await clock.measure {
@@ -2306,10 +2310,10 @@ struct GotooAIPerformanceAndReliabilityTests {
         let clock = ContinuousClock()
         let waitStart = clock.now
         while ContentExtractor.activeExtractionsForTesting() == 0 && waitStart.duration(to: clock.now) < .milliseconds(250) {
-            try await Task.sleep(nanoseconds: 2_000_000)
+            try await Task.sleep(for: .milliseconds(2))
         }
         // Give indexSingleFile a brief moment to have captured clearGeneration and suspended
-        try await Task.sleep(nanoseconds: 10_000_000)
+        try await Task.sleep(for: .milliseconds(10))
 
         try await store.clearAll()
 

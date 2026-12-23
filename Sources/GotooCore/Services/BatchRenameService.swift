@@ -739,109 +739,26 @@ public enum BatchRenameService {
         plan: [BatchRenamePlanItem],
         origin: BatchRenameOrigin,
         protocolLabel: String,
-        makeTargetURL: (BatchRenamePlanItem) -> URL,
+        makeTargetURL: @Sendable (BatchRenamePlanItem) -> URL,
         moveStep: @Sendable (String, String) async -> OpResult,
         hooks: BatchRenameExecutorHooks,
         onProgress: (@Sendable (BatchRenameProgress) -> Void)?
     ) async -> Result<BatchRenameExecutionResult, FileOpError> {
-        let batchToken = String(UUID().uuidString.prefix(8))
-        let totalSteps = plan.count * 2
-        var completedStepCount = 0
-        var staged: [(item: BatchRenamePlanItem, tempPath: String)] = []
-        var completedPhase2: [(item: BatchRenamePlanItem, tempPath: String)] = []
-        var failureError: FileOpError?
-        var failedItem: BatchRenamePlanItem?
-
-        for (index, item) in plan.enumerated() {
-            if Task.isCancelled {
-                failureError = FileOpError(
-                    message: GotooL10n.text("batchRename.error.cancelled", defaultValue: "Batch rename was cancelled")
-                )
-                failedItem = item
-                break
-            }
-            let parent = (item.sourcePath as NSString).deletingLastPathComponent
-            let tempPath = joinedRemotePath(parent: parent.isEmpty ? "/" : parent, child: ".gotoo-rename-\(batchToken)-\(index)")
-            onProgress?(BatchRenameProgress(completed: completedStepCount, total: totalSteps, currentName: item.originalName))
-            let res = await moveStep(item.sourcePath, tempPath)
-            if case .failure(let err) = res {
-                failureError = err
-                failedItem = item
-                break
-            }
-            staged.append((item, tempPath))
-            completedStepCount += 1
-        }
-
-        if failureError == nil {
-            for entry in staged {
-                if Task.isCancelled {
-                    failureError = FileOpError(
-                        message: GotooL10n.text("batchRename.error.cancelled", defaultValue: "Batch rename was cancelled")
-                    )
-                    failedItem = entry.item
-                    break
-                }
-                onProgress?(BatchRenameProgress(completed: completedStepCount, total: totalSteps, currentName: entry.item.targetName))
-                let res = await moveStep(entry.tempPath, entry.item.targetPath)
-                if case .failure(let err) = res {
-                    failureError = err
-                    failedItem = entry.item
-                    break
-                }
-                completedPhase2.append(entry)
-                completedStepCount += 1
-            }
-        }
-
-        if let failureError {
-            var rolledBackCount = 0
-            for entry in completedPhase2.reversed() {
-                _ = await moveStep(entry.item.targetPath, entry.tempPath)
-            }
-            for entry in staged.reversed() {
-                if case .success = await moveStep(entry.tempPath, entry.item.sourcePath) {
-                    rolledBackCount += 1
-                }
-            }
-            var logLines: [String] = []
-            for entry in completedPhase2 {
-                logLines.append("[\(protocolLabel) COMPLETED/ROLLED BACK] \(entry.item.originalName) → \(entry.item.targetName)")
-            }
-            if let failedItem {
-                logLines.append("[\(protocolLabel) FAILED] \(failedItem.originalName) → \(failedItem.targetName): \(failureError.message)")
-            }
-            _ = writeLog(lines: logLines, hooks: hooks)
-            let summaryMessage = String(
-                format: GotooL10n.text(
-                    "batchRename.error.remotePartialFailure",
-                    defaultValue: "%@ (rolled back %lld of %lld staged items)"
-                ),
-                failureError.message,
-                Int64(rolledBackCount),
-                Int64(staged.count)
-            )
-            return .failure(FileOpError(message: staged.isEmpty ? failureError.message : summaryMessage))
-        }
-
-        onProgress?(BatchRenameProgress(completed: totalSteps, total: totalSteps, currentName: ""))
-        let completed = completedPhase2.map { entry in
-            (
-                from: entry.item.entry.url,
-                to: makeTargetURL(entry.item),
-                oldName: entry.item.originalName,
-                newName: entry.item.targetName
-            )
-        }
-        let logLines = completed.map { "[\(protocolLabel)] \($0.oldName) → \($0.newName)" }
-        let logURL = writeLog(lines: logLines, hooks: hooks)
-        return .success(
-            BatchRenameExecutionResult(
-                origin: origin,
-                completed: completed,
-                isUndoable: false,
-                logURL: logURL
-            )
+        await executeTwoPhase(
+            plan: plan,
+            origin: origin,
+            protocolLabel: protocolLabel,
+            makeTempTarget: { item, batchToken, index in
+                let parent = (item.sourcePath as NSString).deletingLastPathComponent
+                return joinedRemotePath(parent: parent.isEmpty ? "/" : parent, child: ".gotoo-rename-\(batchToken)-\(index)")
+            },
+            stageStep: { await moveStep($0.sourcePath, $1) },
+            finalizeStep: { await moveStep($1, $0.targetPath) },
+            rollbackPhase2Step: { await moveStep($0.targetPath, $1) },
+            rollbackPhase1Step: { await moveStep($1, $0.sourcePath) },
+            makeTargetURL: makeTargetURL,
+            hooks: hooks,
+            onProgress: onProgress
         )
     }
 
@@ -857,7 +774,7 @@ public enum BatchRenameService {
         let needsTwoPhase = plan.contains { originalNames.contains($0.targetName) }
         let providerLabel = account.provider.localizedTitle
 
-        func performRename(fileID: String, newName: String) async -> OpResult {
+        let performRename: @Sendable (String, String) async -> OpResult = { fileID, newName in
             if let custom = hooks.renameCloud {
                 return await custom(account, fileID, newName)
             }
@@ -865,90 +782,18 @@ public enum BatchRenameService {
         }
 
         if needsTwoPhase {
-            let batchToken = String(UUID().uuidString.prefix(8))
-            let totalSteps = plan.count * 2
-            var completedStepCount = 0
-            var staged: [(item: BatchRenamePlanItem, tempName: String)] = []
-            var completedPhase2: [(item: BatchRenamePlanItem, tempName: String)] = []
-            var failureError: FileOpError?
-            var failedItem: BatchRenamePlanItem?
-
-            for (index, item) in plan.enumerated() {
-                if Task.isCancelled {
-                    failureError = FileOpError(
-                        message: GotooL10n.text("batchRename.error.cancelled", defaultValue: "Batch rename was cancelled")
-                    )
-                    failedItem = item
-                    break
-                }
-                let tempName = ".gotoo-rename-\(batchToken)-\(index)"
-                onProgress?(BatchRenameProgress(completed: completedStepCount, total: totalSteps, currentName: item.originalName))
-                let res = await performRename(fileID: item.sourcePath, newName: tempName)
-                if case .failure(let err) = res {
-                    failureError = err
-                    failedItem = item
-                    break
-                }
-                staged.append((item, tempName))
-                completedStepCount += 1
-            }
-
-            if failureError == nil {
-                for entry in staged {
-                    if Task.isCancelled {
-                        failureError = FileOpError(
-                            message: GotooL10n.text("batchRename.error.cancelled", defaultValue: "Batch rename was cancelled")
-                        )
-                        failedItem = entry.item
-                        break
-                    }
-                    onProgress?(BatchRenameProgress(completed: completedStepCount, total: totalSteps, currentName: entry.item.targetName))
-                    let res = await performRename(fileID: entry.item.sourcePath, newName: entry.item.targetName)
-                    if case .failure(let err) = res {
-                        failureError = err
-                        failedItem = entry.item
-                        break
-                    }
-                    completedPhase2.append(entry)
-                    completedStepCount += 1
-                }
-            }
-
-            if let failureError {
-                var rolledBackCount = 0
-                for entry in completedPhase2.reversed() {
-                    _ = await performRename(fileID: entry.item.sourcePath, newName: entry.tempName)
-                }
-                for entry in staged.reversed() {
-                    if case .success = await performRename(fileID: entry.item.sourcePath, newName: entry.item.originalName) {
-                        rolledBackCount += 1
-                    }
-                }
-                var logLines = completedPhase2.map { "[\(providerLabel) ROLLED BACK] \($0.item.originalName) → \($0.item.targetName)" }
-                if let failedItem {
-                    logLines.append("[\(providerLabel) FAILED] \(failedItem.originalName) → \(failedItem.targetName): \(failureError.message)")
-                }
-                _ = writeLog(lines: logLines, hooks: hooks)
-                let summaryMessage = String(
-                    format: GotooL10n.text(
-                        "batchRename.error.remotePartialFailure",
-                        defaultValue: "%@ (rolled back %lld of %lld staged items)"
-                    ),
-                    failureError.message,
-                    Int64(rolledBackCount),
-                    Int64(staged.count)
-                )
-                return .failure(FileOpError(message: staged.isEmpty ? failureError.message : summaryMessage))
-            }
-
-            onProgress?(BatchRenameProgress(completed: totalSteps, total: totalSteps, currentName: ""))
-            let completed = completedPhase2.map { entry in
-                (from: entry.item.entry.url, to: entry.item.entry.url, oldName: entry.item.originalName, newName: entry.item.targetName)
-            }
-            let logLines = completed.map { "[\(providerLabel)] \($0.oldName) → \($0.newName)" }
-            let logURL = writeLog(lines: logLines, hooks: hooks)
-            return .success(
-                BatchRenameExecutionResult(origin: origin, completed: completed, isUndoable: false, logURL: logURL)
+            return await executeTwoPhase(
+                plan: plan,
+                origin: origin,
+                protocolLabel: providerLabel,
+                makeTempTarget: { _, batchToken, index in ".gotoo-rename-\(batchToken)-\(index)" },
+                stageStep: { await performRename($0.sourcePath, $1) },
+                finalizeStep: { item, _ in await performRename(item.sourcePath, item.targetName) },
+                rollbackPhase2Step: { await performRename($0.sourcePath, $1) },
+                rollbackPhase1Step: { item, _ in await performRename(item.sourcePath, item.originalName) },
+                makeTargetURL: { $0.entry.url },
+                hooks: hooks,
+                onProgress: onProgress
             )
         }
 
@@ -959,14 +804,12 @@ public enum BatchRenameService {
 
         for (index, item) in plan.enumerated() {
             if Task.isCancelled {
-                failureError = FileOpError(
-                    message: GotooL10n.text("batchRename.error.cancelled", defaultValue: "Batch rename was cancelled")
-                )
+                failureError = cancelledError()
                 failedItem = item
                 break
             }
             onProgress?(BatchRenameProgress(completed: index, total: plan.count, currentName: item.originalName))
-            let res = await performRename(fileID: item.sourcePath, newName: item.targetName)
+            let res = await performRename(item.sourcePath, item.targetName)
             if case .failure(let err) = res {
                 failureError = err
                 failedItem = item
@@ -978,36 +821,168 @@ public enum BatchRenameService {
         if let failureError {
             var rolledBackCount = 0
             for item in completedItems.reversed() {
-                if case .success = await performRename(fileID: item.sourcePath, newName: item.originalName) {
+                if case .success = await performRename(item.sourcePath, item.originalName) {
                     rolledBackCount += 1
                 }
             }
-            var logLines = completedItems.map { "[\(providerLabel) ROLLED BACK] \($0.originalName) → \($0.targetName)" }
-            if let failedItem {
-                logLines.append("[\(providerLabel) FAILED] \(failedItem.originalName) → \(failedItem.targetName): \(failureError.message)")
-            }
-            _ = writeLog(lines: logLines, hooks: hooks)
-            let summaryMessage = String(
-                format: GotooL10n.text(
-                    "batchRename.error.remotePartialFailure",
-                    defaultValue: "%@ (rolled back %lld of %lld staged items)"
-                ),
-                failureError.message,
-                Int64(rolledBackCount),
-                Int64(completedItems.count)
+            return finishFailure(
+                protocolLabel: providerLabel,
+                completedItems: completedItems,
+                failedItem: failedItem,
+                error: failureError,
+                rolledBackCount: rolledBackCount,
+                rollbackTotalCount: completedItems.count,
+                hooks: hooks
             )
-            return .failure(FileOpError(message: completedItems.isEmpty ? failureError.message : summaryMessage))
         }
 
-        onProgress?(BatchRenameProgress(completed: plan.count, total: plan.count, currentName: ""))
-        let completed = completedItems.map { item in
-            (from: item.entry.url, to: item.entry.url, oldName: item.originalName, newName: item.targetName)
-        }
-        let logLines = completed.map { "[\(providerLabel)] \($0.oldName) → \($0.newName)" }
-        let logURL = writeLog(lines: logLines, hooks: hooks)
-        return .success(
-            BatchRenameExecutionResult(origin: origin, completed: completed, isUndoable: false, logURL: logURL)
+        return finishSuccess(
+            items: completedItems,
+            origin: origin,
+            protocolLabel: providerLabel,
+            totalSteps: plan.count,
+            makeTargetURL: { $0.entry.url },
+            hooks: hooks,
+            onProgress: onProgress
         )
+    }
+
+    private static func executeTwoPhase(
+        plan: [BatchRenamePlanItem],
+        origin: BatchRenameOrigin,
+        protocolLabel: String,
+        makeTempTarget: @Sendable (BatchRenamePlanItem, String, Int) -> String,
+        stageStep: @Sendable (BatchRenamePlanItem, String) async -> OpResult,
+        finalizeStep: @Sendable (BatchRenamePlanItem, String) async -> OpResult,
+        rollbackPhase2Step: @Sendable (BatchRenamePlanItem, String) async -> OpResult,
+        rollbackPhase1Step: @Sendable (BatchRenamePlanItem, String) async -> OpResult,
+        makeTargetURL: @Sendable (BatchRenamePlanItem) -> URL,
+        hooks: BatchRenameExecutorHooks,
+        onProgress: (@Sendable (BatchRenameProgress) -> Void)?
+    ) async -> Result<BatchRenameExecutionResult, FileOpError> {
+        let batchToken = String(UUID().uuidString.prefix(8))
+        let totalSteps = plan.count * 2
+        var completedStepCount = 0
+        var staged: [(item: BatchRenamePlanItem, tempTarget: String)] = []
+        var completedPhase2: [(item: BatchRenamePlanItem, tempTarget: String)] = []
+        var failureError: FileOpError?
+        var failedItem: BatchRenamePlanItem?
+
+        for (index, item) in plan.enumerated() {
+            if Task.isCancelled {
+                failureError = cancelledError()
+                failedItem = item
+                break
+            }
+            let tempTarget = makeTempTarget(item, batchToken, index)
+            onProgress?(BatchRenameProgress(completed: completedStepCount, total: totalSteps, currentName: item.originalName))
+            let res = await stageStep(item, tempTarget)
+            if case .failure(let err) = res {
+                failureError = err
+                failedItem = item
+                break
+            }
+            staged.append((item, tempTarget))
+            completedStepCount += 1
+        }
+
+        if failureError == nil {
+            for entry in staged {
+                if Task.isCancelled {
+                    failureError = cancelledError()
+                    failedItem = entry.item
+                    break
+                }
+                onProgress?(BatchRenameProgress(completed: completedStepCount, total: totalSteps, currentName: entry.item.targetName))
+                let res = await finalizeStep(entry.item, entry.tempTarget)
+                if case .failure(let err) = res {
+                    failureError = err
+                    failedItem = entry.item
+                    break
+                }
+                completedPhase2.append(entry)
+                completedStepCount += 1
+            }
+        }
+
+        if let failureError {
+            var rolledBackCount = 0
+            for entry in completedPhase2.reversed() {
+                _ = await rollbackPhase2Step(entry.item, entry.tempTarget)
+            }
+            for entry in staged.reversed() {
+                if case .success = await rollbackPhase1Step(entry.item, entry.tempTarget) {
+                    rolledBackCount += 1
+                }
+            }
+            return finishFailure(
+                protocolLabel: protocolLabel,
+                completedItems: completedPhase2.map(\.item),
+                failedItem: failedItem,
+                error: failureError,
+                rolledBackCount: rolledBackCount,
+                rollbackTotalCount: staged.count,
+                hooks: hooks
+            )
+        }
+
+        return finishSuccess(
+            items: completedPhase2.map(\.item),
+            origin: origin,
+            protocolLabel: protocolLabel,
+            totalSteps: totalSteps,
+            makeTargetURL: makeTargetURL,
+            hooks: hooks,
+            onProgress: onProgress
+        )
+    }
+
+    private static func cancelledError() -> FileOpError {
+        FileOpError(message: GotooL10n.text("batchRename.error.cancelled", defaultValue: "Batch rename was cancelled"))
+    }
+
+    private static func finishFailure(
+        protocolLabel: String,
+        completedItems: [BatchRenamePlanItem],
+        failedItem: BatchRenamePlanItem?,
+        error: FileOpError,
+        rolledBackCount: Int,
+        rollbackTotalCount: Int,
+        hooks: BatchRenameExecutorHooks
+    ) -> Result<BatchRenameExecutionResult, FileOpError> {
+        var logLines = completedItems.map { "[\(protocolLabel) ROLLED BACK] \($0.originalName) → \($0.targetName)" }
+        if let failedItem {
+            logLines.append("[\(protocolLabel) FAILED] \(failedItem.originalName) → \(failedItem.targetName): \(error.message)")
+        }
+        _ = writeLog(lines: logLines, hooks: hooks)
+        let summaryMessage = String(
+            format: GotooL10n.text(
+                "batchRename.error.remotePartialFailure",
+                defaultValue: "%@ (rolled back %lld of %lld staged items)"
+            ),
+            error.message,
+            Int64(rolledBackCount),
+            Int64(rollbackTotalCount)
+        )
+        return .failure(FileOpError(message: rollbackTotalCount == 0 ? error.message : summaryMessage))
+    }
+
+    private static func finishSuccess(
+        items: [BatchRenamePlanItem],
+        origin: BatchRenameOrigin,
+        protocolLabel: String,
+        totalSteps: Int,
+        makeTargetURL: @Sendable (BatchRenamePlanItem) -> URL,
+        hooks: BatchRenameExecutorHooks,
+        onProgress: (@Sendable (BatchRenameProgress) -> Void)?
+    ) -> Result<BatchRenameExecutionResult, FileOpError> {
+        onProgress?(BatchRenameProgress(completed: totalSteps, total: totalSteps, currentName: ""))
+        let completed = items.map {
+            (from: $0.entry.url, to: makeTargetURL($0), oldName: $0.originalName, newName: $0.targetName)
+        }
+        let logLines = completed.map { "[\(protocolLabel)] \($0.oldName) → \($0.newName)" }
+        let logURL = writeLog(lines: logLines, hooks: hooks)
+        return .success(BatchRenameExecutionResult(origin: origin, completed: completed, isUndoable: false, logURL: logURL))
     }
 
     private static func writeLog(lines: [String], hooks: BatchRenameExecutorHooks) -> URL? {

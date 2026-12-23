@@ -105,14 +105,6 @@ public enum AIProviderPreset: String, CaseIterable, Sendable, Equatable {
         case .openRouter: return "OpenRouter"
         }
     }
-
-    public static var localPresets: [AIProviderPreset] {
-        [.ollama, .mlxLMStudio]
-    }
-
-    public static var cloudPresets: [AIProviderPreset] {
-        [.openAI, .openRouter]
-    }
 }
 
 public struct AISettings: Codable, Sendable, Equatable {

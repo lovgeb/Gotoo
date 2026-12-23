@@ -521,7 +521,6 @@ public final class TerminalScreenBuffer {
     private var csiPrivatePrefix: UInt8?
     private var csiParams: [Int] = []
     private var csiCurrentParam: Int?
-    private var csiIntermediate: [UInt8] = []
     private var oscBytes: [UInt8] = []
 
     public init(cols: Int = 80, rows: Int = 24) {
@@ -847,7 +846,6 @@ public final class TerminalScreenBuffer {
             csiPrivatePrefix = nil
             csiParams.removeAll(keepingCapacity: true)
             csiCurrentParam = nil
-            csiIntermediate.removeAll(keepingCapacity: true)
             parserState = .csiEntry
 
         case 0x5D:  // ']' OSC
@@ -910,7 +908,6 @@ public final class TerminalScreenBuffer {
             return
         }
         if byte >= 0x20 && byte <= 0x2F {
-            csiIntermediate.append(byte)
             return
         }
         if byte >= 0x40 && byte <= 0x7E {

@@ -1658,14 +1658,14 @@ struct CloudAndDrivesTests {
             destination: dir.appendingPathComponent("out.bin")
         ) { _, report in
             report(0.5, 50, 100)
-            try? await Task.sleep(nanoseconds: 20_000_000)
+            try? await Task.sleep(for: .milliseconds(20))
             report(1.0, 100, 100)
             return .success(())
         }
 
         for _ in 0..<80 {
             if !doneTask.state.isActive { break }
-            try await Task.sleep(nanoseconds: 25_000_000)
+            try await Task.sleep(for: .milliseconds(25))
         }
         if case .finished = doneTask.state {
             #expect(doneTask.progress == 1.0)
@@ -1681,19 +1681,19 @@ struct CloudAndDrivesTests {
             destination: CloudLocationURL.make(provider: .googleDrive, accountID: UUID(), remoteID: "root")
         ) { taskItem, _ in
             while !Task.isCancelled && !taskItem.isCancelled {
-                try? await Task.sleep(nanoseconds: 15_000_000)
+                try? await Task.sleep(for: .milliseconds(15))
             }
             cancelObserved.withLock { $0 = true }
             return .failure(FileOpError(message: "任务已取消"))
         }
 
         // Allow task to start or cancel immediately
-        try await Task.sleep(nanoseconds: 30_000_000)
+        try await Task.sleep(for: .milliseconds(30))
         queue.cancel(cancelTask)
 
         for _ in 0..<80 {
             if !cancelTask.state.isActive { break }
-            try await Task.sleep(nanoseconds: 25_000_000)
+            try await Task.sleep(for: .milliseconds(25))
         }
         if case .cancelled = cancelTask.state {
             #expect(cancelTask.isCancelled)
@@ -2118,7 +2118,7 @@ struct CloudAndDrivesTests {
         let dlTask = service.downloadWithTaskQueue(account: gAccount, entry: gFirst, to: gDownloadTarget, taskQueue: queue)
         for _ in 0..<80 {
             if !dlTask.state.isActive { break }
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         #expect((try? String(contentsOf: gDownloadTarget, encoding: .utf8)) == "google-bytes")
 
@@ -2127,7 +2127,7 @@ struct CloudAndDrivesTests {
         let ulTask = service.uploadWithTaskQueue(account: gAccount, localURL: localUploadFile, parentFolderID: "root", taskQueue: queue)
         for _ in 0..<80 {
             if !ulTask.state.isActive { break }
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         if case .finished = ulTask.state {
         } else {
@@ -2218,14 +2218,14 @@ struct CloudAndDrivesTests {
         let pDlTask = service.downloadWithTaskQueue(account: pAccount, entry: pFirst, to: pDlDest, taskQueue: queue)
         for _ in 0..<80 {
             if !pDlTask.state.isActive { break }
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         #expect((try? String(contentsOf: pDlDest, encoding: .utf8)) == "pan-bytes")
 
         let pUlTask = service.uploadWithTaskQueue(account: pAccount, localURL: localUploadFile, parentFolderID: "0", taskQueue: queue)
         for _ in 0..<80 {
             if !pUlTask.state.isActive { break }
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         if case .finished = pUlTask.state {
         } else {
@@ -3731,7 +3731,7 @@ struct CloudAndDrivesTests {
             )
         }
         for _ in 0..<100 where !taskCreated.current {
-            try? await Task.sleep(nanoseconds: 5_000_000)
+            try? await Task.sleep(for: .milliseconds(5))
         }
         cancelTask.cancel()
         let cancelOutcome = await cancelTask.value
@@ -3855,7 +3855,7 @@ struct CloudAndDrivesTests {
             defer {
                 inFlight.withLock { $0 -= 1 }
             }
-            try? await Task.sleep(nanoseconds: 15_000_000)
+            try? await Task.sleep(for: .milliseconds(15))
 
             let url = request.url!
             let method = request.httpMethod ?? ""
@@ -3951,7 +3951,7 @@ struct CloudAndDrivesTests {
         gTransport.sendHandler = { request, _ in
             let url = request.url!
             if url.path == "/token" {
-                try? await Task.sleep(nanoseconds: 30_000_000)
+                try? await Task.sleep(for: .milliseconds(30))
                 let n = gRefreshCalls.withLock { v -> Int in
                     v += 1; return v
                 }
@@ -4006,7 +4006,7 @@ struct CloudAndDrivesTests {
         pTransport.sendHandler = { request, _ in
             let url = request.url!
             if url.path == "/api/v1/access_token" {
-                try? await Task.sleep(nanoseconds: 30_000_000)
+                try? await Task.sleep(for: .milliseconds(30))
                 let n = pRefreshCalls.withLock { v -> Int in
                     v += 1; return v
                 }
@@ -4144,11 +4144,11 @@ struct CloudAndDrivesTests {
             taskQueue: queue
         )
         for _ in 0..<100 where realTransport.activeTransferHandlerCount == 0 && taskItem.state.isActive {
-            try? await Task.sleep(nanoseconds: 5_000_000)
+            try? await Task.sleep(for: .milliseconds(5))
         }
         queue.cancel(taskItem)
         for _ in 0..<100 where taskItem.state.isActive {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
         }
         if case .cancelled = taskItem.state {
             #expect(taskItem.isCancelled)
@@ -4164,7 +4164,7 @@ struct CloudAndDrivesTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let rttNs: UInt64 = 50_000_000  // 50 ms simulated RTT
+        let rtt: Duration = .milliseconds(50)  // 50 ms simulated RTT
         let ids20 = (1...20).map(String.init)
 
         // 1. 123Pan 20-item bulk move: serial baseline (20 requests) vs batch API (1 request)
@@ -4185,7 +4185,7 @@ struct CloudAndDrivesTests {
             accountID: pAccount.id
         )
         pTransport.sendHandler = { request, _ in
-            try? await Task.sleep(nanoseconds: rttNs)
+            try? await Task.sleep(for: rtt)
             return try MockCloudTransport.jsonResponse(url: request.url!, object: ["code": 0, "message": "ok", "data": NSNull()])
         }
 
@@ -4225,7 +4225,7 @@ struct CloudAndDrivesTests {
             accountID: gAccount.id
         )
         gTransport.sendHandler = { request, _ in
-            try? await Task.sleep(nanoseconds: rttNs)
+            try? await Task.sleep(for: rtt)
             return (Data(), MockCloudTransport.httpResponse(url: request.url!, statusCode: 200))
         }
 
@@ -4258,7 +4258,7 @@ struct CloudAndDrivesTests {
             accountID: gAccount.id
         )
         uTransport.sendHandler = { request, _ in
-            try? await Task.sleep(nanoseconds: rttNs)
+            try? await Task.sleep(for: rtt)
             return (
                 Data(),
                 MockCloudTransport.httpResponse(
@@ -4270,7 +4270,7 @@ struct CloudAndDrivesTests {
         }
         let chunkPuts = LockedBox<Int>(0)
         uTransport.uploadHandler = { request, _, _, _, _ in
-            try? await Task.sleep(nanoseconds: rttNs)
+            try? await Task.sleep(for: rtt)
             let count = chunkPuts.withLock { v -> Int in
                 v += 1; return v
             }
@@ -4663,7 +4663,7 @@ struct CloudAndDrivesTests {
                 inFlightPaths.withLock { _ = $0.remove(path) }
             }
 
-            try? await Task.sleep(nanoseconds: 35_000_000)
+            try? await Task.sleep(for: .milliseconds(35))
 
             if path == "/drive/v3/drives" {
                 let pageSize = qItems["pageSize"] ?? ""
@@ -4754,7 +4754,7 @@ struct CloudAndDrivesTests {
                 })
 
             if qItems["pageToken"] == "page-2" {
-                try? await Task.sleep(nanoseconds: 120_000_000)
+                try? await Task.sleep(for: .milliseconds(120))
                 page2Finished.withLock { $0 = true }
                 return try MockCloudTransport.jsonResponse(
                     url: url,
@@ -4805,7 +4805,7 @@ struct CloudAndDrivesTests {
                     item.value.map { (item.name, $0) }
                 })
             if qItems["pageToken"] == "cancel-p2" {
-                try await Task.sleep(nanoseconds: 200_000_000)
+                try await Task.sleep(for: .milliseconds(200))
                 cancelPage2Completed.withLock { $0 = true }
                 return try MockCloudTransport.jsonResponse(
                     url: url,
@@ -4826,7 +4826,7 @@ struct CloudAndDrivesTests {
             receivedBeforeCancel += page.count
             break
         }
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        try? await Task.sleep(for: .milliseconds(40))
         #expect(receivedBeforeCancel == 1)
         #expect(!cancelPage2Completed.current)
 

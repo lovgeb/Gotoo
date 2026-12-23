@@ -176,7 +176,7 @@ struct AsyncDirectoryLoadingTests {
 
         await controller.waitForPendingDirectoryLoads()
         // Wait briefly to confirm no stale background task overwrites entries
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await Task.sleep(for: .milliseconds(100))
 
         let finalEntries = state.activePane?.entries ?? []
         #expect(finalEntries.count == 12)
@@ -382,11 +382,11 @@ struct AsyncDirectoryLoadingTests {
         // Burst of 5 writes within 40 ms should coalesce into 1 debounced callback
         for i in 0..<5 {
             try Data("burst-\(i)".utf8).write(to: dir.appendingPathComponent("burst_\(i).txt"))
-            try await Task.sleep(nanoseconds: 8_000_000)
+            try await Task.sleep(for: .milliseconds(8))
         }
 
         // Wait past the 180 ms debounce window
-        try await Task.sleep(nanoseconds: 400_000_000)
+        try await Task.sleep(for: .milliseconds(400))
         #expect(callbacks.get() == 1)
     }
 
