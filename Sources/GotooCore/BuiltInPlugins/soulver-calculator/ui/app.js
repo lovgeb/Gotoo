@@ -96,6 +96,7 @@
     filePill: document.getElementById("file-pill"),
     filePillName: document.getElementById("file-pill-name"),
     fileDirtyDot: document.getElementById("file-dirty-dot"),
+    fileReadonlyIcon: document.getElementById("file-readonly-icon"),
     fileReadonlyTag: document.getElementById("file-readonly-tag"),
     btnChooseFolder: document.getElementById("btn-choose-folder"),
     btnSave: document.getElementById("btn-save"),
@@ -513,7 +514,7 @@
       root.style.setProperty("--gotoo-mono-font", theme.monoFontFamily);
     }
     if (typeof theme.textScale === "number" && Number.isFinite(theme.textScale)) {
-      const clamped = Math.max(0.85, Math.min(1.35, theme.textScale));
+      const clamped = Math.max(0.85, Math.min(2.0, theme.textScale));
       root.style.setProperty("--calc-text-scale", String(clamped));
     }
 
@@ -657,6 +658,11 @@
       const displayFileName = middleTruncateFileName(state.boundFile.fileName, maxLen);
       els.filePillName.textContent = displayFileName;
       els.fileDirtyDot.hidden = !state.isDirty;
+      if (els.fileReadonlyIcon) {
+        els.fileReadonlyIcon.hidden = !state.boundFile.readOnly;
+        els.fileReadonlyIcon.title = t("toolbar.filePill.status.readonly");
+        els.fileReadonlyIcon.setAttribute("aria-label", t("toolbar.filePill.readonly"));
+      }
       els.fileReadonlyTag.hidden = !state.boundFile.readOnly;
       els.filePill.classList.toggle("is-dirty", state.isDirty);
       els.filePill.classList.toggle("is-readonly", Boolean(state.boundFile.readOnly));
@@ -1753,8 +1759,8 @@
     const lastChar = withoutTrailingSpaces[withoutTrailingSpaces.length - 1];
     if (/[0-9)）%％]/.test(lastChar)) return true;
 
-    // Also allow after a lineRef (`$2`, `prev`, `上行`, `上一行`, `第2行`) or defined variable
-    if (/(?:\$\d+|prev|上一行|上行|第\s*\d+\s*行|line\s*\d+)$/i.test(withoutTrailingSpaces)) {
+    // Also allow after a lineRef (`line 2`, `prev`, `上行`, `上一行`, `第2行`) or defined variable
+    if (/(?:prev|上一行|上行|第\s*\d+\s*行|line\s*\d+)$/i.test(withoutTrailingSpaces)) {
       return true;
     }
     if (state.lastDoc) {
@@ -1966,7 +1972,7 @@
     const pos = editor.selectionStart;
     const charBefore = pos > 0 ? editor.value[pos - 1] : "";
     const needsSpace = charBefore && !/[\s(\[（+\-×÷*/^=＝]/.test(charBefore);
-    insertTextUndoFriendly(`${needsSpace ? " " : ""}$${lineNumber}`);
+    insertTextUndoFriendly(`${needsSpace ? " " : ""}line ${lineNumber}`);
   }
 
   function toggleLineNumbers() {
@@ -2776,7 +2782,7 @@
       }
     });
 
-    // Right column click & keyboard activation: Copy / Shift raw / Option insert $N
+    // Right column click & keyboard activation: Copy / Shift raw / Option insert line N
     els.answerCol.addEventListener("click", (e) => {
       const row = e.target && typeof e.target.closest === "function"
         ? e.target.closest(".answer-line")

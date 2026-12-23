@@ -226,10 +226,10 @@ public actor SemanticIndexStore {
             if Task.isCancelled || clearGeneration != generation { break }
             if ProcessInfo.processInfo.thermalState == .critical { break }
             let slice = Array(toIndex[start..<min(toIndex.count, start + batchSize)])
-            let payloads: [PreparedIndexPayload] = await withTaskGroup(of: PreparedIndexPayload?.self) { group in
-                for item in slice {
+            let payloads: [PreparedIndexPayload] = await withTaskGroup(of: (Int, PreparedIndexPayload?).self) { group in
+                for (idx, item) in slice.enumerated() {
                     group.addTask {
-                        await ContentExtractor.runOffPool(onCancel: { nil }) {
+                        let payload: PreparedIndexPayload? = await ContentExtractor.runOffPool(onCancel: { nil }) {
                             Self.preparePayload(
                                 url: item.url,
                                 inode: item.inode,
@@ -238,16 +238,18 @@ public actor SemanticIndexStore {
                                 ctime: item.ctime
                             )
                         }
+                        return (idx, payload)
                     }
                 }
-                var collected: [PreparedIndexPayload] = []
+                var collected: [(Int, PreparedIndexPayload)] = []
                 collected.reserveCapacity(slice.count)
-                for await payload in group {
+                for await (idx, payload) in group {
                     if let payload {
-                        collected.append(payload)
+                        collected.append((idx, payload))
                     }
                 }
-                return collected
+                collected.sort { $0.0 < $1.0 }
+                return collected.map(\.1)
             }
 
             if Task.isCancelled || clearGeneration != generation { break }

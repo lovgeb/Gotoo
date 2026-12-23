@@ -40,6 +40,20 @@
           </svg>
           <span id="file-pill-name" class="file-pill-name"></span>
           <span id="file-dirty-dot" class="file-dirty-dot" hidden aria-label="Unsaved changes" data-i18n-aria-label="toolbar.filePill.dirtyAriaLabel"></span>
+          <span
+            id="file-readonly-icon"
+            class="file-readonly-icon"
+            hidden
+            title="Read-only (use ⇧⌘S to Save As)"
+            aria-label="Read-only"
+            data-i18n-title="toolbar.filePill.status.readonly"
+            data-i18n-aria-label="toolbar.filePill.readonly"
+          >
+            <svg class="readonly-lock-svg" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <rect x="2.5" y="5.5" width="7" height="5" rx="1.2" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M4 5.5V4a2 2 0 1 1 4 0v1.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+            </svg>
+          </span>
           <span id="file-readonly-tag" class="file-readonly-tag" hidden data-i18n="toolbar.filePill.readonly">Read-only</span>
         </button>
       </div>

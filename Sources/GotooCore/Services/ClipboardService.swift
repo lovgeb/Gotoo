@@ -89,7 +89,62 @@ public final class ClipboardService {
         if let text = pasteboard.string(forType: .string), !text.isEmpty {
             return true
         }
+        if !readWebURLs().isEmpty {
+            return true
+        }
         return false
+    }
+
+    /// Extracts supported `http`/`https` web URLs from arbitrary clipboard text (one per line or whitespace-separated).
+    public nonisolated static func extractWebURLs(from text: String) -> [URL] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var seen = Set<String>()
+        var result: [URL] = []
+        let tokens = trimmed.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+        for token in tokens {
+            let cleaned = token.trimmingCharacters(in: CharacterSet(charactersIn: "<>\"'()[]{}"))
+            guard let url = URL(string: cleaned),
+                let scheme = url.scheme?.lowercased(),
+                scheme == "http" || scheme == "https",
+                let host = url.host,
+                !host.isEmpty
+            else {
+                continue
+            }
+            if seen.insert(url.absoluteString).inserted {
+                result.append(url)
+            }
+        }
+        return result
+    }
+
+    /// Reads `http`/`https` web URLs directly from the system pasteboard (`.URL` or plain-text `.string`).
+    public func readWebURLs() -> [URL] {
+        var urls: [URL] = []
+        var seen = Set<String>()
+        if let rawURLs = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] {
+            for url in rawURLs where LinkMetadataService.isSupportedWebURL(url) {
+                if seen.insert(url.absoluteString).inserted {
+                    urls.append(url)
+                }
+            }
+        }
+        if let urlStr = pasteboard.string(forType: .URL),
+            let url = URL(string: urlStr.trimmingCharacters(in: .whitespacesAndNewlines)),
+            LinkMetadataService.isSupportedWebURL(url),
+            seen.insert(url.absoluteString).inserted
+        {
+            urls.append(url)
+        }
+        if let text = pasteboard.string(forType: .string) {
+            for url in Self.extractWebURLs(from: text) {
+                if seen.insert(url.absoluteString).inserted {
+                    urls.append(url)
+                }
+            }
+        }
+        return urls
     }
 
     /// 按「文件/虚拟 URL -> 图片 -> 非空纯文本」优先级解析当前剪贴板载荷。
@@ -103,6 +158,10 @@ public final class ClipboardService {
         }
         if let text = pasteboard.string(forType: .string), !text.isEmpty {
             return .plainText(text)
+        }
+        let webURLs = readWebURLs()
+        if !webURLs.isEmpty {
+            return .urls(webURLs)
         }
         return .empty
     }

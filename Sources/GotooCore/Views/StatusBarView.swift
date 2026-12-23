@@ -15,6 +15,7 @@ public struct PanePathDisplayInfo: Equatable {
     public let locationColorHex: String?
     public let isExternalOrRemote: Bool
     public let isReadOnlyArchive: Bool
+    public let isWritableArchive: Bool
     public let activeServerID: UUID?
 
     public init(
@@ -25,6 +26,7 @@ public struct PanePathDisplayInfo: Equatable {
         locationColorHex: String? = nil,
         isExternalOrRemote: Bool = false,
         isReadOnlyArchive: Bool = false,
+        isWritableArchive: Bool = false,
         activeServerID: UUID? = nil
     ) {
         self.url = url
@@ -34,6 +36,7 @@ public struct PanePathDisplayInfo: Equatable {
         self.locationColorHex = locationColorHex
         self.isExternalOrRemote = isExternalOrRemote
         self.isReadOnlyArchive = isReadOnlyArchive
+        self.isWritableArchive = isWritableArchive
         self.activeServerID = activeServerID
     }
 
@@ -70,6 +73,9 @@ public struct PanePathDisplayInfo: Equatable {
 
         let locKey = state.locationKey(forPane: pane)
         let colorHex = locKey.flatMap { state.locationColorHex(forLocationKey: $0) }
+        let resolvedArchiveURL = pane.activeArchiveURL ?? ArchiveLocationURL.parse(pane.currentURL)?.archiveURL
+        let isWritableArchive = resolvedArchiveURL.map(ArchiveBrowseService.isWritableArchive) ?? false
+        let isReadOnlyArchive = resolvedArchiveURL != nil && !isWritableArchive
         return PanePathDisplayInfo(
             url: pane.currentURL,
             displayPath: displayPath,
@@ -77,7 +83,8 @@ public struct PanePathDisplayInfo: Equatable {
             locationSymbol: locationSymbol,
             locationColorHex: colorHex,
             isExternalOrRemote: locKey != nil,
-            isReadOnlyArchive: pane.isBrowsingArchive,
+            isReadOnlyArchive: isReadOnlyArchive,
+            isWritableArchive: isWritableArchive,
             activeServerID: pane.activeServerID
         )
     }
@@ -88,8 +95,12 @@ public struct PanePathDisplayInfo: Equatable {
 public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
     public var onNavigate: ((URL) -> Void)?
+    public var onCommandRoute: ((PathBarCommandRoute) -> Void)?
+    public var onOpenGitTerminal: ((URL) -> Void)?
+    public var onCopyGitBranch: ((String) -> Void)?
     public var onPathEditingEnded: (() -> Void)?
     public var onEditingStateChanged: ((Bool) -> Void)?
+    public var gitStatusService: GitRepositoryStatusService = .shared
 
     private let locationIconView = GotooCenteredSymbolView(
         symbol: "folder",
@@ -103,6 +114,14 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         lineBreakMode: .byTruncatingMiddle
     )
     private let pathEditor = NSTextField(frame: .zero)
+    private let gitStatusChip = GitStatusChipButton(frame: .zero)
+    private let gitPopoverPresenter = GitStatusPopoverPresenter()
+    private var gitStatusTask: Task<Void, Never>?
+    private var gitStatusToken: UInt64 = 0
+    public private(set) var gitStatus: GitRepositoryStatus?
+    public var isShowingGitStatusChip: Bool { !gitStatusChip.isHidden && gitStatus != nil }
+    public var gitStatusChipForTesting: GitStatusChipButton { gitStatusChip }
+    public var gitPopoverPresenterForTesting: GitStatusPopoverPresenter { gitPopoverPresenter }
 
     private var currentURL: URL = FileManager.default.homeDirectoryForCurrentUser
     private var editablePathString: String = FileManager.default.homeDirectoryForCurrentUser.path
@@ -112,6 +131,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     private var isPathHovered = false
     private var isDropHighlighted = false
     private var isReadOnlyArchive = false
+    private var isWritableArchive = false
     private var isStartingPathEdit = false
     public private(set) var isEditingPath = false
     public private(set) var locationColorHex: String?
@@ -150,7 +170,11 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         pathEditor.delegate = self
         pathEditor.setAccessibilityLabel("工作路径输入框")
 
-        for v: NSView in [locationIconView, pathLabel, pathEditor] {
+        gitStatusChip.onClick = { [weak self] anchor in
+            self?.toggleGitStatusPopover(anchor: anchor)
+        }
+
+        for v: NSView in [locationIconView, pathLabel, pathEditor, gitStatusChip] {
             addSubview(v)
         }
         refreshShortcutTooltips()
@@ -176,6 +200,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         pathLabel.font = textFont
         pathEditor.font = textFont
         locationIconView.pointSize = (typographyTier == .standard) ? 11.0 : 10.0
+        gitStatusChip.typographyTier = typographyTier
+        gitStatusChip.applyTheme()
         if isEditingPath {
             pathEditor.textColor = AppState.shared.resolvedTheme.inkPrimary
         }
@@ -191,23 +217,95 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public func configure(with info: PanePathDisplayInfo) {
+        let urlChanged = currentURL != info.url
         currentURL = info.url
         editablePathString = info.editablePath
         activeServerID = info.activeServerID
         locationColorHex = info.locationColorHex
         isExternalOrRemoteLocation = info.isExternalOrRemote
         isReadOnlyArchive = info.isReadOnlyArchive
+        isWritableArchive = info.isWritableArchive
 
         pathLabel.stringValue = info.displayPath
         locationIconView.symbolName = info.locationSymbol
         pathTooltipText = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
 
+        if urlChanged {
+            gitPopoverPresenter.close()
+        }
+        refreshGitStatus(for: info)
+
         needsLayout = true
         needsDisplay = true
     }
 
+    public func setGitStatus(_ status: GitRepositoryStatus?) {
+        let changed = gitStatus != status
+        gitStatus = status
+        gitStatusChip.configure(with: status)
+        if status == nil {
+            gitPopoverPresenter.close()
+        }
+        if changed {
+            needsLayout = true
+            needsDisplay = true
+            superview?.needsLayout = true
+        }
+    }
+
+    private func refreshGitStatus(for info: PanePathDisplayInfo) {
+        gitStatusToken &+= 1
+        gitStatusTask?.cancel()
+        gitStatusTask = nil
+
+        let isLocalEligible =
+            info.url.isFileURL
+            && !info.isExternalOrRemote
+            && !info.isReadOnlyArchive
+            && info.activeServerID == nil
+            && CloudLocationURL.parse(info.url) == nil
+            && RemoteLocationURL.parse(info.url) == nil
+            && !ArchiveLocationURL.isArchiveURL(info.url)
+
+        guard isLocalEligible, GitRepositoryStatusService.discoverRepository(for: info.url) != nil else {
+            setGitStatus(nil)
+            return
+        }
+
+        let token = gitStatusToken
+        let targetURL = info.url
+        let service = gitStatusService
+        gitStatusTask = Task { @MainActor [weak self] in
+            let resolved = await service.status(for: targetURL)
+            guard let self, !Task.isCancelled, self.gitStatusToken == token, self.currentURL == targetURL else {
+                return
+            }
+            self.setGitStatus(resolved)
+        }
+    }
+
+    public func toggleGitStatusPopover(anchor: NSView? = nil) {
+        guard let status = gitStatus else { return }
+        let targetAnchor = anchor ?? gitStatusChip
+        gitPopoverPresenter.toggle(
+            status: status,
+            relativeTo: targetAnchor,
+            preferredEdge: .maxY,
+            onOpenInTerminal: { [weak self] repoRoot in
+                self?.onOpenGitTerminal?(repoRoot)
+            },
+            onCopyBranchName: { [weak self] branch in
+                self?.onCopyGitBranch?(branch)
+            }
+        )
+    }
+
     public func clearPath() {
         guard !isEditingPath else { return }
+        gitStatusToken &+= 1
+        gitStatusTask?.cancel()
+        gitStatusTask = nil
+        setGitStatus(nil)
         if !pathLabel.stringValue.isEmpty {
             pathLabel.stringValue = ""
             needsLayout = true
@@ -226,7 +324,13 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         let measuredTextW = ceil((pathLabel.stringValue as NSString).size(withAttributes: [.font: pathFont]).width) + 4
         let textW = max(24, max(measuredTextW, ceil(pathLabel.intrinsicContentSize.width)))
 
-        let desired = leftPad + iconW + iconGap + textW + rightPad
+        var desired = leftPad + iconW + iconGap + textW + rightPad
+        if !isEditingPath, gitStatus != nil, clampedMax >= 180 {
+            let chipW = gitStatusChip.idealWidth(maxWidth: 148)
+            if chipW > 0 {
+                desired += 6 + chipW
+            }
+        }
         return min(clampedMax, max(min(clampedMax, 68), desired))
     }
 
@@ -234,9 +338,11 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         isStartingPathEdit = true
         defer { isStartingPathEdit = false }
         GotooTooltipController.shared.hide(for: self)
+        gitPopoverPresenter.close()
         isEditingPath = true
         isPathHovered = false
         pathLabel.isHidden = true
+        gitStatusChip.isHidden = true
         pathEditor.isHidden = false
         pathEditor.stringValue = editablePathString
         let textFont = DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
@@ -316,25 +422,28 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         endPathEditing(restoreBrowserFocus: true)
         guard !raw.isEmpty else { return }
 
-        if raw.hasPrefix("\(CloudLocationURL.scheme)://"), let cloudURL = URL(string: raw) {
-            onNavigate?(cloudURL)
-        } else if raw.hasPrefix("\(RemoteLocationURL.scheme)://"), let remoteURL = URL(string: raw) {
-            onNavigate?(remoteURL)
-        } else if raw.hasPrefix("\(ArchiveLocationURL.scheme)://"), let archiveURL = URL(string: raw) {
-            onNavigate?(archiveURL)
-        } else if let serverID = activeServerID, raw.hasPrefix("/") {
-            onNavigate?(RemoteLocationURL.make(serverID: serverID, remotePath: raw))
-        } else {
-            let expanded = (raw as NSString).expandingTildeInPath
-            guard !expanded.isEmpty else { return }
-            let targetURL: URL
-            if expanded.hasPrefix("/") {
-                targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
-            } else if currentURL.isFileURL {
-                targetURL = currentURL.appendingPathComponent(expanded).standardizedFileURL
-            } else {
-                targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
-            }
+        let isLocal =
+            currentURL.isFileURL
+            && !isExternalOrRemoteLocation
+            && !isReadOnlyArchive
+            && activeServerID == nil
+        let settings = AppState.shared.settings
+        guard
+            let route = PathBarCommandRouter.resolve(
+                rawInput: raw,
+                currentURL: currentURL,
+                activeServerID: activeServerID,
+                isLocalLocation: isLocal,
+                customEditorPath: settings.customEditorApp,
+                quickLaunchItems: settings.quickLaunchItems
+            )
+        else {
+            return
+        }
+
+        if let onCommandRoute {
+            onCommandRoute(route)
+        } else if case .navigate(let targetURL) = route {
             onNavigate?(targetURL)
         }
     }
@@ -342,7 +451,12 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         guard control === pathEditor else { return false }
         if commandSelector == #selector(NSResponder.insertTab(_:)) {
-            if let completed = PathBarView.completePathPrefix(pathEditor.stringValue) {
+            if let completed = PathBarView.completePathPrefix(
+                pathEditor.stringValue,
+                baseURL: currentURL,
+                quickLaunchItems: AppState.shared.settings.quickLaunchItems,
+                includeHiddenFiles: AppState.shared.settings.showHiddenFiles
+            ) {
                 pathEditor.stringValue = completed
                 if let editor = window?.fieldEditor(false, for: pathEditor) {
                     editor.selectedRange = NSRange(location: (completed as NSString).length, length: 0)
@@ -374,6 +488,9 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         if isEditingPath {
             return super.hitTest(point)
         }
+        if !gitStatusChip.isHidden && gitStatusChip.frame.contains(local) {
+            return gitStatusChip
+        }
         return self
     }
 
@@ -402,7 +519,14 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     public override func resetCursorRects() {
         super.resetCursorRects()
         if !isEditingPath && bounds.width > 0 && bounds.height > 0 {
-            addCursorRect(bounds, cursor: .iBeam)
+            if !gitStatusChip.isHidden && gitStatusChip.frame.width > 0 {
+                let editRect = NSRect(x: 0, y: 0, width: max(0, gitStatusChip.frame.minX - 4), height: bounds.height)
+                if editRect.width > 0 {
+                    addCursorRect(editRect, cursor: .iBeam)
+                }
+            } else {
+                addCursorRect(bounds, cursor: .iBeam)
+            }
         }
     }
 
@@ -423,7 +547,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     private func updateHoverState(for point: NSPoint) {
-        let nextHover = !isEditingPath && bounds.contains(point)
+        let overGitChip = !gitStatusChip.isHidden && gitStatusChip.frame.contains(point)
+        let nextHover = !isEditingPath && !overGitChip && bounds.contains(point)
         if isPathHovered != nextHover {
             isPathHovered = nextHover
             needsDisplay = true
@@ -439,6 +564,9 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
             isPathHovered = false
+            gitStatusTask?.cancel()
+            gitStatusTask = nil
+            gitPopoverPresenter.close()
             GotooTooltipController.shared.hide(for: self)
         }
     }
@@ -517,12 +645,33 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
         if isEditingPath {
             pathLabel.isHidden = true
+            gitStatusChip.isHidden = true
+            gitStatusChip.frame = .zero
             pathEditor.isHidden = false
             pathEditor.frame = NSRect(x: textX, y: 0, width: max(40, bounds.width - textX - rightPad), height: h)
         } else {
             pathEditor.isHidden = true
             pathLabel.isHidden = false
-            pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, bounds.width - textX - rightPad), height: h)
+            if gitStatus != nil && bounds.width >= 180 {
+                let maxChipW = min(148, floor((bounds.width - textX - rightPad) * 0.45))
+                let chipW = gitStatusChip.idealWidth(maxWidth: maxChipW)
+                if chipW > 0 {
+                    let chipH = min(20, max(16, h - 4))
+                    let chipY = floor((h - chipH) / 2)
+                    let chipX = bounds.width - rightPad - chipW
+                    gitStatusChip.isHidden = false
+                    gitStatusChip.frame = NSRect(x: chipX, y: chipY, width: chipW, height: chipH)
+                    pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, chipX - 6 - textX), height: h)
+                } else {
+                    gitStatusChip.isHidden = true
+                    gitStatusChip.frame = .zero
+                    pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, bounds.width - textX - rightPad), height: h)
+                }
+            } else {
+                gitStatusChip.isHidden = true
+                gitStatusChip.frame = .zero
+                pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, bounds.width - textX - rightPad), height: h)
+            }
         }
         window?.invalidateCursorRects(for: self)
     }
@@ -562,6 +711,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
             locationIconView.tintColor = theme.accent
         } else if isReadOnlyArchive {
             locationIconView.tintColor = theme.warning.withAlphaComponent(0.95)
+        } else if isWritableArchive {
+            locationIconView.tintColor = theme.accent.withAlphaComponent(0.95)
         } else if isExternalOrRemoteLocation {
             locationIconView.tintColor = baseAccent.withAlphaComponent(0.95)
         } else {
@@ -598,14 +749,25 @@ public final class StatusBarView: NSView {
     public var onNavigate: ((URL) -> Void)? {
         didSet { pathBarView.onNavigate = onNavigate }
     }
+    public var onCommandRoute: ((PathBarCommandRoute) -> Void)? {
+        didSet { pathBarView.onCommandRoute = onCommandRoute }
+    }
+    public var onOpenGitTerminal: ((URL) -> Void)? {
+        didSet { pathBarView.onOpenGitTerminal = onOpenGitTerminal }
+    }
+    public var onCopyGitBranch: ((String) -> Void)? {
+        didSet { pathBarView.onCopyGitBranch = onCopyGitBranch }
+    }
     public var onPathEditingEnded: (() -> Void)? {
         didSet { pathBarView.onPathEditingEnded = onPathEditingEnded }
     }
+    public var onOpenFolderNote: ((NSView) -> Void)?
     public var onOpenTasks: (() -> Void)?
     public var onOpenTaskError: ((UUID) -> Void)?
     public var onOpenAIInbox: (() -> Void)?
     public var onOpenAIDedupe: (() -> Void)?
     public var onOpenAITimeline: (() -> Void)?
+    public var onOpenSmartClean: (() -> Void)?
     public var onTasksInspected: (() -> Void)?
     public var onSearch: ((String, SearchScope) -> Void)?
     public var onExitSearch: (() -> Void)?
@@ -665,6 +827,10 @@ public final class StatusBarView: NSView {
     }
     private let summaryLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11))
     private let pathBarView = StatusBarPathView(frame: .zero)
+    private let folderNoteChip = FolderNoteChipButton(frame: .zero)
+    private var currentFolderNoteURL: URL?
+    private var lastFolderNotePath: String = ""
+    private var isCurrentLocationLocalNoteEligible = false
     private let messageIconView = NSImageView(frame: .zero)
     private let messageLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .center)
     private let messageActionButton = GotooPillButton(title: "", style: .neutral)
@@ -680,7 +846,7 @@ public final class StatusBarView: NSView {
         tooltip: "任务队列 (⇧⌘L)",
         isToggleable: true
     )
-    private let freeSpaceLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .right)
+    private let freeSpaceButton = GotooPillButton(title: "", style: .ghost)
     private let aiInboxBtn = GotooPillButton(
         title: "",
         symbol: "tray.2.fill",
@@ -737,10 +903,12 @@ public final class StatusBarView: NSView {
         let tier = typographyTier
         let scale = DesignTokens.typography(for: tier)
         let labelFont = DesignTokens.fontMonoDigits(tier == .standard ? 11.0 : 10.0)
-        for l in [summaryLabel, messageLabel, freeSpaceLabel] {
+        for l in [summaryLabel, messageLabel] {
             l.font = labelFont
             l.needsDisplay = true
         }
+        freeSpaceButton.font = labelFont
+        freeSpaceButton.needsDisplay = true
         let btnFont = (tier == .standard) ? DesignTokens.fontMicro(10.5) : scale.microFont
         let taskFont = DesignTokens.fontMonoDigits(tier == .standard ? 10.5 : scale.microSize, weight: .medium)
         messageActionButton.font = btnFont
@@ -751,6 +919,7 @@ public final class StatusBarView: NSView {
         }
         compactSearchHost.setTypographyTier(tier)
         pathBarView.setTypographyTier(tier)
+        folderNoteChip.setTypographyTier(tier)
         messageActionButton.needsDisplay = true
         taskButton.needsDisplay = true
         updateMessageAppearance()
@@ -760,6 +929,8 @@ public final class StatusBarView: NSView {
 
     public var visibleSummaryFrame: NSRect { .zero }
     public var pathBarViewForTesting: StatusBarPathView { pathBarView }
+    public var folderNoteChipForTesting: FolderNoteChipButton { folderNoteChip }
+    public var visibleFolderNoteChipFrame: NSRect { folderNoteChip.isHidden ? .zero : folderNoteChip.frame }
     public var visiblePathBarFrame: NSRect { pathBarView.isHidden ? .zero : pathBarView.frame }
     public var currentDisplayPath: String { pathBarView.currentDisplayPath }
     public var pathTooltipTextForTesting: String { pathBarView.pathTooltipTextForTesting }
@@ -775,7 +946,8 @@ public final class StatusBarView: NSView {
     public var visibleMessageIconAccessibilityLabelForTesting: String? { messageIconView.accessibilityLabel() }
     public var visibleMessageTextForTesting: String { messageLabel.stringValue }
     public var visibleTaskButtonFrame: NSRect { taskButton.frame }
-    public var visibleFreeSpaceFrame: NSRect { freeSpaceLabel.isHidden ? .zero : freeSpaceLabel.frame }
+    public var visibleFreeSpaceFrame: NSRect { freeSpaceButton.isHidden ? .zero : freeSpaceButton.frame }
+    public var freeSpaceButtonForTesting: GotooPillButton { freeSpaceButton }
     public var searchTriggerButtonForTesting: GotooPillButton { searchTriggerBtn }
     public var searchClearButtonForTesting: NSView { searchClearBtn }
     internal var compactSearchPopoverForTesting: CompactSearchPopoverController? { compactSearchHost.popover }
@@ -798,7 +970,7 @@ public final class StatusBarView: NSView {
     internal var aiTimelineButtonForTesting: GotooPillButton { aiTimelineBtn }
 
     public func setFreeSpaceTextForTesting(_ text: String) {
-        freeSpaceLabel.stringValue = text
+        freeSpaceButton.title = text
         needsLayout = true
     }
 
@@ -819,7 +991,7 @@ public final class StatusBarView: NSView {
         wantsLayer = true
         clipsToBounds = true
 
-        for l in [summaryLabel, messageLabel, freeSpaceLabel] {
+        for l in [summaryLabel, messageLabel] {
             l.font = DesignTokens.fontMonoDigits(11)
             l.lineBreakMode = .byTruncatingMiddle
         }
@@ -828,6 +1000,19 @@ public final class StatusBarView: NSView {
         pathBarView.isHidden = true
         pathBarView.onNavigate = { [weak self] url in
             self?.onNavigate?(url)
+        }
+        pathBarView.onCommandRoute = { [weak self] route in
+            if let onCommandRoute = self?.onCommandRoute {
+                onCommandRoute(route)
+            } else if case .navigate(let url) = route {
+                self?.onNavigate?(url)
+            }
+        }
+        pathBarView.onOpenGitTerminal = { [weak self] dir in
+            self?.onOpenGitTerminal?(dir)
+        }
+        pathBarView.onCopyGitBranch = { [weak self] branch in
+            self?.onCopyGitBranch?(branch)
         }
         pathBarView.onPathEditingEnded = { [weak self] in
             self?.onPathEditingEnded?()
@@ -852,8 +1037,13 @@ public final class StatusBarView: NSView {
         messageActionButton.isHidden = true
         messageActionButton.target = self
         messageActionButton.action = #selector(triggerStatusAction)
-        freeSpaceLabel.alignment = .right
-        freeSpaceLabel.setAccessibilityLabel("磁盘可用空间")
+        freeSpaceButton.font = DesignTokens.fontMonoDigits(11)
+        freeSpaceButton.cornerRadius = DesignTokens.radiusControl
+        freeSpaceButton.horizontalPadding = 6
+        freeSpaceButton.verticalPadding = 2
+        freeSpaceButton.setAccessibilityLabel("磁盘可用空间")
+        freeSpaceButton.target = self
+        freeSpaceButton.action = #selector(openSmartClean)
 
         taskProgress.style = .bar
         taskProgress.controlSize = .small
@@ -933,11 +1123,17 @@ public final class StatusBarView: NSView {
             self?.exitSearchFromStatusBar()
         }
 
+        folderNoteChip.isHidden = true
+        folderNoteChip.onClick = { [weak self] in
+            guard let self else { return }
+            self.onOpenFolderNote?(self.folderNoteChip)
+        }
+
         aiClusterSep.isHidden = true
         for v: NSView in [
             searchTriggerBtn, searchClearBtn,
-            summaryLabel, pathBarView, messageIconView, messageLabel, messageActionButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn,
-            aiClusterSep, taskProgress, taskButton, freeSpaceLabel,
+            summaryLabel, pathBarView, folderNoteChip, messageIconView, messageLabel, messageActionButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn,
+            aiClusterSep, taskProgress, taskButton, freeSpaceButton,
         ] {
             addSubview(v)
         }
@@ -1040,9 +1236,10 @@ public final class StatusBarView: NSView {
         layer?.backgroundColor = NSColor.clear.cgColor
         refreshFontsForCurrentTier()
         summaryLabel.textColor = theme.inkSecondary
-        freeSpaceLabel.textColor = theme.inkSecondary
+        freeSpaceButton.needsDisplay = true
         aiClusterSep.lineColor = theme.hairline
         pathBarView.applyTheme()
+        folderNoteChip.applyTheme()
         compactSearchHost.applyThemeAndRefreshFonts()
         searchTriggerBtn.needsDisplay = true
         searchClearBtn.needsDisplay = true
@@ -1242,7 +1439,7 @@ public final class StatusBarView: NSView {
         aiClusterSep.isHidden = true
         aiClusterSep.frame = .zero
 
-        let labelFont = freeSpaceLabel.font ?? DesignTokens.fontMonoDigits(11)
+        let labelFont = freeSpaceButton.font ?? DesignTokens.fontMonoDigits(11)
         let fontLineH = ceil(labelFont.ascender - labelFont.descender + labelFont.leading)
         let scaledBaseH = max(20, ceil(20 * DesignTokens.activeTextScale))
         let itemH = min(max(20, h - 2), max(scaledBaseH, fontLineH + 4))
@@ -1315,6 +1512,11 @@ public final class StatusBarView: NSView {
             messageActionButton.frame = .zero
         }
 
+        func hideFolderNoteChip() {
+            folderNoteChip.isHidden = true
+            folderNoteChip.frame = .zero
+        }
+
         func layoutCenterContent(leftEdge: CGFloat, rightEdge: CGFloat) {
             // AI 三纯图标按钮右对齐至中栏右端，从左到右保持 收件箱 → 去重 → 时间轴
             aiTimelineBtn.frame = NSRect(x: rightEdge - iconBtnW, y: btnY, width: iconBtnW, height: itemH)
@@ -1326,6 +1528,7 @@ public final class StatusBarView: NSView {
 
             if pathBarView.isEditingPath {
                 hideStatusMessage()
+                hideFolderNoteChip()
                 pathBarView.isHidden = false
                 pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: max(80, availW), height: pathH)
                 return
@@ -1338,16 +1541,42 @@ public final class StatusBarView: NSView {
             let actionGap: CGFloat = hasAction ? 6 : 0
             let hasText = !messageLabel.stringValue.isEmpty
             let hasMsgContent = hasText || hasInlineAction
+            let hasFolderNote = isCurrentLocationLocalNoteEligible && (folderNoteChip.note?.isEmpty == false)
+            let noteGap: CGFloat = 6
+            let minNoteW: CGFloat = 64
 
             if !pathBarView.hasConfiguredPath {
                 pathBarView.isHidden = true
                 pathBarView.frame = .zero
+                hideFolderNoteChip()
                 layoutStatusMessage(msgX: leftEdge, msgMaxW: availW, btnY: btnY)
                 return
             }
 
             if !hasMsgContent {
                 hideStatusMessage()
+                if hasFolderNote {
+                    let idealPathW = pathBarView.idealDisplayWidth(maxWidth: availW)
+                    let idealNoteW = folderNoteChip.idealWidth(maxWidth: max(0, availW - noteGap - 68))
+                    if idealNoteW >= minNoteW && idealPathW + noteGap + idealNoteW <= availW {
+                        pathBarView.isHidden = false
+                        pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: idealPathW, height: pathH)
+                        folderNoteChip.isHidden = false
+                        folderNoteChip.frame = NSRect(x: pathBarView.frame.maxX + noteGap, y: pathY, width: idealNoteW, height: pathH)
+                        return
+                    } else if availW >= 96 + noteGap + minNoteW {
+                        let noteAllocW = min(idealNoteW, max(minNoteW, floor((availW - noteGap) * 0.36)))
+                        let pathAllocW = pathBarView.idealDisplayWidth(maxWidth: availW - noteGap - noteAllocW)
+                        if pathAllocW > 0 && noteAllocW >= minNoteW {
+                            pathBarView.isHidden = false
+                            pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: pathAllocW, height: pathH)
+                            folderNoteChip.isHidden = false
+                            folderNoteChip.frame = NSRect(x: pathBarView.frame.maxX + noteGap, y: pathY, width: noteAllocW, height: pathH)
+                            return
+                        }
+                    }
+                }
+                hideFolderNoteChip()
                 let pathW = pathBarView.idealDisplayWidth(maxWidth: availW)
                 if availW >= 40 && pathW > 0 {
                     pathBarView.isHidden = false
@@ -1373,6 +1602,20 @@ public final class StatusBarView: NSView {
             }
 
             let idealPathW = pathBarView.idealDisplayWidth(maxWidth: availW)
+            if hasFolderNote {
+                let remainingForNote = availW - idealPathW - noteGap - 8 - desiredMsgW
+                let idealNoteW = folderNoteChip.idealWidth(maxWidth: remainingForNote)
+                if idealNoteW >= minNoteW && idealPathW + noteGap + idealNoteW + 8 + desiredMsgW <= availW {
+                    pathBarView.isHidden = false
+                    pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: idealPathW, height: pathH)
+                    folderNoteChip.isHidden = false
+                    folderNoteChip.frame = NSRect(x: pathBarView.frame.maxX + noteGap, y: pathY, width: idealNoteW, height: pathH)
+                    let msgX = folderNoteChip.frame.maxX + 8
+                    layoutStatusMessage(msgX: msgX, msgMaxW: contentMaxX - msgX, btnY: btnY)
+                    return
+                }
+            }
+            hideFolderNoteChip()
             if idealPathW + 8 + desiredMsgW <= availW {
                 pathBarView.isHidden = false
                 pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: idealPathW, height: pathH)
@@ -1419,9 +1662,9 @@ public final class StatusBarView: NSView {
             let rMaxX = floor(rightMaxX)
             let rightW = max(80, rMaxX - rMinX)
             let desiredSpaceW: CGFloat =
-                freeSpaceLabel.stringValue.isEmpty
+                freeSpaceButton.title.isEmpty
                 ? 0
-                : min(max(180, ceil(180 * DesignTokens.activeTextScale)), ceil(freeSpaceLabel.intrinsicContentSize.width) + 4)
+                : min(max(180, ceil(180 * DesignTokens.activeTextScale)), ceil(freeSpaceButton.intrinsicContentSize.width) + 4)
 
             super.layout()
 
@@ -1439,13 +1682,13 @@ public final class StatusBarView: NSView {
 
             let spaceMinX = (showProg ? taskProgress.frame.maxX : taskButton.frame.maxX) + 6
             let availSpaceW = rMaxX - spaceMinX
-            if !freeSpaceLabel.stringValue.isEmpty && availSpaceW >= 54 {
-                freeSpaceLabel.isHidden = false
+            if !freeSpaceButton.title.isEmpty && availSpaceW >= 54 {
+                freeSpaceButton.isHidden = false
                 let spaceW = min(availSpaceW, max(54, desiredSpaceW))
-                freeSpaceLabel.frame = NSRect(x: rMaxX - spaceW, y: btnY, width: spaceW, height: itemH)
+                freeSpaceButton.frame = NSRect(x: rMaxX - spaceW, y: btnY, width: spaceW, height: itemH)
             } else {
-                freeSpaceLabel.isHidden = true
-                freeSpaceLabel.frame = .zero
+                freeSpaceButton.isHidden = true
+                freeSpaceButton.frame = .zero
             }
             return
         }
@@ -1456,15 +1699,15 @@ public final class StatusBarView: NSView {
         let compactBar = w > 0 && w < 680
         super.layout()
 
-        let showFreeSpace = w >= 420 && !freeSpaceLabel.stringValue.isEmpty
-        freeSpaceLabel.isHidden = !showFreeSpace
+        let showFreeSpace = w >= 420 && !freeSpaceButton.title.isEmpty
+        freeSpaceButton.isHidden = !showFreeSpace
         let maxSpaceW = compactBar ? 136 : max(220, ceil(220 * DesignTokens.activeTextScale))
         let spaceW: CGFloat =
             showFreeSpace
-            ? min(maxSpaceW, max(92, ceil(freeSpaceLabel.intrinsicContentSize.width) + 6))
+            ? min(maxSpaceW, max(92, ceil(freeSpaceButton.intrinsicContentSize.width) + 6))
             : 0
         let spaceGap: CGFloat = spaceW > 0 ? 8 : 0
-        freeSpaceLabel.frame = NSRect(x: rightEdge - spaceW, y: btnY, width: spaceW, height: itemH)
+        freeSpaceButton.frame = NSRect(x: rightEdge - spaceW, y: btnY, width: spaceW, height: itemH)
 
         let taskX = rightEdge - spaceW - spaceGap - iconBtnW
         taskButton.frame = NSRect(x: taskX, y: btnY, width: iconBtnW, height: itemH)
@@ -1481,6 +1724,37 @@ public final class StatusBarView: NSView {
         layoutCenterContent(leftEdge: effectiveLeftEdge, rightEdge: clusterRightEdge)
     }
 
+    public func setFolderNote(_ note: FolderNote?, for url: URL?) {
+        currentFolderNoteURL = url
+        lastFolderNotePath = url?.path ?? ""
+        isCurrentLocationLocalNoteEligible = (url?.isFileURL == true) && !(url.map(ArchiveLocationURL.isArchiveURL) ?? false)
+        folderNoteChip.configure(note: isCurrentLocationLocalNoteEligible ? note : nil)
+        needsLayout = true
+    }
+
+    public func refreshFolderNote(for pane: PaneState?) {
+        guard let pane,
+            pane.activeCloudAccountID == nil,
+            pane.activeServerID == nil,
+            !pane.isBrowsingArchive,
+            pane.currentURL.isFileURL
+        else {
+            currentFolderNoteURL = nil
+            lastFolderNotePath = ""
+            isCurrentLocationLocalNoteEligible = false
+            folderNoteChip.configure(note: nil)
+            needsLayout = true
+            return
+        }
+        let targetURL = pane.currentURL
+        isCurrentLocationLocalNoteEligible = true
+        currentFolderNoteURL = targetURL
+        lastFolderNotePath = targetURL.path
+        let note = FileService.readFolderNote(for: targetURL)
+        folderNoteChip.configure(note: note)
+        needsLayout = true
+    }
+
     public func update(
         pane: PaneState?,
         statusText: String,
@@ -1491,6 +1765,19 @@ public final class StatusBarView: NSView {
     ) {
         if let pane {
             pathBarView.configure(with: PanePathDisplayInfo.resolve(for: pane, state: windowState))
+            let isLocalEligible =
+                pane.activeCloudAccountID == nil
+                && pane.activeServerID == nil
+                && !pane.isBrowsingArchive
+                && pane.currentURL.isFileURL
+            if isLocalEligible {
+                let notePath = pane.currentURL.path
+                if !isCurrentLocationLocalNoteEligible || notePath != lastFolderNotePath {
+                    refreshFolderNote(for: pane)
+                }
+            } else if isCurrentLocationLocalNoteEligible || folderNoteChip.note != nil {
+                refreshFolderNote(for: nil)
+            }
             if let readError = pane.localLoadError {
                 lastPaneSummaryText = readError.shortReason
             } else {
@@ -1506,30 +1793,30 @@ public final class StatusBarView: NSView {
                     let usedStr = FileSizeFormatter.formatSystem(quota.usedBytes)
                     if let total = quota.totalBytes, total > 0 {
                         let totalStr = FileSizeFormatter.formatSystem(total)
-                        freeSpaceLabel.stringValue = "云端已用 \(usedStr) / \(totalStr)"
+                        freeSpaceButton.title = "云端已用 \(usedStr) / \(totalStr)"
                     } else {
-                        freeSpaceLabel.stringValue = "云端已用 \(usedStr)"
+                        freeSpaceButton.title = "云端已用 \(usedStr)"
                     }
                 } else {
-                    freeSpaceLabel.stringValue = "云端存储"
+                    freeSpaceButton.title = "云端存储"
                 }
             } else if pane.isBrowsingArchive {
                 capacityGeneration &+= 1
                 lastCapacityPath = pane.currentURL.absoluteString
                 let totalBytes = pane.entries.reduce(Int64(0)) { $0 + max(0, $1.fileSize ?? 0) }
                 if totalBytes > 0 {
-                    freeSpaceLabel.stringValue = "只读归档 · \(FileSizeFormatter.formatSystem(totalBytes))"
+                    freeSpaceButton.title = "只读归档 · \(FileSizeFormatter.formatSystem(totalBytes))"
                 } else {
-                    freeSpaceLabel.stringValue = "只读归档"
+                    freeSpaceButton.title = "只读归档"
                 }
             } else if pane.activeServerID != nil || !pane.currentURL.isFileURL {
                 capacityGeneration &+= 1
                 lastCapacityPath = pane.currentURL.absoluteString
-                freeSpaceLabel.stringValue = ""
+                freeSpaceButton.title = ""
             } else {
                 let targetURL = pane.currentURL
                 let path = targetURL.path
-                if path != lastCapacityPath || freeSpaceLabel.stringValue.isEmpty {
+                if path != lastCapacityPath || freeSpaceButton.title.isEmpty {
                     lastCapacityPath = path
                     capacityGeneration &+= 1
                     let gen = capacityGeneration
@@ -1538,9 +1825,9 @@ public final class StatusBarView: NSView {
                         DispatchQueue.main.async {
                             guard let self, self.capacityGeneration == gen else { return }
                             if let cap {
-                                self.freeSpaceLabel.stringValue = "可用 \(FileSizeFormatter.formatSystem(cap.available))"
+                                self.freeSpaceButton.title = "可用 \(FileSizeFormatter.formatSystem(cap.available))"
                             } else {
-                                self.freeSpaceLabel.stringValue = ""
+                                self.freeSpaceButton.title = ""
                             }
                             self.needsLayout = true
                         }
@@ -1549,6 +1836,7 @@ public final class StatusBarView: NSView {
             }
         } else {
             pathBarView.clearPath()
+            refreshFolderNote(for: nil)
         }
         let isRedundantSummary = AccessibilityAnnouncementService.isRedundantItemCountSummary(
             statusText,
@@ -1693,11 +1981,16 @@ public final class StatusBarView: NSView {
             activeAIMode == .timeline ? "\(timelineBase) · 点击收起" : timelineBase,
             action: .aiTimeline
         )
+        freeSpaceButton.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("statusBar.freeSpace.tooltip", defaultValue: "Smart Clean — Inspect Storage & Clean Caches"),
+            action: .smartClean
+        )
     }
 
     @objc private func openAIInbox() { onOpenAIInbox?() }
     @objc private func openAIDedupe() { onOpenAIDedupe?() }
     @objc private func openAITimeline() { onOpenAITimeline?() }
+    @objc private func openSmartClean() { onOpenSmartClean?() }
     @objc private func triggerStatusAction() {
         if let inlineHandler = inlineActionHandler {
             inlineHandler()
@@ -1993,7 +2286,7 @@ public final class StatusBarView: NSView {
         (
             summaryLabel.accessibilityLabel(),
             messageLabel.accessibilityLabel(),
-            freeSpaceLabel.accessibilityLabel(),
+            freeSpaceButton.accessibilityLabel(),
             taskProgress.accessibilityLabel()
         )
     }

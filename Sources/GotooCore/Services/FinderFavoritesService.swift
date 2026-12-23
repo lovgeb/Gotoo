@@ -69,14 +69,6 @@ public enum FinderFavoritesService {
         return (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
     }
 
-    public static func loadFinderFavorites(in directory: URL = defaultSharedFileListDirectory) -> [FinderFavoriteEntry] {
-        loadFinderSidebarItems(in: directory).favorites
-    }
-
-    public static func loadFinderSmartFolders(in directory: URL = defaultSharedFileListDirectory) -> [FinderSmartFolderEntry] {
-        loadFinderSidebarItems(in: directory).smartFolders
-    }
-
     public static func loadFinderSidebarItems(
         in directory: URL = defaultSharedFileListDirectory
     ) -> (favorites: [FinderFavoriteEntry], smartFolders: [FinderSmartFolderEntry]) {
@@ -90,10 +82,6 @@ public enum FinderFavoritesService {
 
     public static func parseSFLData(_ data: Data) -> [FinderFavoriteEntry] {
         parseSFLItems(data).favorites
-    }
-
-    public static func parseSFLSmartFolders(_ data: Data) -> [FinderSmartFolderEntry] {
-        parseSFLItems(data).smartFolders
     }
 
     public static func parseSFLItems(_ data: Data) -> (favorites: [FinderFavoriteEntry], smartFolders: [FinderSmartFolderEntry]) {
