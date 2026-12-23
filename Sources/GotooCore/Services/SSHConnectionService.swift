@@ -445,15 +445,6 @@ public enum SSHLaunchTarget: Equatable, Hashable, Sendable {
         }
     }
 
-    public var effectiveUsername: String {
-        switch self {
-        case .savedServer(let cfg): return cfg.username
-        case .sshConfigHost(let entry): return entry.user ?? ""
-        case .tailscaleNode(_, let username, _): return username ?? ""
-        case .quickConnect(_, _, let username, _, _, _): return username
-        }
-    }
-
     /// 构造对应的 SFTP 浏览配置（用于 SSH 终端与 SFTP 文件窗格一键互跳）。
     public var sftpEquivalentConfig: ServerConnectionConfig? {
         switch self {

@@ -50,7 +50,7 @@ public final class AutoStashService {
     public private(set) var watchedDirectories: [URL] = []
     internal private(set) var ensureWatchersCallCountForTesting: Int = 0
     internal private(set) var fallbackPollTickCountForTesting: Int = 0
-    internal var backgroundWorkDelayNanosForTesting: UInt64 = 0
+    internal var backgroundWorkDelayForTesting: Duration = .zero
     internal var onBackgroundWorkThreadCheckForTesting: (@Sendable (Bool) -> Void)?
 
     internal var isFallbackPollLoopActiveForTesting: Bool {
@@ -424,7 +424,7 @@ public final class AutoStashService {
             dirURL: dirURL,
             stabilityDelay: stabilityDelay,
             baselineCutoff: baselineCutoff,
-            testingDelayNanos: backgroundWorkDelayNanosForTesting,
+            testingDelay: backgroundWorkDelayForTesting,
             threadCheckObserver: onBackgroundWorkThreadCheckForTesting
         )
 
@@ -509,7 +509,7 @@ public final class AutoStashService {
         let activeDirKeys = Set(directoryURLByDirKey.keys)
         let delay = stabilityDelay
         let maxChecks = maxStabilityChecks
-        let testingDelay = backgroundWorkDelayNanosForTesting
+        let testingDelay = backgroundWorkDelayForTesting
         let threadObserver = onBackgroundWorkThreadCheckForTesting
 
         let result = await scanner.evaluatePendingCandidates(
@@ -517,7 +517,7 @@ public final class AutoStashService {
             activeDirKeys: activeDirKeys,
             stabilityDelay: delay,
             maxStabilityChecks: maxChecks,
-            testingDelayNanos: testingDelay,
+            testingDelay: testingDelay,
             threadCheckObserver: threadObserver
         )
 
@@ -588,7 +588,7 @@ private struct AutoStashScanRequest: Sendable {
     let dirURL: URL
     let stabilityDelay: TimeInterval
     let baselineCutoff: Date?
-    let testingDelayNanos: UInt64
+    let testingDelay: Duration
     let threadCheckObserver: (@Sendable (Bool) -> Void)?
 }
 
@@ -705,8 +705,8 @@ private actor AutoStashScanActor {
             let capturedRequest = request
 
             let payload: AutoStashDiskScanPayload? = await Task.detached(priority: .utility) {
-                if capturedRequest.testingDelayNanos > 0 {
-                    try? await Task.sleep(nanoseconds: capturedRequest.testingDelayNanos)
+                if capturedRequest.testingDelay > .zero {
+                    try? await Task.sleep(for: capturedRequest.testingDelay)
                 }
                 return Self.performDiskScan(
                     request: capturedRequest,
@@ -761,7 +761,7 @@ private actor AutoStashScanActor {
         activeDirKeys: Set<String>,
         stabilityDelay: TimeInterval,
         maxStabilityChecks: Int,
-        testingDelayNanos: UInt64,
+        testingDelay: Duration,
         threadCheckObserver: (@Sendable (Bool) -> Void)?
     ) async -> AutoStashStabilityResult {
         guard generation == currentGeneration, evaluatingPendingGeneration != generation else {
@@ -796,8 +796,8 @@ private actor AutoStashScanActor {
         let emittedSnapshot = emittedPaths
 
         let workOutcome: AutoStashStabilityWorkOutcome = await Task.detached(priority: .utility) {
-            if testingDelayNanos > 0 {
-                try? await Task.sleep(nanoseconds: testingDelayNanos)
+            if testingDelay > .zero {
+                try? await Task.sleep(for: testingDelay)
             }
             return Self.performStabilityEvaluation(
                 dueCandidates: dueCandidates,

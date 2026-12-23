@@ -33,7 +33,6 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     private var rows: [DisplayRow] = []
     private var isScanning = false
     private var hasCompletedScan = false
-    private var isParamsDirty = false
     private var pendingDirectoryHint: URL?
     private var scanTask: Task<Void, Never>?
     private var scanCancelToken: ToolOperationCancelToken?
@@ -342,7 +341,6 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         stopActiveScanTask()
         isScanning = false
         hasCompletedScan = true
-        isParamsDirty = false
         rescanIconBtn.isEnabled = true
         rescanIconBtn.isToggledOn = false
         groups = precomputed
@@ -351,7 +349,6 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
 
     private func markParamsDirty() {
         guard hasCompletedScan && !isScanning else { return }
-        isParamsDirty = true
         rescanIconBtn.isToggledOn = true
         statusLabel.setAccessibleStatus(
             "参数已变",
@@ -450,7 +447,6 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         scanCancelToken = token
 
         isScanning = true
-        isParamsDirty = false
         emptyStateBox.isHidden = true
         rescanIconBtn.isToggledOn = false
         rescanIconBtn.isEnabled = false

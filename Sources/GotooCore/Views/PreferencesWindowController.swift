@@ -9,6 +9,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     public var onOpenCloudDriveManager: (() -> Void)?
     public var onOpenConnectServer: (() -> Void)?
+    public var onOpenImportBookmarks: (() -> Void)?
+    private var bookmarkImportController: BookmarkImportWindowController?
     public var onOpenSSHQuickConnect: (() -> Void)?
     public var onRebuildSemanticIndex: (() -> Void)?
     public var onOpenRightPanelPlugin: ((String) -> Void)?
@@ -188,6 +190,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var customTerminalCommandDebounce: DispatchWorkItem?
     private var customDiffCommandField: GotooCapsuleTextField?
     private var customDiffCommandDebounce: DispatchWorkItem?
+    private var uploadBandwidthLimitField: GotooCapsuleTextField?
+    private var uploadBandwidthLimitDebounce: DispatchWorkItem?
+    private var downloadBandwidthLimitField: GotooCapsuleTextField?
+    private var downloadBandwidthLimitDebounce: DispatchWorkItem?
     private var sshDefaultUsernameField: GotooCapsuleTextField?
     private var sshDefaultUsernameDebounce: DispatchWorkItem?
     private var newColorRuleExtField: GotooCapsuleTextField?
@@ -248,8 +254,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var pluginManagerObserverID: UUID?
     private var pluginSettingsObserverID: UUID?
     private var isApplyingSidebarToggle = false
-    private var pluginRegistryURLField: GotooCapsuleTextField?
-    private var pluginRegistryURLDebounce: DispatchWorkItem?
     private var fontPickerButtons: [GotooFontPickerButton] = []
     private var tsHostnameField: GotooCapsuleTextField?
     private var tsControlURLField: GotooCapsuleTextField?
@@ -374,13 +378,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         refreshServiceStatusCard()
         guard window?.isVisible == true else { return }
         guard selectedPage == .serviceHub || selectedPage == .plugins || selectedPage == .developer else { return }
-        guard !isEditingPluginRegistryField() else { return }
         showPage(selectedPage, preserveScroll: true)
-    }
-
-    private func isEditingPluginRegistryField() -> Bool {
-        guard let responder = window?.firstResponder as? NSView, let field = pluginRegistryURLField else { return false }
-        return responder === field || responder.isDescendant(of: field)
     }
 
     private func setSidebarSectionVisibleFromPreferences(_ section: SidebarToggleableSection, visible: Bool) {
@@ -1018,6 +1016,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         customTerminalCommandDebounce = nil
         customDiffCommandDebounce?.cancel()
         customDiffCommandDebounce = nil
+        uploadBandwidthLimitDebounce?.cancel()
+        uploadBandwidthLimitDebounce = nil
+        downloadBandwidthLimitDebounce?.cancel()
+        downloadBandwidthLimitDebounce = nil
         sshDefaultUsernameDebounce?.cancel()
         sshDefaultUsernameDebounce = nil
         aiIgnoreDebounce?.cancel()
@@ -1025,6 +1027,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         hiddenPatternsField = nil
         customTerminalCommandField = nil
         customDiffCommandField = nil
+        uploadBandwidthLimitField = nil
+        downloadBandwidthLimitField = nil
         sshDefaultUsernameField = nil
         ollamaURLField = nil
         ollamaModelField = nil
@@ -1058,9 +1062,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         tsTagsField = nil
         tsAuthKeyField = nil
         tsCustomCLIField = nil
-        pluginRegistryURLDebounce?.cancel()
-        pluginRegistryURLDebounce = nil
-        pluginRegistryURLField = nil
     }
 
     // MARK: - 页签：服务中枢
@@ -1749,6 +1750,33 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading(
+            GotooL10n.text("prefs.section.general.startup", defaultValue: "Home Start View"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
+        y = addSettingGroup(
+            [
+                .toggle(
+                    title: GotooL10n.text("prefs.general.startup.openHomeWindowTitle", defaultValue: "Open Home in New Windows"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.startup.openHomeWindowSub",
+                        defaultValue: "Start new windows on the Home surface when no workspace is active (disabled by default to keep folder startup)"
+                    ),
+                    isOn: settings.openHomeOnNewWindow
+                ) { _ in
+                    AppState.shared.updateSettings { $0.openHomeOnNewWindow.toggle() }
+                },
+                .toggle(
+                    title: GotooL10n.text("prefs.general.startup.openHomeTabTitle", defaultValue: "Open Home in New Tabs"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.startup.openHomeTabSub",
+                        defaultValue: "Open new tabs on the Home surface for quick search, recents, Downloads triage, and disk status"
+                    ),
+                    isOn: settings.openHomeOnNewTab
+                ) { _ in
+                    AppState.shared.updateSettings { $0.openHomeOnNewTab.toggle() }
+                },
+            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading(
             GotooL10n.text("prefs.section.general.menuBar", defaultValue: "Menu Bar & Apple Shortcuts"),
             to: doc, x: cardX, y: y, width: cardW, theme: theme
         )
@@ -2267,6 +2295,31 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         self.customDiffCommandField = diffCmdField
 
+        let bandwidthPlaceholder = GotooL10n.text("prefs.general.tasks.bandwidthLimitPlaceholder", defaultValue: "0 (Unlimited)")
+        let uploadLimitField = GotooCapsuleTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
+        uploadLimitField.placeholderString = bandwidthPlaceholder
+        uploadLimitField.stringValue = settings.uploadBandwidthLimitKBps > 0 ? "\(settings.uploadBandwidthLimitKBps)" : ""
+        uploadLimitField.onTextChanged = { [weak self] _ in
+            self?.scheduleCommitUploadBandwidthLimit()
+        }
+        uploadLimitField.onEndEditing = { [weak self] _ in
+            self?.uploadBandwidthLimitDebounce?.cancel()
+            self?.commitUploadBandwidthLimit()
+        }
+        self.uploadBandwidthLimitField = uploadLimitField
+
+        let downloadLimitField = GotooCapsuleTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
+        downloadLimitField.placeholderString = bandwidthPlaceholder
+        downloadLimitField.stringValue = settings.downloadBandwidthLimitKBps > 0 ? "\(settings.downloadBandwidthLimitKBps)" : ""
+        downloadLimitField.onTextChanged = { [weak self] _ in
+            self?.scheduleCommitDownloadBandwidthLimit()
+        }
+        downloadLimitField.onEndEditing = { [weak self] _ in
+            self?.downloadBandwidthLimitDebounce?.cancel()
+            self?.commitDownloadBandwidthLimit()
+        }
+        self.downloadBandwidthLimitField = downloadLimitField
+
         y = addSettingGroup(
             [
                 .segmented(
@@ -2280,6 +2333,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.maxConcurrentTasks = n }
                     TaskQueue.shared.maxConcurrent = n
                 },
+                .textField(
+                    title: GotooL10n.text("prefs.general.tasks.uploadLimitTitle", defaultValue: "Upload Speed Limit (KB/s)"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.tasks.uploadLimitSub",
+                        defaultValue: "Maximum SFTP and FTP upload bandwidth in KB/s; set 0 or leave blank for unlimited"
+                    ),
+                    field: uploadLimitField
+                ),
+                .textField(
+                    title: GotooL10n.text("prefs.general.tasks.downloadLimitTitle", defaultValue: "Download Speed Limit (KB/s)"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.tasks.downloadLimitSub",
+                        defaultValue: "Maximum SFTP and FTP download bandwidth in KB/s; set 0 or leave blank for unlimited"
+                    ),
+                    field: downloadLimitField
+                ),
                 .popup(
                     title: GotooL10n.text("prefs.general.editor.defaultAppTitle", defaultValue: "Default App for \"Open in Editor\""),
                     subtitle: abbreviatedEditorPath,
@@ -2647,6 +2716,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         srvBtn.target = self
         srvBtn.action = #selector(openConnectServerClicked)
 
+        let importBookmarksBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.locations.importBookmarksBtn", defaultValue: "Import Bookmarks…"),
+            symbol: "square.and.arrow.down",
+            style: .neutral
+        )
+        importBookmarksBtn.controlSize = .small
+        importBookmarksBtn.target = self
+        importBookmarksBtn.action = #selector(openImportBookmarksClicked)
+
         let tsSummary = AppState.shared.tailscaleStatus
         let tsLocSub: String
         if tsSummary.state.isRunning {
@@ -2673,7 +2751,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             [
                 .action(
                     title: GotooL10n.text("prefs.locations.cloudAccountsTitle", defaultValue: "Cloud Drive Accounts"), subtitle: cloudSub, buttons: [cloudBtn]),
-                .action(title: GotooL10n.text("prefs.locations.remoteServersTitle", defaultValue: "Remote File Servers"), subtitle: srvSub, buttons: [srvBtn]),
+                .action(
+                    title: GotooL10n.text("prefs.locations.remoteServersTitle", defaultValue: "Remote File Servers"), subtitle: srvSub,
+                    buttons: [srvBtn, importBookmarksBtn]),
                 .action(
                     title: GotooL10n.text("prefs.locations.tailscaleRowTitle", defaultValue: "Tailscale Networking & Local Host Detection"), subtitle: tsLocSub,
                     buttons: [tsCfgBtn]),
@@ -4104,17 +4184,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self?.refreshServiceStatusCard()
                     self?.showPage(.plugins, preserveScroll: true)
                 },
-                .toggle(
-                    title: GotooL10n.text("prefs.plugins.enableRegistryTitle", defaultValue: "Allow Installing Plugins from GitHub Community"),
-                    subtitle: GotooL10n.text(
-                        "prefs.plugins.enableRegistrySub",
-                        defaultValue:
-                            "Enable community registry resolution with SHA-256 verification (permission declarations and safe extraction are always enforced)"),
-                    isOn: pluginSettings.allowCommunityPlugins
-                ) { isOn in
-                    AppState.shared.updateSettings { $0.pluginSystem.allowCommunityPlugins = isOn }
-                    AppState.shared.notifyPluginSettingsChanged()
-                },
                 .action(
                     title: GotooL10n.text("prefs.plugins.localDirTitle", defaultValue: "Local Plugin Storage Folder"),
                     subtitle: pluginsShortPath,
@@ -4306,24 +4375,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
 
         y = addSectionHeading(
-            GotooL10n.text("prefs.section.plugins.registry", defaultValue: "GitHub Open Community Registry"), to: doc, x: cardX, y: y, width: cardW,
+            GotooL10n.text("prefs.section.plugins.developerAndSpec", defaultValue: "Developer Tools & Specification"), to: doc, x: cardX, y: y, width: cardW,
             theme: theme)
-        let regField = GotooCapsuleTextField()
-        regField.font = DesignTokens.fontMonoDigits(11.5)
-        regField.placeholderString = PluginSystemSettings.defaultRegistryURL
-        regField.stringValue = pluginSettings.registryURL
-        regField.onTextChanged = { [weak self] _ in self?.scheduleCommitPluginRegistryURL() }
-        regField.onEndEditing = { [weak self] _ in
-            self?.pluginRegistryURLDebounce?.cancel()
-            self?.commitPluginRegistryURL()
-        }
-        self.pluginRegistryURLField = regField
-
-        let resetRegBtn = GotooPillButton(title: GotooL10n.text("prefs.plugins.resetRegistryBtn", defaultValue: "Reset Official Registry"), style: .neutral)
-        resetRegBtn.controlSize = .small
-        resetRegBtn.target = self
-        resetRegBtn.action = #selector(resetPluginRegistryURLClicked)
-
         let openDevBtn = GotooPillButton(title: GotooL10n.text("prefs.plugins.openDevBtn", defaultValue: "Developer Tools…"), symbol: "hammer", style: .neutral)
         openDevBtn.controlSize = .small
         openDevBtn.target = self
@@ -4333,19 +4386,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         y = addSettingGroup(
             [
-                .textField(
-                    title: GotooL10n.text("prefs.plugins.registryUrlTitle", defaultValue: "Community Registry URL"),
-                    subtitle: GotooL10n.text(
-                        "prefs.plugins.registryUrlSub", defaultValue: "Configure the GitHub community plugin index URL (registry.json); saves automatically"),
-                    field: regField
-                ),
                 .action(
-                    title: GotooL10n.text("prefs.plugins.registryActionsTitle", defaultValue: "Registry Actions & Spec"),
+                    title: GotooL10n.text("prefs.plugins.devAndSpecTitle", defaultValue: "Developer Tools & Plugin Spec"),
                     subtitle: GotooL10n.text(
-                        "prefs.plugins.registryActionsSub",
-                        defaultValue: "Restore the official registry, open developer hot-reload debugging, or view the plugin spec"),
-                    buttons: [openSpecBtn, openDevBtn, resetRegBtn]
-                ),
+                        "prefs.plugins.devAndSpecSub",
+                        defaultValue: "Open developer hot-reload debugging or view the plugin architecture spec"),
+                    buttons: [openSpecBtn, openDevBtn]
+                )
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         return y
@@ -6482,52 +6529,74 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         Task { @MainActor [weak self] in
             guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
             guard let self else { return }
-            let inspection: PluginInstallInspection
-            switch await PluginManager.shared.inspectPluginPackageAsync(at: url) {
-            case .success(let result):
-                inspection = result
-            case .failure(let err):
-                let mapped = UserFacingErrorMapper.map(
-                    err,
-                    action: GotooL10n.text("prefs.plugins.action.install", defaultValue: "Install plugin")
-                )
-                AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
-                self.showPage(.plugins, preserveScroll: true)
-                return
-            }
+            await self.performLocalPluginInstall(from: url)
+        }
+    }
 
-            let prompt = Self.makePluginInstallConfirmationPrompt(for: inspection)
-            let confirmed = await WindowSheetCoordinator.confirm(
-                in: hostWindow,
-                title: prompt.title,
-                message: prompt.message,
-                confirmTitle: prompt.confirmTitle,
-                style: prompt.isWarning ? .warning : .informational,
-                isDestructive: prompt.isDestructive
+    internal func performLocalPluginInstall(
+        from url: URL,
+        pluginManager: PluginManager = .shared
+    ) async {
+        let hostWindow = window
+        let inspection: PluginInstallInspection
+        switch await pluginManager.inspectPluginPackageAsync(at: url) {
+        case .success(let result):
+            inspection = result
+        case .failure(let err):
+            let mapped = UserFacingErrorMapper.map(
+                err,
+                action: GotooL10n.text("prefs.plugins.action.install", defaultValue: "Install plugin")
             )
-            guard confirmed else { return }
+            AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
+            WindowSheetCoordinator.inform(
+                in: hostWindow,
+                title: GotooL10n.text("prefs.plugins.error.installTitle", defaultValue: "Could Not Install Plugin"),
+                message: mapped.alertInformativeText,
+                okTitle: GotooL10n.text("prefs.common.ok", defaultValue: "OK"),
+                style: .warning
+            )
+            showPage(.plugins, preserveScroll: true)
+            return
+        }
 
-            switch await PluginManager.shared.installPluginAsync(
-                from: url,
-                expectedSHA256: inspection.sha256,
-                allowReplace: inspection.willReplaceExisting,
-                approvedPermissions: inspection.manifest.permissions
-            ) {
-            case .success(let res):
-                AppState.shared.notifyPluginSettingsChanged()
-                self.refreshServiceStatusCard()
-                AppState.shared.setStatus(
-                    String(format: GotooL10n.text("prefs.status.pluginInstalled", defaultValue: "Installed plugin %@ v%@"), res.pluginID, res.version),
-                    severity: .success)
-                self.showPage(.plugins, preserveScroll: true)
-            case .failure(let err):
-                let mapped = UserFacingErrorMapper.map(
-                    err,
-                    action: GotooL10n.text("prefs.plugins.action.install", defaultValue: "Install plugin")
-                )
-                AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
-                self.showPage(.plugins, preserveScroll: true)
-            }
+        let prompt = Self.makePluginInstallConfirmationPrompt(for: inspection)
+        let confirmed = await WindowSheetCoordinator.confirm(
+            in: hostWindow,
+            title: prompt.title,
+            message: prompt.message,
+            confirmTitle: prompt.confirmTitle,
+            style: prompt.isWarning ? .warning : .informational,
+            isDestructive: prompt.isDestructive
+        )
+        guard confirmed else { return }
+
+        switch await pluginManager.installPluginAsync(
+            from: url,
+            expectedSHA256: inspection.sha256,
+            allowReplace: inspection.willReplaceExisting,
+            approvedPermissions: inspection.manifest.permissions
+        ) {
+        case .success(let res):
+            AppState.shared.notifyPluginSettingsChanged()
+            refreshServiceStatusCard()
+            AppState.shared.setStatus(
+                String(format: GotooL10n.text("prefs.status.pluginInstalled", defaultValue: "Installed plugin %@ v%@"), res.pluginID, res.version),
+                severity: .success)
+            showPage(.plugins, preserveScroll: true)
+        case .failure(let err):
+            let mapped = UserFacingErrorMapper.map(
+                err,
+                action: GotooL10n.text("prefs.plugins.action.install", defaultValue: "Install plugin")
+            )
+            AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
+            WindowSheetCoordinator.inform(
+                in: hostWindow,
+                title: GotooL10n.text("prefs.plugins.error.installTitle", defaultValue: "Could Not Install Plugin"),
+                message: mapped.alertInformativeText,
+                okTitle: GotooL10n.text("prefs.common.ok", defaultValue: "OK"),
+                style: .warning
+            )
+            showPage(.plugins, preserveScroll: true)
         }
     }
 
@@ -6579,53 +6648,73 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let raw = sender.identifier?.rawValue, raw.hasPrefix("pluginuninstall:") else { return }
         let pluginID = String(raw.dropFirst("pluginuninstall:".count))
         Task { @MainActor [weak self] in
-            let result = await PluginManager.shared.uninstallPluginAsync(id: pluginID)
             guard let self else { return }
-            switch result {
-            case .success:
-                AppState.shared.notifyPluginSettingsChanged()
-                self.refreshServiceStatusCard()
-                AppState.shared.setStatus(
-                    String(format: GotooL10n.text("prefs.status.pluginUninstalled", defaultValue: "Uninstalled plugin: %@"), pluginID),
-                    severity: .info
-                )
-                self.showPage(.plugins, preserveScroll: true)
-            case .failure(let err):
-                let mapped = UserFacingErrorMapper.map(
-                    err,
-                    action: GotooL10n.text("prefs.plugins.action.uninstall", defaultValue: "Uninstall plugin")
-                )
-                AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
-            }
+            await self.performPluginUninstall(pluginID: pluginID)
         }
     }
 
-    private func scheduleCommitPluginRegistryURL() {
-        pluginRegistryURLDebounce?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.commitPluginRegistryURL()
+    internal func performPluginUninstall(
+        pluginID: String,
+        pluginManager: PluginManager = .shared,
+        rightPanelContainers: [RightPanelContainerView]? = nil
+    ) async {
+        let hostWindow = window
+        let pluginName = pluginManager.plugin(id: pluginID)?.localizedName ?? pluginID
+        let containers = rightPanelContainers ?? GotooWindowManager.shared.allControllers.map(\.rightPanelContainer)
+
+        let dirtyResolved = await RightPanelContainerView.resolveDirtyPluginHostsBeforeUninstall(
+            for: pluginID,
+            pluginName: pluginName,
+            containers: containers,
+            in: hostWindow
+        )
+        guard dirtyResolved else { return }
+
+        let confirmed = await WindowSheetCoordinator.confirm(
+            in: hostWindow,
+            title: String(
+                format: GotooL10n.text("prefs.plugins.confirm.uninstallTitle", defaultValue: "Uninstall Plugin \"%@\"?"),
+                pluginName
+            ),
+            message: String(
+                format: GotooL10n.text(
+                    "prefs.plugins.confirm.uninstallMessage",
+                    defaultValue: "This will remove \"%@\" (%@) from your installed plugins folder. This action cannot be undone."
+                ),
+                pluginName,
+                pluginID
+            ),
+            confirmTitle: GotooL10n.text("prefs.plugins.uninstallBtn", defaultValue: "Uninstall"),
+            cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            style: .warning,
+            isDestructive: true
+        )
+        guard confirmed else { return }
+
+        let result = await pluginManager.uninstallPluginAsync(id: pluginID)
+        switch result {
+        case .success:
+            AppState.shared.notifyPluginSettingsChanged()
+            refreshServiceStatusCard()
+            AppState.shared.setStatus(
+                String(format: GotooL10n.text("prefs.status.pluginUninstalled", defaultValue: "Uninstalled plugin: %@"), pluginID),
+                severity: .info
+            )
+            showPage(.plugins, preserveScroll: true)
+        case .failure(let err):
+            let mapped = UserFacingErrorMapper.map(
+                err,
+                action: GotooL10n.text("prefs.plugins.action.uninstall", defaultValue: "Uninstall plugin")
+            )
+            AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
+            WindowSheetCoordinator.inform(
+                in: hostWindow,
+                title: GotooL10n.text("prefs.plugins.error.uninstallTitle", defaultValue: "Could Not Uninstall Plugin"),
+                message: mapped.alertInformativeText,
+                okTitle: GotooL10n.text("prefs.common.ok", defaultValue: "OK"),
+                style: .warning
+            )
         }
-        pluginRegistryURLDebounce = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(320), execute: work)
-    }
-
-    private func commitPluginRegistryURL() {
-        guard let pluginRegistryURLField else { return }
-        let raw = pluginRegistryURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolved = raw.isEmpty ? PluginSystemSettings.defaultRegistryURL : raw
-        guard AppState.shared.settings.pluginSystem.registryURL != resolved else { return }
-        AppState.shared.updateSettings { $0.pluginSystem.registryURL = resolved }
-        AppState.shared.notifyPluginSettingsChanged()
-    }
-
-    @objc private func resetPluginRegistryURLClicked() {
-        pluginRegistryURLDebounce?.cancel()
-        let official = PluginSystemSettings.defaultRegistryURL
-        AppState.shared.updateSettings { $0.pluginSystem.registryURL = official }
-        pluginRegistryURLField?.stringValue = official
-        AppState.shared.notifyPluginSettingsChanged()
-        AppState.shared.setStatus(
-            GotooL10n.text("prefs.status.registryReset", defaultValue: "Restored official Gotoo plugin community registry"), severity: .info)
     }
 
     @objc private func addLocalDevPluginDirClicked() {
@@ -6965,6 +7054,44 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
+    private static func parsedBandwidthLimitKBps(from rawText: String) -> Int {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let parsed = Int(trimmed) else { return 0 }
+        return max(0, parsed)
+    }
+
+    private func scheduleCommitUploadBandwidthLimit() {
+        uploadBandwidthLimitDebounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.commitUploadBandwidthLimit()
+        }
+        uploadBandwidthLimitDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: item)
+    }
+
+    private func commitUploadBandwidthLimit() {
+        guard let uploadBandwidthLimitField else { return }
+        let limit = Self.parsedBandwidthLimitKBps(from: uploadBandwidthLimitField.stringValue)
+        AppState.shared.updateSettings { $0.uploadBandwidthLimitKBps = limit }
+        TaskQueue.shared.uploadBandwidthLimitKBps = limit
+    }
+
+    private func scheduleCommitDownloadBandwidthLimit() {
+        downloadBandwidthLimitDebounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.commitDownloadBandwidthLimit()
+        }
+        downloadBandwidthLimitDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: item)
+    }
+
+    private func commitDownloadBandwidthLimit() {
+        guard let downloadBandwidthLimitField else { return }
+        let limit = Self.parsedBandwidthLimitKBps(from: downloadBandwidthLimitField.stringValue)
+        AppState.shared.updateSettings { $0.downloadBandwidthLimitKBps = limit }
+        TaskQueue.shared.downloadBandwidthLimitKBps = limit
+    }
+
     @objc private func setAsDefaultFileManagerClicked() {
         guard !isUpdatingDefaultFileManager else { return }
         isUpdatingDefaultFileManager = true
@@ -7273,6 +7400,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             onOpenConnectServer()
         } else {
             let ctrl = ConnectServerWindowController()
+            ctrl.showWindow(nil)
+            ctrl.window?.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    @objc private func openImportBookmarksClicked() {
+        if let onOpenImportBookmarks {
+            onOpenImportBookmarks()
+        } else {
+            let ctrl = BookmarkImportWindowController()
+            ctrl.onImportCompleted = { [weak self] _ in
+                self?.showPage(.locations, preserveScroll: true)
+            }
+            bookmarkImportController = ctrl
             ctrl.showWindow(nil)
             ctrl.window?.makeKeyAndOrderFront(nil)
         }

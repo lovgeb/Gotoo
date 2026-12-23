@@ -126,7 +126,7 @@ public struct PreferencesPageDescriptor: Sendable {
             title: GotooL10n.text("prefs.page.plugins.title", defaultValue: "Plugins & Community"),
             subtitle: GotooL10n.text(
                 "prefs.page.plugins.subtitle",
-                defaultValue: "Manage built-in and locally installed plugins, activation policies, permissions, and the GitHub community registry"
+                defaultValue: "Manage built-in and locally installed plugins, activation policies, and permissions"
             ),
             symbolName: "puzzlepiece.extension"
         ),
@@ -287,6 +287,36 @@ public enum PreferenceSearchIndex {
                 GotooL10n.text(
                     "prefs.search.general.appUninstall.keywords",
                     defaultValue: "uninstall,app,cleanup,traces,leftovers,applications,trash"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.startup", defaultValue: "Home Start View"),
+            itemTitle: GotooL10n.text("prefs.general.startup.openHomeWindowTitle", defaultValue: "Open Home in New Windows"),
+            subtitle: GotooL10n.text(
+                "prefs.general.startup.openHomeWindowSub",
+                defaultValue: "Start new windows on the Home surface when no workspace is active (disabled by default to keep folder startup)"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.homeStart.keywords",
+                    defaultValue: "home,start,startup,new window,new tab,downloads,recents,disk"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.startup", defaultValue: "Home Start View"),
+            itemTitle: GotooL10n.text("prefs.general.startup.openHomeTabTitle", defaultValue: "Open Home in New Tabs"),
+            subtitle: GotooL10n.text(
+                "prefs.general.startup.openHomeTabSub",
+                defaultValue: "Open new tabs on the Home surface for quick search, recents, Downloads triage, and disk status"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.homeStart.keywords",
+                    defaultValue: "home,start,startup,new window,new tab,downloads,recents,disk"
                 )
             )
         ),
@@ -811,12 +841,12 @@ public enum PreferenceSearchIndex {
             itemTitle: GotooL10n.text("prefs.search.plugins.system.title", defaultValue: "Enable Gotoo Plugin System & Install Local Plugins"),
             subtitle: GotooL10n.text(
                 "prefs.search.plugins.system.subtitle",
-                defaultValue: "Manage the master plugin switch, community registry policy, local installs, and loaded plugins"
+                defaultValue: "Manage the master plugin switch, local installs, and loaded plugins"
             ),
             keywords: splitKeywords(
                 GotooL10n.text(
                     "prefs.search.plugins.system.keywords",
-                    defaultValue: "plugin,extension,calculator,soulver,community,install"
+                    defaultValue: "plugin,extension,calculator,soulver,install"
                 )
             )
         ),
@@ -832,21 +862,6 @@ public enum PreferenceSearchIndex {
                 GotooL10n.text(
                     "prefs.search.plugins.loaded.keywords",
                     defaultValue: "plugin,installed,builtin,permission,calculator,uninstall"
-                )
-            )
-        ),
-        PreferenceSearchEntry(
-            pageID: .plugins,
-            sectionTitle: GotooL10n.text("prefs.section.plugins.registry", defaultValue: "GitHub Open Community Registry"),
-            itemTitle: GotooL10n.text("prefs.search.plugins.registry.title", defaultValue: "Community Registry URL (registry.json)"),
-            subtitle: GotooL10n.text(
-                "prefs.search.plugins.registry.subtitle",
-                defaultValue: "Configure the community plugin index source or restore the official Gotoo registry"
-            ),
-            keywords: splitKeywords(
-                GotooL10n.text(
-                    "prefs.search.plugins.registry.keywords",
-                    defaultValue: "github,registry,community,store"
                 )
             )
         ),

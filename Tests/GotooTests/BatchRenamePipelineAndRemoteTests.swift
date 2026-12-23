@@ -463,6 +463,225 @@ struct BatchRenamePipelineAndRemoteTests {
         #expect(cloudRenames.snapshot[3] == "f2:a.txt")
     }
 
+    @Test("BatchRenameService logs standardized rollback lines and partial-failure summaries for WebDAV, FTP, and Cloud failures")
+    func remoteAndCloudRollbackLogsAndPartialFailureSummaries() async {
+        func expectedPartialFailure(_ base: String, rolledBack: Int, total: Int) -> String {
+            String(
+                format: GotooL10n.text(
+                    "batchRename.error.remotePartialFailure",
+                    defaultValue: "%@ (rolled back %lld of %lld staged items)"
+                ),
+                base,
+                Int64(rolledBack),
+                Int64(total)
+            )
+        }
+
+        // 1. WebDAV two-phase phase-2 failure rolls back finalized and staged items in reverse order
+        let davCfg = ServerConnectionConfig(name: "DAV", kind: .webdav, host: "dav.example.com", username: "u")
+        let davA = FileEntry(url: URL(string: "https://dav.example.com/docs/a.txt")!, name: "a.txt", isDirectory: false, isRemote: true)
+        let davB = FileEntry(url: URL(string: "https://dav.example.com/docs/b.txt")!, name: "b.txt", isDirectory: false, isRemote: true)
+        let davMoves = LockedRecorder<String>()
+        let davLogs = LockedRecorder<[String]>()
+        let davHooks = BatchRenameExecutorHooks(
+            moveWebDAV: { _, from, to, _, _ in
+                davMoves.append("\(from)->\(to)")
+                if from.hasSuffix("-1") && to == "/docs/a.txt" {
+                    return .failure(FileOpError(message: "Quota exceeded"))
+                }
+                return .success(())
+            },
+            writeLog: { lines in
+                davLogs.append(lines)
+                return nil
+            }
+        )
+        let davResult = await BatchRenameService.execute(
+            entries: [davA, davB],
+            targetNames: ["b.txt", "a.txt"],
+            context: .remote(config: davCfg, parentPath: "/docs", password: nil, tailscaleRoute: nil, existingNames: ["a.txt", "b.txt"]),
+            hooks: davHooks
+        )
+        switch davResult {
+        case .success:
+            Issue.record("Expected WebDAV two-phase failure")
+        case .failure(let error):
+            #expect(error.message == expectedPartialFailure("Quota exceeded", rolledBack: 2, total: 2))
+        }
+        let davRecorded = davMoves.snapshot
+        #expect(davRecorded.count == 7)
+        #expect(davRecorded[4].hasPrefix("/docs/b.txt->/docs/.gotoo-rename-"))
+        #expect(davRecorded[4].hasSuffix("-0"))
+        #expect(davRecorded[5].hasSuffix("-1->/docs/b.txt"))
+        #expect(davRecorded[6].hasSuffix("-0->/docs/a.txt"))
+        #expect(
+            davLogs.snapshot == [
+                [
+                    "[WebDAV ROLLED BACK] a.txt → b.txt",
+                    "[WebDAV FAILED] b.txt → a.txt: Quota exceeded",
+                ]
+            ]
+        )
+
+        // 2. FTP two-phase phase-2 failure with partial rollback reports 1 of 2 rolled back
+        let ftpCfg = ServerConnectionConfig(name: "FTP", kind: .ftp, host: "ftp.example.com", username: "u")
+        let ftpA = FileEntry(url: URL(string: "ftp://ftp.example.com/pub/a.txt")!, name: "a.txt", isDirectory: false, isRemote: true)
+        let ftpB = FileEntry(url: URL(string: "ftp://ftp.example.com/pub/b.txt")!, name: "b.txt", isDirectory: false, isRemote: true)
+        let ftpMoves = LockedRecorder<String>()
+        let ftpLogs = LockedRecorder<[String]>()
+        let ftpHooks = BatchRenameExecutorHooks(
+            renameFTP: { _, from, to, _, _ in
+                ftpMoves.append("\(from)->\(to)")
+                if to == "/pub/b2.txt" {
+                    return .failure(FileOpError(message: "FTP 550"))
+                }
+                if to == "/pub/b.txt" {
+                    return .failure(FileOpError(message: "Rollback timeout"))
+                }
+                return .success(())
+            },
+            writeLog: { lines in
+                ftpLogs.append(lines)
+                return nil
+            }
+        )
+        let ftpResult = await BatchRenameService.execute(
+            entries: [ftpA, ftpB],
+            targetNames: ["a2.txt", "b2.txt"],
+            context: .remote(config: ftpCfg, parentPath: "/pub", password: nil, tailscaleRoute: nil, existingNames: ["a.txt", "b.txt"]),
+            hooks: ftpHooks
+        )
+        switch ftpResult {
+        case .success:
+            Issue.record("Expected FTP two-phase failure")
+        case .failure(let error):
+            #expect(error.message == expectedPartialFailure("FTP 550", rolledBack: 1, total: 2))
+        }
+        let ftpRecorded = ftpMoves.snapshot
+        #expect(ftpRecorded.count == 7)
+        #expect(ftpRecorded[4].hasPrefix("/pub/a2.txt->/pub/.gotoo-rename-"))
+        #expect(ftpRecorded[4].hasSuffix("-0"))
+        #expect(ftpRecorded[5].hasSuffix("-1->/pub/b.txt"))
+        #expect(ftpRecorded[6].hasSuffix("-0->/pub/a.txt"))
+        #expect(
+            ftpLogs.snapshot == [
+                [
+                    "[FTP ROLLED BACK] a.txt → a2.txt",
+                    "[FTP FAILED] b.txt → b2.txt: FTP 550",
+                ]
+            ]
+        )
+
+        // 3. Cloud two-phase failure rolls back finalized and staged items in reverse order
+        let cloudAccount = CloudDriveAccount(provider: .cloud123, displayName: "123 Pan")
+        let providerLabel = cloudAccount.provider.localizedTitle
+        let cloudService = await MainActor.run { CloudDriveService() }
+        let cloudA = FileEntry(
+            url: CloudLocationURL.make(provider: .cloud123, accountID: cloudAccount.id, remoteID: "f1"),
+            name: "a.txt",
+            isDirectory: false,
+            isRemote: true,
+            remoteID: "f1"
+        )
+        let cloudB = FileEntry(
+            url: CloudLocationURL.make(provider: .cloud123, accountID: cloudAccount.id, remoteID: "f2"),
+            name: "b.txt",
+            isDirectory: false,
+            isRemote: true,
+            remoteID: "f2"
+        )
+        let cloudTwoPhaseRenames = LockedRecorder<String>()
+        let cloudTwoPhaseLogs = LockedRecorder<[String]>()
+        let cloudTwoPhaseHooks = BatchRenameExecutorHooks(
+            renameCloud: { _, fileID, newName in
+                cloudTwoPhaseRenames.append("\(fileID):\(newName)")
+                if fileID == "f2" && newName == "a.txt" {
+                    return .failure(FileOpError(message: "Rate limited"))
+                }
+                return .success(())
+            },
+            writeLog: { lines in
+                cloudTwoPhaseLogs.append(lines)
+                return nil
+            }
+        )
+        let cloudTwoPhaseResult = await BatchRenameService.execute(
+            entries: [cloudA, cloudB],
+            targetNames: ["b.txt", "a.txt"],
+            context: .cloud(account: cloudAccount, existingNames: ["a.txt", "b.txt"], service: cloudService),
+            hooks: cloudTwoPhaseHooks
+        )
+        switch cloudTwoPhaseResult {
+        case .success:
+            Issue.record("Expected Cloud two-phase failure")
+        case .failure(let error):
+            #expect(error.message == expectedPartialFailure("Rate limited", rolledBack: 2, total: 2))
+        }
+        let cloudTwoPhaseRecorded = cloudTwoPhaseRenames.snapshot
+        #expect(cloudTwoPhaseRecorded.count == 7)
+        #expect(cloudTwoPhaseRecorded[4].hasPrefix("f1:.gotoo-rename-"))
+        #expect(cloudTwoPhaseRecorded[4].hasSuffix("-0"))
+        #expect(cloudTwoPhaseRecorded[5] == "f2:b.txt")
+        #expect(cloudTwoPhaseRecorded[6] == "f1:a.txt")
+        #expect(
+            cloudTwoPhaseLogs.snapshot == [
+                [
+                    "[\(providerLabel) ROLLED BACK] a.txt → b.txt",
+                    "[\(providerLabel) FAILED] b.txt → a.txt: Rate limited",
+                ]
+            ]
+        )
+
+        // 4. Cloud single-phase failure rolls back completed items in reverse order with partial count
+        let cloudC = FileEntry(
+            url: CloudLocationURL.make(provider: .cloud123, accountID: cloudAccount.id, remoteID: "f3"),
+            name: "c.txt",
+            isDirectory: false,
+            isRemote: true,
+            remoteID: "f3"
+        )
+        let cloudSingleRenames = LockedRecorder<String>()
+        let cloudSingleLogs = LockedRecorder<[String]>()
+        let cloudSingleHooks = BatchRenameExecutorHooks(
+            renameCloud: { _, fileID, newName in
+                cloudSingleRenames.append("\(fileID):\(newName)")
+                if fileID == "f3" && newName == "c2.txt" {
+                    return .failure(FileOpError(message: "Permission denied"))
+                }
+                if fileID == "f1" && newName == "a.txt" {
+                    return .failure(FileOpError(message: "Offline"))
+                }
+                return .success(())
+            },
+            writeLog: { lines in
+                cloudSingleLogs.append(lines)
+                return nil
+            }
+        )
+        let cloudSingleResult = await BatchRenameService.execute(
+            entries: [cloudA, cloudB, cloudC],
+            targetNames: ["a2.txt", "b2.txt", "c2.txt"],
+            context: .cloud(account: cloudAccount, existingNames: ["a.txt", "b.txt", "c.txt"], service: cloudService),
+            hooks: cloudSingleHooks
+        )
+        switch cloudSingleResult {
+        case .success:
+            Issue.record("Expected Cloud single-phase failure")
+        case .failure(let error):
+            #expect(error.message == expectedPartialFailure("Permission denied", rolledBack: 1, total: 2))
+        }
+        #expect(cloudSingleRenames.snapshot == ["f1:a2.txt", "f2:b2.txt", "f3:c2.txt", "f2:b.txt", "f1:a.txt"])
+        #expect(
+            cloudSingleLogs.snapshot == [
+                [
+                    "[\(providerLabel) ROLLED BACK] a.txt → a2.txt",
+                    "[\(providerLabel) ROLLED BACK] b.txt → b2.txt",
+                    "[\(providerLabel) FAILED] c.txt → c2.txt: Permission denied",
+                ]
+            ]
+        )
+    }
+
     @MainActor
     @Test("BatchRenameWindowController supports stacking, toggling, reordering, and removing rules without clipping")
     func batchRenameWindowMultiRuleControls() throws {
