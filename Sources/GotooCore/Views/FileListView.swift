@@ -987,7 +987,6 @@ public final class FileListView: NSView {
         childLoadTasks[targetID] = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-            defer {
                 if self.childLoadTaskTokens[targetID] == loadToken {
                     self.loadingFolderIDs.remove(targetID)
                     self.childLoadTasks.removeValue(forKey: targetID)

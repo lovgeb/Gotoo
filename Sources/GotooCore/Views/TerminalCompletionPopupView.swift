@@ -326,10 +326,10 @@ public final class TerminalCompletionPopupView: NSView, TextScaleResponsive {
             return
         }
         if listView.isKeyboardFocusable {
-            GotooKeyboardNavigation.chain([searchField.textField, scopeButton, listView], closeLoop: true)
+            GotooKeyViewLoop.chain([searchField.textField, scopeButton, listView], closeLoop: true)
         } else {
             listView.nextKeyView = nil
-            GotooKeyboardNavigation.chain([searchField.textField, scopeButton], closeLoop: true)
+            GotooKeyViewLoop.chain([searchField.textField, scopeButton], closeLoop: true)
             if window?.firstResponder === listView {
                 window?.makeFirstResponder(searchField.textField)
             }
