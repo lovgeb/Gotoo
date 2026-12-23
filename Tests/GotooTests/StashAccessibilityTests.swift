@@ -62,6 +62,7 @@ struct StashAccessibilityTests {
             backing: .buffered,
             defer: false
         )
+        win.autorecalculatesKeyViewLoop = false
         win.contentView = contentView
         win.orderFront(nil)
         return win
@@ -210,6 +211,7 @@ struct StashAccessibilityTests {
         )
         _ = popVC.view
         let win = makeHostWindow(contentView: popVC.view, width: 420, height: 220)
+        popVC.refreshKeyViewLoop()
 
         let clearBtn = popVC.clearAllButtonForTesting
         let rows = popVC.rowViewsForTesting
@@ -256,6 +258,7 @@ struct StashAccessibilityTests {
         )
         _ = vc.view
         let win = makeHostWindow(contentView: vc.view, width: 520, height: 260)
+        vc.refreshKeyViewLoop()
 
         let scopeSeg = vc.scopeSegmentedControlForTesting
         let ghostBtn = vc.ghostDiffButtonForTesting

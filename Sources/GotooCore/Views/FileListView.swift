@@ -994,41 +994,6 @@ public final class FileListView: NSView {
                 }
             }
 
-            if !recursive {
-                let result = await FileService.loadEntriesResultAsync(
-                    at: entry.url,
-                    showHidden: showHidden,
-                    sortKey: currentSortKey,
-                    ascending: currentSortAsc,
-                    folderPlacement: currentPlacement,
-                    customHiddenPatterns: customPatterns
-                )
-                guard !Task.isCancelled, self.childLoadTaskTokens[targetID] == loadToken else { return }
-                switch result {
-                case .success(let loaded):
-                    guard self.expandedFolderIDs.contains(targetID) else { return }
-                    self.expandedChildrenByParentID[targetID] = loaded
-                    self.loadingFolderIDs.remove(targetID)
-                    self.rebuildDisplayRows(preserveSelection: true)
-                    self.postRowAccessibilityNotification(.rowExpanded)
-                    let visibleChildren = self.childRowIndicesByParentID[targetID]?.count ?? 0
-                    self.announceNonRecursiveExpansion(
-                        for: entry,
-                        loadedCount: loaded.count,
-                        visibleChildrenCount: visibleChildren,
-                        rowCap: rowCap
-                    )
-                    self.syncFolderSizeCalculationsWithSettings()
-                case .failure:
-                    self.expandedFolderIDs.remove(targetID)
-                    self.expandedChildrenByParentID.removeValue(forKey: targetID)
-                    self.loadingFolderIDs.remove(targetID)
-                    self.rebuildDisplayRows(preserveSelection: true)
-                    self.syncFolderSizeCalculationsWithSettings()
-                }
-                return
-            }
-
             var queue: [(entry: FileEntry, depth: Int)] = [(entry, depth)]
             var totalInserted = self.currentExpandedRowCount()
             var visitedPaths: Set<String> = [entry.url.standardizedFileURL.path]
@@ -1038,7 +1003,9 @@ public final class FileListView: NSView {
             while !queue.isEmpty, !Task.isCancelled, totalInserted < rowCap {
                 let current = queue.removeFirst()
                 guard current.depth < depthCap else {
-                    hitDepthCap = true
+                    if recursive {
+                        hitDepthCap = true
+                    }
                     continue
                 }
                 let result = await FileService.loadEntriesResultAsync(
@@ -1063,9 +1030,11 @@ public final class FileListView: NSView {
                     }
                     totalInserted += counted
 
-                    let expandableChildren = loaded.filter { Self.isExpandableDirectory($0) }
+                    let expandableChildren = loaded.filter { child in
+                        Self.isExpandableDirectory(child) && (recursive || self.expandedFolderIDs.contains(child.id))
+                    }
                     if current.depth + 1 >= depthCap {
-                        if !expandableChildren.isEmpty {
+                        if recursive && !expandableChildren.isEmpty {
                             hitDepthCap = true
                         }
                     } else if totalInserted >= rowCap {
@@ -1076,7 +1045,9 @@ public final class FileListView: NSView {
                         for child in expandableChildren {
                             let stdPath = child.url.standardizedFileURL.path
                             if visitedPaths.insert(stdPath).inserted {
-                                self.expandedFolderIDs.insert(child.id)
+                                if recursive {
+                                    self.expandedFolderIDs.insert(child.id)
+                                }
                                 queue.append((child, current.depth + 1))
                             }
                         }
@@ -1101,45 +1072,56 @@ public final class FileListView: NSView {
             self.loadingFolderIDs.remove(targetID)
             self.rebuildDisplayRows(preserveSelection: true)
             self.postRowAccessibilityNotification(.rowExpanded)
-            let descendantCount = self.expandedDescendantCount(for: targetID)
-            if descendantCount == 0 {
-                let msg = String(
-                    format: GotooL10n.text("list.announcement.expandedEmpty", defaultValue: "Expanded %@, empty folder"),
-                    entry.name
+            if !recursive {
+                let loadedCount = self.expandedChildrenByParentID[targetID]?.count ?? 0
+                let visibleChildren = self.childRowIndicesByParentID[targetID]?.count ?? 0
+                self.announceNonRecursiveExpansion(
+                    for: entry,
+                    loadedCount: loadedCount,
+                    visibleChildrenCount: visibleChildren,
+                    rowCap: rowCap
                 )
-                self.announceFileList(msg, priority: .medium)
-            } else if hitRowCap {
-                let msg = String(
-                    format: GotooL10n.text(
-                        "list.announcement.expandedRecursiveRowCap",
-                        defaultValue: "Expanded %@ and subfolders, %d items shown (maximum of %d expanded rows reached)"
-                    ),
-                    entry.name,
-                    descendantCount,
-                    rowCap
-                )
-                self.announceFileList(msg, priority: .medium)
-            } else if hitDepthCap {
-                let msg = String(
-                    format: GotooL10n.text(
-                        "list.announcement.expandedRecursiveDepthCap",
-                        defaultValue: "Expanded %@ and subfolders, %d items (maximum nesting depth of %d reached)"
-                    ),
-                    entry.name,
-                    descendantCount,
-                    depthCap
-                )
-                self.announceFileList(msg, priority: .medium)
             } else {
-                let msg = String(
-                    format: GotooL10n.text(
-                        "list.announcement.expandedRecursive",
-                        defaultValue: "Expanded %@ and subfolders, %d items"
-                    ),
-                    entry.name,
-                    descendantCount
-                )
-                self.announceFileList(msg, priority: .medium)
+                let descendantCount = self.expandedDescendantCount(for: targetID)
+                if descendantCount == 0 {
+                    let msg = String(
+                        format: GotooL10n.text("list.announcement.expandedEmpty", defaultValue: "Expanded %@, empty folder"),
+                        entry.name
+                    )
+                    self.announceFileList(msg, priority: .medium)
+                } else if hitRowCap {
+                    let msg = String(
+                        format: GotooL10n.text(
+                            "list.announcement.expandedRecursiveRowCap",
+                            defaultValue: "Expanded %@ and subfolders, %d items shown (maximum of %d expanded rows reached)"
+                        ),
+                        entry.name,
+                        descendantCount,
+                        rowCap
+                    )
+                    self.announceFileList(msg, priority: .medium)
+                } else if hitDepthCap {
+                    let msg = String(
+                        format: GotooL10n.text(
+                            "list.announcement.expandedRecursiveDepthCap",
+                            defaultValue: "Expanded %@ and subfolders, %d items (maximum nesting depth of %d reached)"
+                        ),
+                        entry.name,
+                        descendantCount,
+                        depthCap
+                    )
+                    self.announceFileList(msg, priority: .medium)
+                } else {
+                    let msg = String(
+                        format: GotooL10n.text(
+                            "list.announcement.expandedRecursive",
+                            defaultValue: "Expanded %@ and subfolders, %d items"
+                        ),
+                        entry.name,
+                        descendantCount
+                    )
+                    self.announceFileList(msg, priority: .medium)
+                }
             }
             self.syncFolderSizeCalculationsWithSettings()
         }

@@ -18305,8 +18305,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         fm: FileManager = .default
     ) -> URL? {
         let safeName = FileService.sanitizedSinglePathComponent(rawFilename)
-        let stagedURL = FileService.uniqueTarget(stagingDir, safeName, fm)
-        guard FileService.isStrictlyContained(stagedURL, in: stagingDir) else {
+        let resolvedDir = FileService.canonicalizedPathPreservingMissingTail(stagingDir, fm: fm)
+        let stagedURL = FileService.uniqueTarget(resolvedDir, safeName, fm)
+        guard FileService.isStrictlyContained(stagedURL, in: resolvedDir) else {
             return nil
         }
         return stagedURL

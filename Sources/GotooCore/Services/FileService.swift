@@ -4912,9 +4912,47 @@ public enum FileService {
         return replaced
     }
 
+    internal static func canonicalizedPathPreservingMissingTail(_ url: URL, fm: FileManager = .default) -> URL {
+        var current = url.standardizedFileURL
+        var remainingHops = 8
+        while remainingHops > 0 {
+            var tail: [String] = []
+            var cursor = current
+            while cursor.path != "/" && !fm.fileExists(atPath: cursor.path)
+                && (try? fm.destinationOfSymbolicLink(atPath: cursor.path)) == nil
+            {
+                let name = cursor.lastPathComponent
+                if name.isEmpty || name == "/" { break }
+                tail.append(name)
+                cursor = cursor.deletingLastPathComponent()
+            }
+            if !fm.fileExists(atPath: cursor.path),
+                let rawTarget = try? fm.destinationOfSymbolicLink(atPath: cursor.path)
+            {
+                let parent = cursor.deletingLastPathComponent()
+                var redirected =
+                    rawTarget.hasPrefix("/")
+                    ? URL(fileURLWithPath: rawTarget)
+                    : parent.appendingPathComponent(rawTarget)
+                for component in tail.reversed() {
+                    redirected.appendPathComponent(component, isDirectory: false)
+                }
+                current = redirected.standardizedFileURL
+                remainingHops -= 1
+                continue
+            }
+            var resolved = cursor.resolvingSymlinksInPath().standardizedFileURL
+            for component in tail.reversed() {
+                resolved.appendPathComponent(component, isDirectory: false)
+            }
+            return resolved.standardizedFileURL
+        }
+        return current.standardizedFileURL
+    }
+
     public static func isStrictlyContained(_ candidate: URL, in directory: URL) -> Bool {
-        let resolvedDir = directory.resolvingSymlinksInPath().standardizedFileURL.path
-        let resolvedCandidateURL = candidate.resolvingSymlinksInPath().standardizedFileURL
+        let resolvedDir = canonicalizedPathPreservingMissingTail(directory).path
+        let resolvedCandidateURL = canonicalizedPathPreservingMissingTail(candidate)
         let resolvedCandidate = resolvedCandidateURL.path
         let resolvedParent = resolvedCandidateURL.deletingLastPathComponent().path
         let dirPrefix = resolvedDir.hasSuffix("/") ? resolvedDir : resolvedDir + "/"

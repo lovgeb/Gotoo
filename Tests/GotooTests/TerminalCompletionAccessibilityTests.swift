@@ -333,7 +333,8 @@ struct TerminalCompletionAccessibilityTests {
         let popup = TerminalCompletionPopupView(frame: NSRect(x: 0, y: 0, width: 340, height: 220))
         popup.configure(mode: .historySearch, suggestions: suggestions, selectedIndex: 0, limitToCurrentScope: true, scopeLabel: "Gotoo")
         let h100 = popup.preferredHeight()
-        #expect(h100 == 38 + 8 * 24 + 6 + 22)
+        let expected100: CGFloat = 38 + 8 * 24 + 6 + 22
+        #expect(h100 == expected100)
 
         DesignTokens.configureTextScale(1.5)
         popup.applyTextScale()

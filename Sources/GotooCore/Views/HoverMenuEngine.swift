@@ -126,6 +126,11 @@ public protocol HoverMenuKeyboardNavigable: AnyObject {
 @MainActor
 public protocol HoverMenuKeyFocusProviding: AnyObject {
     var initialKeyFocusView: NSView? { get }
+    func refreshKeyViewLoop()
+}
+
+public extension HoverMenuKeyFocusProviding {
+    func refreshKeyViewLoop() {}
 }
 
 // MARK: - 跨栏悬浮菜单互斥注册表
@@ -1089,6 +1094,7 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
 
         p.setFrame(placement.frame, display: true)
         p.orderFront(nil)
+        (controller as? HoverMenuKeyFocusProviding)?.refreshKeyViewLoop()
         if let hostWin = anchor.window, hostWindow !== hostWin {
             hostWindow = hostWin
             installObserversIfNeeded(for: hostWin)
@@ -1245,6 +1251,7 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
         p.backgroundColor = .clear
         p.hasShadow = true
         p.hidesOnDeactivate = false
+        p.autorecalculatesKeyViewLoop = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
         let surface = HoverMenuSurfaceView(frame: NSRect(x: 0, y: 0, width: 260, height: 180))

@@ -7413,7 +7413,7 @@ struct GotooTests {
         relationCanvas.update(focus: focusEntry, neighbors: [(neighborEntry, edge)])
         #expect(relationCanvas.isAccessibilityElement())
         #expect(relationCanvas.accessibilityRole() == .group)
-        let nodeProxies = (relationCanvas.accessibilityChildren() as? [GotooAccessibilityProxyElement]) ?? []
+        let nodeProxies = (relationCanvas.accessibilityChildren() ?? []).compactMap { $0 as? GotooAccessibilityProxyElement }
         #expect(nodeProxies.count == 2)
         #expect(nodeProxies[0].accessibilityLabel()?.contains("Focus.swift") == true)
         #expect(nodeProxies[1].accessibilityLabel()?.contains("Neighbor.swift") == true)

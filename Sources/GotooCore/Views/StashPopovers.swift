@@ -81,6 +81,19 @@ public final class StashHoverLoadingController: NSViewController {
     }
 }
 
+private final class StashKeyLoopContainerView: NSView {
+    var onDidMoveToWindow: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        window.autorecalculatesKeyViewLoop = false
+        onDidMoveToWindow?()
+    }
+}
+
 // MARK: - 暂存架文件列表行视图（支持悬停高亮、整行定位、单行拖出、快捷操作）
 
 @MainActor
@@ -395,7 +408,10 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
         let listH = min(maxListHeight, max(Self.rowHeight, CGFloat(items.count) * Self.rowHeight))
         let totalH = Self.headerHeight + listH + Self.footerHeight
 
-        let root = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: totalH))
+        let root = StashKeyLoopContainerView(frame: NSRect(x: 0, y: 0, width: width, height: totalH))
+        root.onDidMoveToWindow = { [weak self] in
+            self?.updateKeyViewLoop()
+        }
         let theme = AppState.shared.resolvedTheme
 
         headerIcon.tintColor = theme.inkSecondary
@@ -514,6 +530,14 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
         let docH = max(scrollView.bounds.height, CGFloat(items.count) * Self.rowHeight)
         listDoc.frame = NSRect(x: 0, y: 0, width: width, height: docH)
 
+        updateKeyViewLoop()
+    }
+
+    public func refreshKeyViewLoop() {
+        updateKeyViewLoop()
+    }
+
+    private func updateKeyViewLoop() {
         var chainViews: [NSView] = [clearAllBtn]
         for row in rowViews {
             chainViews.append(row)
@@ -667,7 +691,10 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         let listH = min(270, max(Self.rowHeight, CGFloat(suggestions.count) * Self.rowHeight))
         let totalH = Self.headerHeight + listH + Self.footerHeight
 
-        let root = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: totalH))
+        let root = StashKeyLoopContainerView(frame: NSRect(x: 0, y: 0, width: width, height: totalH))
+        root.onDidMoveToWindow = { [weak self] in
+            self?.updateKeyViewLoop()
+        }
         let theme = AppState.shared.resolvedTheme
 
         titleLabel.stringValue = "智能分类移动建议（\(suggestions.count) 项）"
@@ -778,6 +805,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
 
     public override func viewDidAppear() {
         super.viewDidAppear()
+        updateKeyViewLoop()
         if !managesKeyEventsExternally {
             installKeyMonitorIfNeeded()
         }
@@ -966,6 +994,14 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         let docH = max(scrollView.bounds.height, CGFloat(suggestions.count) * rowH)
         listDoc.frame = NSRect(x: 0, y: 0, width: width, height: docH)
 
+        updateKeyViewLoop()
+    }
+
+    public func refreshKeyViewLoop() {
+        updateKeyViewLoop()
+    }
+
+    private func updateKeyViewLoop() {
         var chainViews: [NSView] = []
         if !scopeSeg.isHidden {
             chainViews.append(scopeSeg)
