@@ -345,11 +345,11 @@ test("Variables (Chinese, English, percent) are excluded from totals and subtota
   assert.equal(doc.summary.totalFormatted, "402.6");
 });
 
-test("Line references ($N, line N, 第N行, prev/上行/上一行) and anti-cycle guards", () => {
+test("Line references (line N, 第N行, prev/上行/上一行) and anti-cycle guards", () => {
   const doc = evaluateDocument([
     "标题行",
     "100 餐饮",
-    "$2 + 50",
+    "line 2 + 50",
     "line 2 * 2",
     "第2行 - 25",
     "",
@@ -385,9 +385,9 @@ test("Line references ($N, line N, 第N行, prev/上行/上一行) and anti-cycl
   const errDoc = evaluateDocument([
     "prev + 1",
     "标题",
-    "$3 + 1",
-    "$5 + 1",
-    "$2 + 1",
+    "line 3 + 1",
+    "line 5 + 1",
+    "line 2 + 1",
     "100",
   ].join("\n"));
   assertTokenCoverage(errDoc);
@@ -1142,12 +1142,12 @@ test("soulver-calculator manifest.json and ui/i18n.js provide complete en and zh
 test("Engine English localization: CalcError messages, fallback file name, Markdown export & recovery", () => {
   const fixedDate = new Date(2026, 11, 16, 15, 30, 0);
 
-  const errDoc = evaluateDocument("10 / 0\n(1 + 2\n$5 + 1", { locale: "en" });
+  const errDoc = evaluateDocument("10 / 0\n(1 + 2\nline 5 + 1", { locale: "en" });
   assert.equal(errDoc.lines[0].error.message, "Cannot divide by 0");
   assert.equal(errDoc.lines[0].error.shortLabel, "Div by 0");
   assert.equal(errDoc.lines[1].error.message, "Missing closing parenthesis )");
   assert.equal(errDoc.lines[1].error.shortLabel, "Missing )");
-  assert.equal(errDoc.lines[2].error.message, "Can only reference lines above the current line ($5)");
+  assert.equal(errDoc.lines[2].error.message, "Can only reference lines above the current line (line 5)");
   assert.equal(errDoc.lines[2].error.shortLabel, "Invalid ref");
 
   assert.equal(
@@ -2364,11 +2364,11 @@ test("Calculator WebView accessibility: answer buttons, popover focus, dynamic A
   await flushAsync();
   assert.equal(copiedTexts.at(-1), "1500");
 
-  // Option/Alt+Enter inserts $2 line reference and moves focus to editor
+  // Option/Alt+Enter inserts line 2 reference and moves focus to editor
   editor.selectionStart = editor.value.length;
   editor.selectionEnd = editor.value.length;
   row1Btn.dispatchEvent({ type: "keydown", key: "Enter", altKey: true });
-  assert.ok(editor.value.endsWith("$2"));
+  assert.ok(editor.value.endsWith("line 2"));
   assert.equal(activeElement, editor);
 
   // Editor-modifying action in #more-menu (insert-subtotal) focuses editor instead of #btn-more
@@ -2459,4 +2459,354 @@ test("Calculator WebView accessibility: answer buttons, popover focus, dynamic A
   toastBar.dispatchEvent({ type: "mouseleave" });
   flushTimers(3000);
   assert.equal(toastBar.hidden, true, "Toast must auto-dismiss once focus and pointer both leave");
+});
+
+test("USD currency amounts evaluate as literal numbers identically to ¥ and € without lineRef collision", () => {
+  const doc = evaluateDocument([
+    "$100 + $50",
+    "$1.50 coffee",
+    "$36.78 Cloud subscription",
+    "-$36.78 refund",
+    "500 rent",
+    "¥100 + ¥50",
+    "€100 + €50",
+    "20% of $500",
+    "15% off $200",
+    "line 1 + 10",
+    "$5 coffee",
+    "第1行 + 10",
+    "prev * 2",
+  ].join("\n"));
+  assertTokenCoverage(doc);
+
+  assert.equal(doc.lines[0].formatted, "150");
+  assert.equal(doc.lines[0].error, null);
+  assert.ok(doc.lines[0].tokens.every((t) => t.type !== "lineRef"));
+
+  assert.equal(doc.lines[1].formatted, "1.5");
+  assert.equal(doc.lines[1].error, null);
+
+  assert.equal(doc.lines[2].formatted, "36.78");
+  assert.equal(doc.lines[2].error, null);
+
+  assert.equal(doc.lines[3].formatted, "-36.78");
+  assert.equal(doc.lines[3].error, null);
+
+  assert.equal(doc.lines[4].formatted, "500");
+  assert.equal(doc.lines[5].formatted, "150");
+  assert.equal(doc.lines[6].formatted, "150");
+  assert.equal(doc.lines[7].formatted, "100");
+  assert.equal(doc.lines[8].formatted, "170");
+  assert.equal(doc.lines[9].formatted, "160");
+
+  // Line 11 `$5 coffee` must evaluate to literal 5, NOT line 5's 500
+  assert.equal(doc.lines[10].formatted, "5");
+  assert.equal(doc.lines[10].error, null);
+  assert.ok(doc.lines[10].tokens.every((t) => t.type !== "lineRef"));
+
+  // Explicit line references still work
+  assert.equal(doc.lines[11].formatted, "160");
+  assert.equal(doc.lines[12].formatted, "320");
+
+  // Smart file naming strips leading currency symbols from remarks
+  const fixedDate = new Date(2026, 11, 16, 15, 30, 0);
+  assert.equal(
+    suggestFileName("$36.78 Cloud subscription", fixedDate, { locale: "en" }),
+    "Cloud subscription.calc.md"
+  );
+  assert.equal(
+    suggestFileName("$100 + $50", fixedDate, { locale: "en" }),
+    "Calculation-2026-12-16-1530.calc.md"
+  );
+});
+
+test("Compact read-only lock icon, Option+Click/Enter line N insertion, and 2.0x textScale clamping", async () => {
+  const html = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/index.html"), "utf8");
+  const css = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/style.css"), "utf8");
+  const i18nCode = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/i18n.js"), "utf8");
+  const appCode = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/app.js"), "utf8");
+
+  // Static HTML/CSS contracts for compact read-only lock icon
+  assert.ok(html.includes('id="file-readonly-icon"'), "index.html must include #file-readonly-icon");
+  assert.ok(css.includes(".file-readonly-icon"), "style.css must style .file-readonly-icon");
+  assert.ok(
+    css.includes(".app-shell.tier-icon-only .file-readonly-icon:not([hidden])"),
+    "style.css must display .file-readonly-icon in .tier-icon-only"
+  );
+
+  const idMatches = [...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
+  const elements = new Map();
+  const cssProps = new Map();
+  const windowListeners = new Map();
+  let openFileCb = null;
+  let themeChangeCb = null;
+  let rafCount = 0;
+
+  function makeEl(id = "", tag = "div") {
+    const classes = new Set();
+    const attrs = new Map();
+    const listeners = new Map();
+    const el = {
+      id,
+      tagName: tag.toUpperCase(),
+      type: "",
+      hidden: false,
+      value: "",
+      textContent: "",
+      title: "",
+      clientWidth: 280,
+      clientHeight: 400,
+      offsetHeight: 400,
+      scrollWidth: 40,
+      scrollTop: 0,
+      selectionStart: 0,
+      selectionEnd: 0,
+      parentNode: null,
+      children: [],
+      style: {},
+      dataset: {},
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, f) => {
+          if (f === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (f) {
+            classes.add(c);
+          } else {
+            classes.delete(c);
+          }
+        },
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      removeAttribute: (k) => attrs.delete(k),
+      addEventListener: (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      dispatchEvent: (ev) => {
+        const eventObj = {
+          preventDefault() {
+            this.defaultPrevented = true;
+          },
+          stopPropagation() {
+            this.propagationStopped = true;
+          },
+          target: el,
+          ...ev,
+        };
+        let cur = el;
+        while (cur) {
+          for (const fn of cur._listeners.get(eventObj.type) || []) fn(eventObj);
+          if (eventObj.propagationStopped) break;
+          cur = cur.parentNode;
+        }
+        return eventObj;
+      },
+      _listeners: listeners,
+      focus: () => {},
+      setSelectionRange: (s, e) => {
+        el.selectionStart = s;
+        el.selectionEnd = e;
+      },
+      setRangeText: (r, s, e) => {
+        el.value = el.value.slice(0, s) + r + el.value.slice(e);
+        el.selectionStart = s + r.length;
+        el.selectionEnd = s + r.length;
+      },
+      replaceChildren: (frag) => {
+        el.children = frag ? frag.children || [] : [];
+        for (const c of el.children) c.parentNode = el;
+      },
+      appendChild: (c) => {
+        c.parentNode = el;
+        el.children.push(c);
+        return c;
+      },
+      getBoundingClientRect: () => ({ height: 26 }),
+      contains: () => false,
+      closest: (sel) => {
+        let cur = el;
+        while (cur) {
+          if (sel === ".answer-line" && cur.classList.contains("answer-line")) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      get firstElementChild() {
+        return el.children[0] || null;
+      },
+    };
+    return el;
+  }
+
+  for (const id of idMatches) {
+    elements.set(id, makeEl(id));
+  }
+  for (const hid of [
+    "file-pill",
+    "file-dirty-dot",
+    "file-readonly-icon",
+    "file-readonly-tag",
+    "status-banner",
+    "toast-bar",
+    "toast-action",
+    "total-copied-badge",
+    "total-mode-menu",
+    "more-menu",
+  ]) {
+    if (elements.has(hid)) elements.get(hid).hidden = true;
+  }
+
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Map,
+    Set,
+    Array,
+    Object,
+    Promise,
+    Error,
+    Event: class {
+      constructor(type) {
+        this.type = type;
+      }
+    },
+    document: {
+      title: "",
+      readyState: "complete",
+      documentElement: {
+        lang: "en",
+        dataset: { gotooLocale: "en" },
+        style: {
+          setProperty: (k, v) => cssProps.set(k, v),
+        },
+      },
+      visibilityState: "visible",
+      getElementById: (id) => elements.get(id),
+      createDocumentFragment: () => ({
+        children: [],
+        appendChild(c) {
+          this.children.push(c);
+        },
+      }),
+      createElement: (tag) => makeEl("", tag),
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+      execCommand: () => false,
+    },
+    window: null,
+    navigator: { language: "en-US" },
+  };
+
+  sandbox.window = {
+    GotooCalcEngine: engine,
+    innerWidth: 280,
+    requestAnimationFrame: (fn) => {
+      rafCount += 1;
+      fn();
+      return rafCount;
+    },
+    addEventListener: (ev, fn) => {
+      if (!windowListeners.has(ev)) windowListeners.set(ev, []);
+      windowListeners.get(ev).push(fn);
+    },
+    dispatchEvent: (ev) => {
+      for (const fn of windowListeners.get(ev.type) || []) fn(ev);
+    },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    gotoo: {
+      locale: "en",
+      theme: {
+        getCurrent: async () => ({ isDark: false, textScale: 1.5 }),
+        onChange: (cb) => {
+          themeChangeCb = cb;
+        },
+      },
+      storage: { get: async () => null, set: async () => {}, remove: async () => {} },
+      workspace: {
+        getActiveDirectory: async () => ({ path: "/tmp/work", name: "work" }),
+        onSelectionChange: () => {},
+        onOpenFile: (cb) => {
+          openFileCb = cb;
+        },
+        getOpenedFile: async () => null,
+      },
+      clipboard: { writeText: async () => {} },
+      ui: { showStatus: async () => {} },
+    },
+  };
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(i18nCode, sandbox);
+  sandbox.window.GotooCalcI18n = sandbox.GotooCalcI18n;
+  vm.runInNewContext(appCode, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+
+  // 1. textScale 1.5 and 2.0 apply without clamping at 1.35; values > 2.0 clamp to 2.0
+  assert.equal(cssProps.get("--calc-text-scale"), "1.5");
+  const rafBeforeScale = rafCount;
+  themeChangeCb({ isDark: false, textScale: 2.0 });
+  assert.equal(cssProps.get("--calc-text-scale"), "2");
+  assert.ok(rafCount > rafBeforeScale, "applyTheme must schedule row height sync");
+  themeChangeCb({ isDark: false, textScale: 2.75 });
+  assert.equal(cssProps.get("--calc-text-scale"), "2");
+  themeChangeCb({ isDark: false, textScale: 0.5 });
+  assert.equal(cssProps.get("--calc-text-scale"), "0.85");
+
+  // 2. Option+Click and Option+Enter on line 3 insert `line 3`
+  const editor = elements.get("editor");
+  const answerCol = elements.get("answer-col");
+  editor.value = "$100 + $50\n$1.50 coffee\n$36.78 Cloud subscription\n";
+  editor.dispatchEvent({ type: "input" });
+  editor.selectionStart = editor.value.length;
+  editor.selectionEnd = editor.value.length;
+  answerCol.children[2].dispatchEvent({ type: "click", altKey: true });
+  assert.ok(editor.value.endsWith("line 3"), `Expected line 3 insertion on Option+Click, got: ${editor.value}`);
+
+  editor.value += "\n";
+  editor.dispatchEvent({ type: "input" });
+  editor.selectionStart = editor.value.length;
+  editor.selectionEnd = editor.value.length;
+  answerCol.children[2].dispatchEvent({ type: "keydown", key: "Enter", altKey: true });
+  assert.ok(editor.value.endsWith("line 3"), `Expected line 3 insertion on Option+Enter, got: ${editor.value}`);
+
+  // 3. Read-only file at 208px, 220px, and 245px unhides #file-readonly-icon with localized tooltip & aria-label
+  const appEl = elements.get("app");
+  const roIcon = elements.get("file-readonly-icon");
+  const roMd = exportMarkdown("$100 + $50", null, { fileName: "locked.calc.md", locale: "en" });
+  openFileCb({
+    path: "/tmp/work/locked.calc.md",
+    fileName: "locked.calc.md",
+    directory: "/tmp/work",
+    content: roMd,
+    readOnly: true,
+  });
+
+  for (const w of [208, 220, 245]) {
+    appEl.clientWidth = w;
+    sandbox.window.innerWidth = w;
+    sandbox.window.dispatchEvent({ type: "resize" });
+    assert.equal(appEl.classList.contains("tier-icon-only"), true, `Width ${w}px must activate .tier-icon-only`);
+    assert.equal(roIcon.hidden, false, `Width ${w}px must unhide #file-readonly-icon for read-only files`);
+    assert.ok(roIcon.title.toLowerCase().includes("read-only"), `Expected read-only tooltip, got: ${roIcon.title}`);
+    assert.equal(roIcon.getAttribute("aria-label"), "Read-only");
+  }
+
+  // Opening a writable file hides #file-readonly-icon again
+  openFileCb({
+    path: "/tmp/work/editable.calc.md",
+    fileName: "editable.calc.md",
+    directory: "/tmp/work",
+    content: roMd,
+    readOnly: false,
+  });
+  assert.equal(roIcon.hidden, true);
 });

@@ -138,8 +138,29 @@ public final class AppState {
         didSet { rebuildSidebarNodes() }
     }
 
+    public struct ClosedPaneTabSnapshot: Sendable {
+        public let windowTabID: UUID
+        public let paneID: UUID
+        public let item: PaneTabItem
+        public let originalIndex: Int
+    }
+
+    public enum ClosedTabEntry: Sendable {
+        case windowTab(WindowTab)
+        case paneTab(ClosedPaneTabSnapshot)
+    }
+
     public private(set) var tabs: [WindowTab] = []
-    public private(set) var closedTabs: [WindowTab] = []
+    public private(set) var closedTabHistory: [ClosedTabEntry] = []
+    public var closedTabs: [WindowTab] {
+        closedTabHistory.compactMap { entry in
+            if case .windowTab(let tab) = entry { return tab }
+            return nil
+        }
+    }
+    public var hasClosedTabsToReopen: Bool {
+        !closedTabHistory.isEmpty
+    }
     public var activeTabID: UUID? {
         didSet { if activeTabID != oldValue { emit(.activeTab) } }
     }
@@ -317,6 +338,8 @@ public final class AppState {
             }
         }
         TaskQueue.shared.maxConcurrent = max(1, min(6, loaded.maxConcurrentTasks))
+        TaskQueue.shared.uploadBandwidthLimitKBps = max(0, loaded.uploadBandwidthLimitKBps)
+        TaskQueue.shared.downloadBandwidthLimitKBps = max(0, loaded.downloadBandwidthLimitKBps)
         // 同步填充轻量默认根目录，并异步刷新挂载卷与云盘容量避免主线程阻塞
         let startupURL = URL(fileURLWithPath: "/")
         self.cachedPathExists[startupURL.path] = true
@@ -947,7 +970,7 @@ public final class AppState {
         for fav in cachedFinderFavorites {
             paths.insert(URL(fileURLWithPath: fav.path).standardizedFileURL.path)
         }
-        for bm in settings.bookmarks {
+        for bm in settings.bookmarks where !bm.isWebLink {
             paths.insert(bm.path)
         }
         for root in cachedCloudProviderRoots {
@@ -1653,6 +1676,8 @@ public final class AppState {
         settings = sanitized
         SettingsStore.save(settings, to: settingsURL)
         TaskQueue.shared.maxConcurrent = sanitized.maxConcurrentTasks
+        TaskQueue.shared.uploadBandwidthLimitKBps = max(0, sanitized.uploadBandwidthLimitKBps)
+        TaskQueue.shared.downloadBandwidthLimitKBps = max(0, sanitized.downloadBandwidthLimitKBps)
         DesignTokens.configureFonts(
             uiFontFamily: sanitized.uiFontFamily,
             terminalFontFamily: sanitized.terminalFontFamily
@@ -1799,7 +1824,11 @@ public final class AppState {
     @discardableResult
     public func addTab(url: URL? = nil, layout: PaneLayout = .single, activate: Bool = true) -> WindowTab {
         performBatch {
-            let targetURL = url ?? settings.panePath(at: 0, fallback: FileManager.default.homeDirectoryForCurrentUser)
+            let defaultURL =
+                settings.openHomeOnNewTab
+                ? HomeLocationURL.startURL
+                : settings.panePath(at: 0, fallback: FileManager.default.homeDirectoryForCurrentUser)
+            let targetURL = url ?? defaultURL
             var panes: [PaneState] = []
             for idx in 0..<layout.paneCount {
                 let pURL = idx == 0 ? targetURL : settings.panePath(at: idx, fallback: targetURL)
@@ -1866,9 +1895,41 @@ public final class AppState {
 
     private func recordClosedTabSnapshot(_ tab: WindowTab) {
         let copy = clonedTabWithFreshIDs(tab, clearPin: true, preserveHistory: true)
-        closedTabs.append(copy)
-        if closedTabs.count > 20 {
-            closedTabs.removeFirst(closedTabs.count - 20)
+        closedTabHistory.append(.windowTab(copy))
+        trimClosedTabHistoryIfNeeded()
+    }
+
+    private func recordClosedPaneTabSnapshot(_ item: PaneTabItem, windowTabID: UUID, paneID: UUID, originalIndex: Int) {
+        let copy = PaneTabItem(
+            id: UUID(),
+            currentURL: item.currentURL,
+            backStack: item.backStack,
+            forwardStack: item.forwardStack,
+            customTitle: item.customTitle,
+            activeServerID: item.activeServerID,
+            remotePath: item.remotePath,
+            activeCloudAccountID: item.activeCloudAccountID,
+            cloudFolderID: item.cloudFolderID,
+            cloudBreadcrumbs: item.cloudBreadcrumbs,
+            activeArchiveURL: item.activeArchiveURL,
+            archiveInternalPath: item.archiveInternalPath
+        )
+        closedTabHistory.append(
+            .paneTab(
+                ClosedPaneTabSnapshot(
+                    windowTabID: windowTabID,
+                    paneID: paneID,
+                    item: copy,
+                    originalIndex: originalIndex
+                )
+            )
+        )
+        trimClosedTabHistoryIfNeeded()
+    }
+
+    private func trimClosedTabHistoryIfNeeded() {
+        if closedTabHistory.count > 20 {
+            closedTabHistory.removeFirst(closedTabHistory.count - 20)
         }
     }
 
@@ -1892,6 +1953,7 @@ public final class AppState {
                     backStack: preserveHistory ? item.backStack : [],
                     forwardStack: preserveHistory ? item.forwardStack : [],
                     customTitle: item.customTitle,
+                    tintColor: item.tintColor,
                     activeServerID: item.activeServerID,
                     remotePath: item.remotePath,
                     activeCloudAccountID: item.activeCloudAccountID,
@@ -1918,7 +1980,6 @@ public final class AppState {
                 activeArchiveURL: p.activeArchiveURL,
                 archiveInternalPath: p.archiveInternalPath,
                 archiveAllEntries: p.archiveAllEntries,
-                archiveErrorMessage: p.archiveErrorMessage,
                 loadState: p.loadState.sanitizedForCopy,
                 paneTabs: copiedPaneTabs,
                 activePaneTabID: copiedActivePaneTabID
@@ -1930,6 +1991,7 @@ public final class AppState {
         let copiedActivePaneID = idMap[src.activePaneID] ?? copiedPanes.first?.id
         return WindowTab(
             customTitle: src.customTitle,
+            tintColor: src.tintColor,
             isPinned: clearPin ? false : src.isPinned,
             layout: src.layout,
             panes: copiedPanes,
@@ -1941,12 +2003,89 @@ public final class AppState {
 
     @discardableResult
     public func reopenLastClosedTab() -> WindowTab? {
-        guard let restored = closedTabs.popLast() else { return nil }
+        guard let entry = closedTabHistory.popLast() else { return nil }
         return performBatch {
-            tabs.append(restored)
-            activeTabID = restored.id
-            emit(.tabs)
-            return restored
+            switch entry {
+            case .windowTab(let restored):
+                tabs.append(restored)
+                activeTabID = restored.id
+                emit(.tabs)
+                return restored
+            case .paneTab(let snapshot):
+                var targetTIdx: Int?
+                var targetPIdx: Int?
+                var matchedOriginalPane = false
+
+                if let preferredTIdx = tabs.firstIndex(where: { $0.id == snapshot.windowTabID }),
+                    let pIdx = tabs[preferredTIdx].panes.firstIndex(where: { $0.id == snapshot.paneID })
+                {
+                    targetTIdx = preferredTIdx
+                    targetPIdx = pIdx
+                    matchedOriginalPane = true
+                } else {
+                    for tIdx in tabs.indices {
+                        if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == snapshot.paneID }) {
+                            targetTIdx = tIdx
+                            targetPIdx = pIdx
+                            matchedOriginalPane = true
+                            break
+                        }
+                    }
+                }
+
+                if targetTIdx == nil || targetPIdx == nil {
+                    if let activeTIdx = activeTabIndex {
+                        targetTIdx = activeTIdx
+                        targetPIdx =
+                            tabs[activeTIdx].panes.firstIndex(where: { $0.id == tabs[activeTIdx].activePaneID })
+                            ?? (tabs[activeTIdx].panes.isEmpty ? nil : 0)
+                    } else if !tabs.isEmpty {
+                        targetTIdx = 0
+                        targetPIdx = tabs[0].panes.isEmpty ? nil : 0
+                    }
+                }
+
+                guard let tIdx = targetTIdx, let pIdx = targetPIdx else {
+                    let pane = PaneState(
+                        currentURL: snapshot.item.currentURL,
+                        activeServerID: snapshot.item.activeServerID,
+                        remotePath: snapshot.item.remotePath,
+                        activeCloudAccountID: snapshot.item.activeCloudAccountID,
+                        cloudFolderID: snapshot.item.cloudFolderID,
+                        cloudBreadcrumbs: snapshot.item.cloudBreadcrumbs,
+                        activeArchiveURL: snapshot.item.activeArchiveURL,
+                        archiveInternalPath: snapshot.item.archiveInternalPath,
+                        paneTabs: [snapshot.item],
+                        activePaneTabID: snapshot.item.id
+                    )
+                    let tab = WindowTab(panes: [pane], activePaneID: pane.id)
+                    tabs.append(tab)
+                    activeTabID = tab.id
+                    emit(.tabs)
+                    return tab
+                }
+
+                let insertionIndex =
+                    matchedOriginalPane
+                    ? min(max(0, snapshot.originalIndex), tabs[tIdx].panes[pIdx].paneTabs.count)
+                    : tabs[tIdx].panes[pIdx].paneTabs.count
+                tabs[tIdx].panes[pIdx].paneTabs.insert(snapshot.item, at: insertionIndex)
+                tabs[tIdx].panes[pIdx].activePaneTabID = snapshot.item.id
+                tabs[tIdx].panes[pIdx].resetSearchState()
+                tabs[tIdx].panes[pIdx].entries = []
+                tabs[tIdx].panes[pIdx].selection = []
+                tabs[tIdx].panes[pIdx].resolvedSelectedEntries = []
+                tabs[tIdx].panes[pIdx].loadState = .idle
+                tabs[tIdx].activePaneID = tabs[tIdx].panes[pIdx].id
+                activeTabID = tabs[tIdx].id
+                let updated = tabs[tIdx].panes[pIdx]
+                if updated.activeServerID == nil && updated.activeCloudAccountID == nil && updated.currentURL.isFileURL {
+                    settings.setPanePath(updated.currentURL.path, at: pIdx)
+                    sharedParent?.settings.setPanePath(updated.currentURL.path, at: pIdx)
+                }
+                emit(.tabs)
+                return tabs[tIdx]
+            }
         }
     }
 
@@ -2069,10 +2208,12 @@ public final class AppState {
         for tIdx in tabs.indices {
             if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
                 let sourcePane = tabs[tIdx].panes[pIdx]
-                let targetURL = url ?? sourcePane.currentURL
+                let targetURL = url ?? (settings.openHomeOnNewTab ? HomeLocationURL.startURL : sourcePane.currentURL)
                 let newItem: PaneTabItem
                 if let url {
                     newItem = PaneTabItem(currentURL: url)
+                } else if settings.openHomeOnNewTab {
+                    newItem = PaneTabItem(currentURL: HomeLocationURL.startURL)
                 } else {
                     newItem = PaneTabItem(
                         currentURL: targetURL,
@@ -2134,12 +2275,14 @@ public final class AppState {
         for tIdx in tabs.indices {
             if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
                 guard tabs[tIdx].panes[pIdx].paneTabs.count > 1,
-                    let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID })
+                    let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID }),
+                    !tabs[tIdx].panes[pIdx].paneTabs[itemIdx].isProtected
                 else {
                     return false
                 }
                 let wasActive = tabs[tIdx].panes[pIdx].activePaneTabID == paneTabID
-                tabs[tIdx].panes[pIdx].paneTabs.remove(at: itemIdx)
+                let removed = tabs[tIdx].panes[pIdx].paneTabs.remove(at: itemIdx)
+                recordClosedPaneTabSnapshot(removed, windowTabID: tabs[tIdx].id, paneID: paneID, originalIndex: itemIdx)
                 if wasActive {
                     let nextIdx = min(itemIdx, tabs[tIdx].panes[pIdx].paneTabs.count - 1)
                     tabs[tIdx].panes[pIdx].activePaneTabID = tabs[tIdx].panes[pIdx].paneTabs[nextIdx].id
@@ -2160,14 +2303,19 @@ public final class AppState {
     public func closeOtherPaneTabs(keeping paneTabID: UUID, inPane paneID: UUID) -> Bool {
         for tIdx in tabs.indices {
             if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
-                guard tabs[tIdx].panes[pIdx].paneTabs.count > 1,
-                    let target = tabs[tIdx].panes[pIdx].paneTabs.first(where: { $0.id == paneTabID })
+                let existing = tabs[tIdx].panes[pIdx].paneTabs
+                guard existing.count > 1,
+                    existing.contains(where: { $0.id == paneTabID })
                 else {
                     return false
                 }
-                let changedActive = tabs[tIdx].panes[pIdx].activePaneTabID != paneTabID
-                tabs[tIdx].panes[pIdx].paneTabs = [target]
-                tabs[tIdx].panes[pIdx].activePaneTabID = target.id
+                let kept = existing.filter { $0.id == paneTabID || $0.isProtected }
+                guard kept.count < existing.count else { return false }
+                let oldActiveID = tabs[tIdx].panes[pIdx].activePaneTabID
+                tabs[tIdx].panes[pIdx].paneTabs = kept
+                let nextActiveID = kept.contains(where: { $0.id == oldActiveID }) ? oldActiveID : paneTabID
+                let changedActive = nextActiveID != oldActiveID
+                tabs[tIdx].panes[pIdx].activePaneTabID = nextActiveID
                 if changedActive {
                     tabs[tIdx].panes[pIdx].resetSearchState()
                     tabs[tIdx].panes[pIdx].entries = []
@@ -2183,13 +2331,124 @@ public final class AppState {
     }
 
     @discardableResult
+    public func closePaneTabsToRight(of paneTabID: UUID, inPane paneID: UUID) -> Bool {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                let existing = tabs[tIdx].panes[pIdx].paneTabs
+                guard let idx = existing.firstIndex(where: { $0.id == paneTabID }) else {
+                    return false
+                }
+                var kept: [PaneTabItem] = []
+                for (i, item) in existing.enumerated() {
+                    if i <= idx || item.isProtected {
+                        kept.append(item)
+                    }
+                }
+                guard kept.count < existing.count else { return false }
+                let oldActiveID = tabs[tIdx].panes[pIdx].activePaneTabID
+                tabs[tIdx].panes[pIdx].paneTabs = kept
+                let nextActiveID = kept.contains(where: { $0.id == oldActiveID }) ? oldActiveID : (kept.last?.id ?? paneTabID)
+                let changedActive = nextActiveID != oldActiveID
+                tabs[tIdx].panes[pIdx].activePaneTabID = nextActiveID
+                if changedActive {
+                    tabs[tIdx].panes[pIdx].resetSearchState()
+                    tabs[tIdx].panes[pIdx].entries = []
+                    tabs[tIdx].panes[pIdx].selection = []
+                    tabs[tIdx].panes[pIdx].resolvedSelectedEntries = []
+                    tabs[tIdx].panes[pIdx].loadState = .idle
+                }
+                emit(.tabs)
+                return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func togglePinPaneTab(id paneTabID: UUID, inPane paneID: UUID) -> Bool {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                guard let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID }) else {
+                    return false
+                }
+                var item = tabs[tIdx].panes[pIdx].paneTabs.remove(at: itemIdx)
+                item.isPinned.toggle()
+                let pinnedCount = tabs[tIdx].panes[pIdx].paneTabs.prefix(while: \.isPinned).count
+                tabs[tIdx].panes[pIdx].paneTabs.insert(item, at: pinnedCount)
+                emit(.tabs)
+                return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func toggleLockPaneTab(id paneTabID: UUID, inPane paneID: UUID) -> Bool {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                guard let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID }) else {
+                    return false
+                }
+                tabs[tIdx].panes[pIdx].paneTabs[itemIdx].isLocked.toggle()
+                emit(.tabs)
+                return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func duplicatePaneTab(id paneTabID: UUID, inPane paneID: UUID, activate: Bool = true) -> PaneTabItem? {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                guard let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID }) else {
+                    return nil
+                }
+                let src = tabs[tIdx].panes[pIdx].paneTabs[itemIdx]
+                let dup = PaneTabItem(
+                    currentURL: src.currentURL,
+                    backStack: [],
+                    forwardStack: [],
+                    customTitle: src.customTitle,
+                    activeServerID: src.activeServerID,
+                    remotePath: src.remotePath,
+                    activeCloudAccountID: src.activeCloudAccountID,
+                    cloudFolderID: src.cloudFolderID,
+                    cloudBreadcrumbs: src.cloudBreadcrumbs,
+                    activeArchiveURL: src.activeArchiveURL,
+                    archiveInternalPath: src.archiveInternalPath,
+                    isPinned: false,
+                    isLocked: false
+                )
+                let pinnedCount = tabs[tIdx].panes[pIdx].paneTabs.prefix(while: \.isPinned).count
+                let insertIdx = min(max(itemIdx + 1, pinnedCount), tabs[tIdx].panes[pIdx].paneTabs.count)
+                tabs[tIdx].panes[pIdx].paneTabs.insert(dup, at: insertIdx)
+                if activate {
+                    tabs[tIdx].panes[pIdx].activePaneTabID = dup.id
+                    tabs[tIdx].panes[pIdx].resetSearchState()
+                    tabs[tIdx].panes[pIdx].entries = []
+                    tabs[tIdx].panes[pIdx].selection = []
+                    tabs[tIdx].panes[pIdx].resolvedSelectedEntries = []
+                    tabs[tIdx].panes[pIdx].loadState = .idle
+                }
+                emit(.tabs)
+                return dup
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
     public func movePaneTab(from sourceIndex: Int, to destinationIndex: Int, inPane paneID: UUID) -> Bool {
         for tIdx in tabs.indices {
             if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
-                let count = tabs[tIdx].panes[pIdx].paneTabs.count
+                let paneTabs = tabs[tIdx].panes[pIdx].paneTabs
+                let count = paneTabs.count
                 guard sourceIndex != destinationIndex,
                     sourceIndex >= 0, sourceIndex < count,
-                    destinationIndex >= 0, destinationIndex < count
+                    destinationIndex >= 0, destinationIndex < count,
+                    let allowedRange = PaneTabStripView.allowedMoveRange(forIndex: sourceIndex, in: paneTabs),
+                    allowedRange.contains(destinationIndex)
                 else {
                     return false
                 }
@@ -2200,6 +2459,242 @@ public final class AppState {
             }
         }
         return false
+    }
+
+    @discardableResult
+    public func selectNextPaneTab(inPane paneID: UUID? = nil) -> Bool {
+        cyclePaneTab(inPane: paneID, step: 1)
+    }
+
+    @discardableResult
+    public func selectPreviousPaneTab(inPane paneID: UUID? = nil) -> Bool {
+        cyclePaneTab(inPane: paneID, step: -1)
+    }
+
+    private func cyclePaneTab(inPane paneID: UUID?, step: Int) -> Bool {
+        guard let targetPaneID = paneID ?? activePane?.id else { return false }
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == targetPaneID }) {
+                let paneTabs = tabs[tIdx].panes[pIdx].paneTabs
+                guard paneTabs.count > 1 else { return false }
+                let curIdx = paneTabs.firstIndex(where: { $0.id == tabs[tIdx].panes[pIdx].activePaneTabID }) ?? 0
+                let nextIdx = (curIdx + step + paneTabs.count) % paneTabs.count
+                return selectPaneTab(id: paneTabs[nextIdx].id, inPane: targetPaneID)
+            }
+        }
+        return false
+    }
+
+    public func renameTab(id: UUID, title: String?) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let normalized = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved: String? = (normalized?.isEmpty == false) ? normalized : nil
+        guard tabs[idx].customTitle != resolved else { return }
+        tabs[idx].customTitle = resolved
+        emit(.tabs)
+    }
+
+    public func setTabTint(id: UUID, tintColor: TabTintColor?) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        guard tabs[idx].tintColor != tintColor else { return }
+        tabs[idx].tintColor = tintColor
+        emit(.tabs)
+    }
+
+    @discardableResult
+    public func renamePaneTab(id paneTabID: UUID, inPane paneID: UUID, title: String?) -> Bool {
+        let normalized = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved: String? = (normalized?.isEmpty == false) ? normalized : nil
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }),
+                let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID })
+            {
+                guard tabs[tIdx].panes[pIdx].paneTabs[itemIdx].customTitle != resolved else { return true }
+                tabs[tIdx].panes[pIdx].paneTabs[itemIdx].customTitle = resolved
+                emit(.tabs)
+                return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func setPaneTabTint(id paneTabID: UUID, inPane paneID: UUID, tintColor: TabTintColor?) -> Bool {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }),
+                let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID })
+            {
+                guard tabs[tIdx].panes[pIdx].paneTabs[itemIdx].tintColor != tintColor else { return true }
+                tabs[tIdx].panes[pIdx].paneTabs[itemIdx].tintColor = tintColor
+                emit(.tabs)
+                return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func transferPaneTab(
+        id paneTabID: UUID,
+        fromPane sourcePaneID: UUID,
+        toPane targetPaneID: UUID,
+        at insertionIndex: Int? = nil,
+        activate: Bool = true
+    ) -> Bool {
+        if sourcePaneID == targetPaneID {
+            for tIdx in tabs.indices {
+                if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == sourcePaneID }) {
+                    guard let fromIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID }) else {
+                        return false
+                    }
+                    let rawTarget = insertionIndex ?? (tabs[tIdx].panes[pIdx].paneTabs.count - 1)
+                    let adjusted = rawTarget > fromIdx ? rawTarget - 1 : rawTarget
+                    let clamped = min(max(0, adjusted), max(0, tabs[tIdx].panes[pIdx].paneTabs.count - 1))
+                    return movePaneTab(from: fromIdx, to: clamped, inPane: sourcePaneID)
+                }
+            }
+            return false
+        }
+
+        return performBatch {
+            guard findPaneLocation(paneID: targetPaneID) != nil,
+                let extracted = extractPaneTab(id: paneTabID, fromPane: sourcePaneID, allowClosingPane: true)
+            else {
+                return false
+            }
+            return insertPaneTab(extracted.tab, intoPane: targetPaneID, at: insertionIndex, activate: activate)
+        }
+    }
+
+    @discardableResult
+    public func extractPaneTab(
+        id paneTabID: UUID,
+        fromPane paneID: UUID,
+        allowClosingPane: Bool = true
+    ) -> (tab: PaneTabItem, viewMode: ViewMode)? {
+        guard let loc = findPaneLocation(paneID: paneID) else { return nil }
+        let tIdx = loc.tabIndex
+        let pIdx = loc.paneIndex
+        guard let itemIdx = tabs[tIdx].panes[pIdx].paneTabs.firstIndex(where: { $0.id == paneTabID }) else {
+            return nil
+        }
+        let item = tabs[tIdx].panes[pIdx].paneTabs[itemIdx]
+        let viewMode = tabs[tIdx].panes[pIdx].viewMode
+
+        if tabs[tIdx].panes[pIdx].paneTabs.count > 1 {
+            return performBatch {
+                let wasActive = tabs[tIdx].panes[pIdx].activePaneTabID == paneTabID
+                tabs[tIdx].panes[pIdx].paneTabs.remove(at: itemIdx)
+                if wasActive {
+                    let nextIdx = min(itemIdx, tabs[tIdx].panes[pIdx].paneTabs.count - 1)
+                    tabs[tIdx].panes[pIdx].activePaneTabID = tabs[tIdx].panes[pIdx].paneTabs[nextIdx].id
+                    tabs[tIdx].panes[pIdx].resetSearchState()
+                    tabs[tIdx].panes[pIdx].entries = []
+                    tabs[tIdx].panes[pIdx].selection = []
+                    tabs[tIdx].panes[pIdx].resolvedSelectedEntries = []
+                    tabs[tIdx].panes[pIdx].loadState = .idle
+                }
+                emit(.tabs)
+                return (item, viewMode)
+            }
+        }
+
+        guard allowClosingPane else { return nil }
+        let sourceWindowTabID = tabs[tIdx].id
+        if tabs[tIdx].visiblePaneCount > 1 {
+            guard closePane(id: paneID, inTab: sourceWindowTabID) else { return nil }
+            return (item, viewMode)
+        }
+        if tabs.count > 1 {
+            guard extractTab(id: sourceWindowTabID) != nil else { return nil }
+            return (item, viewMode)
+        }
+        return nil
+    }
+
+    @discardableResult
+    public func insertPaneTab(
+        _ item: PaneTabItem,
+        intoPane targetPaneID: UUID,
+        at insertionIndex: Int? = nil,
+        activate: Bool = true
+    ) -> Bool {
+        guard let loc = findPaneLocation(paneID: targetPaneID) else { return false }
+        let tIdx = loc.tabIndex
+        let pIdx = loc.paneIndex
+        return performBatch {
+            var normalized = item
+            if tabs[tIdx].panes[pIdx].paneTabs.contains(where: { $0.id == normalized.id }) {
+                normalized = PaneTabItem(
+                    currentURL: item.currentURL,
+                    backStack: item.backStack,
+                    forwardStack: item.forwardStack,
+                    customTitle: item.customTitle,
+                    tintColor: item.tintColor,
+                    activeServerID: item.activeServerID,
+                    remotePath: item.remotePath,
+                    activeCloudAccountID: item.activeCloudAccountID,
+                    cloudFolderID: item.cloudFolderID,
+                    cloudBreadcrumbs: item.cloudBreadcrumbs,
+                    activeArchiveURL: item.activeArchiveURL,
+                    archiveInternalPath: item.archiveInternalPath,
+                    isPinned: item.isPinned,
+                    isLocked: item.isLocked
+                )
+            }
+            let pinnedCount = tabs[tIdx].panes[pIdx].paneTabs.prefix(while: \.isPinned).count
+            let minIdx = normalized.isPinned ? 0 : pinnedCount
+            let maxIdx = normalized.isPinned ? pinnedCount : tabs[tIdx].panes[pIdx].paneTabs.count
+            let targetIndex: Int
+            if let insertionIndex {
+                targetIndex = min(max(insertionIndex, minIdx), max(minIdx, maxIdx))
+            } else {
+                targetIndex = maxIdx
+            }
+            tabs[tIdx].panes[pIdx].paneTabs.insert(normalized, at: targetIndex)
+            if activate {
+                tabs[tIdx].panes[pIdx].activePaneTabID = normalized.id
+                tabs[tIdx].panes[pIdx].resetSearchState()
+                tabs[tIdx].panes[pIdx].entries = []
+                tabs[tIdx].panes[pIdx].selection = []
+                tabs[tIdx].panes[pIdx].resolvedSelectedEntries = []
+                tabs[tIdx].panes[pIdx].loadState = .idle
+                let updated = tabs[tIdx].panes[pIdx]
+                if updated.activeServerID == nil && updated.activeCloudAccountID == nil && updated.currentURL.isFileURL {
+                    settings.setPanePath(updated.currentURL.path, at: pIdx)
+                    sharedParent?.settings.setPanePath(updated.currentURL.path, at: pIdx)
+                }
+            }
+            emit(.tabs)
+            return true
+        }
+    }
+
+    public func makeWindowTab(from paneTab: PaneTabItem, viewMode: ViewMode? = nil) -> WindowTab {
+        var pane = PaneState(
+            currentURL: paneTab.currentURL,
+            viewMode: viewMode ?? settings.defaultViewMode,
+            paneTabs: [paneTab],
+            activePaneTabID: paneTab.id
+        )
+        pane.loadState = .idle
+        return WindowTab(
+            customTitle: paneTab.customTitle,
+            tintColor: paneTab.tintColor,
+            isPinned: false,
+            layout: .single,
+            panes: [pane],
+            activePaneID: pane.id
+        )
+    }
+
+    private func findPaneLocation(paneID: UUID) -> (tabIndex: Int, paneIndex: Int)? {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                return (tIdx, pIdx)
+            }
+        }
+        return nil
     }
 
     /// 切换多窗格布局：保留已有各格的独立目录路径，新增格位从记住的 lastPanePaths 初始化！
@@ -2655,21 +3150,118 @@ public final class AppState {
 
     // MARK: - 书签 / 工作区 / 标签页组 / 暂存架
 
-    public func addBookmark(url: URL) {
+    public func addBookmark(url: URL, collectionID: UUID? = nil) {
         if let sharedParent {
-            sharedParent.addBookmark(url: url)
+            sharedParent.addBookmark(url: url, collectionID: collectionID)
             return
         }
+        if LinkMetadataService.isSupportedWebURL(url) {
+            let abs = url.absoluteString
+            guard !settings.bookmarks.contains(where: { $0.isWebLink && ($0.webURL == abs || $0.path == abs) }) else {
+                setStatus(
+                    String(
+                        format: GotooL10n.text("bookmark.status.alreadyExists", defaultValue: "Bookmark already exists: %@"),
+                        url.host ?? abs
+                    ),
+                    severity: .info
+                )
+                return
+            }
+            let fallbackMeta = LinkMetadataService.fallbackMetadata(for: url)
+            let bm = SavedBookmark(
+                title: fallbackMeta.displayTitle,
+                path: abs,
+                iconName: "globe",
+                kind: .webLink,
+                webURL: abs,
+                collectionID: collectionID,
+                linkMetadata: fallbackMeta
+            )
+            updateSettings { $0.bookmarks.append(bm) }
+            rebuildSidebarNodes()
+            setStatus(
+                String(
+                    format: GotooL10n.text("bookmark.status.added", defaultValue: "Added bookmark: %@"),
+                    bm.displayTitle
+                ),
+                severity: .success
+            )
+            enrichWebLinkMetadataAsync(for: url)
+            return
+        }
+
         let path = url.standardizedFileURL.path
-        guard !settings.bookmarks.contains(where: { $0.path == path }) else {
+        guard !settings.bookmarks.contains(where: { !$0.isWebLink && $0.path == path }) else {
             setStatus("书签中已存在：\(url.lastPathComponent)", severity: .info)
             return
         }
-        let bm = SavedBookmark(title: url.lastPathComponent.isEmpty ? path : url.lastPathComponent, path: path)
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
+        let isFolder = exists ? isDir.boolValue : url.hasDirectoryPath
+        let bm = SavedBookmark(
+            title: url.lastPathComponent.isEmpty ? path : url.lastPathComponent,
+            path: path,
+            iconName: isFolder ? "bookmark.fill" : "doc.fill",
+            kind: isFolder ? .localFolder : .localFile,
+            collectionID: collectionID
+        )
         updateSettings { $0.bookmarks.append(bm) }
         rebuildSidebarNodes()
         refreshPathAvailabilityAsync(force: true)
         setStatus("已添加书签：\(bm.title)", severity: .success)
+    }
+
+    public func toggleBookmarkStar(id: UUID) {
+        if let sharedParent {
+            sharedParent.toggleBookmarkStar(id: id)
+            return
+        }
+        updateSettings { s in
+            guard let idx = s.bookmarks.firstIndex(where: { $0.id == id }) else { return }
+            s.bookmarks[idx].isStarred.toggle()
+        }
+        rebuildSidebarNodes()
+    }
+
+    public func setBookmarkTags(id: UUID, tags: [String]) {
+        if let sharedParent {
+            sharedParent.setBookmarkTags(id: id, tags: tags)
+            return
+        }
+        let cleaned = tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        updateSettings { s in
+            guard let idx = s.bookmarks.firstIndex(where: { $0.id == id }) else { return }
+            s.bookmarks[idx].tags = cleaned
+        }
+        rebuildSidebarNodes()
+    }
+
+    @discardableResult
+    public func createBookmarkCollection(name: String, iconName: String = BookmarkCollection.defaultIconName) -> BookmarkCollection {
+        if let sharedParent {
+            return sharedParent.createBookmarkCollection(name: name, iconName: iconName)
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let collection = BookmarkCollection(
+            name: trimmed.isEmpty ? GotooL10n.text("bookmark.collection.untitled", defaultValue: "Untitled Collection") : trimmed,
+            iconName: iconName
+        )
+        updateSettings { $0.bookmarkCollections.append(collection) }
+        return collection
+    }
+
+    public func deleteBookmarkCollection(id: UUID) {
+        if let sharedParent {
+            sharedParent.deleteBookmarkCollection(id: id)
+            return
+        }
+        updateSettings { s in
+            s.bookmarkCollections.removeAll { $0.id == id }
+            for idx in s.bookmarks.indices where s.bookmarks[idx].collectionID == id {
+                s.bookmarks[idx].collectionID = nil
+            }
+        }
+        rebuildSidebarNodes()
     }
 
     public func removeBookmark(id: UUID) {
@@ -2680,6 +3272,207 @@ public final class AppState {
         updateSettings { $0.bookmarks.removeAll { $0.id == id } }
         pruneCachedPathExists()
         rebuildSidebarNodes()
+    }
+
+    // MARK: - 项目集线器 (Project Hubs)
+
+    public func projectHub(id: UUID) -> ProjectHub? {
+        settings.projectHubs.first(where: { $0.id == id })
+    }
+
+    @discardableResult
+    public func createProjectHub(name: String, iconName: String = ProjectHub.defaultIconName) -> ProjectHub {
+        if let sharedParent {
+            return sharedParent.createProjectHub(name: name, iconName: iconName)
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hub = ProjectHub(
+            name: trimmed.isEmpty ? GotooL10n.text("hub.defaultTitle", defaultValue: "Project Hub") : trimmed,
+            iconName: iconName
+        )
+        updateSettings { $0.projectHubs.append(hub) }
+        rebuildSidebarNodes()
+        setStatus(
+            String(
+                format: GotooL10n.text("hub.status.created", defaultValue: "Created project hub: %@"),
+                hub.name
+            ),
+            severity: .success
+        )
+        return hub
+    }
+
+    public func renameProjectHub(id: UUID, name: String, iconName: String? = nil) {
+        if let sharedParent {
+            sharedParent.renameProjectHub(id: id, name: name, iconName: iconName)
+            return
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        updateSettings { s in
+            guard let idx = s.projectHubs.firstIndex(where: { $0.id == id }) else { return }
+            s.projectHubs[idx].name = trimmed
+            if let iconName, !iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                s.projectHubs[idx].iconName = iconName
+            }
+            s.projectHubs[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+    }
+
+    public func deleteProjectHub(id: UUID) {
+        if let sharedParent {
+            sharedParent.deleteProjectHub(id: id)
+            return
+        }
+        updateSettings { s in
+            s.projectHubs.removeAll { $0.id == id }
+            for idx in s.workspaces.indices where s.workspaces[idx].linkedHubID == id {
+                s.workspaces[idx].linkedHubID = nil
+            }
+            for idx in s.bookmarks.indices where s.bookmarks[idx].linkedHubID == id {
+                s.bookmarks[idx].linkedHubID = nil
+            }
+        }
+        rebuildSidebarNodes()
+    }
+
+    @discardableResult
+    public func pinURLs(_ urls: [URL], toHub hubID: UUID) -> [ProjectHubItem] {
+        if let sharedParent {
+            return sharedParent.pinURLs(urls, toHub: hubID)
+        }
+        guard !urls.isEmpty,
+            let hubIndex = settings.projectHubs.firstIndex(where: { $0.id == hubID })
+        else {
+            return []
+        }
+        var existingTargets = Set(settings.projectHubs[hubIndex].items.map(\.target))
+        var added: [ProjectHubItem] = []
+        var webURLsToEnrich: [URL] = []
+
+        for url in urls {
+            guard let item = ProjectHubItem.from(url: url) else { continue }
+            guard existingTargets.insert(item.target).inserted else { continue }
+            added.append(item)
+            if item.kind == .webLink {
+                webURLsToEnrich.append(url)
+            }
+        }
+
+        guard !added.isEmpty else {
+            setStatus(
+                GotooL10n.text("hub.status.alreadyPinned", defaultValue: "Item is already pinned in this project hub"),
+                severity: .info
+            )
+            return []
+        }
+
+        updateSettings { s in
+            guard let idx = s.projectHubs.firstIndex(where: { $0.id == hubID }) else { return }
+            s.projectHubs[idx].items.append(contentsOf: added)
+            s.projectHubs[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+        let hubName = settings.projectHubs.first(where: { $0.id == hubID })?.name ?? GotooL10n.text("hub.defaultTitle", defaultValue: "Project Hub")
+        setStatus(
+            String(
+                format: GotooL10n.text("hub.status.pinnedCount", defaultValue: "Pinned %d item(s) to %@"),
+                added.count,
+                hubName
+            ),
+            severity: .success
+        )
+        for webURL in webURLsToEnrich {
+            enrichWebLinkMetadataAsync(for: webURL)
+        }
+        return added
+    }
+
+    public func removeItem(itemID: UUID, fromHub hubID: UUID) {
+        if let sharedParent {
+            sharedParent.removeItem(itemID: itemID, fromHub: hubID)
+            return
+        }
+        updateSettings { s in
+            guard let idx = s.projectHubs.firstIndex(where: { $0.id == hubID }) else { return }
+            s.projectHubs[idx].items.removeAll { $0.id == itemID }
+            s.projectHubs[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+    }
+
+    public func toggleStar(itemID: UUID, inHub hubID: UUID) {
+        if let sharedParent {
+            sharedParent.toggleStar(itemID: itemID, inHub: hubID)
+            return
+        }
+        updateSettings { s in
+            guard let hubIdx = s.projectHubs.firstIndex(where: { $0.id == hubID }),
+                let itemIdx = s.projectHubs[hubIdx].items.firstIndex(where: { $0.id == itemID })
+            else { return }
+            s.projectHubs[hubIdx].items[itemIdx].isStarred.toggle()
+            s.projectHubs[hubIdx].updatedAt = Date()
+        }
+    }
+
+    public func linkHub(_ hubID: UUID?, toWorkspace workspaceID: UUID) {
+        if let sharedParent {
+            sharedParent.linkHub(hubID, toWorkspace: workspaceID)
+            return
+        }
+        updateSettings { s in
+            guard let idx = s.workspaces.firstIndex(where: { $0.id == workspaceID }) else { return }
+            s.workspaces[idx].linkedHubID = hubID
+            s.workspaces[idx].updatedAt = Date()
+        }
+    }
+
+    public func updateLinkMetadata(_ metadata: WebLinkMetadata, forWebURL urlString: String) {
+        if let sharedParent {
+            sharedParent.updateLinkMetadata(metadata, forWebURL: urlString)
+            return
+        }
+        var didChange = false
+        updateSettings { s in
+            for hIdx in s.projectHubs.indices {
+                for iIdx in s.projectHubs[hIdx].items.indices {
+                    if s.projectHubs[hIdx].items[iIdx].kind == .webLink
+                        && s.projectHubs[hIdx].items[iIdx].target == urlString
+                    {
+                        s.projectHubs[hIdx].items[iIdx].linkMetadata = metadata
+                        if let title = metadata.title, !title.isEmpty {
+                            s.projectHubs[hIdx].items[iIdx].title = title
+                        }
+                        didChange = true
+                    }
+                }
+            }
+            for bIdx in s.bookmarks.indices {
+                if s.bookmarks[bIdx].isWebLink
+                    && (s.bookmarks[bIdx].webURL == urlString || s.bookmarks[bIdx].path == urlString)
+                {
+                    s.bookmarks[bIdx].linkMetadata = metadata
+                    if let title = metadata.title, !title.isEmpty {
+                        s.bookmarks[bIdx].title = title
+                    }
+                    didChange = true
+                }
+            }
+        }
+        if didChange {
+            rebuildSidebarNodes()
+        }
+    }
+
+    private func enrichWebLinkMetadataAsync(for url: URL) {
+        let targetString = url.absoluteString
+        Task { [weak self] in
+            let metadata = await LinkMetadataService.shared.fetchMetadata(for: url)
+            await MainActor.run {
+                self?.updateLinkMetadata(metadata, forWebURL: targetString)
+            }
+        }
     }
 
     // MARK: - 智能文件夹 (Smart Folders)
@@ -2784,20 +3577,25 @@ public final class AppState {
         tabs.map { tab -> SavedWorkspaceTab in
             let activePanes = tab.visiblePanes
             let activeIdx = activePanes.firstIndex(where: { $0.id == tab.activePaneID }) ?? 0
-            let hasMultiPaneTabs = activePanes.contains { $0.paneTabs.count > 1 }
+            let shouldSavePaneTabs = activePanes.contains { pane in
+                pane.paneTabs.count > 1 || pane.paneTabs.contains(where: \.isProtected)
+            }
             let savedPaneTabs: [[SavedPaneTab]]? =
-                hasMultiPaneTabs
+                shouldSavePaneTabs
                 ? activePanes.map { pane in
                     pane.paneTabs.map { item in
                         SavedPaneTab(
                             path: item.currentURL.isFileURL ? item.currentURL.path : item.currentURL.absoluteString,
-                            customTitle: item.customTitle
+                            customTitle: item.customTitle,
+                            tintColor: item.tintColor,
+                            isPinned: item.isPinned,
+                            isLocked: item.isLocked
                         )
                     }
                 }
                 : nil
             let activePaneTabIndices: [Int]? =
-                hasMultiPaneTabs
+                shouldSavePaneTabs
                 ? activePanes.map { pane in
                     pane.paneTabs.firstIndex(where: { $0.id == pane.activePaneTabID }) ?? 0
                 }
@@ -2806,6 +3604,7 @@ public final class AppState {
                 layout: tab.effectiveSplitTree.matchingPresetLayout() ?? tab.layout,
                 panePaths: activePanes.map { $0.currentURL.isFileURL ? $0.currentURL.path : $0.currentURL.absoluteString },
                 customTitle: tab.customTitle,
+                tintColor: tab.tintColor,
                 viewModes: activePanes.map(\.viewMode),
                 isPinned: tab.isPinned,
                 syncBrowsing: tab.syncBrowsing,
@@ -2990,6 +3789,7 @@ public final class AppState {
             }
             if cur.panePaths.map(normalizedPath) != sav.panePaths.map(normalizedPath)
                 || cur.customTitle != sav.customTitle
+                || cur.tintColor != sav.tintColor
                 || cur.paneTabs != sav.paneTabs
                 || cur.activePaneTabIndices != sav.activePaneTabIndices
             {
@@ -3096,14 +3896,23 @@ public final class AppState {
             return PaneTabItem(
                 currentURL: cloudURL,
                 customTitle: saved.customTitle,
+                tintColor: saved.tintColor,
                 activeCloudAccountID: parsed.accountID,
                 cloudFolderID: parsed.remoteID,
-                cloudBreadcrumbs: breadcrumbs
+                cloudBreadcrumbs: breadcrumbs,
+                isPinned: saved.isPinned,
+                isLocked: saved.isLocked
             )
         }
         let url = URL(fileURLWithPath: saved.path)
         let resolvedURL = FileManager.default.fileExists(atPath: url.path) ? url : home
-        return PaneTabItem(currentURL: resolvedURL, customTitle: saved.customTitle)
+        return PaneTabItem(
+            currentURL: resolvedURL,
+            customTitle: saved.customTitle,
+            tintColor: saved.tintColor,
+            isPinned: saved.isPinned,
+            isLocked: saved.isLocked
+        )
     }
 
     private func restoreTabs(from saved: [SavedWorkspaceTab], activeTabIndex: Int = 0) {
@@ -3140,6 +3949,7 @@ public final class AppState {
                 restored.append(
                     WindowTab(
                         customTitle: item.customTitle,
+                        tintColor: item.tintColor,
                         isPinned: item.isPinned,
                         layout: item.layout,
                         panes: panes,
@@ -3464,6 +4274,122 @@ public final class AppState {
         emit(.tabs)
     }
 
+    @discardableResult
+    public func importServers(
+        _ candidates: [ImportedServerCandidate],
+        duplicatePolicy: BookmarkDuplicatePolicy,
+        savePasswords: Bool,
+        targetGroupPrefix: [String] = []
+    ) -> BookmarkImportPlanResult {
+        if let sharedParent {
+            return sharedParent.importServers(
+                candidates,
+                duplicatePolicy: duplicatePolicy,
+                savePasswords: savePasswords,
+                targetGroupPrefix: targetGroupPrefix
+            )
+        }
+        let plan = ServerBookmarkImporter.applyImport(
+            existing: settings.savedServers,
+            candidates: candidates,
+            policy: duplicatePolicy,
+            savePasswords: savePasswords,
+            targetGroupPrefix: targetGroupPrefix
+        )
+        let previousWebDAV = settings.savedServers.filter { $0.kind == .webdav }
+        updateSettings { s in
+            s.savedServers = plan.mergedServers
+        }
+        for srv in previousWebDAV {
+            NetworkService.invalidateWebDAVSessions(for: srv)
+        }
+        if savePasswords {
+            for item in plan.passwordsToSave where !item.password.isEmpty {
+                KeychainHelper.savePassword(item.password, account: item.serverID.uuidString)
+            }
+        }
+        rebuildSidebarNodes()
+        emit(.tabs)
+        return plan
+    }
+
+    public static func buildGroupedServerSidebarNodes(
+        items: [(server: ServerConnectionConfig, node: SidebarNode)]
+    ) -> [SidebarNode] {
+        final class GroupBucket {
+            let name: String
+            let path: [String]
+            var subGroups: [String: GroupBucket] = [:]
+            var servers: [SidebarNode] = []
+
+            init(name: String, path: [String]) {
+                self.name = name
+                self.path = path
+            }
+
+            func totalServerCount() -> Int {
+                servers.count + subGroups.values.reduce(0) { $0 + $1.totalServerCount() }
+            }
+
+            func toSidebarNode() -> SidebarNode {
+                let sortedSubGroupNodes = subGroups.values
+                    .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                    .map { $0.toSidebarNode() }
+                let count = totalServerCount()
+                let groupID = "srvgrp-\(path.map { $0.lowercased() }.joined(separator: "/"))"
+                return SidebarNode(
+                    id: groupID,
+                    kind: .serverGroup,
+                    title: name,
+                    iconName: "folder",
+                    subtitle: "\(count)",
+                    serverGroupPath: path,
+                    children: sortedSubGroupNodes + servers
+                )
+            }
+        }
+
+        var rootBuckets: [String: GroupBucket] = [:]
+        var ungroupedNodes: [SidebarNode] = []
+
+        for item in items {
+            let normalizedPath = ServerConnectionConfig.normalizeGroupPath(item.server.groupPath)
+            guard !normalizedPath.isEmpty else {
+                ungroupedNodes.append(item.node)
+                continue
+            }
+            var currentBucket: GroupBucket?
+            var prefix: [String] = []
+            for (depth, segment) in normalizedPath.enumerated() {
+                prefix.append(segment)
+                let key = segment.lowercased()
+                if depth == 0 {
+                    if let existing = rootBuckets[key] {
+                        currentBucket = existing
+                    } else {
+                        let created = GroupBucket(name: segment, path: prefix)
+                        rootBuckets[key] = created
+                        currentBucket = created
+                    }
+                } else if let parent = currentBucket {
+                    if let existing = parent.subGroups[key] {
+                        currentBucket = existing
+                    } else {
+                        let created = GroupBucket(name: segment, path: prefix)
+                        parent.subGroups[key] = created
+                        currentBucket = created
+                    }
+                }
+            }
+            currentBucket?.servers.append(item.node)
+        }
+
+        let sortedGroupNodes = rootBuckets.values
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .map { $0.toSidebarNode() }
+        return sortedGroupNodes + ungroupedNodes
+    }
+
     // MARK: - 快捷键自定义
 
     public func binding(for action: ShortcutActionID) -> KeyBinding {
@@ -3561,7 +4487,19 @@ public final class AppState {
         let musicURL = home.appendingPathComponent("Music")
         let trashURL = home.appendingPathComponent(".Trash")
 
-        var favChildren: [SidebarNode] = [
+        var favChildren: [SidebarNode] = []
+        if settings.openHomeOnNewWindow || settings.openHomeOnNewTab {
+            favChildren.append(
+                SidebarNode(
+                    id: "loc-home-start",
+                    kind: .location,
+                    title: HomeLocationURL.localizedTitle,
+                    iconName: "sparkles.rectangle.stack",
+                    path: HomeLocationURL.startURL.absoluteString
+                )
+            )
+        }
+        favChildren.append(contentsOf: [
             SidebarNode(id: "loc-home", kind: .location, title: "主目录", iconName: "house.fill", path: home.path),
             SidebarNode(id: "loc-desktop", kind: .location, title: "桌面", iconName: "menubar.dock.rectangle", path: desktopURL.path),
             SidebarNode(id: "loc-docs", kind: .location, title: "文稿", iconName: "doc.fill", path: docsURL.path),
@@ -3570,7 +4508,7 @@ public final class AppState {
             SidebarNode(id: "loc-pictures", kind: .location, title: "图片", iconName: "photo.fill", path: picturesURL.path),
             SidebarNode(id: "loc-movies", kind: .location, title: "影片", iconName: "film.fill", path: moviesURL.path),
             SidebarNode(id: "loc-music", kind: .location, title: "音乐", iconName: "music.note", path: musicURL.path),
-        ]
+        ])
 
         var seenFavPaths = Set<String>([
             home.standardizedFileURL.path,
@@ -3583,7 +4521,7 @@ public final class AppState {
             musicURL.standardizedFileURL.path,
             trashURL.standardizedFileURL.path,
         ])
-        for bm in settings.bookmarks {
+        for bm in settings.bookmarks where !bm.isWebLink {
             seenFavPaths.insert(URL(fileURLWithPath: bm.path).standardizedFileURL.path)
         }
 
@@ -3607,22 +4545,47 @@ public final class AppState {
         }
 
         for bm in settings.bookmarks {
-            let exists = pathExists(bm.path)
+            let unavailable = bm.isWebLink ? false : !pathExists(bm.path)
             favChildren.append(
                 SidebarNode(
                     id: "bm-\(bm.id.uuidString)",
                     kind: .bookmark,
-                    title: bm.title,
+                    title: bm.displayTitle,
                     iconName: bm.iconName,
-                    path: bm.path,
+                    path: bm.isWebLink ? (bm.webURL ?? bm.path) : bm.path,
+                    subtitle: bm.displaySubtitle,
                     bookmarkID: bm.id,
-                    isUnavailable: !exists
+                    bookmark: bm,
+                    isUnavailable: unavailable
                 ))
         }
         favChildren.append(SidebarNode(id: "loc-trash", kind: .trash, title: "废纸篓", iconName: "trash.fill", path: trashURL.path))
+        favChildren.append(
+            SidebarNode(
+                id: "loc-smart-clean",
+                kind: .smartClean,
+                title: GotooL10n.text("sidebar.smartClean", defaultValue: "Smart Clean"),
+                iconName: "sparkles.rectangle.stack"
+            ))
         favChildren = favChildren.filter {
             matches($0.title)
+                || ($0.subtitle.map(matches) ?? false)
                 || ($0.path.map { matches(URL(fileURLWithPath: $0).lastPathComponent) } ?? false)
+        }
+
+        // 1.5 项目集线器（可选分节，无项目时不显示）
+        let hubChildren = settings.projectHubs.compactMap { hub -> SidebarNode? in
+            let itemMatch = hub.items.contains { matches($0.displayTitle) || matches($0.displaySubtitle) }
+            guard matches(hub.name) || itemMatch else { return nil }
+            return SidebarNode(
+                id: "hub-\(hub.id.uuidString)",
+                kind: .projectHub,
+                title: hub.name,
+                iconName: hub.iconName,
+                path: hub.hubURL.absoluteString,
+                subtitle: hub.items.isEmpty ? nil : "\(hub.items.count)",
+                projectHubID: hub.id
+            )
         }
 
         // 2. 工作区
@@ -3789,7 +4752,9 @@ public final class AppState {
         var connectedServerCount = 0
         var failedServerCount = 0
         if settings.showRemoteLocations {
-            for srv in settings.savedServers where matches(srv.name) || matches(srv.host) {
+            var matchedServers: [(server: ServerConnectionConfig, node: SidebarNode)] = []
+            for srv in settings.savedServers
+            where matches(srv.name) || matches(srv.host) || srv.groupPath.contains(where: { matches($0) }) {
                 let hideKey = SidebarNode.serverHideKey(id: srv.id)
                 let isHidden = hiddenItemSet.contains(hideKey)
                 if isHidden && !showHiddenItems { continue }
@@ -3823,23 +4788,24 @@ public final class AppState {
                     srvSymbol = "circle.fill"
                     srvTip = "已连接"
                 }
-                serverChildren.append(
-                    SidebarNode(
-                        id: "srv-\(srv.id.uuidString)",
-                        kind: .server,
-                        title: srv.name,
-                        iconName: icon,
-                        subtitle: subtitle,
-                        serverID: srv.id,
-                        locationKey: locKey,
-                        locationColorHex: locationColorHex(forLocationKey: locKey),
-                        isLocalMachine: isLocal,
-                        isHiddenItem: isHidden,
-                        statusIndicatorTone: srvTone,
-                        statusSymbolName: srvSymbol,
-                        statusTooltip: srvTip
-                    ))
+                let node = SidebarNode(
+                    id: "srv-\(srv.id.uuidString)",
+                    kind: .server,
+                    title: srv.name,
+                    iconName: icon,
+                    subtitle: subtitle,
+                    serverID: srv.id,
+                    locationKey: locKey,
+                    locationColorHex: locationColorHex(forLocationKey: locKey),
+                    isLocalMachine: isLocal,
+                    isHiddenItem: isHidden,
+                    statusIndicatorTone: srvTone,
+                    statusSymbolName: srvSymbol,
+                    statusTooltip: srvTip
+                )
+                matchedServers.append((server: srv, node: node))
             }
+            serverChildren.append(contentsOf: Self.buildGroupedServerSidebarNodes(items: matchedServers))
             if settings.showSSHConfigHosts {
                 let savedAliases = Set(settings.savedServers.map { $0.name.lowercased() })
                 for hostEntry in sshConfigHosts where !savedAliases.contains(hostEntry.alias.lowercased()) {
@@ -4022,6 +4988,16 @@ public final class AppState {
         var sections: [SidebarNode] = []
         if !favChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-fav", kind: .section, title: "个人收藏", children: favChildren))
+        }
+        if !hubChildren.isEmpty {
+            sections.append(
+                SidebarNode(
+                    id: "sec-hub",
+                    kind: .section,
+                    title: GotooL10n.text("sidebar.section.projects", defaultValue: "Projects"),
+                    children: hubChildren
+                )
+            )
         }
         if !smartChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-smart", kind: .section, title: "智能文件夹", children: smartChildren))

@@ -10,7 +10,12 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public var onSelectNode: ((SidebarNode) -> Void)?
     public var onSaveWorkspace: (() -> Void)?
     public var onDeleteWorkspace: ((UUID) -> Void)?
+    public var onCreateProjectHub: (() -> Void)?
+    public var onRenameProjectHub: ((UUID) -> Void)?
+    public var onDeleteProjectHub: ((UUID) -> Void)?
+    public var onDropToProjectHub: ((UUID, [URL]) -> Void)?
     public var onRemoveBookmark: ((UUID) -> Void)?
+    public var onToggleBookmarkStar: ((UUID) -> Void)?
     public var onAddBookmarkPath: ((URL) -> Void)?
     public var onRenameSmartFolder: ((UUID) -> Void)?
     public var onEditSmartFolder: ((UUID) -> Void)?
@@ -161,7 +166,27 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private var pendingHoverExpandSectionID: String?
     private var hoverExpandTask: Task<Void, Never>?
     private var hoverCollapseTask: Task<Void, Never>?
-    private var springLoadingState = SpringLoadingState<String>()
+    private lazy var springLoadingBridge = SpringLoadingBridge<String>(
+        resolveTarget: { [weak self] info in
+            self?.springLoadingTargetNode(for: info)?.id
+        },
+        onRefresh: { [weak self] in
+            self?.updateSpringLoadingRowHighlights()
+        },
+        onActivate: { [weak self] targetID in
+            guard let self else { return }
+            for row in 0..<self.outline.numberOfRows {
+                guard let node = self.outline.item(atRow: row) as? SidebarNode, node.id == targetID else { continue }
+                if node.kind == .section {
+                    self.collapsedSectionIDs.remove(node.id)
+                    self.outline.expandItem(node)
+                } else {
+                    self.activateNode(node)
+                }
+                break
+            }
+        }
+    )
     private let searchDebouncer = SearchQueryDebouncer()
     internal var searchDebounceInterval: TimeInterval {
         get { searchDebouncer.interval }
@@ -397,22 +422,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             else { return }
             self.activateNode(node)
         }
-        outline.registerForDraggedTypes([.fileURL])
-        outline.onSpringLoadingEntered = { [weak self] info in
-            self?.handleSpringLoadingEntered(info) ?? []
-        }
-        outline.onSpringLoadingUpdated = { [weak self] info in
-            self?.handleSpringLoadingUpdated(info) ?? []
-        }
-        outline.onSpringLoadingHighlightChanged = { [weak self] info in
-            self?.handleSpringLoadingHighlightChanged(info)
-        }
-        outline.onSpringLoadingActivated = { [weak self] activated, info in
-            self?.handleSpringLoadingActivated(activated, draggingInfo: info)
-        }
-        outline.onSpringLoadingExited = { [weak self] info in
-            self?.handleSpringLoadingExited(info)
-        }
+        outline.registerForDraggedTypes(FileDragDrop.acceptedBookmarkAndHubDraggedTypes)
+        outline.springLoadingDestination = springLoadingBridge
         outline.menu = NSMenu()
         outline.menu?.delegate = self
         outline.onPrepareContextMenuForRow = { [weak self] targetRow in
@@ -1185,7 +1196,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     }
 
     public func toggleSectionExpansion(_ node: SidebarNode) {
-        guard node.kind == .section else { return }
+        guard node.kind == .section || (node.kind == .serverGroup && !node.children.isEmpty) else { return }
         if outline.isItemExpanded(node) {
             outline.collapseItem(node)
         } else {
@@ -1202,14 +1213,17 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     private func sectionNode(forRow row: Int) -> SidebarNode? {
         guard row >= 0, row < outline.numberOfRows,
-            let node = outline.item(atRow: row) as? SidebarNode
+            var node = outline.item(atRow: row) as? SidebarNode
         else {
             return nil
         }
-        if node.kind == .section {
-            return node
+        while node.kind != .section {
+            guard let parent = outline.parent(forItem: node) as? SidebarNode else {
+                return nil
+            }
+            node = parent
         }
-        return outline.parent(forItem: node) as? SidebarNode
+        return node
     }
 
     public func handleCompactHoverRow(_ row: Int, immediate: Bool = false) {
@@ -1457,29 +1471,37 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
             guard !collapsedSectionIDs.contains(section.id) else { continue }
             guard section.id != "sec-recent" else { continue }
-            for child in section.children {
-                guard child.kind != .recent else { continue }
-                let titleW = ceil((child.title as NSString).size(withAttributes: [.font: bodyFont]).width)
-                let iconAndGapW: CGFloat = 15 + 8
-                let ejectW: CGFloat = (child.kind == .volume && child.isEjectable) ? 20 : 0
-                let rowW: CGFloat
-                if child.usesStackedSubtitleLayout {
-                    let rawStackedSubW = (child.subtitle.map { ceil(($0 as NSString).size(withAttributes: [.font: subFont]).width) + 2 }) ?? 0
-                    rowW = rail * 2 + iconAndGapW + max(titleW, min(140, rawStackedSubW)) + ejectW + 4
-                } else {
-                    let isCapacity = (child.kind == .volume || child.kind == .cloudAccount)
-                    let showSub = !isCapacity || spaceMode != .off
-                    let subTextW: CGFloat
-                    if showSub, let sub = child.subtitle, !sub.isEmpty {
-                        let rawSubW = ceil((sub as NSString).size(withAttributes: [.font: subFont]).width) + 6
-                        subTextW = min(110, max(40, rawSubW)) + 6
+            func measureChildren(_ children: [SidebarNode], depth: Int) {
+                let extraIndent = CGFloat(min(4, max(0, depth))) * 14
+                for child in children {
+                    guard child.kind != .recent else { continue }
+                    let titleW = ceil((child.title as NSString).size(withAttributes: [.font: bodyFont]).width)
+                    let iconAndGapW: CGFloat = 15 + 8
+                    let ejectW: CGFloat = (child.kind == .volume && child.isEjectable) ? 20 : 0
+                    let disclosureW: CGFloat = (child.kind == .serverGroup && !child.children.isEmpty) ? 16 : 0
+                    let rowW: CGFloat
+                    if child.usesStackedSubtitleLayout {
+                        let rawStackedSubW = (child.subtitle.map { ceil(($0 as NSString).size(withAttributes: [.font: subFont]).width) + 2 }) ?? 0
+                        rowW = rail * 2 + extraIndent + iconAndGapW + max(titleW, min(140, rawStackedSubW)) + ejectW + disclosureW + 4
                     } else {
-                        subTextW = 0
+                        let isCapacity = (child.kind == .volume || child.kind == .cloudAccount)
+                        let showSub = !isCapacity || spaceMode != .off
+                        let subTextW: CGFloat
+                        if showSub, let sub = child.subtitle, !sub.isEmpty {
+                            let rawSubW = ceil((sub as NSString).size(withAttributes: [.font: subFont]).width) + 6
+                            subTextW = min(110, max(40, rawSubW)) + 6
+                        } else {
+                            subTextW = 0
+                        }
+                        rowW = rail * 2 + extraIndent + iconAndGapW + titleW + subTextW + ejectW + disclosureW + 4
                     }
-                    rowW = rail * 2 + iconAndGapW + titleW + subTextW + ejectW + 4
+                    requiredWidth = max(requiredWidth, rowW)
+                    if child.kind == .serverGroup && !collapsedSectionIDs.contains(child.id) {
+                        measureChildren(child.children, depth: depth + 1)
+                    }
                 }
-                requiredWidth = max(requiredWidth, rowW)
             }
+            measureChildren(section.children, depth: 0)
         }
 
         let width = min(DesignTokens.sidebarMaxWidth, max(DesignTokens.sidebarOptimalMinWidth, ceil(requiredWidth)))
@@ -1490,7 +1512,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public func highlightMatching(path: String) {
         hasTemporaryFocusSelection = false
         selectedPath = path
-        let isVirtual = path.hasPrefix("\(CloudLocationURL.scheme)://")
+        let isVirtual =
+            path.hasPrefix("\(CloudLocationURL.scheme)://")
+            || path.hasPrefix("\(HomeLocationURL.scheme)://")
         let normalizedTarget = isVirtual ? path : URL(fileURLWithPath: path).standardizedFileURL.path
         isSuppressingSelectionCallback = true
         defer { isSuppressingSelectionCallback = false }
@@ -1499,8 +1523,11 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 node.kind != .section,
                 let p = node.path
             {
-                let candidate =
+                let isCandidateVirtual =
                     p.hasPrefix("\(CloudLocationURL.scheme)://")
+                    || p.hasPrefix("\(HomeLocationURL.scheme)://")
+                let candidate =
+                    isCandidateVirtual
                     ? p
                     : URL(fileURLWithPath: p).standardizedFileURL.path
                 if candidate == normalizedTarget {
@@ -1521,20 +1548,39 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private func expandAllSections() {
         isApplyingExpandState = true
         defer { isApplyingExpandState = false }
+        let hasActiveSidebarFilter = !windowState.sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let visibleSections = displayedNodes
-        for node in visibleSections {
-            let shouldExpand =
-                !collapsedSectionIDs.contains(node.id)
-                || (isCompactRail && hoverExpandedSectionID == node.id)
-            if shouldExpand {
-                outline.expandItem(node)
-            } else {
-                outline.collapseItem(node)
+
+        func applyExpandStateRecursively(_ nodes: [SidebarNode]) {
+            for node in nodes {
+                if node.kind == .section {
+                    let shouldExpand =
+                        hasActiveSidebarFilter
+                        || !collapsedSectionIDs.contains(node.id)
+                        || (isCompactRail && hoverExpandedSectionID == node.id)
+                    if shouldExpand {
+                        outline.expandItem(node)
+                        applyExpandStateRecursively(node.children)
+                    } else {
+                        outline.collapseItem(node)
+                    }
+                } else if node.kind == .serverGroup && !node.children.isEmpty {
+                    let shouldExpand = hasActiveSidebarFilter || !collapsedSectionIDs.contains(node.id)
+                    if shouldExpand {
+                        outline.expandItem(node)
+                        applyExpandStateRecursively(node.children)
+                    } else {
+                        outline.collapseItem(node)
+                    }
+                }
             }
         }
+
+        applyExpandStateRecursively(visibleSections)
+
         for row in 0..<outline.numberOfRows {
             if let node = outline.item(atRow: row) as? SidebarNode,
-                node.kind == .section
+                node.kind == .section || node.kind == .serverGroup
             {
                 let expanded = outline.isItemExpanded(node)
                 let isFirst = (visibleSections.first?.id == node.id)
@@ -1544,10 +1590,12 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                         selected: outline.isRowSelected(row),
                         isFirstSection: isFirst,
                         isExpanded: expanded,
-                        isCompactRail: isCompactRail
+                        isCompactRail: isCompactRail,
+                        typographyTier: typographyTier,
+                        indentLevel: outline.level(forItem: node)
                     )
                 }
-                if let rv = outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView {
+                if node.kind == .section, let rv = outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView {
                     rv.isCompactRail = isCompactRail
                     rv.isFirstSectionRow = isFirst
                     rv.isSectionExpanded = expanded
@@ -1645,7 +1693,7 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
 
     public func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
         guard let node = item as? SidebarNode else { return false }
-        return node.kind == .section
+        return node.kind == .section || (node.kind == .serverGroup && !node.children.isEmpty)
     }
 
     public func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool {
@@ -1783,9 +1831,10 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
             node: node,
             selected: row >= 0 && outlineView.isRowSelected(row),
             isFirstSection: displayedNodes.first?.id == node.id,
-            isExpanded: node.kind == .section ? outlineView.isItemExpanded(node) : true,
+            isExpanded: (node.kind == .section || node.kind == .serverGroup) ? outlineView.isItemExpanded(node) : true,
             isCompactRail: isCompactRail,
-            typographyTier: typographyTier
+            typographyTier: typographyTier,
+            indentLevel: outlineView.level(forItem: node)
         )
         cell.onSectionAction = { [weak self] sectionNode in
             switch sectionNode.id {
@@ -1868,8 +1917,8 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
     }
 
     private func updateSpringLoadingRowHighlights() {
-        let targetID = springLoadingState.target
-        let highlight = springLoadingState.highlight
+        let targetID = springLoadingBridge.target
+        let highlight = springLoadingBridge.highlight
         let rowCount = outline.numberOfRows
         guard rowCount > 0 else { return }
         for row in 0..<rowCount {
@@ -1887,57 +1936,38 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
         }
     }
 
-    private func handleSpringLoadingEntered(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
-        let target = springLoadingTargetNode(for: draggingInfo)?.id
-        let options = springLoadingState.enter(target: target)
-        updateSpringLoadingRowHighlights()
-        return options
-    }
-
-    private func handleSpringLoadingUpdated(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
-        let target = springLoadingTargetNode(for: draggingInfo)?.id
-        let (options, targetChanged) = springLoadingState.update(target: target)
-        if targetChanged {
-            draggingInfo.resetSpringLoading()
-            updateSpringLoadingRowHighlights()
-        }
-        return options
-    }
-
-    private func handleSpringLoadingHighlightChanged(_ draggingInfo: NSDraggingInfo) {
-        if springLoadingState.updateHighlight(draggingInfo.springLoadingHighlight) {
-            updateSpringLoadingRowHighlights()
-        }
-    }
-
-    private func handleSpringLoadingActivated(_ activated: Bool, draggingInfo: NSDraggingInfo) {
-        let targetID = springLoadingState.activate(activated)
-        updateSpringLoadingRowHighlights()
-        guard let targetID else { return }
-        for row in 0..<outline.numberOfRows {
-            guard let node = outline.item(atRow: row) as? SidebarNode, node.id == targetID else { continue }
-            if node.kind == .section {
-                collapsedSectionIDs.remove(node.id)
-                outline.expandItem(node)
-            } else {
-                activateNode(node)
-            }
-            break
-        }
-    }
-
-    private func handleSpringLoadingExited(_ draggingInfo: NSDraggingInfo) {
-        springLoadingState.exit()
-        updateSpringLoadingRowHighlights()
-    }
-
     // MARK: - 拖放接收（拖拽文件到目录/废纸篓/云端账号，或拖拽文件夹添加到个人收藏）
 
     public func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int)
         -> NSDragOperation
     {
+        guard let node = item as? SidebarNode else {
+            return []
+        }
+        if node.kind == .projectHub {
+            let dropped = FileDragDrop.droppedURLsIncludingWeb(from: info)
+            guard !dropped.isEmpty else { return [] }
+            if index != NSOutlineViewDropOnItemIndex {
+                outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            }
+            return .link
+        }
+        if node.id == "sec-fav" {
+            let dropped = FileDragDrop.droppedURLsIncludingWeb(from: info)
+            let hasAcceptable = dropped.contains { url in
+                if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                    return true
+                }
+                return url.isFileURL && FileManager.default.fileExists(atPath: url.path)
+            }
+            guard hasAcceptable else { return [] }
+            if index != NSOutlineViewDropOnItemIndex {
+                outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            }
+            return .link
+        }
         let urls = FileDragDrop.fileURLs(from: info)
-        guard !urls.isEmpty, let node = item as? SidebarNode else {
+        guard !urls.isEmpty else {
             return []
         }
         if node.kind == .cloudAccount {
@@ -1961,17 +1991,6 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
             }
             return .move
         }
-        if node.id == "sec-fav" {
-            let hasDir = urls.contains { url in
-                var isDir: ObjCBool = false
-                return url.isFileURL && FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
-            }
-            guard hasDir else { return [] }
-            if index != NSOutlineViewDropOnItemIndex {
-                outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
-            }
-            return .link
-        }
         if node.kind == .location || node.kind == .bookmark || node.kind == .volume || node.kind == .cloud {
             guard let path = node.path else { return [] }
             let dest = URL(fileURLWithPath: path)
@@ -1986,22 +2005,34 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
     }
 
     public func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
+        guard let node = item as? SidebarNode else {
+            return false
+        }
+        if node.kind == .projectHub, let hubID = node.projectHubID {
+            let dropped = FileDragDrop.droppedURLsIncludingWeb(from: info)
+            guard !dropped.isEmpty else { return false }
+            onDropToProjectHub?(hubID, dropped)
+            return true
+        }
+        if node.id == "sec-fav" {
+            let dropped = FileDragDrop.droppedURLsIncludingWeb(from: info)
+            guard !dropped.isEmpty else { return false }
+            for u in dropped {
+                if let scheme = u.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                    onAddBookmarkPath?(u)
+                } else if u.isFileURL, FileManager.default.fileExists(atPath: u.path) {
+                    onAddBookmarkPath?(u)
+                }
+            }
+            return true
+        }
         let urls = FileDragDrop.fileURLs(from: info)
-        guard !urls.isEmpty, let node = item as? SidebarNode else {
+        guard !urls.isEmpty else {
             return false
         }
         if node.kind == .tag {
             guard urls.contains(where: \.isFileURL) else { return false }
             onDropFiles?(urls, node, true)
-            return true
-        }
-        if node.id == "sec-fav" {
-            for u in urls {
-                var isDir: ObjCBool = false
-                if FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir), isDir.boolValue {
-                    onAddBookmarkPath?(u)
-                }
-            }
             return true
         }
         if node.kind == .cloudAccount, let accountID = node.cloudAccountID {
@@ -2069,6 +2100,13 @@ extension SidebarView: NSMenuDelegate {
             )
             saveWs.target = self
             menu.addItem(saveWs)
+            let newHub = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.newProjectHubEllipsis", defaultValue: "New Project Hub…"),
+                action: #selector(ctxCreateProjectHub),
+                keyEquivalent: ""
+            )
+            newHub.target = self
+            menu.addItem(newHub)
             menu.addItem(.separator())
             menu.addItem(makeShowHiddenItemsMenuItem())
             if let restoreAll = makeUnhideAllMenuItem() {
@@ -2081,6 +2119,19 @@ extension SidebarView: NSMenuDelegate {
         switch node.kind {
         case .bookmark:
             if let bid = node.bookmarkID {
+                let starTitle =
+                    (node.bookmark?.isStarred == true)
+                    ? GotooL10n.text("sidebar.menu.unstarBookmark", defaultValue: "Remove Star")
+                    : GotooL10n.text("sidebar.menu.starBookmark", defaultValue: "Star Bookmark")
+                let starItem = NSMenuItem(
+                    title: starTitle,
+                    action: #selector(ctxToggleBookmarkStar(_:)),
+                    keyEquivalent: ""
+                )
+                starItem.target = self
+                starItem.representedObject = bid
+                menu.addItem(starItem)
+
                 let rm = NSMenuItem(
                     title: GotooL10n.text("sidebar.menu.removeBookmark", defaultValue: "Remove Bookmark"),
                     action: #selector(ctxRemoveBookmark(_:)),
@@ -2090,7 +2141,7 @@ extension SidebarView: NSMenuDelegate {
                 rm.representedObject = bid
                 menu.addItem(rm)
             }
-            if let path = node.path {
+            if node.bookmark?.isWebLink != true, let path = node.path {
                 let reveal = NSMenuItem(
                     title: GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"),
                     action: #selector(ctxRevealPath(_:)),
@@ -2099,6 +2150,26 @@ extension SidebarView: NSMenuDelegate {
                 reveal.target = self
                 reveal.representedObject = path
                 menu.addItem(reveal)
+            }
+        case .projectHub:
+            if let hubID = node.projectHubID {
+                let rename = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.renameEllipsis", defaultValue: "Rename…"),
+                    action: #selector(ctxRenameProjectHub(_:)),
+                    keyEquivalent: ""
+                )
+                rename.target = self
+                rename.representedObject = hubID
+                menu.addItem(rename)
+
+                let del = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.deleteProjectHub", defaultValue: "Delete Project Hub"),
+                    action: #selector(ctxDeleteProjectHub(_:)),
+                    keyEquivalent: ""
+                )
+                del.target = self
+                del.representedObject = hubID
+                menu.addItem(del)
             }
         case .workspace:
             if let wid = node.workspaceID {
@@ -2614,6 +2685,17 @@ extension SidebarView: NSMenuDelegate {
             emptyItem.isEnabled = FileService.hasTrashItems()
             menu.addItem(emptyItem)
 
+        case .smartClean:
+            let openItem = NSMenuItem(
+                title: GotooL10n.text("sidebar.menu.openSmartClean", defaultValue: "Open Smart Clean…"),
+                action: #selector(ctxOpenNode(_:)),
+                keyEquivalent: ""
+            )
+            openItem.target = self
+            openItem.representedObject = node
+            openItem.applyShortcut(.smartClean)
+            menu.addItem(openItem)
+
         case .location, .cloud, .recent:
             if node.kind == .location {
                 let openItem = NSMenuItem(
@@ -2864,6 +2946,10 @@ extension SidebarView: NSMenuDelegate {
     @objc private func ctxAddCloudDrive() { onAddCloudDrive?() }
     @objc private func ctxAddServer() { onAddServer?() }
     @objc private func ctxSaveWorkspace() { onSaveWorkspace?() }
+    @objc private func ctxCreateProjectHub() { onCreateProjectHub?() }
+    @objc private func ctxRenameProjectHub(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRenameProjectHub?(id) } }
+    @objc private func ctxDeleteProjectHub(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteProjectHub?(id) } }
+    @objc private func ctxToggleBookmarkStar(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onToggleBookmarkStar?(id) } }
     @objc private func ctxRemoveBookmark(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRemoveBookmark?(id) } }
     @objc private func ctxDeleteWorkspace(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteWorkspace?(id) } }
     @objc private func ctxRenameSmartFolder(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRenameSmartFolder?(id) } }
@@ -3251,6 +3337,7 @@ public final class SidebarCellView: NSTableCellView {
     private var isFirstSection = false
     private var isSectionExpanded = true
     private var isCompactRail = false
+    private var indentLevel: Int = 0
     private var typographyTier: TypographyTier = .standard
 
     internal var titleFrameForTesting: NSRect { titleLabel.frame }
@@ -3361,6 +3448,7 @@ public final class SidebarCellView: NSTableCellView {
         switch node.id {
         case "sec-tag": return "tag.fill"
         case "sec-fav": return "star.fill"
+        case "sec-hub": return "square.grid.2x2.fill"
         case "sec-ws": return "square.stack.3d.up.fill"
         case "sec-cloud": return "icloud.fill"
         case "sec-vol": return "internaldrive.fill"
@@ -3545,10 +3633,12 @@ public final class SidebarCellView: NSTableCellView {
             return
         }
 
+        let extraIndent: CGFloat = CGFloat(min(4, max(0, indentLevel - 1))) * 14
         let iconSz: CGFloat = currentNode?.kind == .tag ? 11 : 15
-        iconView.frame = NSRect(x: rail + (15 - iconSz) / 2, y: round(((h - iconSz) / 2) * 2) / 2, width: iconSz, height: iconSz)
-        let textX: CGFloat = rail + 15 + 8
+        iconView.frame = NSRect(x: rail + extraIndent + (15 - iconSz) / 2, y: round(((h - iconSz) / 2) * 2) / 2, width: iconSz, height: iconSz)
+        let textX: CGFloat = rail + extraIndent + 15 + 8
 
+        let isServerGroup = (currentNode?.kind == .serverGroup)
         let ejectTarget = DesignTokens.minPointerTarget
         let ejectW: CGFloat = ejectBtn.isHidden ? 0 : ejectTarget
         let rightEdge = w - rail
@@ -3560,8 +3650,13 @@ public final class SidebarCellView: NSTableCellView {
                 : round(((h - ejectTarget) / 2) * 2) / 2
             ejectBtn.frame = NSRect(x: ejectX, y: ejectY, width: ejectTarget, height: ejectTarget)
         }
+        let groupDisclosureW: CGFloat = (isServerGroup && !disclosureView.isHidden) ? 15 : 0
+        if isServerGroup && !disclosureView.isHidden {
+            let discY = round(((h - 11) / 2) * 2) / 2
+            disclosureView.frame = NSRect(x: rightEdge - 11, y: discY, width: 11, height: 11)
+        }
 
-        let baseSubAvailableRight = ejectBtn.isHidden ? rightEdge : (ejectX - 4)
+        let baseSubAvailableRight = ejectBtn.isHidden ? (rightEdge - groupDisclosureW) : (ejectX - 4)
         let subAvailableRight: CGFloat
         if !statusIndicatorView.isHidden {
             let indSize = statusIndicatorView.intrinsicContentSize
@@ -3640,12 +3735,14 @@ public final class SidebarCellView: NSTableCellView {
         isFirstSection: Bool = false,
         isExpanded: Bool = true,
         isCompactRail: Bool = false,
-        typographyTier: TypographyTier = .standard
+        typographyTier: TypographyTier = .standard,
+        indentLevel: Int = 0
     ) {
         currentNode = node
         self.isFirstSection = isFirstSection
         self.isCompactRail = isCompactRail
         self.typographyTier = typographyTier
+        self.indentLevel = indentLevel
         subLabel.font = DesignTokens.typography(for: typographyTier).microMonoFont
         let state = AppState.shared
         let theme = state.resolvedTheme
@@ -3799,7 +3896,11 @@ public final class SidebarCellView: NSTableCellView {
         } else {
             iconView.isHidden = false
             actionBtn.isHidden = true
-            disclosureView.isHidden = true
+            let showGroupDisclosure = (node.kind == .serverGroup && !node.children.isEmpty)
+            disclosureView.isHidden = !showGroupDisclosure
+            if showGroupDisclosure {
+                setExpanded(isExpanded)
+            }
             let resolvedIconName = (node.kind == .tag) ? FileService.finderTagSymbolName(for: node.title) : node.iconName
             let baseLabel = (node.kind == .tag) ? FileService.finderTagAccessibilityLabel(for: node.title) : node.title
             let a11yLabel = GotooAccessibilityHelpers.sidebarItemLabel(
@@ -3927,7 +4028,7 @@ public final class SidebarCellView: NSTableCellView {
     public func updateSelected(_ selected: Bool, node: SidebarNode, isCompactRail: Bool = false) {
         configure(
             node: node, selected: selected, isFirstSection: isFirstSection, isExpanded: isSectionExpanded, isCompactRail: isCompactRail,
-            typographyTier: typographyTier)
+            typographyTier: typographyTier, indentLevel: indentLevel)
     }
 
     @objc private func sectionAddTapped() {
@@ -4048,182 +4149,115 @@ private final class SidebarIndicatorBadgeView: NSView {
     }
 }
 
+extension SidebarRowView: HoverableRowView {}
+
 @MainActor
 private final class SidebarOutlineView: NSOutlineView, NSSpringLoadingDestination {
     var isCompactRail: Bool = false
     var onToggleSection: ((SidebarNode) -> Void)?
     var onActivateEmptySection: ((SidebarNode) -> Void)?
     var onCompactCollapsedSectionClick: ((SidebarNode) -> Void)?
-    var onHoverRowChanged: ((Int) -> Void)?
-    var onHoverExited: (() -> Void)?
     var onReselectNode: ((SidebarNode) -> Void)?
     var onNavigateRight: (() -> Void)?
     var onFocusChanged: ((Bool) -> Void)?
     var onActivateSelected: (() -> Void)?
     var onPrepareContextMenuForRow: ((Int) -> Void)?
-    var onSpringLoadingEntered: ((NSDraggingInfo) -> NSSpringLoadingOptions)?
-    var onSpringLoadingUpdated: ((NSDraggingInfo) -> NSSpringLoadingOptions)?
-    var onSpringLoadingHighlightChanged: ((NSDraggingInfo) -> Void)?
-    var onSpringLoadingActivated: ((Bool, NSDraggingInfo) -> Void)?
-    var onSpringLoadingExited: ((NSDraggingInfo) -> Void)?
+    weak var springLoadingDestination: (any NSSpringLoadingDestination)?
+
+    private lazy var hoverController: TableRowHoverController = {
+        let controller = TableRowHoverController(tableView: self)
+        controller.resolveHover = { [weak self] tableView, candidate, pt in
+            guard let self,
+                candidate >= 0,
+                let rv = tableView.rowView(atRow: candidate, makeIfNecessary: false) as? SidebarRowView
+            else {
+                return .none
+            }
+            if self.isCompactRail && rv.isSectionRow {
+                if rv.isSectionExpanded {
+                    return TableRowHoverResolution(hoveredRow: -1, notifiedRow: candidate)
+                }
+                if !rv.isFirstSectionRow {
+                    let rowRect = tableView.rect(ofRow: candidate)
+                    if pt.y < rowRect.minY + 11 {
+                        return .none
+                    }
+                }
+            }
+            return TableRowHoverResolution(hoveredRow: candidate)
+        }
+        return controller
+    }()
+
+    var onHoverRowChanged: ((Int) -> Void)? {
+        get { hoverController.onHoverRowChanged }
+        set { hoverController.onHoverRowChanged = newValue }
+    }
+
+    var onHoverExited: (() -> Void)? {
+        get { hoverController.onHoverExited }
+        set { hoverController.onHoverExited = newValue }
+    }
+
+    var hoveredRow: Int { hoverController.hoveredRow }
 
     func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        onSpringLoadingEntered?(draggingInfo) ?? []
+        springLoadingDestination?.springLoadingEntered?(draggingInfo) ?? []
     }
 
     func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        onSpringLoadingUpdated?(draggingInfo) ?? []
+        springLoadingDestination?.springLoadingUpdated?(draggingInfo) ?? []
     }
 
     func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingHighlightChanged?(draggingInfo)
+        springLoadingDestination?.springLoadingHighlightChanged(draggingInfo)
     }
 
     func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingActivated?(activated, draggingInfo)
+        springLoadingDestination?.springLoadingActivated(activated, draggingInfo: draggingInfo)
     }
 
     func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingExited?(draggingInfo)
-    }
-    private(set) var hoveredRow: Int = -1
-    private var hoverTrackingArea: NSTrackingArea?
-    private weak var observedWindow: NSWindow?
-    private weak var observedClipView: NSClipView?
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
+        springLoadingDestination?.springLoadingExited?(draggingInfo)
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let existing = hoverTrackingArea {
-            removeTrackingArea(existing)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        hoverTrackingArea = area
+        hoverController.updateTrackingAreas()
     }
 
     override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
-        if let oldClip = observedClipView {
-            NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: oldClip)
-            observedClipView = nil
-        }
-        if let clip = superview as? NSClipView {
-            clip.postsBoundsChangedNotifications = true
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleScrollHoverInvalidation(_:)),
-                name: NSView.boundsDidChangeNotification,
-                object: clip
-            )
-            observedClipView = clip
-        }
-        clearHover()
+        hoverController.handleSuperviewChanged()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if let oldWin = observedWindow {
-            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: oldWin)
-            observedWindow = nil
-        }
-        if let newWindow {
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleWindowResignHoverInvalidation(_:)),
-                name: NSWindow.didResignKeyNotification,
-                object: newWindow
-            )
-            observedWindow = newWindow
-        }
-        clearHover()
+        hoverController.handleWindowWillChange(to: newWindow)
     }
 
     override func reloadData() {
-        clearHover()
+        hoverController.clearHover()
         super.reloadData()
     }
 
     override func mouseEntered(with event: NSEvent) {
-        updateHover(with: event)
+        hoverController.handleMouseEvent(event)
         super.mouseEntered(with: event)
     }
 
     override func mouseMoved(with event: NSEvent) {
-        updateHover(with: event)
+        hoverController.handleMouseEvent(event)
         super.mouseMoved(with: event)
     }
 
     override func mouseExited(with event: NSEvent) {
-        clearHover()
-        onHoverExited?()
+        hoverController.handleMouseExited()
         super.mouseExited(with: event)
     }
 
-    @objc private func handleScrollHoverInvalidation(_ notification: Notification) {
-        clearHover()
-    }
-
-    @objc private func handleWindowResignHoverInvalidation(_ notification: Notification) {
-        clearHover()
-        onHoverExited?()
-    }
-
-    private func updateHover(with event: NSEvent) {
-        let pt = convert(event.locationInWindow, from: nil)
-        let candidate = row(at: pt)
-        if candidate >= 0,
-            let rv = rowView(atRow: candidate, makeIfNecessary: false) as? SidebarRowView
-        {
-            if isCompactRail && rv.isSectionRow {
-                if rv.isSectionExpanded {
-                    setHoveredRow(-1)
-                    onHoverRowChanged?(candidate)
-                    return
-                }
-                if !rv.isFirstSectionRow {
-                    let rowRect = rect(ofRow: candidate)
-                    if pt.y < rowRect.minY + 11 {
-                        setHoveredRow(-1)
-                        onHoverRowChanged?(-1)
-                        return
-                    }
-                }
-            }
-            setHoveredRow(candidate)
-            onHoverRowChanged?(candidate)
-        } else {
-            setHoveredRow(-1)
-            onHoverRowChanged?(-1)
-        }
-    }
-
-    func setHoveredRow(_ newRow: Int) {
-        guard hoveredRow != newRow else { return }
-        let oldRow = hoveredRow
-        hoveredRow = newRow
-        if oldRow >= 0, oldRow < numberOfRows,
-            let oldRV = rowView(atRow: oldRow, makeIfNecessary: false) as? SidebarRowView
-        {
-            oldRV.isHovered = false
-        }
-        if newRow >= 0, newRow < numberOfRows,
-            let newRV = rowView(atRow: newRow, makeIfNecessary: false) as? SidebarRowView
-        {
-            newRV.isHovered = true
-        }
-    }
-
     func clearHover() {
-        setHoveredRow(-1)
+        hoverController.clearHover()
     }
 
     override func frameOfOutlineCell(atRow row: Int) -> NSRect {
@@ -4297,8 +4331,14 @@ private final class SidebarOutlineView: NSOutlineView, NSSpringLoadingDestinatio
         }
         if clickedRow >= 0,
             let node = item(atRow: clickedRow) as? SidebarNode,
-            node.kind == .section
+            node.kind == .section || node.kind == .serverGroup
         {
+            if node.kind == .serverGroup {
+                if !node.children.isEmpty {
+                    onToggleSection?(node)
+                }
+                return
+            }
             if isCompactRail {
                 if !isItemExpanded(node) && !node.children.isEmpty {
                     onCompactCollapsedSectionClick?(node)
