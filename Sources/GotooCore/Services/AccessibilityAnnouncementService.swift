@@ -117,6 +117,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
     case smartClean
     case terminalCompletion
     case stash
+    case fileList
 
     /// 各通道默认防抖时间间隔（秒）。
     public var defaultDebounceInterval: TimeInterval {
@@ -141,6 +142,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
         case .smartClean: return 0.20
         case .terminalCompletion: return 0.25
         case .stash: return 0.15
+        case .fileList: return 0.15
         }
     }
 }

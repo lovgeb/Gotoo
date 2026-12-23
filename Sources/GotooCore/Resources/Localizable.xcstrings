@@ -43618,6 +43618,294 @@
           }
         }
       }
+    },
+    "list.disclosure.expandFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand folder %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开文件夹 %@"
+          }
+        }
+      }
+    },
+    "list.disclosure.collapseFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse folder %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "折叠文件夹 %@"
+          }
+        }
+      }
+    },
+    "list.expansion.loading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载文件夹"
+          }
+        }
+      }
+    },
+    "list.expansion.loadingFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading folder %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载文件夹 %@"
+          }
+        }
+      }
+    },
+    "list.transfer.syncing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Syncing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在同步"
+          }
+        }
+      }
+    },
+    "list.transfer.downloadingFile": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloading %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在下载 %@"
+          }
+        }
+      }
+    },
+    "list.transfer.uploadingFile": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uploading %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在上传 %@"
+          }
+        }
+      }
+    },
+    "list.announcement.loadingFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载 %@…"
+          }
+        }
+      }
+    },
+    "list.announcement.expandedEmpty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expanded %@, empty folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已展开 %@，空文件夹"
+          }
+        }
+      }
+    },
+    "list.announcement.expandedOne": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expanded %@, 1 item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已展开 %@，1 个项目"
+          }
+        }
+      }
+    },
+    "list.announcement.expandedCount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expanded %@, %d items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已展开 %@，%d 个项目"
+          }
+        }
+      }
+    },
+    "list.announcement.expandedRowCap": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expanded %@, %d items shown (maximum of %d expanded rows reached)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已展开 %@，显示 %d 个项目（已达到最大展开行数上限 %d）"
+          }
+        }
+      }
+    },
+    "list.announcement.expandedRecursive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expanded %@ and subfolders, %d items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已展开 %@ 及子文件夹，%d 个项目"
+          }
+        }
+      }
+    },
+    "list.announcement.expandedRecursiveDepthCap": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expanded %@ and subfolders, %d items (maximum nesting depth of %d reached)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已展开 %@ 及子文件夹，%d 个项目（已达到最大展开层级 %d 层）"
+          }
+        }
+      }
+    },
+    "list.announcement.expandedRecursiveRowCap": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expanded %@ and subfolders, %d items shown (maximum of %d expanded rows reached)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已展开 %@ 及子文件夹，显示 %d 个项目（已达到最大展开行数上限 %d）"
+          }
+        }
+      }
+    },
+    "list.announcement.collapsedFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapsed %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已折叠 %@"
+          }
+        }
+      }
+    },
+    "list.announcement.maxDepthReached": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot expand %@: maximum nesting depth of %d reached"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法展开 %@：已达到最大展开层级（%d 层）"
+          }
+        }
+      }
+    },
+    "list.announcement.maxRowsReached": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot expand %@: maximum of %d expanded rows reached"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法展开 %@：已达到最大展开行数上限（%d 行）"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
