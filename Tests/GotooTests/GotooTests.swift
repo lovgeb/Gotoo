@@ -7171,7 +7171,10 @@ struct GotooTests {
         #expect(popup.selectedIndex == 1)
         #expect(popup.searchField.control(popup.searchField.textField, textView: dummyTextView, doCommandBy: #selector(NSResponder.moveUp(_:))))
         #expect(popup.selectedIndex == 0)
-        #expect(popup.searchField.control(popup.searchField.textField, textView: dummyTextView, doCommandBy: #selector(NSResponder.insertTab(_:))))
+        #expect(!popup.searchField.control(popup.searchField.textField, textView: dummyTextView, doCommandBy: #selector(NSResponder.insertTab(_:))))
+        #expect(!popup.searchField.control(popup.searchField.textField, textView: dummyTextView, doCommandBy: #selector(NSResponder.insertBacktab(_:))))
+        #expect(popup.limitToCurrentScope == true)
+        popup.toggleScopeFromKeyboard()
         #expect(popup.limitToCurrentScope == false)
 
         var dismissedPopup = false
