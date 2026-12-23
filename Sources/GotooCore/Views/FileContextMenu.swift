@@ -9,6 +9,7 @@ public final class FileContextMenu: NSObject {
     public enum ContextAction {
         case open
         case openInNewTab
+        case openInNewPaneTab
         case showPackageContents
         case showOriginal
         case installToApplications
@@ -68,6 +69,8 @@ public final class FileContextMenu: NSObject {
         case openEnclosingFolder
         case revealInFinder
         case share
+        case quickAction(QuickActionDescriptor)
+        case refreshQuickActions
         case showInfo
         case putBack
         case moveToTrash
@@ -75,6 +78,7 @@ public final class FileContextMenu: NSObject {
         case emptyTrash
         case refresh
         case addBookmark
+        case editFolderNote
         case sortBy(SortKey)
         case setSortAscending(Bool)
         case setGroupBy(GroupByKey)
@@ -87,6 +91,7 @@ public final class FileContextMenu: NSObject {
         case detachPaneToNewWindow
         case closePane
         case aiOrganizeFolder
+        case tidyDownloads
         case aiFindSimilar
         case aiDedupeStudio
         case aiSemanticRename
@@ -98,6 +103,10 @@ public final class FileContextMenu: NSObject {
         case remoteNewFolder
         case remoteRename
         case remoteDelete
+        case remoteChangePermissions
+        case remoteCreateSymlink
+        case remoteCompress(NetworkService.RemoteArchiveFormat)
+        case remoteExtract
         case cloudDownloadNow
         case cloudRemoveDownload
         case cloudUpload
@@ -109,6 +118,9 @@ public final class FileContextMenu: NSObject {
     }
 
     public var onAction: ((ContextAction) -> Void)?
+    public var quickActionsProvider: (([FileEntry]) -> [QuickActionDescriptor]) = { entries in
+        QuickActionsService.shared.availableActions(for: entries)
+    }
 
     public func buildMenu(
         for entries: [FileEntry],
@@ -119,7 +131,8 @@ public final class FileContextMenu: NSObject {
         isRemoteDirectory: Bool = false,
         isCloudDirectory: Bool = false,
         isArchiveDirectory: Bool = false,
-        pane: PaneState? = nil
+        pane: PaneState? = nil,
+        remoteServerKind: ServerProtocolKind? = nil
     ) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -211,6 +224,13 @@ public final class FileContextMenu: NSObject {
         }
 
         if isRemoteContext {
+            let inferredScheme = (directory?.scheme ?? entries.first?.url.scheme ?? "").lowercased()
+            let isSFTPContext = remoteServerKind == .sftp || (remoteServerKind == nil && inferredScheme == "sftp")
+            let isFTPContext =
+                remoteServerKind == .ftp
+                || (remoteServerKind == nil && (inferredScheme == "ftp" || inferredScheme == "ftps"))
+            let supportsRemotePermissions = isSFTPContext || isFTPContext
+
             if hasSel {
                 if single && entries[0].isDirectory {
                     add(
@@ -252,6 +272,82 @@ public final class FileContextMenu: NSObject {
                     : GotooL10n.text("contextMenu.remoteDelete", defaultValue: "Delete Remote Item…")
                 add(menu, deleteTitle, #selector(actRemoteDelete), enabled: true)
                 menu.addItem(.separator())
+
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.showInfo", defaultValue: "Get Info"),
+                    #selector(actShowInfo),
+                    enabled: true,
+                    actionID: .showInfo
+                )
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.remoteChangePermissions", defaultValue: "Change Permissions…"),
+                    #selector(actRemoteChangePermissions),
+                    enabled: single && supportsRemotePermissions
+                )
+                if isSFTPContext {
+                    add(
+                        menu,
+                        GotooL10n.text("contextMenu.remoteCreateSymlink", defaultValue: "Create Symlink…"),
+                        #selector(actRemoteCreateSymlink),
+                        enabled: true
+                    )
+                    let archiveItem = NSMenuItem(
+                        title: GotooL10n.text("contextMenu.remoteArchive", defaultValue: "Remote Archive"),
+                        action: nil,
+                        keyEquivalent: ""
+                    )
+                    let archiveSub = NSMenu()
+                    archiveSub.autoenablesItems = false
+                    add(
+                        archiveSub,
+                        GotooL10n.text("contextMenu.remoteCompressTarGz", defaultValue: "Compress on Server (.tar.gz)…"),
+                        #selector(actRemoteCompressTarGz),
+                        enabled: true
+                    )
+                    add(
+                        archiveSub,
+                        GotooL10n.text("contextMenu.remoteCompressZip", defaultValue: "Compress on Server (.zip)…"),
+                        #selector(actRemoteCompressZip),
+                        enabled: true
+                    )
+                    if single && !entries[0].isDirectory && NetworkService.isSupportedRemoteArchive(name: entries[0].name) {
+                        archiveSub.addItem(.separator())
+                        add(
+                            archiveSub,
+                            GotooL10n.text("contextMenu.remoteExtract", defaultValue: "Extract on Server"),
+                            #selector(actRemoteExtract),
+                            enabled: true
+                        )
+                    }
+                    archiveItem.submenu = archiveSub
+                    menu.addItem(archiveItem)
+                }
+
+                let copyPathItem = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.copyPath", defaultValue: "Copy Path"),
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                let copyPathSub = NSMenu()
+                copyPathSub.autoenablesItems = false
+                add(copyPathSub, GotooL10n.text("contextMenu.copyFilename", defaultValue: "Copy Filename"), #selector(actCopyFilename), enabled: true)
+                add(
+                    copyPathSub,
+                    GotooL10n.text("contextMenu.copyRemotePath", defaultValue: "Copy Remote Path"),
+                    #selector(actCopyPosix),
+                    enabled: true
+                )
+                add(
+                    copyPathSub,
+                    GotooL10n.text("contextMenu.copyRemoteURL", defaultValue: "Copy Remote URL"),
+                    #selector(actCopyURL),
+                    enabled: true
+                )
+                copyPathItem.submenu = copyPathSub
+                menu.addItem(copyPathItem)
+                menu.addItem(.separator())
             }
             add(menu, GotooL10n.text("contextMenu.paste", defaultValue: "Paste"), #selector(actPaste), enabled: hasClipboard, actionID: .paste)
             add(
@@ -261,6 +357,14 @@ public final class FileContextMenu: NSObject {
                 enabled: true
             )
             add(menu, GotooL10n.text("contextMenu.remoteNewFolder", defaultValue: "New Remote Folder…"), #selector(actRemoteNewFolder), enabled: true)
+            if !hasSel && isSFTPContext {
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.remoteCreateSymlink", defaultValue: "Create Symlink…"),
+                    #selector(actRemoteCreateSymlink),
+                    enabled: true
+                )
+            }
             add(menu, GotooL10n.text("contextMenu.refresh", defaultValue: "Refresh"), #selector(actRefresh), enabled: true, actionID: .refresh)
             if !hasSel {
                 addMultiPaneBlankAreaItems(to: menu, hasOtherPane: hasOtherPane)
@@ -422,6 +526,12 @@ public final class FileContextMenu: NSObject {
             }
             if single && entries[0].isDirectory {
                 add(menu, GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"), #selector(actOpenNewTab), enabled: true)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.openInNewPaneTab", defaultValue: "Open in New Pane Tab"),
+                    #selector(actOpenNewPaneTab),
+                    enabled: true
+                )
             }
             if !entries.isEmpty && entries.allSatisfy(FolderAppearanceService.isLocalFolderCandidate) {
                 addFolderAppearanceItems(to: menu, entries: entries)
@@ -487,6 +597,17 @@ public final class FileContextMenu: NSObject {
                 enabled: true,
                 actionID: .showInfo
             )
+            let localMaterializedEntries = entries.filter { QuickActionsService.isLocalMaterializedEntry($0) }
+            let hasLocalMaterialized = !localMaterializedEntries.isEmpty
+            add(
+                menu,
+                GotooL10n.text("contextMenu.share", defaultValue: "Share…"),
+                #selector(actShare),
+                enabled: hasLocalMaterialized
+            )
+            if hasLocalMaterialized {
+                addQuickActionsSubmenu(to: menu, entries: localMaterializedEntries)
+            }
 
             menu.addItem(.separator())
             let isTrashSelection =
@@ -565,12 +686,6 @@ public final class FileContextMenu: NSObject {
                 enabled: directory != nil,
                 actionID: .invertSelection
             )
-            add(
-                menu,
-                GotooL10n.text("contextMenu.addBookmark", defaultValue: "Add Current Folder to Bookmarks"),
-                #selector(actAddBookmark),
-                enabled: directory != nil
-            )
 
             menu.addItem(.separator())
             addDeveloperToolsSubmenu(
@@ -580,6 +695,27 @@ public final class FileContextMenu: NSObject {
                 enabled: directory != nil
             )
             addAISmartSubmenu(to: menu, entries: [], directory: directory, single: false, enabled: directory != nil)
+            let moreItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.moreActions", defaultValue: "More Actions"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            let moreSub = NSMenu()
+            moreSub.autoenablesItems = false
+            add(
+                moreSub,
+                GotooL10n.text("contextMenu.addBookmark", defaultValue: "Add Current Folder to Bookmarks"),
+                #selector(actAddBookmark),
+                enabled: directory != nil
+            )
+            add(
+                moreSub,
+                GotooL10n.text("contextMenu.folderNote", defaultValue: "Folder Note…"),
+                #selector(actEditFolderNote),
+                enabled: directory?.isFileURL == true
+            )
+            moreItem.submenu = moreSub
+            menu.addItem(moreItem)
         }
         sanitizeSeparators(in: menu)
         return menu
@@ -894,6 +1030,13 @@ public final class FileContextMenu: NSObject {
             )
             add(
                 aiSub,
+                GotooL10n.text("contextMenu.tidyDownloads", defaultValue: "Tidy Downloads…"),
+                #selector(actTidyDownloads),
+                enabled: enabled,
+                actionID: .tidyDownloads
+            )
+            add(
+                aiSub,
                 GotooL10n.text("contextMenu.aiDedupeStudio", defaultValue: "Visual & Byte Dedupe Studio…"),
                 #selector(actAIDedupe),
                 enabled: enabled,
@@ -971,14 +1114,21 @@ public final class FileContextMenu: NSObject {
             permSub.autoenablesItems = false
             let aiSettings = AppState.shared.settings.ai
             let explicitRule = aiSettings.explicitPathPermissionRule(forPath: targetFolderURL.path)
-            let globalDefaultTitle =
-                (aiSettings.privacyMode == .hybridOptIn)
-                ? GotooL10n.text("prefs.ai.privacyAuthorizedCloud", defaultValue: "Authorized Cloud")
-                : GotooL10n.text("prefs.ai.privacyLocalOnly", defaultValue: "Local Only")
+            let effectiveDetails = AIPathPermissionFormatter.resolve(for: targetFolderURL, settings: aiSettings)
+            let fallbackDetails = AIPathPermissionFormatter.fallback(for: targetFolderURL, settings: aiSettings)
+
+            let summaryItem = NSMenuItem(
+                title: AIPathPermissionFormatter.effectiveMenuHeaderTitle(for: effectiveDetails),
+                action: nil,
+                keyEquivalent: ""
+            )
+            summaryItem.isEnabled = false
+            permSub.addItem(summaryItem)
+            permSub.addItem(.separator())
 
             let allowCloudItem = add(
                 permSub,
-                GotooL10n.text("contextMenu.aiPathPermission.allowCloud", defaultValue: "Allow Cloud AI"),
+                AIPathPermissionFormatter.policyTitle(for: .allowCloud),
                 #selector(actSetAIPathAllowCloud(_:)),
                 enabled: enabled
             )
@@ -987,24 +1137,21 @@ public final class FileContextMenu: NSObject {
 
             let localOnlyItem = add(
                 permSub,
-                GotooL10n.text("contextMenu.aiPathPermission.localOnly", defaultValue: "Local AI Only"),
+                AIPathPermissionFormatter.policyTitle(for: .localOnly),
                 #selector(actSetAIPathLocalOnly(_:)),
                 enabled: enabled
             )
             localOnlyItem.representedObject = targetFolderURL
             localOnlyItem.state = (explicitRule?.permission == .localOnly) ? .on : .off
 
-            let followGlobalItem = add(
+            let fallbackItem = add(
                 permSub,
-                String(
-                    format: GotooL10n.text("contextMenu.aiPathPermission.followGlobal", defaultValue: "Follow Global Policy (%@)"),
-                    globalDefaultTitle
-                ),
+                AIPathPermissionFormatter.fallbackMenuItemTitle(for: fallbackDetails),
                 #selector(actClearAIPathPermission(_:)),
                 enabled: enabled
             )
-            followGlobalItem.representedObject = targetFolderURL
-            followGlobalItem.state = (explicitRule == nil) ? .on : .off
+            fallbackItem.representedObject = targetFolderURL
+            fallbackItem.state = (explicitRule == nil) ? .on : .off
 
             permSub.addItem(.separator())
             add(
@@ -1033,8 +1180,20 @@ public final class FileContextMenu: NSObject {
         add(moreSub, GotooL10n.text("contextMenu.copyTo", defaultValue: "Copy To…"), #selector(actCopyTo), enabled: true)
         add(moreSub, GotooL10n.text("contextMenu.moveTo", defaultValue: "Move To…"), #selector(actMoveTo), enabled: true)
         if hasOtherPane {
-            add(moreSub, GotooL10n.text("contextMenu.copyToOtherPane", defaultValue: "Copy to Other Pane"), #selector(actCopyOtherPane), enabled: true)
-            add(moreSub, GotooL10n.text("contextMenu.moveToOtherPane", defaultValue: "Move to Other Pane"), #selector(actMoveOtherPane), enabled: true)
+            add(
+                moreSub,
+                GotooL10n.text("contextMenu.copyToOtherPane", defaultValue: "Copy to Other Pane"),
+                #selector(actCopyOtherPane),
+                enabled: true,
+                actionID: .copyToOtherPane
+            )
+            add(
+                moreSub,
+                GotooL10n.text("contextMenu.moveToOtherPane", defaultValue: "Move to Other Pane"),
+                #selector(actMoveOtherPane),
+                enabled: true,
+                actionID: .moveToOtherPane
+            )
         }
         add(
             moreSub,
@@ -1192,10 +1351,79 @@ public final class FileContextMenu: NSObject {
 
         moreSub.addItem(.separator())
         add(moreSub, GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"), #selector(actReveal), enabled: true)
-        add(moreSub, GotooL10n.text("contextMenu.share", defaultValue: "Share…"), #selector(actShare), enabled: true)
 
         moreItem.submenu = moreSub
         menu.addItem(moreItem)
+    }
+
+    public func buildQuickActionsMenu(for entries: [FileEntry], triggerRefresh: Bool = true) -> NSMenu {
+        if triggerRefresh {
+            QuickActionsService.shared.refreshExternalActionsAsync()
+        }
+        let sub = NSMenu(
+            title: GotooL10n.text("contextMenu.quickActions", defaultValue: "Quick Actions")
+        )
+        sub.autoenablesItems = false
+
+        let localEntries = entries.filter { QuickActionsService.isLocalMaterializedEntry($0) }
+        guard !localEntries.isEmpty else {
+            let emptyItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.quickActionsNone", defaultValue: "No Quick Actions Available"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            emptyItem.isEnabled = false
+            sub.addItem(emptyItem)
+            return sub
+        }
+
+        let actions = quickActionsProvider(localEntries)
+        let builtIns = actions.filter { $0.category == .builtIn }
+        let automators = actions.filter { $0.category == .automator }
+        let shortcuts = actions.filter { $0.category == .shortcut }
+
+        func appendSection(_ items: [QuickActionDescriptor]) {
+            guard !items.isEmpty else { return }
+            if !sub.items.isEmpty {
+                sub.addItem(.separator())
+            }
+            for descriptor in items {
+                let item = NSMenuItem(title: descriptor.title, action: #selector(actQuickAction(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = descriptor
+                if let img = NSImage(systemSymbolName: descriptor.symbolName, accessibilityDescription: descriptor.title) {
+                    img.size = NSSize(width: 14, height: 14)
+                    item.image = img
+                }
+                sub.addItem(item)
+            }
+        }
+
+        appendSection(builtIns)
+        appendSection(automators)
+        appendSection(shortcuts)
+
+        if sub.items.isEmpty {
+            let emptyItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.quickActionsNone", defaultValue: "No Quick Actions Available"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            emptyItem.isEnabled = false
+            sub.addItem(emptyItem)
+        }
+
+        return sub
+    }
+
+    private func addQuickActionsSubmenu(to menu: NSMenu, entries: [FileEntry]) {
+        let qaItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.quickActions", defaultValue: "Quick Actions"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        qaItem.submenu = buildQuickActionsMenu(for: entries, triggerRefresh: true)
+        menu.addItem(qaItem)
     }
 
     private func addSortSubmenu(to menu: NSMenu, directory: URL?, pane: PaneState?) {
@@ -1260,7 +1488,12 @@ public final class FileContextMenu: NSObject {
             gi.target = self
             gi.representedObject = g.rawValue
             gi.image = NSImage(systemSymbolName: g.symbolName, accessibilityDescription: g.localizedTitle)
-            if g == .kind { gi.applyShortcut(.toggleGroupByKind) }
+            switch g {
+            case .none: gi.applyShortcut(.groupByNone)
+            case .kind: gi.applyShortcut(.groupByKind)
+            case .dateAdded: gi.applyShortcut(.groupByDateAdded)
+            default: break
+            }
             if g == currentGroup { gi.state = .on }
             groupSub.addItem(gi)
         }
@@ -1398,6 +1631,7 @@ public final class FileContextMenu: NSObject {
 
     @objc private func actOpen() { onAction?(.open) }
     @objc private func actOpenNewTab() { onAction?(.openInNewTab) }
+    @objc private func actOpenNewPaneTab() { onAction?(.openInNewPaneTab) }
     @objc private func actShowPackageContents() { onAction?(.showPackageContents) }
     @objc private func actShowOriginal() { onAction?(.showOriginal) }
     @objc private func actInstallToApplications() { onAction?(.installToApplications) }
@@ -1519,6 +1753,11 @@ public final class FileContextMenu: NSObject {
     @objc private func actRemoteNewFolder() { onAction?(.remoteNewFolder) }
     @objc private func actRemoteRename() { onAction?(.remoteRename) }
     @objc private func actRemoteDelete() { onAction?(.remoteDelete) }
+    @objc private func actRemoteChangePermissions() { onAction?(.remoteChangePermissions) }
+    @objc private func actRemoteCreateSymlink() { onAction?(.remoteCreateSymlink) }
+    @objc private func actRemoteCompressTarGz() { onAction?(.remoteCompress(.tarGz)) }
+    @objc private func actRemoteCompressZip() { onAction?(.remoteCompress(.zip)) }
+    @objc private func actRemoteExtract() { onAction?(.remoteExtract) }
     @objc private func actCloudDownloadNow() { onAction?(.cloudDownloadNow) }
     @objc private func actCloudRemoveDownload() { onAction?(.cloudRemoveDownload) }
     @objc private func actCloudUpload() { onAction?(.cloudUpload) }
@@ -1537,6 +1776,11 @@ public final class FileContextMenu: NSObject {
     @objc private func actOpenEnclosingFolder() { onAction?(.openEnclosingFolder) }
     @objc private func actReveal() { onAction?(.revealInFinder) }
     @objc private func actShare() { onAction?(.share) }
+    @objc private func actQuickAction(_ sender: NSMenuItem) {
+        if let descriptor = sender.representedObject as? QuickActionDescriptor {
+            onAction?(.quickAction(descriptor))
+        }
+    }
     @objc private func actShowInfo() { onAction?(.showInfo) }
     @objc private func actPutBack() { onAction?(.putBack) }
     @objc private func actTrash() { onAction?(.moveToTrash) }
@@ -1546,6 +1790,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actNewFile() { onAction?(.newFile) }
     @objc private func actRefresh() { onAction?(.refresh) }
     @objc private func actAddBookmark() { onAction?(.addBookmark) }
+    @objc private func actEditFolderNote() { onAction?(.editFolderNote) }
     @objc private func actToggleDualPane() { onAction?(.toggleDualPane) }
     @objc private func actDetachPaneToTab() { onAction?(.detachPaneToTab) }
     @objc private func actDetachPaneToNewWindow() { onAction?(.detachPaneToNewWindow) }
@@ -1575,6 +1820,7 @@ public final class FileContextMenu: NSObject {
         )
     }
     @objc private func actAIOrganize() { onAction?(.aiOrganizeFolder) }
+    @objc private func actTidyDownloads() { onAction?(.tidyDownloads) }
     @objc private func actAIFindSimilar() { onAction?(.aiFindSimilar) }
     @objc private func actAIDedupe() { onAction?(.aiDedupeStudio) }
     @objc private func actAISemanticRename() { onAction?(.aiSemanticRename) }

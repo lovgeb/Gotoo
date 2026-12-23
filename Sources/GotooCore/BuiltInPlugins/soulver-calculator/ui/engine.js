@@ -377,7 +377,7 @@
   const RE_HAN = /\p{Script=Han}/u;
   const RE_WS = /\s/;
   const RE_ASCII_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-  const RE_STICKY_DOLLAR_REF = /\$(\d+)/y;
+  const RE_CURRENCY_SYMBOL = /^[$¥€£￥]$/;
   const RE_STICKY_CJK_LINE_REF = /第\s*(\d+)\s*行/y;
   const RE_STICKY_CJK_PREV_REF = /(?:上一行|上行)/y;
   const RE_STICKY_LINE_REF = /line\s*(\d+)(?![A-Za-z0-9_])/iy;
@@ -547,24 +547,7 @@
         continue;
       }
 
-      // 2. Line references: $N, 第N行, line N / lineN, 上一行 / 上行, prev
-      if (ch === "$") {
-        const m = execSticky(RE_STICKY_DOLLAR_REF, code, i);
-        if (m && !isAsciiIdentChar(code[i + m[0].length])) {
-          const text = m[0];
-          rawTokens.push({
-            type: "lineRef",
-            refKind: "index",
-            refLine: parseInt(m[1], 10),
-            text,
-            start: i,
-            end: i + text.length,
-          });
-          i += text.length;
-          continue;
-        }
-      }
-
+      // 2. Line references: 第N行, line N / lineN, 上一行 / 上行, prev
       if (ch === "第") {
         const m = execSticky(RE_STICKY_CJK_LINE_REF, code, i);
         if (m) {
@@ -885,7 +868,11 @@
           const prevIsPercent =
             (prevTok && prevTok.type === "percent" && prevTok.op === "PERCENT") ||
             (prevTok && (prevTok.type === "variable" || prevTok.type === "lineRef") && prevTok.isPercent);
-          if (prevIsPercent && isValueStart(nextTok)) {
+          const nextValueCandidate =
+            nextTok && nextTok.type === "text" && RE_CURRENCY_SYMBOL.test(nextTok.text)
+              ? (p + 2 < nonWsIndices.length ? rawTokens[nonWsIndices[p + 2]] : null)
+              : nextTok;
+          if (prevIsPercent && isValueStart(nextValueCandidate)) {
             rawTokens[idx] = {
               type: "percent",
               op: lower === "of" ? "OF" : "OFF",
@@ -1293,7 +1280,7 @@
   const RE_COMMENT_LINE = /^(\s*)(\/\/.*)$/;
   const RE_DIVIDER_LINE = /^(\s*)(-{3,})(\s*)$/;
   const RE_SUBTOTAL_LINE = /^(\s*)(小计|合计|subtotal|sum)(.*)$/i;
-  const RE_SUBTOTAL_MATH_CHAR = /[0-9+\-*/×÷^%()=＝$＋－＊／＾％（）]/;
+  const RE_SUBTOTAL_MATH_CHAR = /[0-9+\-*/×÷^%()=＝＋－＊／＾％（）]/;
   const RE_VAR_ASSIGN_LINE = /^(\s*)([A-Za-z_\p{Script=Han}][A-Za-z0-9_\p{Script=Han}]*)(\s*)([=＝])(.*)$/u;
   const RE_LINE_REF_VAR_NAME = /^line\d+$/i;
 
@@ -1712,7 +1699,9 @@
         if (cleaned) parts.push(cleaned);
       }
     }
-    const joined = parts.join(" ").replace(/^[\s\-—–·•,，。;；:：()（）[\]【】]+|[\s\-—–·•,，。;；:：()（）[\]【】]+$/g, "");
+    const joined = parts
+      .join(" ")
+      .replace(/^[\s\-—–·•,，。;；:：()（）[\]【】$¥€£￥]+|[\s\-—–·•,，。;；:：()（）[\]【】$¥€£￥]+$/g, "");
     return sanitizeFileStem(joined);
   }
 

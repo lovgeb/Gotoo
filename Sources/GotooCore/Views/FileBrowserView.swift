@@ -36,7 +36,21 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onRetryRemoteLoad: (() -> Void)?
     public var onReconnectRemote: (() -> Void)?
     public var onLoadStateAction: ((PaneLoadAction) -> Void)?
+    public var onEmptyStateAction: ((PaneEmptyAction) -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
+    public var onDownloadsGroupBySelected: ((GroupByKey) -> Void)?
+    public var onDownloadsTidyRequested: (() -> Void)?
+    public var onDownloadsTidyBarDismissed: (() -> Void)?
+    public var onOpenHubItem: ((ProjectHubItem) -> Void)?
+    public var onSelectHubItem: ((ProjectHubItem?) -> Void)?
+    public var onDropURLsToHub: ((UUID, [URL]) -> Void)?
+    public var onRemoveHubItem: ((UUID, UUID) -> Void)?
+    public var onToggleHubItemStar: ((UUID, UUID) -> Void)?
+    public var onPasteLinkToHub: ((UUID) -> Void)?
+    public var onHomeNavigateURL: ((URL) -> Void)?
+    public var onHomeQuickLookEntry: ((FileEntry) -> Void)?
+    public var onHomeTrashEntry: ((FileEntry) -> Void)?
+    public var onHomePerformSearch: ((String) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
 
     public let listView = FileListView(frame: .zero)
@@ -44,6 +58,14 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public let galleryView = FileGalleryView(frame: .zero)
     public let columnsView = FileColumnsView(frame: .zero)
     public let spatialView = SpatialCanvasView(frame: .zero)
+    public let projectHubView = ProjectHubView(frame: .zero)
+    public let homeStartView = HomeStartView(frame: .zero)
+    public var disableLiveQuickLookView: Bool = false {
+        didSet {
+            galleryView.disableLiveQuickLookView = disableLiveQuickLookView
+            columnsView.disableLiveQuickLookView = disableLiveQuickLookView
+        }
+    }
     public var cutPaths: Set<String> = [] {
         didSet {
             listView.cutPaths = cutPaths
@@ -53,7 +75,19 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
     }
     public let searchFilterBar = SearchFilterBarView(frame: .zero)
+    public let downloadsTidyBar = DownloadsTidyBarView(frame: .zero)
     public let loadStateOverlay = PaneLoadStateOverlayView(frame: .zero)
+    public var isDownloadsTidyBarDismissed: Bool = false {
+        didSet {
+            guard isDownloadsTidyBarDismissed != oldValue else { return }
+            if let pane = lastPane {
+                updateDownloadsTidyBar(for: pane)
+            } else {
+                downloadsTidyBar.isHidden = true
+            }
+            needsLayout = true
+        }
+    }
 
     private let quickFilterBar = BackgroundView(frame: .zero)
     private let quickFilterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease.circle", pointSize: 13, weight: .medium, accessibilityLabel: "筛选")
@@ -70,7 +104,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var remoteReconnectButtonTitle: String {
         guard case .failed(let source, _, _, _) = loadStateOverlay.loadState else { return "" }
         switch source {
-        case .localDirectory:
+        case .localDirectory, .archiveDirectory, .archiveSearch:
             return ""
         case .cloudDirectory, .cloudSearch:
             return "重新授权"
@@ -104,8 +138,11 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         columnsView.setTypographyTier(tier)
         iconsView.setTypographyTier(tier)
         galleryView.setTypographyTier(tier)
+        projectHubView.setTypographyTier(tier)
         searchFilterBar.setTypographyTier(tier)
+        downloadsTidyBar.setTypographyTier(tier)
         loadStateOverlay.setTypographyTier(tier)
+        homeStartView.setTypographyTier(tier)
         needsLayout = true
     }
 
@@ -118,7 +155,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     private func setup() {
         clipsToBounds = true
-        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView] {
+        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView] {
             v.isHidden = true
             addSubview(v)
         }
@@ -185,6 +222,20 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             self?.onSearchFilterMenuDidClose?()
         }
         addSubview(searchFilterBar)
+
+        downloadsTidyBar.isHidden = true
+        downloadsTidyBar.onGroupBySelected = { [weak self] groupBy in
+            self?.onDownloadsGroupBySelected?(groupBy)
+        }
+        downloadsTidyBar.onTidyRequested = { [weak self] in
+            self?.onDownloadsTidyRequested?()
+        }
+        downloadsTidyBar.onDismissRequested = { [weak self] in
+            guard let self else { return }
+            self.isDownloadsTidyBarDismissed = true
+            self.onDownloadsTidyBarDismissed?()
+        }
+        addSubview(downloadsTidyBar)
 
         loadStateOverlay.onAction = { [weak self] action in
             guard let self else { return }
@@ -310,6 +361,35 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         spatialView.onRequestRelations = { [weak self] entry, dir in self?.onRequestSpatialRelations?(entry, dir) }
         spatialView.onNavigateToSidebar = { [weak self] in self?.onNavigateToSidebar?() ?? false }
 
+        projectHubView.onOpenItem = { [weak self] item in self?.onOpenHubItem?(item) }
+        projectHubView.onSelectItem = { [weak self] item in self?.onSelectHubItem?(item) }
+        projectHubView.onDropURLs = { [weak self] hubID, urls in self?.onDropURLsToHub?(hubID, urls) }
+        projectHubView.onRemoveItem = { [weak self] itemID, hubID in self?.onRemoveHubItem?(hubID, itemID) }
+        projectHubView.onToggleStar = { [weak self] itemID, hubID in self?.onToggleHubItemStar?(hubID, itemID) }
+        projectHubView.onPasteLinkRequested = { [weak self] hubID in self?.onPasteLinkToHub?(hubID) }
+        projectHubView.onFocused = { [weak self] in self?.onFocused?() }
+
+        homeStartView.onNavigateURL = { [weak self] url in self?.onHomeNavigateURL?(url) }
+        homeStartView.onOpenEntry = { [weak self] entry in self?.onOpen?(entry) }
+        homeStartView.onQuickLookEntry = { [weak self] entry in self?.onHomeQuickLookEntry?(entry) }
+        homeStartView.onStashEntry = { [weak self] entry in self?.onStashEntries?([entry]) }
+        homeStartView.onTrashEntry = { [weak self] entry in self?.onHomeTrashEntry?(entry) }
+        homeStartView.onPerformSearch = { [weak self] query in self?.onHomePerformSearch?(query) }
+        homeStartView.onFocused = { [weak self] in self?.onFocused?() }
+
+        let handleEmptyStateAction: (PaneEmptyAction) -> Void = { [weak self] action in
+            guard let self else { return }
+            if action == .clearFilter {
+                self.closeQuickFilter()
+            }
+            self.onEmptyStateAction?(action)
+        }
+        listView.onEmptyStateAction = handleEmptyStateAction
+        iconsView.onEmptyStateAction = handleEmptyStateAction
+        galleryView.onEmptyStateAction = handleEmptyStateAction
+        columnsView.onEmptyStateAction = handleEmptyStateAction
+        spatialView.onEmptyStateAction = handleEmptyStateAction
+
         showMode(.list)
     }
 
@@ -345,6 +425,20 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             searchFilterBar.frame = .zero
         }
 
+        let showDownloadsBar = shouldShowDownloadsTidyBar(for: lastPane)
+        let downloadsBarH: CGFloat = showDownloadsBar ? DownloadsTidyBarView.barHeight : 0
+        let wasDownloadsBarHidden = downloadsTidyBar.isHidden
+        downloadsTidyBar.isHidden = !showDownloadsBar
+        if wasDownloadsBarHidden != downloadsTidyBar.isHidden {
+            notifyKeyViewLoopNeedsRebuild()
+        }
+        if showDownloadsBar {
+            let downloadsY = max(barH, bounds.height - searchBarH - downloadsBarH)
+            downloadsTidyBar.frame = NSRect(x: 0, y: downloadsY, width: bounds.width, height: downloadsBarH)
+        } else {
+            downloadsTidyBar.frame = .zero
+        }
+
         quickFilterBar.isHidden = !isQuickFilterOpen
         quickFilterBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barH)
         if isQuickFilterOpen {
@@ -360,7 +454,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
                 quickFilterField.frame = NSRect(x: 32, y: 0, width: max(40, quickFilterCloseBtn.frame.minX - 38), height: barH)
             }
         }
-        let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - searchBarH))
+        let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - searchBarH - downloadsBarH))
         let preferredBannerH = loadStateOverlay.preferredTopBannerHeight(forWidth: contentFrame.width)
         let bannerH = min(contentFrame.height, max(0, preferredBannerH))
         if bannerH > 0 {
@@ -389,7 +483,13 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     private var fileViews: [NSView] {
-        [listView, iconsView, galleryView, columnsView, spatialView]
+        [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView]
+    }
+
+    public var isShowingHomeStartView: Bool {
+        lastPane?.isShowingHome == true
+            && lastPane?.isSearching != true
+            && lastPane?.activeSmartFolderID == nil
     }
 
     private func isResponderInsideFileViews(_ responder: NSResponder?) -> Bool {
@@ -402,14 +502,19 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public func showMode(_ mode: ViewMode, pushEntries: Bool = true) {
         let modeChanged = (currentMode != mode)
         currentMode = mode
+        let isHub = lastPane.map { ProjectHubLocationURL.isHubURL($0.currentURL) } ?? false
         let hasLocalError = (lastPane?.localLoadError != nil)
         let isCovered = hasLocalError || loadStateOverlay.isFullPaneOverlay
-        listView.isHidden = isCovered || (mode != .list)
-        iconsView.isHidden = isCovered || (mode != .icons)
-        galleryView.isHidden = isCovered || (mode != .gallery)
-        columnsView.isHidden = isCovered || (mode != .columns)
-        spatialView.isHidden = isCovered || (mode != .spatial)
-        if !isCovered && pushEntries && (modeChanged || needsEntriesPushOnReveal) {
+        let showingHome = isShowingHomeStartView
+        let showingSpecial = isHub || showingHome
+        projectHubView.isHidden = isCovered || !isHub
+        homeStartView.isHidden = isCovered || isHub || !showingHome
+        listView.isHidden = isCovered || showingSpecial || (mode != .list)
+        iconsView.isHidden = isCovered || showingSpecial || (mode != .icons)
+        galleryView.isHidden = isCovered || showingSpecial || (mode != .gallery)
+        columnsView.isHidden = isCovered || showingSpecial || (mode != .columns)
+        spatialView.isHidden = isCovered || showingSpecial || (mode != .spatial)
+        if !isCovered && !showingSpecial && pushEntries && (modeChanged || needsEntriesPushOnReveal) {
             needsEntriesPushOnReveal = false
             pushEntriesToActiveView()
         }
@@ -472,10 +577,16 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             searchBackend: searchBackend,
             isReadOnlySmartFolder: isReadOnlySF
         )
+        updateDownloadsTidyBar(for: pane)
         columnsView.currentArchiveAllEntries = pane.archiveAllEntries
         loadStateOverlay.update(state: pane.loadState, hasEntries: !pane.entries.isEmpty)
+        if let hubID = ProjectHubLocationURL.parse(pane.currentURL) {
+            projectHubView.update(hub: AppState.shared.projectHub(id: hubID))
+        }
         showMode(pane.viewMode, pushEntries: false)
-        if pane.localLoadError == nil && !loadStateOverlay.isFullPaneOverlay {
+        if ProjectHubLocationURL.isHubURL(pane.currentURL) {
+            needsEntriesPushOnReveal = false
+        } else if pane.localLoadError == nil && !loadStateOverlay.isFullPaneOverlay {
             needsEntriesPushOnReveal = false
             pushEntriesToActiveView()
         } else {
@@ -542,14 +653,33 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         let asc = lastPane?.sortAscending ?? settings.defaultSortAscending
         let groupBy = lastPane?.groupBy ?? settings.defaultGroupBy
         let placement = settings.folderPlacement
+        let emptyState = resolveEmptyState(quickFilterQuery: q)
+        let snippets = lastPane?.searchSnippets ?? [:]
 
         switch currentMode {
         case .list:
-            listView.setEntries(displayed, sortKey: sortKey, ascending: asc, groupBy: groupBy, folderPlacement: placement, emptyMessage: emptyHint)
+            listView.setEntries(
+                displayed,
+                sortKey: sortKey,
+                ascending: asc,
+                groupBy: groupBy,
+                folderPlacement: placement,
+                emptyMessage: emptyHint,
+                emptyState: emptyState,
+                contentSnippets: snippets
+            )
         case .icons:
-            iconsView.setEntries(displayed, sortKey: sortKey, ascending: asc, groupBy: groupBy, folderPlacement: placement, emptyMessage: emptyHint)
+            iconsView.setEntries(
+                displayed,
+                sortKey: sortKey,
+                ascending: asc,
+                groupBy: groupBy,
+                folderPlacement: placement,
+                emptyMessage: emptyHint,
+                emptyState: emptyState
+            )
         case .gallery:
-            galleryView.setEntries(displayed, emptyMessage: emptyHint)
+            galleryView.setEntries(displayed, emptyMessage: emptyHint, emptyState: emptyState)
         case .columns:
             let contextKey: String?
             if let pane = lastPane {
@@ -567,12 +697,51 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
                 ascending: asc,
                 groupBy: groupBy,
                 folderPlacement: placement,
-                contextKey: contextKey
+                contextKey: contextKey,
+                emptyState: emptyState
             )
         case .spatial:
             let dir = lastPane?.currentURL ?? FileManager.default.homeDirectoryForCurrentUser
-            spatialView.setEntries(displayed, directory: dir)
+            spatialView.setEntries(displayed, directory: dir, emptyState: emptyState)
         }
+    }
+
+    private func resolveEmptyState(quickFilterQuery: String) -> PaneEmptyState {
+        let pane = lastPane
+        let searchBackend = pane?.searchBackend ?? .local
+        let isLocalDirect =
+            pane.map {
+                $0.activeCloudAccountID == nil
+                    && $0.activeServerID == nil
+                    && $0.activeArchiveURL == nil
+                    && $0.currentURL.isFileURL
+            } ?? false
+        let isTrash = isLocalDirect && pane.map { FileService.isTrashDirectory($0.currentURL) } == true
+        let isReadOnly: Bool = {
+            guard let pane else { return false }
+            if pane.activeArchiveURL != nil {
+                return true
+            }
+            if isLocalDirect && !isTrash && !pane.isSearching {
+                return !FileManager.default.isWritableFile(atPath: pane.currentURL.path)
+            }
+            return false
+        }()
+        let canPaste = !isReadOnly && !isTrash && AppState.shared.clipboardService.hasPasteableContent
+        return PaneEmptyState.resolve(
+            quickFilterQuery: quickFilterQuery,
+            isSearching: pane?.isSearching ?? false,
+            searchQuery: pane?.searchQuery ?? "",
+            searchScope: pane.map { searchBackend.normalizedScope($0.searchScope) } ?? .currentFolder,
+            searchMatchContent: pane?.searchMatchContent ?? false,
+            allowsMatchContent: searchBackend.allowsMatchContent,
+            allowsSpotlightScope: searchBackend.availableScopes.contains(.spotlight),
+            isTrashDirectory: isTrash,
+            hiddenItemCount: pane?.hiddenItemCount ?? 0,
+            showHiddenFiles: AppState.shared.settings.showHiddenFiles,
+            isReadOnly: isReadOnly,
+            canPaste: canPaste
+        )
     }
 
     public func openQuickFilter() {
@@ -721,6 +890,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             loadStateOverlay.focusPrimaryAction()
             return
         }
+        if isShowingHomeStartView {
+            homeStartView.focusSearchField()
+            return
+        }
         switch currentMode {
         case .list: listView.focusTable(selectFirstIfEmpty: selectFirstIfEmpty)
         case .icons: iconsView.focusCollection(selectFirstIfEmpty: selectFirstIfEmpty)
@@ -776,7 +949,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         columnsView.applyTheme()
         spatialView.applyTheme()
         searchFilterBar.applyTheme()
+        downloadsTidyBar.applyTheme()
         loadStateOverlay.applyTheme()
+        homeStartView.applyTheme()
         applyQuickFilterTheme()
     }
 
@@ -813,5 +988,66 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         )
         quickFilterCount.textColor = theme.inkSecondary
         quickFilterCloseBtn.contentTintColor = theme.inkSecondary
+    }
+
+    public static func isDownloadsDirectory(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let downloadsURL =
+            FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
+        let candidateStd = url.standardizedFileURL.path.lowercased()
+        let candidateRes = url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        let downloadsStd = downloadsURL.standardizedFileURL.path.lowercased()
+        let downloadsRes = downloadsURL.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        return candidateStd == downloadsStd || candidateRes == downloadsRes
+    }
+
+    private func shouldShowDownloadsTidyBar(for pane: PaneState?) -> Bool {
+        guard let pane,
+            !isDownloadsTidyBarDismissed,
+            pane.localLoadError == nil,
+            !pane.isSearching,
+            pane.activeSmartFolderID == nil,
+            !pane.isBrowsingArchive,
+            Self.isDownloadsDirectory(pane.currentURL)
+        else {
+            return false
+        }
+        return true
+    }
+
+    private func updateDownloadsTidyBar(for pane: PaneState) {
+        let wasHidden = downloadsTidyBar.isHidden
+        let showBar = shouldShowDownloadsTidyBar(for: pane)
+        downloadsTidyBar.isHidden = !showBar
+        if wasHidden != downloadsTidyBar.isHidden {
+            notifyKeyViewLoopNeedsRebuild()
+        }
+        guard showBar else { return }
+
+        let now = Date()
+        var looseCount = 0
+        var protectedCount = 0
+        for entry in pane.entries {
+            if entry.isHidden || entry.name.hasPrefix(".") || entry.isDirectory || entry.isPackage {
+                continue
+            }
+            if DownloadsTidyPlanner.isTransientDownload(url: entry.url)
+                || DownloadsTidyPlanner.isWithinRecencyGuard(
+                    addedDate: entry.addedDate,
+                    modificationDate: entry.modificationDate,
+                    now: now
+                )
+            {
+                protectedCount += 1
+            } else {
+                looseCount += 1
+            }
+        }
+        downloadsTidyBar.update(
+            groupBy: pane.groupBy,
+            looseFileCount: looseCount,
+            skippedProtectedCount: protectedCount
+        )
     }
 }

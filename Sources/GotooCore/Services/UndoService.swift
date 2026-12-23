@@ -16,6 +16,7 @@ public final class UndoService: @unchecked Sendable {
             label: String
         )
         case composite([Action], label: String)
+        case journalTransaction(id: UUID, label: String)
 
         public var label: String {
             switch self {
@@ -25,7 +26,8 @@ public final class UndoService: @unchecked Sendable {
                 .trashed(_, let l),
                 .tagChanges(_, let l),
                 .folderAppearanceChanges(_, let l),
-                .composite(_, let l):
+                .composite(_, let l),
+                .journalTransaction(_, let l):
                 return l
             }
         }
@@ -121,12 +123,44 @@ public final class UndoService: @unchecked Sendable {
                 nextSeq += stepOps.count
             }
             return result
+        case .journalTransaction:
+            // Already recorded directly in TransactionJournal; never write a duplicate entry.
+            return []
         }
     }
 
     public func undo() -> Result<String, FileOpError> {
-        guard let action = lock.withLock({ undoStack.last }) else {
+        let snapshot: (action: Action?, journal: TransactionJournal?) = lock.withLock {
+            (undoStack.last, journal)
+        }
+        guard let action = snapshot.action else {
             return .failure(FileOpError(message: "没有可撤销的操作"))
+        }
+        if case .journalTransaction(let txID, let label) = action {
+            guard let journalCopy = snapshot.journal else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "undo.journalRollback.unavailable",
+                            defaultValue: "Transaction journal is unavailable for rollback."
+                        )
+                    )
+                )
+            }
+            switch journalCopy.rollback(transactionID: txID) {
+            case .success:
+                lock.withLock {
+                    _ = undoStack.popLast()
+                }
+                return .success(
+                    String(
+                        format: GotooL10n.text("undo.journalRollback.succeeded", defaultValue: "Undid: %@"),
+                        label
+                    )
+                )
+            case .failure(let err):
+                return .failure(FileOpError(message: err.message))
+            }
         }
         switch applyInverse(of: action, preserveNonEmptyWrapperDirectories: true) {
         case .success(let redoAction):
@@ -301,6 +335,16 @@ public final class UndoService: @unchecked Sendable {
                 }
             }
             return .success(.composite(redoSteps, label: label))
+
+        case .journalTransaction:
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "undo.journalRollback.unsupportedRedo",
+                        defaultValue: "Rolled-back journal transactions cannot be redone."
+                    )
+                )
+            )
         }
     }
 }

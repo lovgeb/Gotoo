@@ -13,7 +13,6 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
     private static let displayNameFieldTitle = "显示名称"
 
     private let bundledGoogleOAuthConfig: GoogleDriveClient.BundledOAuthConfiguration
-    private var dockedMinHeight: CGFloat?
     private var isProgrammaticFrameUpdate = false
 
     private var selectedProvider: CloudProviderKind = .googleDrive
@@ -316,7 +315,6 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
 
     public func applyDockedFrame(_ frame: NSRect) {
         guard let win = window else { return }
-        dockedMinHeight = nil
         relayout()
         var target = win.frame
         target.origin.x = frame.origin.x
