@@ -37,6 +37,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         func walk(_ view: NSView) {
             if let tf = view as? NSTextField, !tf.stringValue.isEmpty {
                 result.append(tf.stringValue)
+            } else if let badge = view as? GotooStatusBadge, !badge.isHidden, !badge.text.isEmpty {
+                result.append(badge.text)
             }
             for sub in view.subviews {
                 walk(sub)
@@ -7742,65 +7744,29 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     internal func makeCompactInfoChip(
         text: String,
         symbol: String? = nil,
-        backgroundColor: NSColor,
-        foregroundColor: NSColor,
-        borderColor: NSColor? = nil,
+        tone: SemanticChipTone,
+        surface: SemanticChipSurface = .surfaceRaised,
         tooltip: String? = nil
-    ) -> (view: BackgroundView, width: CGFloat, height: CGFloat) {
-        let chipFont = DesignTokens.fontMedium(10.5)
-        let alignment: NSTextAlignment = (symbol == nil) ? .center : .left
-        let label = NSTextField.gotooOpticallyCenteredLabel(text, font: chipFont, alignment: alignment)
-        label.textColor = foregroundColor
-        label.autoresizingMask = [.width]
-        let cellW = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 100)).width ?? 0
-        let intrW = label.intrinsicContentSize.width
-        let strW = (text as NSString).size(withAttributes: [.font: chipFont]).width + 8
-        let measuredLabelW = ceil(max(cellW, intrW, strW)) + 2
-        let chipH = max(DesignTokens.scaledDimension(20), ceil(label.intrinsicContentSize.height) + 4)
-        let padX: CGFloat = 8
-        let chipW: CGFloat
-        if symbol != nil {
-            let iconSize = DesignTokens.scaledDimension(12)
-            let iconGap: CGFloat = 3
-            chipW = padX + iconSize + iconGap + measuredLabelW + (padX - 2)
-        } else {
-            chipW = measuredLabelW + 10
-        }
-
-        let chip = BackgroundView(frame: NSRect(x: 0, y: 0, width: chipW, height: chipH))
+    ) -> (view: GotooStatusBadge, width: CGFloat, height: CGFloat) {
+        let chip = GotooStatusBadge(frame: .zero)
         chip.identifier = NSUserInterfaceItemIdentifier("prefs.ai.infochip")
-        chip.backgroundColor = backgroundColor
-        chip.cornerRadius = DesignTokens.radiusControl
-        if let borderColor {
-            chip.borderColor = borderColor
-            chip.borderWidth = DesignTokens.strokeHairline
-        } else {
-            chip.borderWidth = 0
-        }
-        chip.toolTip = tooltip
-
-        if let symbol {
-            let iconSize = DesignTokens.scaledDimension(12)
-            let iconGap: CGFloat = 3
-            let iconView = GotooCenteredSymbolView(
-                symbol: symbol,
-                pointSize: DesignTokens.scaledDimension(10.5),
-                weight: .medium,
-                accessibilityLabel: text
-            )
-            iconView.tintColor = foregroundColor
-            iconView.frame = NSRect(x: padX, y: 0, width: iconSize, height: chipH)
-            chip.addSubview(iconView)
-            label.frame = NSRect(x: padX + iconSize + iconGap, y: 0, width: measuredLabelW, height: chipH)
-        } else {
-            label.frame = NSRect(x: 0, y: 0, width: chipW, height: chipH)
-        }
-        chip.addSubview(label)
-        return (chip, chipW, chipH)
+        chip.configure(
+            text: text,
+            tone: tone,
+            symbol: symbol,
+            surface: surface,
+            style: .compact,
+            showsDefaultHairline: false,
+            cornerRadius: DesignTokens.radiusControl,
+            tooltip: tooltip
+        )
+        let size = chip.intrinsicContentSize
+        chip.frame = NSRect(origin: .zero, size: size)
+        return (chip, size.width, size.height)
     }
 
     private func layoutWrappingChips(
-        _ chips: [(view: BackgroundView, width: CGFloat, height: CGFloat)],
+        _ chips: [(view: GotooStatusBadge, width: CGFloat, height: CGFloat)],
         startX: CGFloat,
         startY: CGFloat,
         maxWidth: CGFloat,
@@ -7838,8 +7804,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let isDetecting = isDetectingLocalRuntimes && !hasCompletedInitialLocalRuntimeDetect
         let titleText: String
         let statusChipText: String
-        let statusChipBg: NSColor
-        let statusChipFg: NSColor
+        let statusChipTone: SemanticChipTone
         let subtitleText: String
 
         if isDetecting {
@@ -7848,8 +7813,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 runtime.displayName
             )
             statusChipText = GotooL10n.text("prefs.ai.runtime.badge.checking", defaultValue: "Checking")
-            statusChipBg = theme.controlBg
-            statusChipFg = theme.inkSecondary
+            statusChipTone = .neutralSecondary
             subtitleText = GotooL10n.text("prefs.ai.runtime.detectingSub", defaultValue: "Checking local installation and loopback endpoint")
         } else {
             switch status.installState {
@@ -7862,8 +7826,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     format: GotooL10n.text("prefs.ai.runtime.badge.running", defaultValue: "Ready · %@"),
                     runtime.backendBadge
                 )
-                statusChipBg = theme.success.withAlphaComponent(theme.isDark ? 0.18 : 0.12)
-                statusChipFg = theme.success
+                statusChipTone = .success
                 let modelCount = status.discoveredModels.count
                 subtitleText = String(
                     format: GotooL10n.text("prefs.ai.runtime.runningSub", defaultValue: "Connected to %@ (%lld models discovered)"),
@@ -7876,8 +7839,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     runtime.displayName
                 )
                 statusChipText = GotooL10n.text("prefs.ai.runtime.badge.stopped", defaultValue: "Installed · Stopped")
-                statusChipBg = theme.warning.withAlphaComponent(theme.isDark ? 0.18 : 0.12)
-                statusChipFg = theme.warning
+                statusChipTone = .warning
                 subtitleText = String(
                     format: GotooL10n.text("prefs.ai.runtime.installedSub", defaultValue: "Detected locally at %@ — start it to serve models"),
                     status.appBundlePath ?? status.cliExecutablePath ?? status.endpointURL
@@ -7888,8 +7850,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     runtime.displayName
                 )
                 statusChipText = GotooL10n.text("prefs.ai.runtime.badge.notInstalled", defaultValue: "Not Installed")
-                statusChipBg = theme.controlBg
-                statusChipFg = theme.inkSecondary
+                statusChipTone = .neutralSecondary
                 subtitleText = String(
                     format: GotooL10n.text(
                         "prefs.ai.runtime.missingSub",
@@ -7977,15 +7938,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let statusChip = makeCompactInfoChip(
             text: statusChipText,
-            backgroundColor: statusChipBg,
-            foregroundColor: statusChipFg,
-            borderColor: theme.isIncreasedContrast ? statusChipFg.withAlphaComponent(0.6) : nil
+            tone: statusChipTone
         )
         let versionChip = status.versionString.map {
             makeCompactInfoChip(
                 text: $0,
-                backgroundColor: theme.controlBg,
-                foregroundColor: theme.inkSecondary
+                tone: .neutralSecondary
             )
         }
         var headerChips = [statusChip]
@@ -8160,7 +8118,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         theme: ResolvedTheme
     ) -> SettingRow {
         let padX: CGFloat = 14
-        var chips: [(view: BackgroundView, width: CGFloat, height: CGFloat)] = []
+        var chips: [(view: GotooStatusBadge, width: CGFloat, height: CGFloat)] = []
         if hardware.gpuBudgetGB > 0 {
             chips.append(
                 makeCompactInfoChip(
@@ -8169,8 +8127,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         LocalHardwareProfile.formattedGB(hardware.gpuBudgetGB)
                     ),
                     symbol: "cpu",
-                    backgroundColor: theme.controlBg,
-                    foregroundColor: theme.inkPrimary,
+                    tone: .neutral,
                     tooltip: GotooL10n.text(
                         "prefs.ai.hardware.gpuMemoryTooltip",
                         defaultValue: "Recommended maximum Metal GPU working set available for local model weights"
@@ -8185,16 +8142,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     LocalHardwareProfile.formattedGB(hardware.physicalMemoryGB)
                 ),
                 symbol: "memorychip",
-                backgroundColor: theme.controlBg,
-                foregroundColor: theme.inkPrimary
+                tone: .neutral
             )
         )
         if hardware.hasUnifiedMemory {
             chips.append(
                 makeCompactInfoChip(
                     text: GotooL10n.text("prefs.ai.hardware.unifiedMemory", defaultValue: "Unified Memory"),
-                    backgroundColor: theme.accentSoft,
-                    foregroundColor: theme.accent
+                    tone: .accent
                 )
             )
         }
@@ -8202,8 +8157,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             chips.append(
                 makeCompactInfoChip(
                     text: gpuName,
-                    backgroundColor: theme.controlBg,
-                    foregroundColor: theme.inkSecondary
+                    tone: .neutralSecondary
                 )
             )
         }
@@ -8309,13 +8263,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let titleMeasured = Self.measuredTextHeight(entry.displayName, font: titleFont, width: textW, maxLines: 0, baseLineHeight: 18)
         let summaryMeasured = Self.measuredTextHeight(entry.summary, font: subFont, width: textW, maxLines: 0, baseLineHeight: 15)
 
-        var titleBadges: [(view: BackgroundView, width: CGFloat, height: CGFloat)] = []
+        var titleBadges: [(view: GotooStatusBadge, width: CGFloat, height: CGFloat)] = []
         if isRecommended {
             titleBadges.append(
                 makeCompactInfoChip(
                     text: GotooL10n.text("prefs.ai.models.badge.recommended", defaultValue: "Recommended"),
-                    backgroundColor: theme.accentSoft,
-                    foregroundColor: theme.accent
+                    tone: .accent
                 )
             )
         }
@@ -8323,35 +8276,31 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             titleBadges.append(
                 makeCompactInfoChip(
                     text: GotooL10n.text("prefs.ai.models.badge.active", defaultValue: "Active"),
-                    backgroundColor: theme.success.withAlphaComponent(theme.isDark ? 0.18 : 0.12),
-                    foregroundColor: theme.success
+                    tone: .success
                 )
             )
         }
 
         let fitTier = entry.fitTier(for: hardware)
-        let fitChip: (view: BackgroundView, width: CGFloat, height: CGFloat)
+        let fitChip: (view: GotooStatusBadge, width: CGFloat, height: CGFloat)
         switch fitTier {
         case .fullGPU:
             fitChip = makeCompactInfoChip(
                 text: GotooL10n.text("prefs.ai.models.fit.fullGPU", defaultValue: "Runs Fully on GPU"),
                 symbol: "cpu",
-                backgroundColor: theme.success.withAlphaComponent(theme.isDark ? 0.16 : 0.11),
-                foregroundColor: theme.success
+                tone: .success
             )
         case .tightGPU:
             fitChip = makeCompactInfoChip(
                 text: GotooL10n.text("prefs.ai.models.fit.tightGPU", defaultValue: "Tight Memory"),
                 symbol: "exclamationmark.triangle",
-                backgroundColor: theme.warning.withAlphaComponent(theme.isDark ? 0.16 : 0.11),
-                foregroundColor: theme.warning
+                tone: .warning
             )
         case .tooLarge:
             fitChip = makeCompactInfoChip(
                 text: GotooL10n.text("prefs.ai.models.fit.tooLarge", defaultValue: "Exceeds GPU Memory"),
                 symbol: "xmark.circle",
-                backgroundColor: theme.danger.withAlphaComponent(theme.isDark ? 0.16 : 0.10),
-                foregroundColor: theme.danger
+                tone: .danger
             )
         }
 
@@ -8362,16 +8311,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     format: GotooL10n.text("prefs.ai.models.contextBadge", defaultValue: "%lldK Context"),
                     Int64(entry.contextWindowK)
                 ),
-                backgroundColor: theme.controlBg,
-                foregroundColor: theme.inkSecondary
+                tone: .neutralSecondary
             ),
         ]
         if entry.supportsVision {
             metaChips.append(
                 makeCompactInfoChip(
                     text: GotooL10n.text("prefs.ai.models.visionBadge", defaultValue: "Vision"),
-                    backgroundColor: theme.accentSoft,
-                    foregroundColor: theme.accent
+                    tone: .accent
                 )
             )
         }

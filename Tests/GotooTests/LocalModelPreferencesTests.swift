@@ -21,10 +21,10 @@ struct LocalModelPreferencesTests {
     }
 
     @MainActor
-    private func findInfoChips(in view: NSView) -> [BackgroundView] {
-        var result: [BackgroundView] = []
-        if let bg = view as? BackgroundView, bg.identifier?.rawValue == "prefs.ai.infochip" {
-            result.append(bg)
+    private func findInfoChips(in view: NSView) -> [GotooStatusBadge] {
+        var result: [GotooStatusBadge] = []
+        if let badge = view as? GotooStatusBadge, badge.identifier?.rawValue == "prefs.ai.infochip" {
+            result.append(badge)
         }
         for sub in view.subviews {
             result.append(contentsOf: findInfoChips(in: sub))
@@ -33,27 +33,54 @@ struct LocalModelPreferencesTests {
     }
 
     @MainActor
-    private func assertChipsDoNotTruncateAndStaySubtle(_ chips: [BackgroundView], context: String) {
+    private func assertChipsDoNotTruncateAndStaySubtle(
+        _ chips: [GotooStatusBadge],
+        context: String,
+        theme: ResolvedTheme = AppState.shared.resolvedTheme
+    ) {
+        let minRatio: Double = theme.isIncreasedContrast ? 7.0 : 4.5
         for chip in chips {
-            let labels = chip.subviews.compactMap { $0 as? NSTextField }
-            #expect(!labels.isEmpty, "Expected label inside info chip (\(context))")
-            for label in labels {
-                let cellW = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 100)).width ?? 0
-                #expect(
-                    label.frame.width >= ceil(cellW),
-                    "Chip label '\(label.stringValue)' truncated (\(context)): width=\(label.frame.width) < cellW=\(ceil(cellW))"
-                )
-            }
-            if let bgColor = chip.backgroundColor.usingColorSpace(.sRGB) {
+            #expect(!chip.text.isEmpty, "Expected non-empty text inside info chip (\(context))")
+            let intrinsic = chip.intrinsicContentSize
+            #expect(
+                chip.frame.width >= intrinsic.width,
+                "Chip '\(chip.text)' truncated (\(context)): width=\(chip.frame.width) < intrinsic=\(intrinsic.width)"
+            )
+            #expect(chip.isAccessibilityElement(), "Info chip should be an accessibility element (\(context))")
+            #expect(chip.accessibilityRole() == .staticText, "Info chip should expose staticText role (\(context))")
+            let accessibleText = chip.accessibilityValue() as? String
+            #expect(accessibleText == chip.text, "Info chip accessibilityValue mismatch (\(context))")
+            #expect(chip.subviews.isEmpty, "Info chip should not expose duplicate child icon accessibility elements (\(context))")
+
+            let colors = chip.resolvedColors(for: theme)
+            if let bgColor = colors.background.usingColorSpace(.sRGB) {
                 #expect(
                     bgColor.alphaComponent <= 0.30,
                     "Chip background alpha too opaque (\(context)): alpha=\(bgColor.alphaComponent)"
                 )
             }
+            if !theme.isIncreasedContrast {
+                #expect(
+                    colors.borderWidth <= DesignTokens.strokeHairline,
+                    "Default mode chip border exceeds hairline (\(context)): width=\(colors.borderWidth)"
+                )
+            } else {
+                #expect(colors.border != nil, "Increased Contrast chip should have a visible border (\(context))")
+                #expect(
+                    colors.borderWidth == DesignTokens.strokeRegular,
+                    "Increased Contrast chip should use strokeRegular (\(context))"
+                )
+            }
+            let effectiveBg = colors.background.composited(over: theme.surfaceColor(for: chip.hostSurface))
+            let ratio = colors.foreground.wcagContrastRatio(over: effectiveBg)
+            #expect(
+                ratio >= minRatio,
+                "Chip '\(chip.text)' contrast too low (\(context)): \(ratio) < \(minRatio)"
+            )
         }
     }
 
-    @Test("Compact info chips never truncate English or Chinese labels and keep subtle soft tint alpha")
+    @Test("Compact info chips never truncate English or Chinese labels, expose VoiceOver text, and keep subtle soft tint alpha")
     @MainActor
     func compactInfoChipsFitChineseAndEnglishLabelsWithoutTruncation() {
         let originalSettings = AppState.shared.settings
@@ -64,20 +91,132 @@ struct LocalModelPreferencesTests {
         }
         let prefs = PreferencesWindowController(restoreLastCategory: false)
         defer { prefs.close() }
-        let theme = AppState.shared.resolvedTheme
-        let cases: [(String, String?, NSColor, NSColor)] = [
-            ("完全在 GPU 上运行", "cpu", theme.success.withAlphaComponent(0.11), theme.success),
-            ("完整 128K 上下文", nil, theme.controlBg, theme.inkSecondary),
-            ("推荐", nil, theme.accentSoft, theme.accent),
-            ("识图", nil, theme.accentSoft, theme.accent),
-            ("37.4 GB 显存", "cpu", theme.controlBg, theme.inkPrimary),
-            ("48.0 GB 内存", "memorychip", theme.controlBg, theme.inkPrimary),
-            ("统一内存", nil, theme.accentSoft, theme.accent),
+        let cases: [(String, String?, SemanticChipTone)] = [
+            ("完全在 GPU 上运行", "cpu", .success),
+            ("完整 128K 上下文", nil, .neutralSecondary),
+            ("推荐", nil, .accent),
+            ("识图", nil, .accent),
+            ("37.4 GB 显存", "cpu", .neutral),
+            ("48.0 GB 内存", "memorychip", .neutral),
+            ("统一内存", nil, .accent),
+            ("Runs Fully on GPU", "cpu", .success),
+            ("Tight Memory", "exclamationmark.triangle", .warning),
+            ("Exceeds GPU Memory", "xmark.circle", .danger),
         ]
-        let built = cases.map { text, symbol, bg, fg in
-            prefs.makeCompactInfoChip(text: text, symbol: symbol, backgroundColor: bg, foregroundColor: fg).view
+        let built = cases.map { text, symbol, tone in
+            prefs.makeCompactInfoChip(text: text, symbol: symbol, tone: tone).view
         }
-        assertChipsDoNotTruncateAndStaySubtle(built, context: "zh-Hans direct")
+        assertChipsDoNotTruncateAndStaySubtle(built, context: "zh-Hans and en direct")
+    }
+
+    @Test("Semantic chip tokens and status badges satisfy WCAG 2.2 contrast across all 10 built-in themes in default and Increased Contrast modes")
+    @MainActor
+    func semanticChipTokensAndStatusBadgesMeetWCAGAcrossAllThemes() {
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        defer { prefs.close() }
+
+        let localAIChipCases: [(String, String?, SemanticChipTone)] = [
+            ("Ready · Ollama", nil, .success),
+            ("Installed · Stopped", nil, .warning),
+            ("Not Installed", nil, .neutralSecondary),
+            ("37.4 GB GPU Memory", "cpu", .neutral),
+            ("Unified Memory", nil, .accent),
+            ("Runs Fully on GPU", "cpu", .success),
+            ("Exceeds GPU Memory", "xmark.circle", .danger),
+        ]
+        let localAIChips = localAIChipCases.map { text, symbol, tone in
+            prefs.makeCompactInfoChip(text: text, symbol: symbol, tone: tone).view
+        }
+
+        let fontMonoBadge = GotooStatusBadge(frame: .zero)
+        fontMonoBadge.configure(
+            text: "等宽",
+            tone: .accent,
+            surface: .surfaceRaised,
+            style: .mini,
+            showsDefaultHairline: true,
+            cornerRadius: DesignTokens.radiusMicro
+        )
+        fontMonoBadge.frame = NSRect(origin: .zero, size: fontMonoBadge.intrinsicContentSize)
+
+        let workspaceChangedBadge = GotooStatusBadge(frame: .zero)
+        workspaceChangedBadge.configure(
+            text: "2 项变动",
+            tone: .accent,
+            surface: .surfaceBackground,
+            style: .micro,
+            showsDefaultHairline: false,
+            cornerRadius: DesignTokens.radiusPanel
+        )
+        workspaceChangedBadge.frame = NSRect(origin: .zero, size: workspaceChangedBadge.intrinsicContentSize)
+
+        let workspaceCleanBadge = GotooStatusBadge(frame: .zero)
+        workspaceCleanBadge.configure(
+            text: "未保存",
+            tone: .neutralSecondary,
+            surface: .surfaceBackground,
+            style: .micro,
+            showsDefaultHairline: false,
+            cornerRadius: DesignTokens.radiusPanel
+        )
+        workspaceCleanBadge.frame = NSRect(origin: .zero, size: workspaceCleanBadge.intrinsicContentSize)
+
+        let allBadges = localAIChips + [fontMonoBadge, workspaceChangedBadge, workspaceCleanBadge]
+        let surfaces: [SemanticChipSurface] = [.surfaceRaised, .canvasBackground, .surfaceBackground]
+
+        for preset in ThemePreset.allCases {
+            for isDark in [false, true] {
+                let defaultTheme = ResolvedTheme.resolve(preset: preset, isDark: isDark, increasedContrast: false)
+                let hcTheme = ResolvedTheme.resolve(preset: preset, isDark: isDark, increasedContrast: true)
+                let label = "\(preset.rawValue)-\(isDark ? "dark" : "light")"
+
+                // Increased Contrast sharpens semantic foregrounds to >= 7.0:1 on canvasBackground
+                #expect(hcTheme.accent.wcagContrastRatio(over: hcTheme.canvasBackground) >= 7.0, "HC accent < 7.0 (\(label))")
+                #expect(hcTheme.success.wcagContrastRatio(over: hcTheme.canvasBackground) >= 7.0, "HC success < 7.0 (\(label))")
+                #expect(hcTheme.warning.wcagContrastRatio(over: hcTheme.canvasBackground) >= 7.0, "HC warning < 7.0 (\(label))")
+                #expect(hcTheme.danger.wcagContrastRatio(over: hcTheme.canvasBackground) >= 7.0, "HC danger < 7.0 (\(label))")
+
+                for surface in surfaces {
+                    for tone in SemanticChipTone.allCases {
+                        let defColors = defaultTheme.chipColors(for: tone, on: surface, showsDefaultHairline: false)
+                        let defBg = defColors.background.composited(over: defaultTheme.surfaceColor(for: surface))
+                        #expect(
+                            defColors.foreground.wcagContrastRatio(over: defBg) >= 4.5,
+                            "Default chip contrast < 4.5 (\(label), \(tone), \(surface))"
+                        )
+                        if let bgSRGB = defColors.background.usingColorSpace(.sRGB) {
+                            #expect(bgSRGB.alphaComponent <= 0.30, "Default chip alpha > 0.30 (\(label), \(tone))")
+                        }
+                        #expect(defColors.border == nil && defColors.borderWidth == 0, "Default borderless chip must not draw stroke (\(label))")
+
+                        let defHairlineColors = defaultTheme.chipColors(for: tone, on: surface, showsDefaultHairline: true)
+                        #expect(
+                            defHairlineColors.borderWidth == DesignTokens.strokeHairline,
+                            "Default hairline chip must use strokeHairline (\(label))"
+                        )
+
+                        let hcColors = hcTheme.chipColors(for: tone, on: surface, showsDefaultHairline: false)
+                        let hcBg = hcColors.background.composited(over: hcTheme.surfaceColor(for: surface))
+                        #expect(
+                            hcColors.foreground.wcagContrastRatio(over: hcBg) >= 7.0,
+                            "HC chip contrast < 7.0 (\(label), \(tone), \(surface))"
+                        )
+                        #expect(hcColors.borderWidth == DesignTokens.strokeRegular, "HC chip must use strokeRegular (\(label))")
+                        if let hcBorder = hcColors.border {
+                            #expect(
+                                hcBorder.wcagContrastRatio(over: hcTheme.surfaceColor(for: surface)) >= 3.0,
+                                "HC chip border contrast < 3.0 (\(label), \(tone))"
+                            )
+                        } else {
+                            Issue.record("Expected non-nil border in Increased Contrast mode (\(label), \(tone))")
+                        }
+                    }
+                }
+
+                assertChipsDoNotTruncateAndStaySubtle(allBadges, context: "\(label) default", theme: defaultTheme)
+                assertChipsDoNotTruncateAndStaySubtle(allBadges, context: "\(label) increasedContrast", theme: hcTheme)
+            }
+        }
     }
 
     @Test("LocalRuntimeActionService rejects unsafe model args and binds MLX server strictly to loopback")
