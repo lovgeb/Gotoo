@@ -113,6 +113,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
     case cloudDrive
     case quickFilter
     case bottomAIPanel
+    case stash
 
     /// 各通道默认防抖时间间隔（秒）。
     public var defaultDebounceInterval: TimeInterval {
@@ -133,6 +134,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
         case .cloudDrive: return 0.15
         case .quickFilter: return 0.25
         case .bottomAIPanel: return 0.15
+        case .stash: return 0.15
         }
     }
 }

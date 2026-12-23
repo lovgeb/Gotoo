@@ -123,6 +123,11 @@ public protocol HoverMenuKeyboardNavigable: AnyObject {
     func activateKeyboardSelection() -> Bool
 }
 
+@MainActor
+public protocol HoverMenuKeyFocusProviding: AnyObject {
+    var initialKeyFocusView: NSView? { get }
+}
+
 // MARK: - 跨栏悬浮菜单互斥注册表
 
 /// 确保同一时刻全窗口仅有一个悬浮菜单或工作区预览浮层处于展示状态。
@@ -586,7 +591,7 @@ private final class HoverActionSectionHeaderView: NSView {
 
 /// 通用分组式悬浮动作面板（支持分组小标题、实时快捷键、可选超限滚动、键盘上下选择）。
 @MainActor
-public final class HoverActionMenuController: NSViewController, HoverMenuKeyboardNavigable, HoverMenuResizableContent {
+public final class HoverActionMenuController: NSViewController, HoverMenuKeyboardNavigable, HoverMenuResizableContent, HoverMenuKeyFocusProviding {
 
     private var sections: [HoverMenuActionSection]
     private let panelWidth: CGFloat
@@ -612,6 +617,10 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
 
     public var rowViewsForTesting: [HoverActionRowView] {
         rowViews
+    }
+
+    public var initialKeyFocusView: NSView? {
+        rowViews.first { $0.item.isEnabled }
     }
 
     public init(
@@ -756,7 +765,7 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
         footerLabel.stringValue = footerHintText
         footerLabel.textColor = theme.inkTertiary
 
-        GotooKeyViewLoop.chain(rowViews.filter { $0.item.isEnabled })
+        GotooKeyViewLoop.chain(rowViews.filter { $0.item.isEnabled }, closeLoop: true)
     }
 
     public func applyTheme() {
@@ -834,6 +843,8 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
     public var isPanelVisible: Bool { activeTrigger != nil }
 
     public var panelForTesting: NSPanel? { panel }
+    public var allowsKeyFocusForTesting: Bool { panel?.allowsKeyFocus ?? false }
+    internal var isPanelKeyOverrideForTesting: (() -> Bool)?
     public var activeContentControllerForTesting: NSViewController? { activeContentController }
     public var pendingOpenTriggerForTesting: Trigger? { pendingOpenTrigger }
     public var onActiveTriggerChanged: ((Trigger?) -> Void)?
@@ -892,6 +903,12 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
         isPinned = true
         closeTask?.cancel()
         closeTask = nil
+        if let p = panel,
+            let vc = activeContentController,
+            let initialFocus = resolveInitialKeyFocusView(for: vc)
+        {
+            activateKeyFocusIfNeeded(on: p, initialFocus: initialFocus)
+        }
     }
 
     public func handleTriggerHoverChanged(
@@ -1067,6 +1084,9 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
         }
         surface.setHostedContentView(controller.view)
 
+        let initialKeyFocus: NSView? = (pinned && !isHoverOpen) ? resolveInitialKeyFocusView(for: controller) : nil
+        p.allowsKeyFocus = (initialKeyFocus != nil)
+
         p.setFrame(placement.frame, display: true)
         p.orderFront(nil)
         if let hostWin = anchor.window, hostWindow !== hostWin {
@@ -1074,6 +1094,10 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
             installObserversIfNeeded(for: hostWin)
         }
         installLocalEventMonitorIfNeeded()
+
+        if let initialKeyFocus {
+            activateKeyFocusIfNeeded(on: p, initialFocus: initialKeyFocus)
+        }
 
         if previousTrigger != trigger {
             onActiveTriggerChanged?(trigger)
@@ -1093,6 +1117,10 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
     }
 
     public func dismiss() {
+        dismiss(restoreFocus: true)
+    }
+
+    public func dismiss(restoreFocus: Bool) {
         openTask?.cancel()
         openTask = nil
         pendingOpenTrigger = nil
@@ -1103,6 +1131,13 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
         isModalChildActive = false
 
         let hadActive = activeTrigger != nil
+        let panelHeldKeyFocus =
+            (panel?.allowsKeyFocus == true)
+            && (isPanelCurrentlyKey()
+                || (panel?.firstResponder != nil && panel?.firstResponder !== panel))
+        let anchorToRestore = activeAnchorView
+        let hostWindowToRestore = hostWindow ?? anchorToRestore?.window
+
         activeTrigger = nil
         activeDirection = nil
         activeAnchorScreenRect = .zero
@@ -1110,14 +1145,54 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
         hostWindow = nil
         activeContentController?.view.removeFromSuperview()
         activeContentController = nil
+        panel?.allowsKeyFocus = false
         panel?.orderOut(nil)
         removeLocalEventMonitor()
         removeWindowObservers()
         HoverMenuPresentationRegistry.shared.didDismiss(id: ObjectIdentifier(self))
 
+        if restoreFocus, panelHeldKeyFocus, let hostWin = hostWindowToRestore {
+            if hostWin.isVisible && !hostWin.isMiniaturized {
+                hostWin.makeKey()
+            }
+            if let anchor = anchorToRestore,
+                anchor.window === hostWin,
+                !anchor.isHiddenOrHasHiddenAncestor,
+                anchor.acceptsFirstResponder
+            {
+                _ = hostWin.makeFirstResponder(anchor)
+            }
+        }
+
         if hadActive {
             onActiveTriggerChanged?(nil)
         }
+    }
+
+    private func resolveInitialKeyFocusView(for controller: NSViewController) -> NSView? {
+        if let provider = controller as? HoverMenuKeyFocusProviding {
+            return provider.initialKeyFocusView
+        }
+        return GotooKeyViewLoop.focusableViews(in: controller.view).first
+    }
+
+    private func activateKeyFocusIfNeeded(on panel: HoverMenuFloatingPanel, initialFocus: NSView) {
+        panel.allowsKeyFocus = true
+        panel.initialFirstResponder = initialFocus
+        if NSApp?.keyWindow !== panel {
+            panel.makeKey()
+        }
+        if panel.firstResponder == nil || panel.firstResponder === panel {
+            _ = panel.makeFirstResponder(initialFocus)
+        }
+    }
+
+    private func isPanelCurrentlyKey() -> Bool {
+        if let override = isPanelKeyOverrideForTesting {
+            return override()
+        }
+        guard let panel else { return false }
+        return NSApp?.keyWindow === panel || panel.isKeyWindow
     }
 
     private func resolvedContentSize(for controller: NSViewController) -> NSSize {
@@ -1258,7 +1333,7 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
             if let win = event.window, isPointInRegisteredTrigger(windowPoint: event.locationInWindow, in: win) {
                 return event
             }
-            dismiss()
+            dismiss(restoreFocus: false)
             return event
 
         case .keyDown:
@@ -1294,11 +1369,18 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
                 }
             }
             if event.keyCode == 36 || event.keyCode == 76 {  // Return / Enter
-                if let nav = activeContentController as? HoverMenuKeyboardNavigable {
-                    if nav.activateKeyboardSelection() {
-                        return nil
-                    }
-                } else if let vc = activeContentController,
+                if panel?.allowsKeyFocus == true,
+                    let fr = panel?.firstResponder,
+                    (fr is NSButton || fr is GotooSegmentedPill)
+                {
+                    return event
+                }
+                if let nav = activeContentController as? HoverMenuKeyboardNavigable,
+                    nav.activateKeyboardSelection()
+                {
+                    return nil
+                }
+                if let vc = activeContentController,
                     onHandleReturnKey?(vc, isPinned, isPointerInsidePanel) == true
                 {
                     return nil
@@ -1360,29 +1442,43 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
             let sender: Any? = (name == NSApplication.didResignActiveNotification) ? NSApp : window
             let obs = nc.addObserver(forName: name, object: sender, queue: .main) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self else { return }
-                    if self.isModalChildActive && name == NSWindow.didResignKeyNotification {
-                        return
-                    }
-                    if name == NSApplication.didResignActiveNotification {
-                        if let hostWin = self.hostWindow,
-                            !self.isPinned,
-                            let anchor = self.activeAnchorView ?? hostWin.contentView,
-                            self.canAutoOpenHover(for: anchor)
-                        {
-                            let mousePt = NSEvent.mouseLocation
-                            if self.panel?.frame.insetBy(dx: -2, dy: -2).contains(mousePt) == true
-                                || self.activeAnchorScreenRect.insetBy(dx: -2, dy: -2).contains(mousePt)
-                            {
-                                return
-                            }
-                        }
-                    }
-                    self.dismiss()
+                    self?.handleWindowNotification(name)
                 }
             }
             windowObservers.append(obs)
         }
+    }
+
+    internal func handleWindowNotification(_ name: Notification.Name) {
+        guard isPanelVisible else { return }
+        if name == NSWindow.didResignKeyNotification {
+            if isModalChildActive {
+                return
+            }
+            if panel?.allowsKeyFocus == true, isPanelCurrentlyKey() {
+                return
+            }
+            dismiss(restoreFocus: false)
+            return
+        }
+        if name == NSApplication.didResignActiveNotification {
+            if let hostWin = hostWindow,
+                !isPinned,
+                let anchor = activeAnchorView ?? hostWin.contentView,
+                canAutoOpenHover(for: anchor)
+            {
+                let mousePt = NSEvent.mouseLocation
+                if panel?.frame.insetBy(dx: -2, dy: -2).contains(mousePt) == true
+                    || activeAnchorScreenRect.insetBy(dx: -2, dy: -2).contains(mousePt)
+                {
+                    return
+                }
+            }
+            dismiss(restoreFocus: false)
+            return
+        }
+        let shouldRestore = (name == NSWindow.didMoveNotification || name == NSWindow.didResizeNotification)
+        dismiss(restoreFocus: shouldRestore)
     }
 
     private func removeWindowObservers() {
@@ -1415,7 +1511,8 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
 
 @MainActor
 private final class HoverMenuFloatingPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
+    var allowsKeyFocus: Bool = false
+    override var canBecomeKey: Bool { allowsKeyFocus }
     override var canBecomeMain: Bool { false }
 }
 

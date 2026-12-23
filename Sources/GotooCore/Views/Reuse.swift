@@ -1795,6 +1795,7 @@ public final class GotooPillButton: NSButton {
     }
     public var onHoverChanged: ((Bool) -> Void)?
     public var onRightClick: ((NSEvent) -> Void)?
+    public var onFocusChanged: ((Bool) -> Void)?
 
     private var isHovered = false
     public private(set) var showsKeyboardFocusRing = false
@@ -1968,6 +1969,7 @@ public final class GotooPillButton: NSButton {
         if isKeyboardFocus && !suppressesHoverTooltip {
             GotooTooltipController.shared.showForFocus(text: resolvedHoverTooltip, for: self, anchorRect: bounds)
         }
+        onFocusChanged?(true)
         return true
     }
 
@@ -1975,7 +1977,11 @@ public final class GotooPillButton: NSButton {
         showsKeyboardFocusRing = false
         needsDisplay = true
         GotooTooltipController.shared.hideForFocus(for: self)
-        return super.resignFirstResponder()
+        let ok = super.resignFirstResponder()
+        if ok {
+            onFocusChanged?(false)
+        }
+        return ok
     }
 
     public override func accessibilityRole() -> NSAccessibility.Role? {
@@ -2261,6 +2267,7 @@ public enum GotooKeyboardNavigation {
 open class GotooFocusableView: NSView {
 
     public private(set) var showsKeyboardFocusRing: Bool = false
+    public var onFocusChanged: ((Bool) -> Void)?
 
     /// 子类可覆写以根据启用态或数据非空态控制是否允许键盘聚焦。
     open var isKeyboardFocusable: Bool { true }
@@ -2309,6 +2316,7 @@ open class GotooFocusableView: NSView {
         if accepted {
             showsKeyboardFocusRing = !isCurrentEventMouseClick()
             needsDisplay = true
+            onFocusChanged?(true)
         }
         return accepted
     }
@@ -2318,6 +2326,7 @@ open class GotooFocusableView: NSView {
         if resigned {
             showsKeyboardFocusRing = false
             needsDisplay = true
+            onFocusChanged?(false)
         }
         return resigned
     }
