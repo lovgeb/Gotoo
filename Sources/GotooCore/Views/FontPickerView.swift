@@ -618,8 +618,7 @@ private final class FontOptionRowCell: NSView {
     private let checkIcon = GotooCenteredSymbolView(symbol: "checkmark", pointSize: 10.5, weight: .semibold, accessibilityLabel: "已选中")
     private let titleLabel = NSTextField(labelWithString: "")
     private let secondaryLabel = NSTextField(labelWithString: "")
-    private let monoBadgeBg = BackgroundView(frame: .zero)
-    private let monoBadgeLabel = NSTextField(labelWithString: "等宽")
+    private let monoBadge = GotooStatusBadge(frame: .zero)
 
     private var isSelectedOption = false
     private var isHighlightedOption = false
@@ -649,19 +648,19 @@ private final class FontOptionRowCell: NSView {
         secondaryLabel.usesSingleLineMode = true
         secondaryLabel.alignment = .right
 
-        monoBadgeBg.cornerRadius = DesignTokens.radiusMicro
-        monoBadgeBg.borderWidth = 0.5
-        let badgeCell = OpticallyCenteredTextFieldCell(textCell: "等宽")
-        badgeCell.alignment = .center
-        monoBadgeLabel.cell = badgeCell
-        monoBadgeLabel.font = DesignTokens.fontMicro(9.5)
-        monoBadgeLabel.alignment = .center
-        monoBadgeBg.addSubview(monoBadgeLabel)
+        monoBadge.configure(
+            text: "等宽",
+            tone: .accent,
+            surface: .surfaceRaised,
+            style: .mini,
+            showsDefaultHairline: true,
+            cornerRadius: DesignTokens.radiusMicro
+        )
 
         addSubview(checkIcon)
         addSubview(titleLabel)
         addSubview(secondaryLabel)
-        addSubview(monoBadgeBg)
+        addSubview(monoBadge)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -705,11 +704,8 @@ private final class FontOptionRowCell: NSView {
         }
         secondaryLabel.isHidden = secondaryLabel.stringValue.isEmpty
 
-        monoBadgeBg.isHidden = !showMonoBadge
-        monoBadgeBg.backgroundColor = theme.accentSoft
-        monoBadgeBg.borderColor = theme.accent.withAlphaComponent(0.28)
-        monoBadgeLabel.font = DesignTokens.fontMicro(9.5)
-        monoBadgeLabel.textColor = theme.accent
+        monoBadge.isHidden = !showMonoBadge
+        monoBadge.applyTheme()
 
         needsLayout = true
         needsDisplay = true
@@ -753,12 +749,11 @@ private final class FontOptionRowCell: NSView {
 
         var rightEdge = W - 10
         if showsMonoBadge {
-            let badgeSize = monoBadgeLabel.intrinsicContentSize
-            let badgeW = max(30, ceil(badgeSize.width) + 10)
-            let badgeH = min(H - 4, max(DesignTokens.scaledDimension(16), ceil(badgeSize.height) + 2))
+            let badgeSize = monoBadge.intrinsicContentSize
+            let badgeW = max(30, ceil(badgeSize.width))
+            let badgeH = min(H - 4, max(DesignTokens.scaledDimension(16), ceil(badgeSize.height)))
             rightEdge -= badgeW
-            monoBadgeBg.frame = NSRect(x: rightEdge, y: floor((H - badgeH) / 2), width: badgeW, height: badgeH)
-            monoBadgeLabel.frame = NSRect(x: 0, y: 0, width: badgeW, height: badgeH)
+            monoBadge.frame = NSRect(x: rightEdge, y: floor((H - badgeH) / 2), width: badgeW, height: badgeH)
             rightEdge -= 6
         }
 
