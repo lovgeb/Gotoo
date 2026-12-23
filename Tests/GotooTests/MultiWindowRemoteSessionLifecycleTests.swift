@@ -182,10 +182,10 @@ struct MultiWindowRemoteSessionLifecycleTests {
             savedSessionsOnWin1.append(session)
         }
 
-        try await Task.sleep(nanoseconds: 60_000_000)
+        try await Task.sleep(for: .milliseconds(60))
         try Data("v2-updated-after-win2-close".utf8).write(to: file1URL, options: [])
         for _ in 0..<40 where savedSessionsOnWin1.isEmpty {
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
 
         #expect(savedSessionsOnWin1.count == 1)
@@ -198,7 +198,7 @@ struct MultiWindowRemoteSessionLifecycleTests {
             TaskQueue.shared.cancel(enqueuedUpload)
             let deadline = Date().addingTimeInterval(2.0)
             while enqueuedUpload.state.isActive && Date() < deadline {
-                try await Task.sleep(nanoseconds: 25_000_000)
+                try await Task.sleep(for: .milliseconds(25))
             }
             TaskQueue.shared.clearFinished()
         }
@@ -288,10 +288,10 @@ struct MultiWindowRemoteSessionLifecycleTests {
             savedOnDetached.append(session)
         }
 
-        try await Task.sleep(nanoseconds: 60_000_000)
+        try await Task.sleep(for: .milliseconds(60))
         try Data("after-detach-save".utf8).write(to: fileURL, options: [])
         for _ in 0..<40 where savedOnDetached.isEmpty {
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
 
         #expect(savedOnOriginalCount == 0)

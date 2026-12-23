@@ -233,7 +233,6 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     public private(set) var monospaceOnly: Bool
 
     private let panelHost = FloatingPopoverPanelHost()
-    private weak var anchorView: NSView?
 
     private let panelWidth: CGFloat = 320
     private let panelHeight: CGFloat = 368
@@ -394,7 +393,6 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     }
 
     public func present(from positioningView: NSView) {
-        anchorView = positioningView
         _ = view  // 触发 viewDidLoad
         reloadOptions(forceRefresh: false)
         let p = ensurePanel()

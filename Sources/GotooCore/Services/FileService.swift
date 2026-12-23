@@ -266,6 +266,7 @@ public typealias OpResult = Result<Void, FileOpError>
 public enum ConflictPolicy: Sendable {
     case keepBoth
     case overwrite
+    case resume
     case skip
     case merge
 }
@@ -570,27 +571,49 @@ public enum FileService {
         return !FileManager.default.fileExists(atPath: mountPath)
     }
 
-    public static func loadEntriesResult(
+    public struct DirectoryLoadPayload: Equatable, Sendable {
+        public let entries: [FileEntry]
+        public let hiddenItemCount: Int
+
+        public init(entries: [FileEntry], hiddenItemCount: Int = 0) {
+            self.entries = entries
+            self.hiddenItemCount = max(0, hiddenItemCount)
+        }
+    }
+
+    private static func isItemHidden(_ itemURL: URL, fileName: String, activePatterns: [String]) -> Bool {
+        if fileName.hasPrefix(".") {
+            return true
+        }
+        if (try? itemURL.resourceValues(forKeys: [.isHiddenKey]).isHidden) == true {
+            return true
+        }
+        if activePatterns.contains(where: { matchesGlob(fileName, pattern: $0) }) {
+            return true
+        }
+        return false
+    }
+
+    public static func loadEntriesWithMetadataResult(
         at url: URL,
         showHidden: Bool = false,
         sortKey: SortKey = .name,
         ascending: Bool = true,
         folderPlacement: FolderPlacement = .top,
         customHiddenPatterns: [String] = []
-    ) -> Result<[FileEntry], DirectoryLoadError> {
+    ) -> Result<DirectoryLoadPayload, DirectoryLoadError> {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         if fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
             return .failure(.notADirectory(path: url.path))
         }
 
-        let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
         let items: [URL]
         do {
             items = try fm.contentsOfDirectory(
                 at: url,
                 includingPropertiesForKeys: standardResourceKeys,
-                options: options
+                options: []
             )
         } catch {
             return .failure(classifyDirectoryError(error, path: url.path))
@@ -602,20 +625,38 @@ public enum FileService {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
-        let entries: [FileEntry] = items.compactMap { itemURL in
+        var entries: [FileEntry] = []
+        entries.reserveCapacity(items.count)
+        var hiddenCount = 0
+        for itemURL in items {
             let fileName = itemURL.lastPathComponent
-            if !showHidden {
-                if fileName.hasPrefix(".") {
-                    return nil
-                }
-                if activePatterns.contains(where: { matchesGlob(fileName, pattern: $0) }) {
-                    return nil
-                }
+            if !showHidden, isItemHidden(itemURL, fileName: fileName, activePatterns: activePatterns) {
+                hiddenCount += 1
+                continue
             }
-            return makeEntry(for: itemURL, keys: keySet)
+            entries.append(makeEntry(for: itemURL, keys: keySet))
         }
 
-        return .success(sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement))
+        let sorted = sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+        return .success(DirectoryLoadPayload(entries: sorted, hiddenItemCount: hiddenCount))
+    }
+
+    public static func loadEntriesResult(
+        at url: URL,
+        showHidden: Bool = false,
+        sortKey: SortKey = .name,
+        ascending: Bool = true,
+        folderPlacement: FolderPlacement = .top,
+        customHiddenPatterns: [String] = []
+    ) -> Result<[FileEntry], DirectoryLoadError> {
+        loadEntriesWithMetadataResult(
+            at: url,
+            showHidden: showHidden,
+            sortKey: sortKey,
+            ascending: ascending,
+            folderPlacement: folderPlacement,
+            customHiddenPatterns: customHiddenPatterns
+        ).map(\.entries)
     }
 
     public static func loadEntries(
@@ -659,6 +700,65 @@ public enum FileService {
         )
     }
 
+    public static func loadEntriesWithMetadataResultAsync(
+        at url: URL,
+        showHidden: Bool = false,
+        sortKey: SortKey = .name,
+        ascending: Bool = true,
+        folderPlacement: FolderPlacement = .top,
+        customHiddenPatterns: [String] = []
+    ) async -> Result<DirectoryLoadPayload, DirectoryLoadError> {
+        let workTask = Task.detached(priority: .userInitiated) { () -> Result<DirectoryLoadPayload, DirectoryLoadError> in
+            if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
+            let fm = FileManager()
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
+                return .failure(.notADirectory(path: url.path))
+            }
+            if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
+
+            let items: [URL]
+            do {
+                items = try fm.contentsOfDirectory(
+                    at: url,
+                    includingPropertiesForKeys: standardResourceKeys,
+                    options: []
+                )
+            } catch {
+                if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
+                return .failure(classifyDirectoryError(error, path: url.path))
+            }
+            if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
+
+            let keySet = Set(standardResourceKeys)
+            let activePatterns =
+                customHiddenPatterns
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+
+            var entries: [FileEntry] = []
+            entries.reserveCapacity(items.count)
+            var hiddenCount = 0
+            for itemURL in items {
+                if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
+                let fileName = itemURL.lastPathComponent
+                if !showHidden, isItemHidden(itemURL, fileName: fileName, activePatterns: activePatterns) {
+                    hiddenCount += 1
+                    continue
+                }
+                entries.append(makeEntry(for: itemURL, keys: keySet))
+            }
+            if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
+            let sorted = sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+            return .success(DirectoryLoadPayload(entries: sorted, hiddenItemCount: hiddenCount))
+        }
+        return await withTaskCancellationHandler {
+            await workTask.value
+        } onCancel: {
+            workTask.cancel()
+        }
+    }
+
     /// 异步、可协作取消的目录条目加载（返回类型化 Result）：在后台执行目录枚举、通配符过滤、元数据构造与排序，避免阻塞主线程。
     /// 任务取消时返回 `.success([])`，不将取消误判为 `DirectoryLoadError`。
     public static func loadEntriesResultAsync(
@@ -669,58 +769,15 @@ public enum FileService {
         folderPlacement: FolderPlacement = .top,
         customHiddenPatterns: [String] = []
     ) async -> Result<[FileEntry], DirectoryLoadError> {
-        let workTask = Task.detached(priority: .userInitiated) { () -> Result<[FileEntry], DirectoryLoadError> in
-            if Task.isCancelled { return .success([]) }
-            let fm = FileManager()
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
-                return .failure(.notADirectory(path: url.path))
-            }
-            if Task.isCancelled { return .success([]) }
-
-            let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
-            let items: [URL]
-            do {
-                items = try fm.contentsOfDirectory(
-                    at: url,
-                    includingPropertiesForKeys: standardResourceKeys,
-                    options: options
-                )
-            } catch {
-                if Task.isCancelled { return .success([]) }
-                return .failure(classifyDirectoryError(error, path: url.path))
-            }
-            if Task.isCancelled { return .success([]) }
-
-            let keySet = Set(standardResourceKeys)
-            let activePatterns =
-                customHiddenPatterns
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-
-            var entries: [FileEntry] = []
-            entries.reserveCapacity(items.count)
-            for itemURL in items {
-                if Task.isCancelled { return .success([]) }
-                let fileName = itemURL.lastPathComponent
-                if !showHidden {
-                    if fileName.hasPrefix(".") {
-                        continue
-                    }
-                    if activePatterns.contains(where: { matchesGlob(fileName, pattern: $0) }) {
-                        continue
-                    }
-                }
-                entries.append(makeEntry(for: itemURL, keys: keySet))
-            }
-            if Task.isCancelled { return .success([]) }
-            return .success(sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement))
-        }
-        return await withTaskCancellationHandler {
-            await workTask.value
-        } onCancel: {
-            workTask.cancel()
-        }
+        let result = await loadEntriesWithMetadataResultAsync(
+            at: url,
+            showHidden: showHidden,
+            sortKey: sortKey,
+            ascending: ascending,
+            folderPlacement: folderPlacement,
+            customHiddenPatterns: customHiddenPatterns
+        )
+        return result.map(\.entries)
     }
 
     /// 异步、可协作取消的目录条目加载：在后台执行目录枚举、通配符过滤、元数据构造与排序，避免阻塞主线程。
@@ -929,6 +986,14 @@ public enum FileService {
             }
         }
 
+        let hasCachedDirectorySizes = !cachedDirectorySizes.isEmpty
+
+        func cachedDirectorySize(for entry: FileEntry) -> Int64? {
+            guard hasCachedDirectorySizes else { return nil }
+            let key = (!entry.isRemote && entry.url.isFileURL) ? entry.id : entry.url.standardizedFileURL.path
+            return cachedDirectorySizes[key]
+        }
+
         return entries.sorted { lhs, rhs in
             switch folderPlacement {
             case .top:
@@ -972,22 +1037,22 @@ public enum FileService {
             case .size:
                 let lSize: Int64? =
                     lhs.isEffectiveFolder
-                    ? (cachedDirectorySizes[lhs.url.standardizedFileURL.path] ?? lhs.fileSize)
+                    ? (cachedDirectorySize(for: lhs) ?? lhs.fileSize)
                     : lhs.fileSize
                 let rSize: Int64? =
                     rhs.isEffectiveFolder
-                    ? (cachedDirectorySizes[rhs.url.standardizedFileURL.path] ?? rhs.fileSize)
+                    ? (cachedDirectorySize(for: rhs) ?? rhs.fileSize)
                     : rhs.fileSize
                 return compareOptional(lSize, rSize, lhs: lhs, rhs: rhs, ascending: ascending)
 
             case .sizeOnDisk:
                 let lVal: Int64? =
                     lhs.isEffectiveFolder
-                    ? cachedDirectorySizes[lhs.url.standardizedFileURL.path]
+                    ? cachedDirectorySize(for: lhs)
                     : (lhs.sizeOnDisk ?? (lhs.isRemote ? 0 : lhs.fileSize))
                 let rVal: Int64? =
                     rhs.isEffectiveFolder
-                    ? cachedDirectorySizes[rhs.url.standardizedFileURL.path]
+                    ? cachedDirectorySize(for: rhs)
                     : (rhs.sizeOnDisk ?? (rhs.isRemote ? 0 : rhs.fileSize))
                 return compareOptional(lVal, rVal, lhs: lhs, rhs: rhs, ascending: ascending)
 
@@ -2403,7 +2468,7 @@ public enum FileService {
                         switch effectiveFilePolicy {
                         case .skip:
                             continue
-                        case .overwrite:
+                        case .overwrite, .resume:
                             try fm.removeItem(at: candidate)
                             let sub = copyItemWithProgress(
                                 from: child,
@@ -2509,6 +2574,85 @@ public enum FileService {
         } catch {
             return .failure(FileOpError.from(error))
         }
+    }
+
+    public static let folderNoteAttr = "com.gotoo.folderNote.v1"
+
+    private struct FolderNoteMetadata: Codable, Sendable {
+        var color: TabTintColor?
+    }
+
+    public static func readFolderNote(for url: URL) -> FolderNote? {
+        guard url.isFileURL, !ArchiveLocationURL.isArchiveURL(url) else { return nil }
+        let comment = readFinderComment(for: url)
+        guard !comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let color = readFolderNoteColorMetadata(for: url)
+        return FolderNote(text: comment, color: color)
+    }
+
+    @discardableResult
+    public static func writeFolderNote(_ note: FolderNote?, for url: URL) -> OpResult {
+        guard url.isFileURL, !ArchiveLocationURL.isArchiveURL(url) else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("fileOp.error.localFileOnly", defaultValue: "Operation is only supported for local files")
+                )
+            )
+        }
+        guard let note, !note.isEmpty else {
+            let res = writeFinderComment("", for: url)
+            _ = removexattr(url.path, folderNoteAttr, XATTR_NOFOLLOW)
+            return res
+        }
+        switch writeFinderComment(note.text, for: url) {
+        case .failure(let err):
+            return .failure(err)
+        case .success:
+            if let color = note.color {
+                do {
+                    let payload = FolderNoteMetadata(color: color)
+                    let data = try JSONEncoder().encode(payload)
+                    let rc = data.withUnsafeBytes { ptr -> Int32 in
+                        guard let base = ptr.baseAddress else { return -1 }
+                        return setxattr(url.path, folderNoteAttr, base, data.count, 0, XATTR_NOFOLLOW)
+                    }
+                    if rc != 0 {
+                        return .failure(
+                            FileOpError(
+                                message: String(
+                                    format: GotooL10n.text(
+                                        "fileOp.error.saveFolderNoteFailed",
+                                        defaultValue: "Failed to save folder note metadata (errno %d)"
+                                    ),
+                                    errno
+                                )
+                            )
+                        )
+                    }
+                } catch {
+                    return .failure(FileOpError.from(error))
+                }
+            } else {
+                _ = removexattr(url.path, folderNoteAttr, XATTR_NOFOLLOW)
+            }
+            return .success(())
+        }
+    }
+
+    private static func readFolderNoteColorMetadata(for url: URL) -> TabTintColor? {
+        let len = getxattr(url.path, folderNoteAttr, nil, 0, 0, XATTR_NOFOLLOW)
+        guard len > 0 else { return nil }
+        var buf = Data(count: len)
+        let readLen = buf.withUnsafeMutableBytes { ptr -> Int in
+            guard let base = ptr.baseAddress else { return -1 }
+            return getxattr(url.path, folderNoteAttr, base, len, 0, XATTR_NOFOLLOW)
+        }
+        guard readLen > 0,
+            let metadata = try? JSONDecoder().decode(FolderNoteMetadata.self, from: buf.prefix(readLen))
+        else {
+            return nil
+        }
+        return metadata.color
     }
 
     private static func isSymbolicLinkPath(_ path: String) -> Bool {
@@ -2622,6 +2766,90 @@ public enum FileService {
                 + ((bits & 1) != 0 ? "x" : "-")
         }
         return "\(triad(6))\(triad(3))\(triad(0)) (\(String(format: "%03o", m)))"
+    }
+
+    public static func parsePOSIXPermissionString(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let chars = Array(trimmed)
+        let permSlice: ArraySlice<Character>
+        if chars.count >= 10, "-dlbcps".contains(chars[0]) {
+            permSlice = chars[1..<10]
+        } else if chars.count == 9 {
+            permSlice = chars[0..<9]
+        } else {
+            return nil
+        }
+
+        let p = Array(permSlice)
+        var mode = 0
+
+        switch p[0] {
+        case "r": mode |= 0o400
+        case "-": break
+        default: return nil
+        }
+        switch p[1] {
+        case "w": mode |= 0o200
+        case "-": break
+        default: return nil
+        }
+        switch p[2] {
+        case "x": mode |= 0o100
+        case "s": mode |= 0o4100
+        case "S": mode |= 0o4000
+        case "-": break
+        default: return nil
+        }
+
+        switch p[3] {
+        case "r": mode |= 0o040
+        case "-": break
+        default: return nil
+        }
+        switch p[4] {
+        case "w": mode |= 0o020
+        case "-": break
+        default: return nil
+        }
+        switch p[5] {
+        case "x": mode |= 0o010
+        case "s": mode |= 0o2010
+        case "S": mode |= 0o2000
+        case "-": break
+        default: return nil
+        }
+
+        switch p[6] {
+        case "r": mode |= 0o004
+        case "-": break
+        default: return nil
+        }
+        switch p[7] {
+        case "w": mode |= 0o002
+        case "-": break
+        default: return nil
+        }
+        switch p[8] {
+        case "x": mode |= 0o001
+        case "t": mode |= 0o1001
+        case "T": mode |= 0o1000
+        case "-": break
+        default: return nil
+        }
+
+        return mode
+    }
+
+    public static func parseOctalPermissionString(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (3...4).contains(trimmed.count),
+            trimmed.allSatisfy({ $0 >= "0" && $0 <= "7" }),
+            let value = Int(trimmed, radix: 8),
+            (0...0o7777).contains(value)
+        else {
+            return nil
+        }
+        return value
     }
 
     // MARK: - 文本 / 代码片段预览与终端发现
@@ -2959,7 +3187,6 @@ public enum FileService {
 
         public var hasFailures: Bool { !failures.isEmpty }
         public var isSuccess: Bool { failures.isEmpty }
-        public var failureMessage: String { failures.joined(separator: "\n") }
     }
 
     public static func normalizedTagName(_ raw: String) -> String? {
@@ -4658,7 +4885,7 @@ public enum FileService {
         switch policy {
         case .keepBoth:
             return uniqueTarget(destination, name, fm)
-        case .overwrite:
+        case .overwrite, .resume:
             return candidate
         case .skip:
             return nil
