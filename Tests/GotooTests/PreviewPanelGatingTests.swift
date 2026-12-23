@@ -87,7 +87,7 @@ struct PreviewPanelGatingTests {
             state.moveTab(from: prevIdx, to: lastIdx)
         }
         state.refreshVolumesAndCloudsAsync(force: true)
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await Task.sleep(for: .milliseconds(150))
 
         #expect(controller.syncWorkspaceCountForTesting >= 20)
         #expect(controller.previewPanel.backgroundTaskSpawnCountForTesting == 1)

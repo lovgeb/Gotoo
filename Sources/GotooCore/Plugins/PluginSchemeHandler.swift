@@ -75,6 +75,7 @@ public enum PluginSchemeError: Error, LocalizedError, Equatable, Sendable {
 @MainActor
 public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
     nonisolated public static let scheme = "gotoo-plugin"
+    nonisolated public static let errorDomain = "com.gotoo.plugin.scheme"
     nonisolated public static let maxAssetByteSize = 32 * 1024 * 1024
 
     private struct ResolveSnapshot: Sendable {
@@ -288,7 +289,7 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
         guard let requestURL = urlSchemeTask.request.url else {
             urlSchemeTask.didFailWithError(
                 NSError(
-                    domain: "com.gotoo.plugin.scheme",
+                    domain: Self.errorDomain,
                     code: 400,
                     userInfo: [
                         NSLocalizedDescriptionKey: GotooL10n.text(
@@ -357,7 +358,7 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
             } else {
                 urlSchemeTask.didFailWithError(
                     NSError(
-                        domain: "com.gotoo.plugin.scheme",
+                        domain: Self.errorDomain,
                         code: 500,
                         userInfo: [
                             NSLocalizedDescriptionKey: GotooL10n.text(
@@ -371,7 +372,7 @@ public final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
         case .failure(let error):
             urlSchemeTask.didFailWithError(
                 NSError(
-                    domain: "com.gotoo.plugin.scheme",
+                    domain: Self.errorDomain,
                     code: error.statusCode,
                     userInfo: [NSLocalizedDescriptionKey: error.localizedDescription]
                 )

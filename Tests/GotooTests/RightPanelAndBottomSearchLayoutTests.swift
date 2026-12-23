@@ -649,7 +649,7 @@ struct RightPanelAndBottomSearchLayoutTests {
                 if await check() {
                     return true
                 }
-                try? await Task.sleep(nanoseconds: 25_000_000)
+                try? await Task.sleep(for: .milliseconds(25))
             }
             return await check()
         }

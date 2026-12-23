@@ -149,9 +149,6 @@ public final class PluginManager {
 
     public let installedDirectoryURL: URL
     public let pluginDataDirectoryURL: URL
-    public var builtInDirectoryURL: URL? {
-        explicitBuiltInDirectory ?? Self.resolveDefaultBuiltInDirectory(fileManager: fileManager)
-    }
 
     private let explicitBuiltInDirectory: URL?
     private let settingsProvider: @MainActor () -> PluginSystemSettings
@@ -385,7 +382,20 @@ public final class PluginManager {
             )
         }
 
+        let builtInOrder: [String: Int] = [
+            "com.gotoo.calculator": 0,
+            "com.gotoo.packages": 1,
+            "com.gotoo.ai-agents": 2,
+        ]
         plugins = loadedPlugins.sorted { lhs, rhs in
+            if lhs.source == .builtIn,
+                rhs.source == .builtIn,
+                let lhsRank = builtInOrder[lhs.id],
+                let rhsRank = builtInOrder[rhs.id],
+                lhsRank != rhsRank
+            {
+                return lhsRank < rhsRank
+            }
             let nameOrder = lhs.localizedName.localizedStandardCompare(rhs.localizedName)
             if nameOrder != .orderedSame {
                 return nameOrder == .orderedAscending
@@ -658,13 +668,6 @@ public final class PluginManager {
             settings.developerModeEnabled = isEnabled
         }
         triggerReloadAllAsync()
-    }
-
-    public func setDeveloperModeEnabledAsync(_ isEnabled: Bool) async {
-        settingsUpdater { settings in
-            settings.developerModeEnabled = isEnabled
-        }
-        await reloadAllAsync()
     }
 
     /// 构造插件持久化数据目录的回退路径（保持内置插件 `PluginData/<plugin-id>/` 不变，已安装与本地开发插件独立命名空间隔离）。

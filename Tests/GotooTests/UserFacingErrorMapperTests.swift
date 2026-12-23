@@ -186,7 +186,7 @@ struct UserFacingErrorMapperTests {
             if eventsA.contains(false) && eventsB.contains(false) {
                 break
             }
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
 
         coordinator.removeIndexActivityObserver(idA)

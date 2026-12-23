@@ -157,12 +157,14 @@ struct InlineArchiveBrowsingTests {
         bar.setURL(virtualURL)
         bar.layoutSubtreeIfNeeded()
 
-        #expect(bar.isShowingReadOnlyArchiveBadge)
+        #expect(bar.isShowingWritableArchiveBadge)
+        #expect(!bar.isShowingReadOnlyArchiveBadge)
         #expect(bar.visibleSegmentTitles.contains("release-assets.zip"))
         #expect(bar.visibleSegmentTitles.contains("docs"))
 
         bar.setURL(URL(fileURLWithPath: "/Users/demo/Downloads"))
         bar.layoutSubtreeIfNeeded()
+        #expect(!bar.isShowingWritableArchiveBadge)
         #expect(!bar.isShowingReadOnlyArchiveBadge)
     }
 
@@ -553,5 +555,799 @@ struct InlineArchiveBrowsingTests {
         }
         #expect(isolatedState.activePane?.entries.map(\.name) == ["logo.png"])
         #expect(!(isolatedState.activePane?.archiveAllEntries.isEmpty ?? true))
+    }
+
+    @Test("ArchiveBrowseService rejects leading-dash 7z member paths across extraction and preview")
+    func rejectsLeadingDashSevenZMemberPaths() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-7z-dash-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let sevenZURL = tempRoot.appendingPathComponent("untrusted.7z")
+        let upperSevenZURL = tempRoot.appendingPathComponent("UNTRUSTED.7Z")
+        let expectedMessage = "不支持以 '-' 开头的 7Z 条目路径"
+
+        let extractCases: [(URL, [String], String?)] = [
+            (sevenZURL, ["-o/tmp/pwn"], "secret"),
+            (sevenZURL, ["./-o/tmp/pwn"], "secret"),
+            (upperSevenZURL, ["docs/readme.txt", "-f"], "secret"),
+            (sevenZURL, ["-flag.txt"], nil),
+        ]
+
+        for (index, testCase) in extractCases.enumerated() {
+            let (archiveURL, paths, password) = testCase
+            let syncDest = tempRoot.appendingPathComponent("sync-\(index)", isDirectory: true)
+            switch ArchiveBrowseService.extractSelected(paths, from: archiveURL, to: syncDest, password: password) {
+            case .success:
+                Issue.record("Expected extractSelected to reject leading '-' 7z paths: \(paths)")
+            case .failure(let error):
+                #expect(error.message == expectedMessage)
+            }
+            #expect(!fm.fileExists(atPath: syncDest.path))
+
+            let asyncDest = tempRoot.appendingPathComponent("async-\(index)", isDirectory: true)
+            switch await ArchiveBrowseService.extractSelectedAsync(paths, from: archiveURL, to: asyncDest, password: password) {
+            case .success:
+                Issue.record("Expected extractSelectedAsync to reject leading '-' 7z paths: \(paths)")
+            case .failure(let error):
+                #expect(error.message == expectedMessage)
+            }
+            #expect(!fm.fileExists(atPath: asyncDest.path))
+        }
+
+        let singlePathCases: [(URL, String, String?)] = [
+            (sevenZURL, "-o/tmp/pwn", "secret"),
+            (sevenZURL, "./-o/tmp/pwn", "secret"),
+            (upperSevenZURL, "-f", "secret"),
+            (sevenZURL, "-flag.txt", nil),
+        ]
+
+        for (index, testCase) in singlePathCases.enumerated() {
+            let (archiveURL, path, password) = testCase
+            let exactDest = tempRoot.appendingPathComponent("member-\(index)/output.txt")
+            switch ArchiveBrowseService.extractMember(path, from: archiveURL, toExactURL: exactDest, password: password) {
+            case .success:
+                Issue.record("Expected extractMember to reject leading '-' 7z path: \(path)")
+            case .failure(let error):
+                #expect(error.message == expectedMessage)
+            }
+            #expect(!fm.fileExists(atPath: exactDest.path))
+
+            switch ArchiveBrowseService.previewDataResult(for: path, in: archiveURL, password: password) {
+            case .success:
+                Issue.record("Expected previewDataResult to reject leading '-' 7z path: \(path)")
+            case .failure(let error):
+                #expect(error.message == expectedMessage)
+            }
+
+            switch await ArchiveBrowseService.previewDataResultAsync(for: path, in: archiveURL, password: password) {
+            case .success:
+                Issue.record("Expected previewDataResultAsync to reject leading '-' 7z path: \(path)")
+            case .failure(let error):
+                #expect(error.message == expectedMessage)
+            }
+        }
+    }
+
+    @Test("ArchiveBrowseService extracts and previews normal 7z paths including nested leading-dash filenames")
+    func normalSevenZPathsExtractAndPreviewCleanly() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-7z-normal-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let srcDir = tempRoot.appendingPathComponent("src", isDirectory: true)
+        let docsDir = srcDir.appendingPathComponent("docs", isDirectory: true)
+        try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        try Data("hello-7z".utf8).write(to: docsDir.appendingPathComponent("readme.txt"))
+        try Data("nested-dash-ok".utf8).write(to: docsDir.appendingPathComponent("-note.txt"))
+
+        let sevenZURL = tempRoot.appendingPathComponent("sample.7z")
+        let tarProc = Process()
+        tarProc.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        tarProc.currentDirectoryURL = srcDir
+        tarProc.arguments = ["--format", "7zip", "-cf", sevenZURL.path, "docs"]
+        try tarProc.run()
+        tarProc.waitUntilExit()
+        #expect(tarProc.terminationStatus == 0)
+
+        let syncPreview = try ArchiveBrowseService.previewDataResult(for: "docs/readme.txt", in: sevenZURL).get()
+        #expect(syncPreview == Data("hello-7z".utf8))
+
+        let asyncPreview = try await ArchiveBrowseService.previewDataResultAsync(for: "docs/-note.txt", in: sevenZURL).get()
+        #expect(asyncPreview == Data("nested-dash-ok".utf8))
+
+        let syncDest = tempRoot.appendingPathComponent("extract-sync", isDirectory: true)
+        let syncCount = try ArchiveBrowseService.extractSelected(["docs/readme.txt"], from: sevenZURL, to: syncDest).get()
+        #expect(syncCount == 1)
+        #expect(try String(contentsOf: syncDest.appendingPathComponent("docs/readme.txt"), encoding: .utf8) == "hello-7z")
+
+        let asyncDest = tempRoot.appendingPathComponent("extract-async", isDirectory: true)
+        let asyncCount = try await ArchiveBrowseService.extractSelectedAsync(["docs/-note.txt"], from: sevenZURL, to: asyncDest).get()
+        #expect(asyncCount == 1)
+        #expect(try String(contentsOf: asyncDest.appendingPathComponent("docs/-note.txt"), encoding: .utf8) == "nested-dash-ok")
+
+        let exactDest = tempRoot.appendingPathComponent("member-exact/readme.txt")
+        let extractedURL = try ArchiveBrowseService.extractMember("docs/readme.txt", from: sevenZURL, toExactURL: exactDest).get()
+        #expect(extractedURL == exactDest)
+        #expect(try String(contentsOf: exactDest, encoding: .utf8) == "hello-7z")
+    }
+
+    @Test("SearchService.searchArchiveEntriesInternal matches full-hydration baseline across all SearchQuery terms and hydrates only matches")
+    func searchArchiveEntriesPreFilteringEquivalenceAndDiagnostics() throws {
+        let archiveURL = URL(fileURLWithPath: "/tmp/equivalence-bundle.zip")
+        let stdArchive = archiveURL.standardizedFileURL
+        let now = try #require(ArchiveBrowseService.parseModifiedDate("2026-10-12 12:00:00"))
+
+        let entries: [ArchiveEntry] = [
+            ArchiveEntry(path: "docs", isDirectory: true, uncompressedSize: 0, modifiedText: "2026-10-12 09:30:00"),
+            ArchiveEntry(path: "docs/release-notes.pdf", isDirectory: false, uncompressedSize: 24_576, modifiedText: "2026-10-12 09:30:15"),
+            ArchiveEntry(path: "docs/guide/setup.md", isDirectory: false, uncompressedSize: 2_048, modifiedText: "2025-01-15 08:00"),
+            ArchiveEntry(path: "docs/.secret.pdf", isDirectory: false, uncompressedSize: 32_768, modifiedText: "2026-10-12 09:30"),
+            ArchiveEntry(path: "src/AppCore.swift", isDirectory: false, uncompressedSize: 12_000, modifiedText: "2026-10-11 18:45"),
+            ArchiveEntry(path: "assets/photo_01.png", isDirectory: false, uncompressedSize: 2_097_152, modifiedText: "Oct 10 2026"),
+            ArchiveEntry(path: "media/demo.mp4", isDirectory: false, uncompressedSize: 5_242_880, modifiedText: "2024-05-01 12:00"),
+            ArchiveEntry(path: "media/theme.mp3", isDirectory: false, uncompressedSize: 1_048_576, modifiedText: "2026-10-08 10:00"),
+            ArchiveEntry(path: "dist/bundle.tar.gz", isDirectory: false, uncompressedSize: 512_000, modifiedText: "2025-06-01 00:00"),
+            ArchiveEntry(
+                path: "links/latest",
+                isDirectory: false,
+                uncompressedSize: 24,
+                modifiedText: "2026-10-12 09:30",
+                linkKind: .symlink,
+                linkTarget: "../docs/release-notes.pdf"
+            ),
+            ArchiveEntry(path: "LICENSE", isDirectory: false, uncompressedSize: 1_024, modifiedText: "—"),
+            ArchiveEntry(path: ".hidden/nested.pdf", isDirectory: false, uncompressedSize: 16_384, modifiedText: "2026-10-12 09:30"),
+        ]
+
+        func referenceFullHydrationArchiveSearch(
+            internalPath: String = "",
+            query: SearchQuery,
+            showHidden: Bool,
+            limit: Int = 400
+        ) -> [FileEntry] {
+            let subdirPrefix = internalPath.isEmpty ? "" : "\(internalPath)/"
+            var out: [FileEntry] = []
+            for entry in entries {
+                guard !entry.path.isEmpty else { continue }
+                let relativePath: String
+                if subdirPrefix.isEmpty {
+                    relativePath = entry.path
+                } else {
+                    guard entry.path.hasPrefix(subdirPrefix) else { continue }
+                    relativePath = String(entry.path.dropFirst(subdirPrefix.count))
+                    guard !relativePath.isEmpty else { continue }
+                }
+                if !showHidden, relativePath.split(separator: "/").contains(where: { $0.hasPrefix(".") }) {
+                    continue
+                }
+                let hydrated = FileEntry.fromArchiveEntry(entry, in: stdArchive)
+                if query.matches(hydrated, supplementaryText: entry.path, now: now) {
+                    out.append(hydrated)
+                    if out.count >= limit { break }
+                }
+            }
+            return out
+        }
+
+        let queries = [
+            "ext:pdf",
+            "-ext:pdf",
+            "kind:folder",
+            "kind:image",
+            "kind:video",
+            "kind:audio",
+            "kind:document",
+            "kind:code",
+            "kind:archive",
+            "-kind:folder",
+            "size:>1MB",
+            "size:<100B",
+            "-size:>1MB",
+            "modified:today",
+            "modified:7d",
+            "-modified:7d",
+            "tag:工作",
+            "-tag:工作",
+            "/photo_\\d+/",
+            "-/photo_\\d+/",
+            "docs/guide",
+            "替身",
+            "文件夹",
+            "归档文稿",
+            "PDF 文件",
+            "ext:pdf size:>20KB -secret",
+            "ext:swift OR kind:image",
+            "",
+        ]
+
+        for internalPath in ["", "docs"] {
+            for showHidden in [false, true] {
+                for raw in queries {
+                    let query = SearchQuery(rawQuery: raw)
+                    let baseline = referenceFullHydrationArchiveSearch(
+                        internalPath: internalPath,
+                        query: query,
+                        showHidden: showHidden
+                    )
+                    let optimized = SearchService.searchArchiveEntriesInternal(
+                        entries,
+                        in: archiveURL,
+                        internalPath: internalPath,
+                        query: query,
+                        showHidden: showHidden,
+                        now: now
+                    )
+                    #expect(optimized.entries == baseline)
+                    #expect(optimized.diagnostics.hydratedEntryCount == optimized.entries.count)
+                    #expect(optimized.diagnostics.visitedItemCount >= optimized.diagnostics.hydratedEntryCount)
+                }
+            }
+        }
+
+        // Verify specific localizedKind symlink hit and limit cap.
+        let symlinkSearch = SearchService.searchArchiveEntriesInternal(
+            entries,
+            in: archiveURL,
+            query: SearchQuery(rawQuery: "替身"),
+            showHidden: false,
+            now: now
+        )
+        #expect(symlinkSearch.entries.map(\.name) == ["latest"])
+        #expect(symlinkSearch.diagnostics.hydratedEntryCount == 1)
+
+        let limitQuery = SearchQuery(rawQuery: "-kind:folder")
+        let limitedBaseline = referenceFullHydrationArchiveSearch(query: limitQuery, showHidden: false, limit: 2)
+        let limitedOptimized = SearchService.searchArchiveEntriesInternal(
+            entries,
+            in: archiveURL,
+            query: limitQuery,
+            showHidden: false,
+            limit: 2,
+            now: now
+        )
+        #expect(limitedOptimized.entries == limitedBaseline)
+        #expect(limitedOptimized.entries.count == 2)
+        #expect(limitedOptimized.diagnostics.hydratedEntryCount == 2)
+    }
+
+    @Test("ArchiveBrowseService.parseModifiedDate parses all four formats, handles year rollover, and rejects invalid inputs")
+    func parseModifiedDateFormatsAndRollover() throws {
+        func freshDate(_ raw: String, format: String) throws -> Date {
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.timeZone = TimeZone.current
+            df.dateFormat = format
+            return try #require(df.date(from: raw))
+        }
+
+        let withSeconds = "2026-10-12 09:30:45"
+        let withMinutes = "2026-10-12 09:30"
+        let monthDayYear = "Oct 12 2026"
+
+        #expect(ArchiveBrowseService.parseModifiedDate(withSeconds) == (try freshDate(withSeconds, format: "yyyy-MM-dd HH:mm:ss")))
+        #expect(ArchiveBrowseService.parseModifiedDate("  \(withSeconds)\n") == (try freshDate(withSeconds, format: "yyyy-MM-dd HH:mm:ss")))
+        #expect(ArchiveBrowseService.parseModifiedDate(withMinutes) == (try freshDate(withMinutes, format: "yyyy-MM-dd HH:mm")))
+        #expect(ArchiveBrowseService.parseModifiedDate(monthDayYear) == (try freshDate(monthDayYear, format: "MMM d yyyy")))
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone.current
+
+        let octNow = try freshDate("2026-10-12 12:00:00", format: "yyyy-MM-dd HH:mm:ss")
+        let sameYear = try #require(ArchiveBrowseService.parseModifiedDate("Oct 10 14:25", now: octNow))
+        let sameYearComps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: sameYear)
+        #expect(sameYearComps.year == 2026)
+        #expect(sameYearComps.month == 10)
+        #expect(sameYearComps.day == 10)
+        #expect(sameYearComps.hour == 14)
+        #expect(sameYearComps.minute == 25)
+
+        let janNow = try freshDate("2026-01-15 12:00:00", format: "yyyy-MM-dd HH:mm:ss")
+        let rolledBack = try #require(ArchiveBrowseService.parseModifiedDate("Dec 25 08:15", now: janNow))
+        let rolledBackComps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: rolledBack)
+        #expect(rolledBackComps.year == 2025)
+        #expect(rolledBackComps.month == 12)
+        #expect(rolledBackComps.day == 25)
+        #expect(rolledBackComps.hour == 8)
+        #expect(rolledBackComps.minute == 15)
+
+        let nearFuture = try #require(ArchiveBrowseService.parseModifiedDate("Feb 1 08:15", now: janNow))
+        let nearFutureComps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: nearFuture)
+        #expect(nearFutureComps.year == 2026)
+        #expect(nearFutureComps.month == 2)
+        #expect(nearFutureComps.day == 1)
+
+        #expect(ArchiveBrowseService.parseModifiedDate("") == nil)
+        #expect(ArchiveBrowseService.parseModifiedDate("   \t\n ") == nil)
+        #expect(ArchiveBrowseService.parseModifiedDate("—") == nil)
+        #expect(ArchiveBrowseService.parseModifiedDate("not-a-date") == nil)
+    }
+
+    @Test("ArchiveBrowseService.parseModifiedDate is thread-safe under concurrent calls")
+    nonisolated func parseModifiedDateConcurrentSafety() async throws {
+        func freshDate(_ raw: String, format: String) throws -> Date {
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.timeZone = TimeZone.current
+            df.dateFormat = format
+            return try #require(df.date(from: raw))
+        }
+
+        let secStr = "2026-10-12 09:30:45"
+        let minStr = "2026-10-12 09:30"
+        let mdyStr = "Oct 12 2026"
+        let mdtStr = "Oct 10 14:25"
+        let fixedNow = try freshDate("2026-10-12 12:00:00", format: "yyyy-MM-dd HH:mm:ss")
+
+        let expectedSec = try freshDate(secStr, format: "yyyy-MM-dd HH:mm:ss")
+        let expectedMin = try freshDate(minStr, format: "yyyy-MM-dd HH:mm")
+        let expectedMdy = try freshDate(mdyStr, format: "MMM d yyyy")
+        let expectedMdt = try #require(ArchiveBrowseService.parseModifiedDate(mdtStr, now: fixedNow))
+
+        let allMatched = await withTaskGroup(of: Bool.self) { group in
+            for taskIdx in 0..<32 {
+                group.addTask {
+                    for step in 0..<25 {
+                        switch (taskIdx + step) % 5 {
+                        case 0:
+                            if ArchiveBrowseService.parseModifiedDate(secStr) != expectedSec { return false }
+                        case 1:
+                            if ArchiveBrowseService.parseModifiedDate(minStr) != expectedMin { return false }
+                        case 2:
+                            if ArchiveBrowseService.parseModifiedDate(mdyStr) != expectedMdy { return false }
+                        case 3:
+                            if ArchiveBrowseService.parseModifiedDate(mdtStr, now: fixedNow) != expectedMdt { return false }
+                        default:
+                            if ArchiveBrowseService.parseModifiedDate("invalid") != nil { return false }
+                        }
+                    }
+                    return true
+                }
+            }
+            var result = true
+            for await ok in group {
+                result = result && ok
+            }
+            return result
+        }
+        #expect(allMatched)
+
+        DispatchQueue.concurrentPerform(iterations: 64) { index in
+            switch index % 4 {
+            case 0:
+                #expect(ArchiveBrowseService.parseModifiedDate(secStr) == expectedSec)
+            case 1:
+                #expect(ArchiveBrowseService.parseModifiedDate(minStr) == expectedMin)
+            case 2:
+                #expect(ArchiveBrowseService.parseModifiedDate(mdyStr) == expectedMdy)
+            default:
+                #expect(ArchiveBrowseService.parseModifiedDate(mdtStr, now: fixedNow) == expectedMdt)
+            }
+        }
+    }
+
+    @Test("SearchService.searchArchiveEntriesInternal benchmark on 10,000-entry archive hydrates only matching entries")
+    func searchArchiveEntriesBenchmark10000Entries() throws {
+        let archiveURL = URL(fileURLWithPath: "/tmp/benchmark-10k.zip")
+        let stdArchive = archiveURL.standardizedFileURL
+        let now = try #require(ArchiveBrowseService.parseModifiedDate("2026-10-12 12:00:00"))
+
+        var entries: [ArchiveEntry] = []
+        entries.reserveCapacity(10_000)
+        var targetCount = 0
+        for i in 0..<10_000 {
+            if i.isMultiple(of: 500) {
+                entries.append(
+                    ArchiveEntry(
+                        path: "src/module_\(i % 20)/target_match_\(targetCount).swift",
+                        isDirectory: false,
+                        uncompressedSize: 32_768,
+                        modifiedText: "2026-10-12 09:30:00"
+                    )
+                )
+                targetCount += 1
+            } else {
+                entries.append(
+                    ArchiveEntry(
+                        path: "assets/bucket_\(i % 100)/noise_\(i).dat",
+                        isDirectory: false,
+                        uncompressedSize: 128,
+                        modifiedText: "Oct 12 2024"
+                    )
+                )
+            }
+        }
+
+        #expect(entries.count == 10_000)
+        #expect(targetCount == 20)
+
+        func fullHydrationBaseline(query: SearchQuery) -> [FileEntry] {
+            var out: [FileEntry] = []
+            for entry in entries {
+                let hydrated = FileEntry.fromArchiveEntry(entry, in: stdArchive)
+                if query.matches(hydrated, supplementaryText: entry.path, now: now) {
+                    out.append(hydrated)
+                }
+            }
+            return out
+        }
+
+        for raw in ["ext:swift", "size:>10KB", "target_match", "modified:7d"] {
+            let query = SearchQuery(rawQuery: raw)
+
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let baseline = fullHydrationBaseline(query: query)
+            let baselineElapsed = CFAbsoluteTimeGetCurrent() - t0
+
+            let t1 = CFAbsoluteTimeGetCurrent()
+            let optimized = SearchService.searchArchiveEntriesInternal(
+                entries,
+                in: archiveURL,
+                query: query,
+                showHidden: false,
+                now: now
+            )
+            let optimizedElapsed = CFAbsoluteTimeGetCurrent() - t1
+
+            #expect(optimized.entries == baseline)
+            #expect(optimized.entries.count == 20)
+            #expect(optimized.diagnostics.visitedItemCount == 10_000)
+            #expect(optimized.diagnostics.hydratedEntryCount == 20)
+            #expect(baselineElapsed >= 0 && optimizedElapsed >= 0)
+        }
+    }
+
+    @Test("Failed archive loads and archive search populate PaneLoadState with recovery actions")
+    func failedArchiveLoadAndSearchPopulatePaneLoadState() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-archive-load-state-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let corruptZip = tempRoot.appendingPathComponent("corrupt.zip")
+        try Data("not-a-valid-zip-payload".utf8).write(to: corruptZip)
+        let missingZip = tempRoot.appendingPathComponent("missing.zip")
+
+        var initialSettings = UserSettings()
+        initialSettings.openArchivesInline = true
+        initialSettings.motionSpeed = .off
+        let isolatedState = AppState(
+            settingsURL: tempRoot.appendingPathComponent("settings.json"),
+            initialSettings: initialSettings,
+            monitorVolumes: false
+        )
+        defer { isolatedState.detachFromSharedParent() }
+
+        let controller = MainWindowController(state: isolatedState)
+        controller.previewPanel.disableLiveQuickLookView = true
+        let win = try #require(controller.window)
+        defer {
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+        }
+
+        let tab = isolatedState.addTab(url: tempRoot, layout: .single, activate: true)
+        let paneID = try #require(tab.panes.first?.id)
+
+        // 1. Corrupt archive open populates .failed with .archiveDirectory, .retry, and .goUp.
+        controller.navigatePane(paneID, to: ArchiveLocationURL.make(archiveURL: corruptZip, internalPath: ""), recordHistory: true)
+        for _ in 0..<150 {
+            if isolatedState.activePane?.loadState.isFailed == true {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard case .failed(let source, _, let message, let actions) = isolatedState.activePane?.loadState else {
+            Issue.record("Expected corrupt archive load to set PaneLoadState.failed")
+            return
+        }
+        if case .archiveDirectory(let failedArchiveURL, _) = source {
+            #expect(failedArchiveURL.standardizedFileURL.path == corruptZip.standardizedFileURL.path)
+        } else {
+            Issue.record("Expected .archiveDirectory load source on corrupt archive failure")
+        }
+        #expect(!message.isEmpty)
+        #expect(actions.contains(.retry))
+        #expect(actions.contains(.goUp))
+
+        // 2. Failing archive search populates .failed with .archiveSearch, .retry, and .clearSearch.
+        controller.performSearch(query: "readme", scope: .currentFolder, paneID: paneID)
+        for _ in 0..<150 {
+            if case .failed(let searchSource, _, _, _) = isolatedState.activePane?.loadState,
+                case .archiveSearch = searchSource
+            {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard case .failed(let searchSource, _, _, let searchActions) = isolatedState.activePane?.loadState else {
+            Issue.record("Expected archive search failure to set PaneLoadState.failed")
+            return
+        }
+        if case .archiveSearch(let searchArchiveURL, _, let query) = searchSource {
+            #expect(searchArchiveURL.standardizedFileURL.path == corruptZip.standardizedFileURL.path)
+            #expect(query == "readme")
+        } else {
+            Issue.record("Expected .archiveSearch load source on failed archive search")
+        }
+        #expect(searchActions == [.retry, .clearSearch])
+
+        // 3. Go Up recovers back to the parent local directory.
+        controller.handlePaneLoadAction(.goUp, inPane: paneID)
+        #expect(isolatedState.activePane?.activeArchiveURL == nil)
+        #expect(isolatedState.activePane?.currentURL.standardizedFileURL.path == tempRoot.standardizedFileURL.path)
+
+        // 4. Missing archive populates .failed with .retry and .goUp immediately.
+        controller.navigatePane(paneID, to: ArchiveLocationURL.make(archiveURL: missingZip, internalPath: ""), recordHistory: true)
+        guard case .failed(let missingSource, _, _, let missingActions) = isolatedState.activePane?.loadState else {
+            Issue.record("Expected missing archive open to set PaneLoadState.failed")
+            return
+        }
+        if case .archiveDirectory(let failedArchiveURL, _) = missingSource {
+            #expect(failedArchiveURL.standardizedFileURL.path == missingZip.standardizedFileURL.path)
+        } else {
+            Issue.record("Expected .archiveDirectory load source for missing archive")
+        }
+        #expect(missingActions.contains(.retry))
+        #expect(missingActions.contains(.goUp))
+    }
+
+    @Test("moveToTrash routes writable ZIP to direct delete confirmation and blocks read-only archives")
+    func moveToTrashRoutesWritableZipAndBlocksReadOnly() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-archive-trash-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let srcDir = tempRoot.appendingPathComponent("src", isDirectory: true)
+        try fm.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: srcDir.appendingPathComponent("keep.txt"))
+        try Data("delete-me".utf8).write(to: srcDir.appendingPathComponent("drop.txt"))
+
+        let zipURL = tempRoot.appendingPathComponent("writable.zip")
+        let zipProc = Process()
+        zipProc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zipProc.currentDirectoryURL = srcDir
+        zipProc.arguments = ["-q", "-r", zipURL.path, "keep.txt", "drop.txt"]
+        try zipProc.run()
+        zipProc.waitUntilExit()
+        #expect(zipProc.terminationStatus == 0)
+
+        var initialSettings = UserSettings()
+        initialSettings.openArchivesInline = true
+        initialSettings.motionSpeed = .off
+        let isolatedState = AppState(
+            settingsURL: tempRoot.appendingPathComponent("settings.json"),
+            initialSettings: initialSettings,
+            monitorVolumes: false
+        )
+        defer { isolatedState.detachFromSharedParent() }
+
+        let controller = MainWindowController(state: isolatedState)
+        controller.previewPanel.disableLiveQuickLookView = true
+        let win = try #require(controller.window)
+        defer {
+            WindowSheetCoordinator.confirmHandlerForTesting = nil
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+        }
+
+        let tab = isolatedState.addTab(url: tempRoot, layout: .single, activate: true)
+        let paneID = try #require(tab.panes.first?.id)
+
+        // 1. Read-only archive member is rejected with read-only status.
+        let tarURL = tempRoot.appendingPathComponent("readonly.tar.gz")
+        let tarMember = FileEntry.fromArchiveEntry(
+            ArchiveEntry(path: "drop.txt", isDirectory: false, uncompressedSize: 9, modifiedText: ""),
+            in: tarURL
+        )
+        isolatedState.updatePane(id: paneID) { p in
+            p.currentURL = ArchiveLocationURL.make(archiveURL: tarURL, internalPath: "")
+            p.activeArchiveURL = tarURL
+            p.archiveInternalPath = ""
+            p.entries = [tarMember]
+            p.selection = [tarMember.url]
+            p.resolvedSelectedEntries = [tarMember]
+        }
+        let roTask = controller.moveToTrash()
+        #expect(roTask == nil)
+        #expect(
+            isolatedState.statusMessage
+                == GotooL10n.text(
+                    "archive.delete.status.readOnly",
+                    defaultValue: "This archive format is read-only and entries cannot be deleted"
+                )
+        )
+
+        // 2. Writable ZIP member routes to direct deletion confirmation and deletes when confirmed.
+        let zipMember = FileEntry.fromArchiveEntry(
+            ArchiveEntry(path: "drop.txt", isDirectory: false, uncompressedSize: 9, modifiedText: ""),
+            in: zipURL
+        )
+        isolatedState.updatePane(id: paneID) { p in
+            p.currentURL = ArchiveLocationURL.make(archiveURL: zipURL, internalPath: "")
+            p.activeArchiveURL = zipURL
+            p.archiveInternalPath = ""
+            p.entries = [zipMember]
+            p.selection = [zipMember.url]
+            p.resolvedSelectedEntries = [zipMember]
+        }
+        var confirmPromptShown = false
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, _, _, _, _, isDestructive in
+            confirmPromptShown = title.contains("writable.zip") && isDestructive
+            return true
+        }
+        let zipTask = controller.moveToTrash()
+        #expect(zipTask != nil)
+        await zipTask?.value
+        #expect(confirmPromptShown)
+
+        let remaining = ArchiveBrowseService.listEntries(in: zipURL)
+        if case .success(let entries) = remaining {
+            let names = Set(entries.map(\.path))
+            #expect(names.contains("keep.txt"))
+            #expect(!names.contains("drop.txt"))
+        } else {
+            Issue.record("Expected listEntries to succeed after deleting from writable ZIP")
+        }
+    }
+
+    @Test("Dropping local or promised files into encrypted ZIP forwards session password, prompts when locked, and aborts on cancel")
+    func encryptedZipDragDropPasswordForwardingAndPrompting() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-encrypted-drop-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let srcDir = tempRoot.appendingPathComponent("src", isDirectory: true)
+        try fm.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        let initialFile = srcDir.appendingPathComponent("initial.txt")
+        try "initial-secret".write(to: initialFile, atomically: true, encoding: .utf8)
+
+        let zipURL = tempRoot.appendingPathComponent("vault.zip")
+        let secretPassword = "vault-session-password"
+        let createRes = FileService.compress(
+            [FileEntry(url: initialFile, name: "initial.txt", isDirectory: false, fileSize: 14)],
+            to: zipURL,
+            format: .zip,
+            password: secretPassword
+        )
+        guard case .success = createRes else {
+            Issue.record("Failed to create encrypted ZIP: \(createRes)")
+            return
+        }
+
+        let droppedCachedFile = tempRoot.appendingPathComponent("from-cached.txt")
+        try "cached-payload".write(to: droppedCachedFile, atomically: true, encoding: .utf8)
+        let droppedCancelledFile = tempRoot.appendingPathComponent("should-not-exist.txt")
+        try "cancelled-payload".write(to: droppedCancelledFile, atomically: true, encoding: .utf8)
+        let droppedPromptedFile = tempRoot.appendingPathComponent("from-prompt.txt")
+        try "prompted-payload".write(to: droppedPromptedFile, atomically: true, encoding: .utf8)
+        let promisedFile = tempRoot.appendingPathComponent("from-promise.txt")
+        try "promised-payload".write(to: promisedFile, atomically: true, encoding: .utf8)
+
+        var initialSettings = UserSettings()
+        initialSettings.openArchivesInline = true
+        initialSettings.motionSpeed = .off
+        let isolatedState = AppState(
+            settingsURL: tempRoot.appendingPathComponent("settings.json"),
+            initialSettings: initialSettings,
+            monitorVolumes: false
+        )
+        defer { isolatedState.detachFromSharedParent() }
+
+        let controller = MainWindowController(state: isolatedState)
+        controller.previewPanel.disableLiveQuickLookView = true
+        let win = try #require(controller.window)
+        let tab = isolatedState.addTab(url: tempRoot, layout: .single, activate: true)
+        let paneID = try #require(tab.panes.first?.id)
+        defer {
+            ArchivePasswordPromptSheetController.testPasswordProvider = nil
+            ArchiveSessionPasswordStore.shared.clearSession(paneID)
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+        }
+
+        // 1. Unlocked encrypted ZIP (cached session password) encrypts dropped local files without prompting.
+        var promptCalls = 0
+        ArchivePasswordPromptSheetController.testPasswordProvider = { _, _ in
+            promptCalls += 1
+            return nil
+        }
+        ArchiveSessionPasswordStore.shared.setPassword(secretPassword, for: zipURL, sessionID: paneID)
+        await controller.addLocalFilesToArchive([droppedCachedFile], archiveURL: zipURL, internalDirectory: "", paneID: paneID).value
+        #expect(promptCalls == 0)
+
+        let cachedPreviewNoPwd = ArchiveBrowseService.previewDataResult(for: "from-cached.txt", in: zipURL, password: nil)
+        guard case .failure(let cachedNoPwdErr) = cachedPreviewNoPwd else {
+            Issue.record("Expected from-cached.txt to be encrypted and reject nil password")
+            return
+        }
+        #expect(cachedNoPwdErr.isArchivePasswordRequired)
+        let cachedPreviewWithPwd = ArchiveBrowseService.previewDataResult(for: "from-cached.txt", in: zipURL, password: secretPassword)
+        if case .success(let bytes) = cachedPreviewWithPwd {
+            #expect(String(data: bytes, encoding: .utf8) == "cached-payload")
+        } else {
+            Issue.record("Expected from-cached.txt to decrypt with session password")
+        }
+
+        // 2. Locked encrypted ZIP (no cached password) prompts and leaves archive unchanged on cancel.
+        ArchiveSessionPasswordStore.shared.clearSession(paneID)
+        ArchivePasswordPromptSheetController.testPasswordProvider = { _, _ in
+            promptCalls += 1
+            return nil
+        }
+        await controller.addLocalFilesToArchive([droppedCancelledFile], archiveURL: zipURL, internalDirectory: "", paneID: paneID).value
+        #expect(promptCalls == 1)
+        if case .success(let entriesAfterCancel) = ArchiveBrowseService.listEntries(in: zipURL, password: secretPassword) {
+            #expect(!entriesAfterCancel.contains(where: { $0.path == "should-not-exist.txt" }))
+        } else {
+            Issue.record("Expected listEntries to succeed after cancelled add")
+        }
+
+        // 3. Locked encrypted ZIP prompts, caches entered password, and encrypts added file.
+        ArchivePasswordPromptSheetController.testPasswordProvider = { _, _ in
+            promptCalls += 1
+            return secretPassword
+        }
+        await controller.addLocalFilesToArchive([droppedPromptedFile], archiveURL: zipURL, internalDirectory: "", paneID: paneID).value
+        #expect(promptCalls == 2)
+        #expect(ArchiveSessionPasswordStore.shared.password(for: zipURL, sessionID: paneID) == secretPassword)
+        let promptedPreviewWithPwd = ArchiveBrowseService.previewDataResult(for: "from-prompt.txt", in: zipURL, password: secretPassword)
+        if case .success(let bytes) = promptedPreviewWithPwd {
+            #expect(String(data: bytes, encoding: .utf8) == "prompted-payload")
+        } else {
+            Issue.record("Expected from-prompt.txt to decrypt with prompted password")
+        }
+
+        // 4. Promised-file drop helper reuses cached password, prompts when locked, and cancels safely.
+        let isolatedStore = ArchiveSessionPasswordStore()
+        let promiseSessionID = UUID()
+        ArchivePasswordPromptSheetController.testPasswordProvider = { _, _ in nil }
+        let cancelResolution = FileDragDrop.makeArchiveWritePasswordTaskIfNeeded(
+            for: zipURL,
+            sessionID: promiseSessionID,
+            parentWindow: win,
+            passwordStore: isolatedStore
+        )
+        let cancelOutcome = await FileDragDrop.addStagedFileToArchive(
+            promisedFile,
+            toZipArchive: zipURL,
+            inInternalDirectory: "",
+            cachedPassword: cancelResolution.cachedPassword,
+            promptTask: cancelResolution.promptTask
+        )
+        #expect(cancelOutcome == .cancelled)
+
+        ArchivePasswordPromptSheetController.testPasswordProvider = { _, _ in secretPassword }
+        let promptResolution = FileDragDrop.makeArchiveWritePasswordTaskIfNeeded(
+            for: zipURL,
+            sessionID: promiseSessionID,
+            parentWindow: win,
+            passwordStore: isolatedStore
+        )
+        let addedOutcome = await FileDragDrop.addStagedFileToArchive(
+            promisedFile,
+            toZipArchive: zipURL,
+            inInternalDirectory: "",
+            cachedPassword: promptResolution.cachedPassword,
+            promptTask: promptResolution.promptTask
+        )
+        #expect(addedOutcome == .added)
+        #expect(isolatedStore.password(for: zipURL, sessionID: promiseSessionID) == secretPassword)
+        let promisedPreviewNoPwd = ArchiveBrowseService.previewDataResult(for: "from-promise.txt", in: zipURL, password: nil)
+        guard case .failure(let promisedNoPwdErr) = promisedPreviewNoPwd else {
+            Issue.record("Expected from-promise.txt to be encrypted and reject nil password")
+            return
+        }
+        #expect(promisedNoPwdErr.isArchivePasswordRequired)
+        let promisedPreviewWithPwd = ArchiveBrowseService.previewDataResult(for: "from-promise.txt", in: zipURL, password: secretPassword)
+        if case .success(let bytes) = promisedPreviewWithPwd {
+            #expect(String(data: bytes, encoding: .utf8) == "promised-payload")
+        } else {
+            Issue.record("Expected from-promise.txt to decrypt with session password")
+        }
     }
 }

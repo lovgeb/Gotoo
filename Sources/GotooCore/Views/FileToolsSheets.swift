@@ -801,6 +801,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private let tailscalePopUp = GotooPopUpButton(frame: .zero)
     private let tailscaleSettingsBtn = GotooPillButton(title: "Tailscale 设置", style: .neutral, tooltip: "打开 Tailscale 与远程设置")
     private let nameField = GotooCapsuleTextField(frame: .zero)
+    private let groupField = GotooCapsuleTextField(frame: .zero)
     private let kindPopUp = GotooPopUpButton(frame: .zero)
     private let hostField = GotooCapsuleTextField(frame: .zero)
     private let portField = GotooCapsuleTextField(frame: .zero)
@@ -819,10 +820,21 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private let sshFixPermBtn = GotooPillButton(title: "修复权限", style: .accent)
     let statusLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
     let testConnectionBtn = GotooPillButton(title: "测试连接", style: .neutral, tooltip: "探测服务器连通性与认证状态")
+    let importBookmarksBtn = GotooPillButton(
+        title: GotooL10n.text("connectServer.importBookmarksBtn", defaultValue: "Import Bookmarks…"),
+        symbol: "square.and.arrow.down",
+        style: .neutral,
+        tooltip: GotooL10n.text(
+            "connectServer.importBookmarksTip",
+            defaultValue: "Import bookmarks from FileZilla, Cyberduck, Transmit, ForkLift, or ~/.ssh/config"
+        )
+    )
     public var announcementService: AccessibilityAnnouncementService = .shared
     public private(set) var lastValidationError: String?
 
     private var savedServers: [ServerConnectionConfig] = []
+    private var savedPopUpEntries: [ServerConnectionConfig?] = [nil]
+    private var bookmarkImportController: BookmarkImportWindowController?
     private var tailscaleNodes: [TailscaleNode] = []
     private var editingServerID: UUID?
     private var sshCandidates: [NetworkService.SSHIdentityCandidate] = []
@@ -836,7 +848,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
     public init() {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 516, height: 546),
+            contentRect: NSRect(x: 0, y: 0, width: 516, height: 582),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -871,7 +883,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let dividerColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         savedDivider.lineColor = dividerColor
         footerDivider.lineColor = dividerColor
-        for field in [nameField, hostField, portField, userField, passField, pathField, proxyJumpField] {
+        for field in [nameField, groupField, hostField, portField, userField, passField, pathField, proxyJumpField] {
             field.applyTheme()
         }
         formCard.needsDisplay = true
@@ -951,6 +963,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         sshFixPermBtn.isHidden = true
 
         nameField.placeholderString = "例如：生产服务器"
+        groupField.placeholderString = GotooL10n.text("connectServer.groupPlaceholder", defaultValue: "Optional, e.g. Production / EU")
         hostField.placeholderString = "files.example.com"
         portField.stringValue = "443"
         userField.placeholderString = "例如：root 或 ubuntu"
@@ -963,15 +976,16 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         portField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
         proxyJumpField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
 
-        savedDivider.frame = NSRect(x: 28, y: 394, width: W - 56, height: 0.5)
+        savedDivider.frame = NSRect(x: 28, y: 430, width: W - 56, height: 0.5)
         savedDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         savedDivider.autoresizingMask = [.width, .minYMargin]
         content.addSubview(savedDivider)
 
         let rows: [(String, NSView, CGFloat, CGFloat)] = [
-            ("已存配置", savedPopUp, 442, W - 234),
-            ("Tailscale", tailscalePopUp, 406, W - 234),
-            ("连接名称", nameField, 356, W - 138),
+            ("已存配置", savedPopUp, 478, W - 234),
+            ("Tailscale", tailscalePopUp, 442, W - 234),
+            ("连接名称", nameField, 392, W - 138),
+            (GotooL10n.text("connectServer.groupLabel", defaultValue: "Group"), groupField, 356, W - 138),
             ("协议", kindPopUp, 320, 232),
             ("主机地址", hostField, 284, W - 246),
             ("用户名", userField, 248, W - 138),
@@ -1004,11 +1018,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         GotooAccessibilityHelpers.associateLabel(portLbl, with: portField)
         content.addSubview(portField)
 
-        deleteServerBtn.frame = NSRect(x: W - 118, y: 442, width: 88, height: 26)
+        deleteServerBtn.frame = NSRect(x: W - 118, y: 478, width: 88, height: 26)
         deleteServerBtn.autoresizingMask = [.minYMargin]
         content.addSubview(deleteServerBtn)
 
-        tailscaleSettingsBtn.frame = NSRect(x: W - 118, y: 406, width: 88, height: 26)
+        tailscaleSettingsBtn.frame = NSRect(x: W - 118, y: 442, width: 88, height: 26)
         tailscaleSettingsBtn.autoresizingMask = [.minYMargin]
         content.addSubview(tailscaleSettingsBtn)
 
@@ -1067,6 +1081,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         testConnectionBtn.action = #selector(testConnectionClicked)
         testConnectionBtn.frame = NSRect(x: 16, y: 11, width: 92, height: 28)
 
+        importBookmarksBtn.target = self
+        importBookmarksBtn.action = #selector(openImportBookmarksClicked)
+        importBookmarksBtn.frame = NSRect(x: 116, y: 11, width: 136, height: 28)
+
         let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
@@ -1077,6 +1095,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         connectBtn.keyEquivalent = "\r"
         connectBtn.frame = NSRect(x: W - 100, y: 11, width: 84, height: 28)
         content.addSubview(testConnectionBtn)
+        content.addSubview(importBookmarksBtn)
         content.addSubview(cancelBtn)
         content.addSubview(connectBtn)
     }
@@ -1096,6 +1115,13 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         refreshLocalityStatusHint()
     }
 
+    public func setGroupInputForTesting(_ groupPath: String) {
+        groupField.stringValue = groupPath
+    }
+
+    public var savedPopUpItemsForTesting: [String] { savedPopUp.items }
+    public var savedPopUpDisabledIndicesForTesting: Set<Int> { savedPopUp.disabledIndices }
+
     public func triggerConnectForTesting() {
         connect()
     }
@@ -1105,6 +1131,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         savedPopUp.selectItem(at: 0)
         deleteServerBtn.isEnabled = false
         nameField.stringValue = tailscaleNode.hostName
+        groupField.stringValue = ""
         kindPopUp.selectCase(.ssh, in: ServerProtocolKind.allCases)
         hostField.stringValue = tailscaleNode.preferredConnectHost
         portField.stringValue = "22"
@@ -1152,14 +1179,67 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         prefill(from: node)
     }
 
-    private func reloadSaved() {
+    public func reloadSaved() {
         savedServers = AppState.shared.settings.savedServers
-        var titles = ["新建服务器配置"]
-        for s in savedServers {
-            titles.append("\(s.name) (\(s.kind.rawValue))")
+        var titles: [String] = ["新建服务器配置"]
+        var entries: [ServerConnectionConfig?] = [nil]
+        var disabledIndices: Set<Int> = []
+
+        let ungrouped = savedServers.filter { $0.groupPath.isEmpty }
+        var groupedByKey: [String: (display: String, servers: [ServerConnectionConfig])] = [:]
+        for srv in savedServers where !srv.groupPath.isEmpty {
+            let display = srv.groupPathDisplayString
+            let key = display.lowercased()
+            if var bucket = groupedByKey[key] {
+                bucket.servers.append(srv)
+                groupedByKey[key] = bucket
+            } else {
+                groupedByKey[key] = (display: display, servers: [srv])
+            }
         }
-        savedPopUp.setItems(titles, selectedIndex: 0)
+
+        let sortedGroups = groupedByKey.values.sorted {
+            $0.display.localizedStandardCompare($1.display) == .orderedAscending
+        }
+
+        for group in sortedGroups {
+            disabledIndices.insert(titles.count)
+            titles.append("── \(group.display) ──")
+            entries.append(nil)
+            for srv in group.servers {
+                titles.append("    \(srv.name) (\(srv.kind.rawValue))")
+                entries.append(srv)
+            }
+        }
+
+        if !ungrouped.isEmpty {
+            if !sortedGroups.isEmpty {
+                disabledIndices.insert(titles.count)
+                titles.append(
+                    "── \(GotooL10n.text("connectServer.ungroupedHeader", defaultValue: "Ungrouped")) ──"
+                )
+                entries.append(nil)
+            }
+            for srv in ungrouped {
+                let prefix = sortedGroups.isEmpty ? "" : "    "
+                titles.append("\(prefix)\(srv.name) (\(srv.kind.rawValue))")
+                entries.append(srv)
+            }
+        }
+
+        savedPopUpEntries = entries
+        savedPopUp.setItems(titles, selectedIndex: 0, disabledIndices: disabledIndices)
         deleteServerBtn.isEnabled = false
+    }
+
+    @objc private func openImportBookmarksClicked() {
+        let controller = BookmarkImportWindowController()
+        controller.onImportCompleted = { [weak self] _ in
+            self?.reloadSaved()
+        }
+        bookmarkImportController = controller
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
     }
 
     private func reloadSSHKeys(selecting path: String?, announce: Bool = true) {
@@ -1338,7 +1418,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             allowInsecureTLS: ((kind == .webdav || kind == .ftp) && tlsCheck.isChecked) && allowInsecureTLSCheck.isChecked,
             sshIdentityFile: usesSSH ? selectedSSHKeyPath : nil,
             proxyJump: (usesSSH && !cleanJump.isEmpty) ? cleanJump : nil,
-            useTailscaleSSH: (kind == .ssh) && tsSSHCheck.isChecked
+            useTailscaleSSH: (kind == .ssh) && tsSSHCheck.isChecked,
+            groupPath: ServerConnectionConfig.parseGroupPath(groupField.stringValue)
         )
         let pwd = passField.stringValue.isEmpty ? nil : passField.stringValue
         return .success((cfg, pwd))
@@ -1383,15 +1464,17 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     }
 
     @objc private func pickSaved() {
-        let idx = savedPopUp.indexOfSelectedItem - 1
-        guard idx >= 0, let cfg = savedServers[safe: idx] else {
+        let idx = savedPopUp.indexOfSelectedItem
+        guard idx >= 0, let entry = savedPopUpEntries[safe: idx], let cfg = entry else {
             editingServerID = nil
+            groupField.stringValue = ""
             deleteServerBtn.isEnabled = false
             return
         }
         editingServerID = cfg.id
         deleteServerBtn.isEnabled = true
         nameField.stringValue = cfg.name
+        groupField.stringValue = cfg.groupPathDisplayString
         kindPopUp.selectCase(cfg.kind, in: ServerProtocolKind.allCases)
         hostField.stringValue = cfg.host
         portField.stringValue = "\(cfg.port)"
@@ -1411,6 +1494,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         AppState.shared.deleteServer(id: id)
         editingServerID = nil
         nameField.stringValue = ""
+        groupField.stringValue = ""
         hostField.stringValue = ""
         userField.stringValue = ""
         passField.stringValue = ""
