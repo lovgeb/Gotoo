@@ -1866,6 +1866,23 @@
         }
       }
     },
+    "batchRename.accessibility.moveStepDownWithMode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move rule %lld (%@) down"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下移规则 %lld（%@）"
+          }
+        }
+      }
+    },
     "batchRename.accessibility.moveStepUp": {
       "localizations": {
         "en": {
@@ -1878,6 +1895,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "上移规则"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.moveStepUpWithMode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move rule %lld (%@) up"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上移规则 %lld（%@）"
           }
         }
       }
@@ -1895,6 +1929,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "插入位置"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.previewError": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@：%@"
           }
         }
       }
@@ -1932,6 +1983,125 @@
         }
       }
     },
+    "batchRename.accessibility.removeStepWithMode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove rule %lld (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除规则 %lld（%@）"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.stepAdded": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added rule %lld: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已添加规则 %lld：%@"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.stepMoved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %@ to rule %lld of %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将%@移至第 %lld 条规则（共 %lld 条）"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.stepRemoved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed rule %lld: %@. %lld rules remaining"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除规则 %lld：%@，剩余 %lld 条规则"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.stepRow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rule %lld: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "规则 %lld：%@"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.stepRowSelected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rule %lld: %@, selected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "规则 %lld：%@，已选中"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.stepSelected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected rule %lld: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已选中规则 %lld：%@"
+          }
+        }
+      }
+    },
     "batchRename.accessibility.toggleStep": {
       "localizations": {
         "en": {
@@ -1944,6 +2114,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "启用规则 %lld"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.toggleStepWithMode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable rule %lld: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用规则 %lld：%@"
           }
         }
       }
@@ -2616,6 +2803,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "无已存预置"
+          }
+        }
+      }
+    },
+    "batchRename.preview.error.collision": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conflict"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "冲突"
+          }
+        }
+      }
+    },
+    "batchRename.preview.error.duplicate": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Duplicate"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重复"
+          }
+        }
+      }
+    },
+    "batchRename.preview.error.invalid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效"
           }
         }
       }
