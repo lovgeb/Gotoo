@@ -11,7 +11,7 @@ public enum AppUninstallSheetDecision: Equatable, Sendable {
 /// Lists scanned user and system `Library` traces with clear sizes, safety badges,
 /// and per-item selection while defaulting all removals to recoverable Trash when applicable.
 @MainActor
-public final class AppUninstallSheetController: GotooAccessibleWindowController, GotooThemeable {
+public final class AppUninstallSheetController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     /// Testing hook bypassing real window presentation when non-nil.
     public static var presentationHandlerForTesting: ((_ plans: [AppUninstallPlan], _ mode: AppUninstallMode) -> AppUninstallSheetDecision)?
@@ -39,10 +39,12 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
     public let plans: [AppUninstallPlan]
     public let mode: AppUninstallMode
     public private(set) var decision: AppUninstallSheetDecision = .cancel
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     private let traceRows: [TraceEntryRowModel]
     private var selectedTraceIDs: Set<String>
     private var didFinish = false
+    private var isProgrammaticResize = false
 
     private let appIconView = NSImageView(frame: .zero)
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel()
@@ -153,7 +155,7 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
 
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: sheetWidth, height: sheetHeight),
-            styleMask: [.titled],
+            styleMask: [.titled, .resizable],
             backing: .buffered,
             defer: false
         )
@@ -163,14 +165,64 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
             : GotooL10n.text("appUninstall.sheet.windowTitleDelete", defaultValue: "Delete Application Immediately")
         win.isReleasedWhenClosed = false
         super.init(window: win)
+        win.delegate = self
 
         buildUI()
+        registerForThemeUpdates()
         applyTheme()
-        updateSummaryAndButtons()
+        updateSummaryAndButtons(announce: false)
+        relayout()
         rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // MARK: - Accessibility Focus Order
+
+    public override func keyViewLoopRoots() -> [NSView] {
+        var roots: [NSView] = []
+        if !noticeContainer.isHidden, noticeContainer.superview != nil {
+            roots.append(noticeContainer)
+        }
+        if !traceRows.isEmpty {
+            if !selectUserButton.isHidden, selectUserButton.superview != nil {
+                roots.append(selectUserButton)
+            }
+            if !deselectAllButton.isHidden, deselectAllButton.superview != nil {
+                roots.append(deselectAllButton)
+            }
+            if !listContainer.isHidden, listContainer.superview != nil {
+                roots.append(listContainer)
+            }
+        }
+        if !cancelButton.isHidden, cancelButton.superview != nil {
+            roots.append(cancelButton)
+        }
+        if !appOnlyButton.isHidden, appOnlyButton.superview != nil {
+            roots.append(appOnlyButton)
+        }
+        if !confirmCleanButton.isHidden, confirmCleanButton.superview != nil {
+            roots.append(confirmCleanButton)
+        }
+        return roots
+    }
+
+    public override func preferredInitialFirstResponder() -> NSView? {
+        if !traceRows.isEmpty {
+            if !selectUserButton.isHidden, selectUserButton.isEnabled, selectUserButton.superview != nil {
+                return selectUserButton
+            }
+            if let firstCheckbox = rowViews.first?.focusableCheckbox, !firstCheckbox.isHidden, firstCheckbox.isEnabled {
+                return firstCheckbox
+            }
+        }
+        return cancelButton
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        guard !isProgrammaticResize else { return }
+        relayout(resizeWindow: false)
+    }
 
     // MARK: - Selection Controls
 
@@ -181,24 +233,25 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
             selectedTraceIDs.insert(id)
         }
         syncRowCheckStates()
-        updateSummaryAndButtons()
+        updateSummaryAndButtons(announce: true)
     }
 
     @objc public func selectUserTraces() {
         selectedTraceIDs = Set(traceRows.filter { $0.trace.isSelectedByDefault }.map(\.trace.id))
         syncRowCheckStates()
-        updateSummaryAndButtons()
+        updateSummaryAndButtons(announce: true)
     }
 
     @objc public func deselectAllTraces() {
         selectedTraceIDs.removeAll()
         syncRowCheckStates()
-        updateSummaryAndButtons()
+        updateSummaryAndButtons(announce: true)
     }
 
     @objc public func confirmAppOnlyAction() {
         guard !didFinish else { return }
         didFinish = true
+        announcementService.cancelPending(for: .fileTools)
         decision = .appOnly
         if let win = window {
             WindowSheetCoordinator.endSheet(win, returnCode: .OK)
@@ -214,6 +267,7 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
         let urls = selectedTraceURLs
         guard !urls.isEmpty else { return }
         didFinish = true
+        announcementService.cancelPending(for: .fileTools)
         decision = .appAndTraces(urls)
         if let win = window {
             WindowSheetCoordinator.endSheet(win, returnCode: .OK)
@@ -223,6 +277,7 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
     @objc public func cancelAction() {
         guard !didFinish else { return }
         didFinish = true
+        announcementService.cancelPending(for: .fileTools)
         decision = .cancel
         if let win = window {
             WindowSheetCoordinator.endSheet(win, returnCode: .cancel)
@@ -243,110 +298,68 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
         guard let win = window, let content = win.contentView else { return }
         win.titlebarAppearsTransparent = true
 
-        let pad: CGFloat = 20
-        let width = content.bounds.width
-        let height = content.bounds.height
-        let contentWidth = width - pad * 2
-
         // Header
-        let headerTop = height - 20
-        let iconSize: CGFloat = 44
-        appIconView.frame = NSRect(x: pad, y: headerTop - iconSize, width: iconSize, height: iconSize)
         appIconView.imageScaling = .scaleProportionallyUpOrDown
+        appIconView.setAccessibilityElement(false)
         if let firstApp = plans.first?.app.appURL {
             appIconView.image = NSWorkspace.shared.icon(forFile: firstApp.path)
         }
         content.addSubview(appIconView)
 
-        let textX = pad + iconSize + 12
-        let textW = contentWidth - iconSize - 12
         titleLabel.stringValue = headerTitleText()
         titleLabel.font = DesignTokens.fontTitle(14.5)
-        titleLabel.frame = NSRect(x: textX, y: headerTop - 22, width: textW, height: 22)
         content.addSubview(titleLabel)
 
         subtitleLabel.stringValue = headerSubtitleText()
         subtitleLabel.font = DesignTokens.fontSmall(11.5)
-        subtitleLabel.frame = NSRect(x: textX, y: headerTop - 42, width: textW, height: 18)
         content.addSubview(subtitleLabel)
-
-        var cursorY = headerTop - iconSize - 14
 
         // Notice Strip (Running app / Full Disk Access)
         let noticeLines = buildNoticeMessages()
+        noticeContainer.isHidden = noticeLines.isEmpty
+        fdaSettingsButton.isHidden = !needsFullDiskAccessHint
+        noticeSymbolView.setAccessibilityElement(false)
         if !noticeLines.isEmpty {
-            let noticeHeight: CGFloat = needsFullDiskAccessHint && hasRunningApp ? 48 : 38
             noticeContainer.wantsLayer = true
             noticeContainer.layer?.cornerRadius = DesignTokens.radiusControl
-            noticeContainer.frame = NSRect(x: pad, y: cursorY - noticeHeight, width: contentWidth, height: noticeHeight)
             content.addSubview(noticeContainer)
 
-            noticeSymbolView.frame = NSRect(x: 10, y: 0, width: 18, height: noticeHeight)
             noticeSymbolView.symbolName = hasRunningApp ? "exclamationmark.triangle.fill" : "info.circle"
             noticeContainer.addSubview(noticeSymbolView)
 
-            var labelRight = contentWidth - 12
             if needsFullDiskAccessHint {
                 fdaSettingsButton.font = DesignTokens.fontSmall(11)
                 fdaSettingsButton.horizontalPadding = 10
                 fdaSettingsButton.verticalPadding = 3
                 fdaSettingsButton.target = self
                 fdaSettingsButton.action = #selector(openFullDiskAccessAction)
-                let btnW = max(96, ceil(fdaSettingsButton.intrinsicContentSize.width) + 8)
-                fdaSettingsButton.frame = NSRect(
-                    x: contentWidth - 10 - btnW,
-                    y: round((noticeHeight - 24) / 2),
-                    width: btnW,
-                    height: 24
-                )
                 noticeContainer.addSubview(fdaSettingsButton)
-                labelRight = fdaSettingsButton.frame.minX - 10
             }
 
             noticeLabel.stringValue = noticeLines.joined(separator: "\n")
             noticeLabel.font = DesignTokens.fontSmall(11.5)
-            noticeLabel.maximumNumberOfLines = 2
-            noticeLabel.lineBreakMode = .byTruncatingTail
-            let labelHeight: CGFloat = noticeLines.count > 1 ? 32 : 18
-            noticeLabel.frame = NSRect(
-                x: 34,
-                y: round((noticeHeight - labelHeight) / 2),
-                width: max(80, labelRight - 34),
-                height: labelHeight
-            )
+            noticeLabel.maximumNumberOfLines = 0
+            noticeLabel.lineBreakMode = .byWordWrapping
             noticeContainer.addSubview(noticeLabel)
-
-            cursorY -= noticeHeight + 12
         }
 
         // Footer buttons
-        let footerY: CGFloat = 18
-        let btnHeight: CGFloat = 28
-
         cancelButton.target = self
         cancelButton.action = #selector(cancelAction)
         cancelButton.keyEquivalent = "\u{1b}"
-        let cancelW = max(76, ceil(cancelButton.intrinsicContentSize.width) + 14)
-        cancelButton.frame = NSRect(x: pad, y: footerY, width: cancelW, height: btnHeight)
         content.addSubview(cancelButton)
 
         confirmCleanButton.target = self
         confirmCleanButton.action = #selector(confirmAppAndTracesAction)
         confirmCleanButton.keyEquivalent = "\r"
-        confirmCleanButton.frame = NSRect(x: width - pad - 150, y: footerY, width: 150, height: btnHeight)
         content.addSubview(confirmCleanButton)
 
         appOnlyButton.target = self
         appOnlyButton.action = #selector(confirmAppOnlyAction)
         appOnlyButton.isHidden = traceRows.isEmpty
         if !traceRows.isEmpty {
-            let appOnlyW = max(108, ceil(appOnlyButton.intrinsicContentSize.width) + 14)
-            appOnlyButton.frame = NSRect(x: confirmCleanButton.frame.minX - 10 - appOnlyW, y: footerY, width: appOnlyW, height: btnHeight)
             content.addSubview(appOnlyButton)
         }
-
-        let summaryTopY = cursorY
-        let summaryHeight: CGFloat = 26
 
         if traceRows.isEmpty {
             summaryLabel.stringValue = GotooL10n.text(
@@ -354,26 +367,26 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
                 defaultValue: "No associated Library traces were found for this app."
             )
             summaryLabel.font = DesignTokens.fontSmall(12)
-            summaryLabel.frame = NSRect(x: pad, y: summaryTopY - summaryHeight, width: contentWidth, height: summaryHeight)
+            summaryLabel.maximumNumberOfLines = 0
+            summaryLabel.lineBreakMode = .byWordWrapping
+            summaryLabel.usesSingleLineMode = false
             content.addSubview(summaryLabel)
+            selectUserButton.isHidden = true
+            deselectAllButton.isHidden = true
             emptyStateLabel.isHidden = true
             listContainer.isHidden = true
             return
         }
 
         // Traces Header Bar
+        selectUserButton.isHidden = false
+        deselectAllButton.isHidden = false
+
         deselectAllButton.font = DesignTokens.fontSmall(11)
         deselectAllButton.horizontalPadding = 8
         deselectAllButton.verticalPadding = 2
         deselectAllButton.target = self
         deselectAllButton.action = #selector(deselectAllTraces)
-        let deselectW = max(68, ceil(deselectAllButton.intrinsicContentSize.width) + 6)
-        deselectAllButton.frame = NSRect(
-            x: width - pad - deselectW,
-            y: summaryTopY - summaryHeight + 1,
-            width: deselectW,
-            height: 24
-        )
         content.addSubview(deselectAllButton)
 
         selectUserButton.font = DesignTokens.fontSmall(11)
@@ -381,35 +394,18 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
         selectUserButton.verticalPadding = 2
         selectUserButton.target = self
         selectUserButton.action = #selector(selectUserTraces)
-        let selectUserW = max(84, ceil(selectUserButton.intrinsicContentSize.width) + 6)
-        selectUserButton.frame = NSRect(
-            x: deselectAllButton.frame.minX - 6 - selectUserW,
-            y: summaryTopY - summaryHeight + 1,
-            width: selectUserW,
-            height: 24
-        )
         content.addSubview(selectUserButton)
 
         summaryLabel.font = DesignTokens.fontSmall(12)
-        summaryLabel.frame = NSRect(
-            x: pad,
-            y: summaryTopY - summaryHeight,
-            width: max(120, selectUserButton.frame.minX - pad - 8),
-            height: summaryHeight
-        )
         content.addSubview(summaryLabel)
 
         // Scrollable Trace List
-        let listBottomY = footerY + btnHeight + 14
-        let listTopY = summaryTopY - summaryHeight - 8
-        let listHeight = max(120, listTopY - listBottomY)
+        listContainer.isHidden = false
         listContainer.wantsLayer = true
         listContainer.layer?.cornerRadius = DesignTokens.radiusControl
         listContainer.layer?.masksToBounds = true
-        listContainer.frame = NSRect(x: pad, y: listBottomY, width: contentWidth, height: listHeight)
         content.addSubview(listContainer)
 
-        scrollView.frame = listContainer.bounds
         scrollView.autoresizingMask = [.width, .height]
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
@@ -417,19 +413,17 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         listContainer.addSubview(scrollView)
-
-        let rowHeight: CGFloat = 48
-        let docHeight = max(listHeight, CGFloat(traceRows.count) * rowHeight)
-        documentView.frame = NSRect(x: 0, y: 0, width: contentWidth, height: docHeight)
         scrollView.documentView = documentView
 
         let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
         let showAppPrefix = plans.count > 1
+        let rowHeight = DesignTokens.scaledRowHeight(48)
+        let initialWidth = max(520, content.bounds.width - 40)
 
         var builtRows: [TraceRowView] = []
         for (idx, model) in traceRows.enumerated() {
             let row = TraceRowView(
-                frame: NSRect(x: 0, y: CGFloat(idx) * rowHeight, width: contentWidth, height: rowHeight),
+                frame: NSRect(x: 0, y: CGFloat(idx) * rowHeight, width: initialWidth, height: rowHeight),
                 trace: model.trace,
                 appNamePrefix: showAppPrefix ? model.appDisplayName : nil,
                 abbreviatedPath: abbreviateHomePath(model.trace.url.path, homePath: homePath),
@@ -443,12 +437,272 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
                 } else {
                     self.selectedTraceIDs.remove(traceID)
                 }
-                self.updateSummaryAndButtons()
+                self.updateSummaryAndButtons(announce: true)
             }
             documentView.addSubview(row)
             builtRows.append(row)
         }
         rowViews = builtRows
+    }
+
+    public func applyTextScale() {
+        titleLabel.font = DesignTokens.fontTitle(14.5)
+        subtitleLabel.font = DesignTokens.fontSmall(11.5)
+        noticeLabel.font = DesignTokens.fontSmall(11.5)
+        fdaSettingsButton.font = DesignTokens.fontSmall(11)
+        summaryLabel.font = DesignTokens.fontSmall(12)
+        selectUserButton.font = DesignTokens.fontSmall(11)
+        deselectAllButton.font = DesignTokens.fontSmall(11)
+        cancelButton.font = DesignTokens.fontBody(12)
+        appOnlyButton.font = DesignTokens.fontBody(12)
+        confirmCleanButton.font = DesignTokens.fontBody(12)
+
+        for row in rowViews {
+            row.applyTextScale()
+        }
+
+        relayout()
+    }
+
+    private func measuredWrappedHeight(for label: NSTextField, width: CGFloat, minimumHeight: CGFloat) -> CGFloat {
+        let text = label.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, width > 1 else { return minimumHeight }
+        let font = label.font ?? DesignTokens.fontSmall(11.5)
+        let rect = (text as NSString).boundingRect(
+            with: NSSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        let lineH = ceil(font.ascender - font.descender + font.leading)
+        return max(minimumHeight, max(ceil(rect.height), lineH) + 4)
+    }
+
+    private func fontLineHeight(_ font: NSFont?) -> CGFloat {
+        let resolved = font ?? DesignTokens.fontSmall(12)
+        return ceil(resolved.ascender - resolved.descender + resolved.leading)
+    }
+
+    private func relayout(resizeWindow: Bool = true) {
+        guard let win = window, let content = win.contentView else { return }
+        let scale = DesignTokens.activeTextScale
+        let pad: CGFloat = 20
+        let footerY: CGFloat = 18
+
+        // Measure footer buttons
+        let btnHeight = max(
+            DesignTokens.scaledDimension(28),
+            max(
+                ceil(cancelButton.intrinsicContentSize.height),
+                max(
+                    ceil(appOnlyButton.intrinsicContentSize.height),
+                    ceil(confirmCleanButton.intrinsicContentSize.height)
+                )
+            )
+        )
+        let cancelW = max(DesignTokens.scaledDimension(76), ceil(cancelButton.intrinsicContentSize.width) + 14)
+        let confirmMinW: CGFloat = traceRows.isEmpty ? 124 : 148
+        let confirmPadW: CGFloat = traceRows.isEmpty ? 16 : 18
+        let confirmW = max(DesignTokens.scaledDimension(confirmMinW), ceil(confirmCleanButton.intrinsicContentSize.width) + confirmPadW)
+        let appOnlyW = traceRows.isEmpty ? 0 : max(DesignTokens.scaledDimension(108), ceil(appOnlyButton.intrinsicContentSize.width) + 16)
+        let footerButtonsWidth = cancelW + 16 + (traceRows.isEmpty ? 0 : appOnlyW + 10) + confirmW
+
+        let baseWidth: CGFloat = scale <= 1.0 ? 560 : max(560, DesignTokens.scaledDimension(560))
+        var targetWidth = max(baseWidth, footerButtonsWidth + pad * 2)
+        let visibleFrame = (win.screen ?? NSScreen.main)?.visibleFrame
+        if let visibleFrame {
+            let maxAllowedWidth = max(560, visibleFrame.width - 40)
+            targetWidth = min(targetWidth, maxAllowedWidth)
+        }
+        let width: CGFloat = resizeWindow ? targetWidth : max(content.bounds.width, 400)
+        let contentWidth = max(320, width - pad * 2)
+
+        // Header geometry
+        let iconSize = min(64, DesignTokens.scaledDimension(44))
+        let titleH = max(DesignTokens.scaledDimension(22), fontLineHeight(titleLabel.font) + 4)
+        let subtitleH = max(DesignTokens.scaledDimension(18), fontLineHeight(subtitleLabel.font) + 4)
+        let headerGap: CGFloat = 2
+        let headerHeight = max(iconSize, titleH + headerGap + subtitleH)
+
+        // Notice geometry
+        let hasNotice = !noticeContainer.isHidden && noticeContainer.superview != nil
+        var noticeHeight: CGFloat = 0
+        var fdaBtnW: CGFloat = 0
+        var fdaBtnH: CGFloat = 0
+        var noticeLabelH: CGFloat = 0
+        var noticeLabelW: CGFloat = 0
+        let symbolColW = max(18, DesignTokens.scaledDimension(18))
+        let noticeTextX: CGFloat = 10 + symbolColW + 6
+        if hasNotice {
+            var labelRight = contentWidth - 12
+            if needsFullDiskAccessHint {
+                fdaBtnW = max(DesignTokens.scaledDimension(96), ceil(fdaSettingsButton.intrinsicContentSize.width) + 8)
+                fdaBtnH = max(DesignTokens.scaledDimension(24), ceil(fdaSettingsButton.intrinsicContentSize.height))
+                labelRight = contentWidth - 10 - fdaBtnW - 10
+            }
+            noticeLabelW = max(80, labelRight - noticeTextX)
+            let minNoticeTextH = DesignTokens.scaledDimension(18)
+            noticeLabelH = measuredWrappedHeight(for: noticeLabel, width: noticeLabelW, minimumHeight: minNoticeTextH)
+            let baseMinNoticeH: CGFloat =
+                (needsFullDiskAccessHint && hasRunningApp)
+                ? DesignTokens.scaledDimension(48)
+                : DesignTokens.scaledDimension(38)
+            noticeHeight = max(baseMinNoticeH, max(noticeLabelH, fdaBtnH) + 14)
+        }
+
+        // Summary / trace action bar geometry
+        let deselectW = traceRows.isEmpty ? 0 : max(DesignTokens.scaledDimension(68), ceil(deselectAllButton.intrinsicContentSize.width) + 6)
+        let selectUserW = traceRows.isEmpty ? 0 : max(DesignTokens.scaledDimension(84), ceil(selectUserButton.intrinsicContentSize.width) + 6)
+        let actionBtnH =
+            traceRows.isEmpty
+            ? 0
+            : max(
+                DesignTokens.scaledDimension(24),
+                max(
+                    ceil(selectUserButton.intrinsicContentSize.height),
+                    ceil(deselectAllButton.intrinsicContentSize.height)
+                )
+            )
+        let summarySingleLineH = max(DesignTokens.scaledDimension(26), fontLineHeight(summaryLabel.font) + 4)
+        let summaryTextNeededW = ceil(summaryLabel.intrinsicContentSize.width) + 4
+        let actionClusterW = selectUserW + 6 + deselectW
+        let stackSummaryActions = !traceRows.isEmpty && (summaryTextNeededW + actionClusterW + 12 > contentWidth)
+        let summaryAreaHeight: CGFloat
+        if traceRows.isEmpty {
+            summaryAreaHeight = max(summarySingleLineH, measuredWrappedHeight(for: summaryLabel, width: contentWidth, minimumHeight: summarySingleLineH))
+        } else if stackSummaryActions {
+            summaryAreaHeight = summarySingleLineH + 6 + actionBtnH
+        } else {
+            summaryAreaHeight = max(summarySingleLineH, actionBtnH)
+        }
+
+        // Row height & total content height
+        let rowHeight = DesignTokens.scaledRowHeight(48)
+        let topPad: CGFloat = 20
+        let headerBottomGap: CGFloat = 14
+        let noticeBottomGap: CGFloat = hasNotice ? 12 : 0
+        let listTopGap: CGFloat = traceRows.isEmpty ? 0 : 8
+        let listBottomGap: CGFloat = traceRows.isEmpty ? 16 : 14
+        let fixedChromeHeight =
+            topPad + headerHeight + headerBottomGap + noticeHeight + noticeBottomGap
+            + summaryAreaHeight + listTopGap + listBottomGap + btnHeight + footerY
+
+        let desiredListHeight: CGFloat =
+            traceRows.isEmpty ? 0 : max(DesignTokens.scaledDimension(210), min(CGFloat(traceRows.count) * rowHeight, DesignTokens.scaledDimension(260)))
+        let baseMinSheetH: CGFloat =
+            traceRows.isEmpty
+            ? DesignTokens.scaledDimension(hasNotice ? 248 : 204)
+            : DesignTokens.scaledDimension(hasNotice ? 476 : 430)
+        var targetHeight = max(baseMinSheetH, fixedChromeHeight + desiredListHeight)
+
+        if let visibleFrame {
+            let maxFrameHeight = max(240, visibleFrame.height - 40)
+            let maxContentHeight = win.contentRect(forFrameRect: NSRect(x: 0, y: 0, width: width, height: maxFrameHeight)).height
+            targetHeight = min(targetHeight, maxContentHeight)
+        }
+
+        let minListHeight: CGFloat = traceRows.isEmpty ? 0 : max(rowHeight, DesignTokens.scaledDimension(120))
+        let minContentHeight = min(targetHeight, fixedChromeHeight + minListHeight)
+        let minContentWidth = min(targetWidth, max(480, footerButtonsWidth + pad * 2))
+        win.minSize = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: minContentWidth, height: minContentHeight)).size
+
+        if resizeWindow {
+            let currentSize = content.bounds.size
+            if abs(currentSize.width - width) > 0.5 || abs(currentSize.height - targetHeight) > 0.5 {
+                isProgrammaticResize = true
+                win.setContentSize(NSSize(width: width, height: targetHeight))
+                isProgrammaticResize = false
+            }
+        }
+
+        let finalWidth = content.bounds.width
+        let finalHeight = content.bounds.height
+        let finalContentWidth = max(320, finalWidth - pad * 2)
+
+        // Position Header
+        let headerTop = finalHeight - topPad
+        appIconView.frame = NSRect(
+            x: pad,
+            y: headerTop - iconSize - max(0, floor((headerHeight - iconSize) / 2)),
+            width: iconSize,
+            height: iconSize
+        )
+        let textX = pad + iconSize + 12
+        let textW = max(120, finalContentWidth - iconSize - 12)
+        titleLabel.frame = NSRect(x: textX, y: headerTop - titleH, width: textW, height: titleH)
+        subtitleLabel.frame = NSRect(x: textX, y: titleLabel.frame.minY - headerGap - subtitleH, width: textW, height: subtitleH)
+
+        var cursorY = headerTop - headerHeight - headerBottomGap
+
+        // Position Notice Strip
+        if hasNotice {
+            noticeContainer.frame = NSRect(x: pad, y: cursorY - noticeHeight, width: finalContentWidth, height: noticeHeight)
+            noticeSymbolView.frame = NSRect(x: 10, y: 0, width: symbolColW, height: noticeHeight)
+            var labelRight = finalContentWidth - 12
+            if needsFullDiskAccessHint {
+                fdaSettingsButton.frame = NSRect(
+                    x: finalContentWidth - 10 - fdaBtnW,
+                    y: round((noticeHeight - fdaBtnH) / 2),
+                    width: fdaBtnW,
+                    height: fdaBtnH
+                )
+                labelRight = fdaSettingsButton.frame.minX - 10
+            }
+            let effectiveNoticeW = max(80, labelRight - noticeTextX)
+            let effectiveNoticeH = measuredWrappedHeight(for: noticeLabel, width: effectiveNoticeW, minimumHeight: DesignTokens.scaledDimension(18))
+            noticeLabel.frame = NSRect(
+                x: noticeTextX,
+                y: round((noticeHeight - effectiveNoticeH) / 2),
+                width: effectiveNoticeW,
+                height: effectiveNoticeH
+            )
+            cursorY -= noticeHeight + noticeBottomGap
+        }
+
+        // Position Footer Buttons
+        cancelButton.frame = NSRect(x: pad, y: footerY, width: cancelW, height: btnHeight)
+        confirmCleanButton.frame = NSRect(x: finalWidth - pad - confirmW, y: footerY, width: confirmW, height: btnHeight)
+        if !traceRows.isEmpty {
+            appOnlyButton.frame = NSRect(x: confirmCleanButton.frame.minX - 10 - appOnlyW, y: footerY, width: appOnlyW, height: btnHeight)
+        }
+
+        // Position Summary & Trace Actions
+        let summaryTopY = cursorY
+        if traceRows.isEmpty {
+            summaryLabel.frame = NSRect(x: pad, y: summaryTopY - summaryAreaHeight, width: finalContentWidth, height: summaryAreaHeight)
+            return
+        }
+
+        if stackSummaryActions {
+            summaryLabel.frame = NSRect(x: pad, y: summaryTopY - summarySingleLineH, width: finalContentWidth, height: summarySingleLineH)
+            let actionsY = summaryLabel.frame.minY - 6 - actionBtnH
+            deselectAllButton.frame = NSRect(x: finalWidth - pad - deselectW, y: actionsY, width: deselectW, height: actionBtnH)
+            selectUserButton.frame = NSRect(x: deselectAllButton.frame.minX - 6 - selectUserW, y: actionsY, width: selectUserW, height: actionBtnH)
+        } else {
+            let actionY = summaryTopY - summaryAreaHeight + round((summaryAreaHeight - actionBtnH) / 2)
+            deselectAllButton.frame = NSRect(x: finalWidth - pad - deselectW, y: actionY, width: deselectW, height: actionBtnH)
+            selectUserButton.frame = NSRect(x: deselectAllButton.frame.minX - 6 - selectUserW, y: actionY, width: selectUserW, height: actionBtnH)
+            summaryLabel.frame = NSRect(
+                x: pad,
+                y: summaryTopY - summaryAreaHeight,
+                width: max(120, selectUserButton.frame.minX - pad - 8),
+                height: summaryAreaHeight
+            )
+        }
+
+        // Position Scrollable Trace List
+        let listBottomY = footerY + btnHeight + listBottomGap
+        let listTopY = summaryTopY - summaryAreaHeight - listTopGap
+        let listHeight = max(rowHeight, listTopY - listBottomY)
+        listContainer.frame = NSRect(x: pad, y: listBottomY, width: finalContentWidth, height: listHeight)
+        scrollView.frame = listContainer.bounds
+
+        let docHeight = max(listHeight, CGFloat(traceRows.count) * rowHeight)
+        documentView.frame = NSRect(x: 0, y: 0, width: finalContentWidth, height: docHeight)
+
+        for (idx, row) in rowViews.enumerated() {
+            row.frame = NSRect(x: 0, y: CGFloat(idx) * rowHeight, width: finalContentWidth, height: rowHeight)
+            row.layoutRow()
+        }
     }
 
     public func applyTheme() {
@@ -495,6 +749,7 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
         cancelButton.applyTheme()
         appOnlyButton.applyTheme()
         confirmCleanButton.applyTheme()
+        applyTextScale()
     }
 
     private func syncRowCheckStates() {
@@ -503,10 +758,8 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
         }
     }
 
-    private func updateSummaryAndButtons() {
-        guard let content = window?.contentView else { return }
-        let pad: CGFloat = 20
-        let width = content.bounds.width
+    private func updateSummaryAndButtons(announce: Bool = false) {
+        guard window?.contentView != nil else { return }
 
         if traceRows.isEmpty {
             confirmCleanButton.isEnabled = true
@@ -516,14 +769,13 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
                 : GotooL10n.text("appUninstall.sheet.deleteImmediately", defaultValue: "Delete Immediately")
             confirmCleanButton.title = label
             confirmCleanButton.toolTip = String(format: "%@ ↵", label)
-            let confirmW = max(124, ceil(confirmCleanButton.intrinsicContentSize.width) + 16)
-            confirmCleanButton.frame = NSRect(x: width - pad - confirmW, y: 18, width: confirmW, height: 28)
+            relayout(resizeWindow: false)
             return
         }
 
         let selectedCount = selectedTraceIDs.count
         let formattedSize = formatBytes(selectedTraceByteCount)
-        summaryLabel.stringValue = String(
+        let summaryText = String(
             format: GotooL10n.text(
                 "appUninstall.sheet.tracesSummaryFormat",
                 defaultValue: "%lld associated traces found · %lld selected (%@)"
@@ -532,6 +784,7 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
             Int64(selectedCount),
             formattedSize
         )
+        summaryLabel.stringValue = summaryText
 
         let cleanTitle: String
         if mode == .moveToTrash {
@@ -555,13 +808,18 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
         confirmCleanButton.toolTip = String(format: "%@ ↵", cleanTitle)
         confirmCleanButton.isEnabled = selectedCount > 0
 
-        let confirmW = max(148, ceil(confirmCleanButton.intrinsicContentSize.width) + 18)
-        confirmCleanButton.frame = NSRect(x: width - pad - confirmW, y: 18, width: confirmW, height: 28)
-        let appOnlyW = max(108, ceil(appOnlyButton.intrinsicContentSize.width) + 16)
-        appOnlyButton.frame = NSRect(x: confirmCleanButton.frame.minX - 10 - appOnlyW, y: 18, width: appOnlyW, height: 28)
-
         deselectAllButton.isEnabled = selectedCount > 0
+        relayout(resizeWindow: false)
         rebuildKeyViewLoop()
+
+        if announce {
+            announcementService.announce(
+                summaryText,
+                priority: .medium,
+                channel: .fileTools,
+                element: window
+            )
+        }
     }
 
     private func headerTitleText() -> String {
@@ -652,7 +910,7 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
         override var isFlipped: Bool { true }
     }
 
-    private final class TraceRowView: NSView {
+    private final class TraceRowView: NSView, TextScaleResponsive {
         let trace: AppTraceItem
         var onToggle: ((String, Bool) -> Void)?
 
@@ -661,12 +919,16 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
             set { checkbox.isChecked = newValue }
         }
 
+        var focusableCheckbox: GotooCheckBox { checkbox }
+
+        private let badgeText: String?
+        private let showsDivider: Bool
+
         private let checkbox: GotooCheckBox
         private let titleLabel = NSTextField.gotooOpticallyCenteredLabel()
         private let pathLabel = NSTextField.gotooOpticallyCenteredLabel()
         private let sizeLabel = NSTextField.gotooOpticallyCenteredLabel(alignment: .right)
-        private let badgeLabel = NSTextField.gotooOpticallyCenteredLabel(alignment: .center)
-        private let badgeContainer = NSView(frame: .zero)
+        private let badgeView = GotooStatusBadge(frame: .zero)
         private let dividerView = NSView(frame: .zero)
 
         init(
@@ -678,85 +940,161 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
             showsDivider: Bool
         ) {
             self.trace = trace
+            self.showsDivider = showsDivider
             self.checkbox = GotooCheckBox(title: "", isChecked: isChecked)
+
+            let resolvedBadgeText: String?
+            if trace.isSharedWithOtherApps {
+                resolvedBadgeText = GotooL10n.text("appUninstall.sheet.badgeShared", defaultValue: "Shared")
+            } else if trace.scope == .system {
+                resolvedBadgeText = GotooL10n.text("appUninstall.sheet.badgeSystemAdmin", defaultValue: "System · Admin")
+            } else {
+                resolvedBadgeText = nil
+            }
+            self.badgeText = resolvedBadgeText
+
             super.init(frame: frame)
             wantsLayer = true
             toolTip = trace.url.path
+
+            let formattedSize = ByteCountFormatter.string(fromByteCount: max(0, trace.sizeBytes), countStyle: .file)
 
             checkbox.onToggle = { [weak self] checked in
                 guard let self else { return }
                 self.onToggle?(self.trace.id, checked)
             }
-            checkbox.frame = NSRect(
-                x: 8, y: round((frame.height - DesignTokens.minPointerTarget) / 2), width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget)
-            checkbox.setAccessibilityLabel("\(trace.category.localizedTitle) \(trace.url.lastPathComponent)")
+            var labelParts: [String] = []
+            if let resolvedBadgeText {
+                labelParts.append(resolvedBadgeText)
+            }
+            labelParts.append(formattedSize)
+            if let appNamePrefix, !appNamePrefix.isEmpty {
+                labelParts.append(appNamePrefix)
+            }
+            labelParts.append(trace.category.localizedTitle)
+            labelParts.append(trace.url.lastPathComponent)
+            labelParts.append(abbreviatedPath)
+            checkbox.setAccessibilityLabel(labelParts.joined(separator: ", "))
+
+            var helpParts: [String] = []
+            if trace.isSharedWithOtherApps, !trace.sharedAppNames.isEmpty {
+                let sharedList = trace.sharedAppNames.joined(separator: ", ")
+                let sharedTooltip = String(
+                    format: GotooL10n.text("appUninstall.sheet.badgeSharedTooltip", defaultValue: "Also used by: %@"),
+                    sharedList
+                )
+                badgeView.toolTip = sharedTooltip
+                helpParts.append(sharedTooltip)
+            } else if trace.scope == .system {
+                helpParts.append(
+                    GotooL10n.text("appUninstall.sheet.mayRequestAuth", defaultValue: "Admin auth may be requested")
+                )
+            }
+            helpParts.append(abbreviatedPath)
+            checkbox.setAccessibilityHelp(helpParts.joined(separator: " · "))
             addSubview(checkbox)
 
-            let sizeW: CGFloat = 74
-            sizeLabel.stringValue = ByteCountFormatter.string(fromByteCount: trace.sizeBytes, countStyle: .file)
+            sizeLabel.stringValue = formattedSize
             sizeLabel.font = DesignTokens.fontSmall(11.5)
-            sizeLabel.frame = NSRect(x: frame.width - 12 - sizeW, y: 0, width: sizeW, height: frame.height)
             addSubview(sizeLabel)
-
-            let textX = checkbox.frame.maxX + 4
-            let maxTextW = max(120, sizeLabel.frame.minX - 8 - textX)
 
             let baseTitle = appNamePrefix.map { "\($0) · \(trace.category.localizedTitle)" } ?? trace.category.localizedTitle
             titleLabel.stringValue = baseTitle
             titleLabel.font = DesignTokens.fontBody(12)
-            let titleWidth = min(maxTextW, ceil(titleLabel.intrinsicContentSize.width) + 2)
-            titleLabel.frame = NSRect(x: textX, y: 7, width: titleWidth, height: 18)
             addSubview(titleLabel)
 
-            let badgeText: String?
-            if trace.isSharedWithOtherApps {
-                badgeText = GotooL10n.text("appUninstall.sheet.badgeShared", defaultValue: "Shared")
-                if !trace.sharedAppNames.isEmpty {
-                    let sharedList = trace.sharedAppNames.joined(separator: ", ")
-                    badgeContainer.toolTip = String(
-                        format: GotooL10n.text("appUninstall.sheet.badgeSharedTooltip", defaultValue: "Also used by: %@"),
-                        sharedList
-                    )
-                }
-            } else if trace.scope == .system {
-                badgeText = GotooL10n.text("appUninstall.sheet.badgeSystemAdmin", defaultValue: "System · Admin")
+            let theme = AppState.shared.resolvedTheme
+            if let resolvedBadgeText {
+                let tone = trace.isSharedWithOtherApps ? theme.warning : theme.accent
+                badgeView.configure(text: resolvedBadgeText, tint: tone, opaqueSurface: true)
             } else {
-                badgeText = nil
+                badgeView.configure(text: "", tint: theme.accent, opaqueSurface: true)
             }
-
-            if let badgeText {
-                badgeContainer.wantsLayer = true
-                badgeContainer.layer?.cornerRadius = 5
-                badgeLabel.stringValue = badgeText
-                badgeLabel.font = DesignTokens.fontSmall(9.5)
-                let badgeW = min(max(44, ceil(badgeLabel.intrinsicContentSize.width) + 12), max(44, maxTextW - titleWidth - 8))
-                badgeContainer.frame = NSRect(x: titleLabel.frame.maxX + 6, y: 8, width: badgeW, height: 16)
-                badgeLabel.frame = badgeContainer.bounds
-                badgeContainer.addSubview(badgeLabel)
-                addSubview(badgeContainer)
-            } else {
-                badgeContainer.isHidden = true
-            }
+            addSubview(badgeView)
 
             pathLabel.stringValue = abbreviatedPath
             pathLabel.font = DesignTokens.fontSmall(11)
             pathLabel.lineBreakMode = .byTruncatingMiddle
-            pathLabel.frame = NSRect(x: textX, y: 25, width: maxTextW, height: 16)
             pathLabel.toolTip = trace.url.path
             addSubview(pathLabel)
 
             if showsDivider {
                 dividerView.wantsLayer = true
-                dividerView.frame = NSRect(x: textX, y: frame.height - 0.5, width: frame.width - textX - 10, height: 0.5)
                 addSubview(dividerView)
             } else {
                 dividerView.isHidden = true
             }
+
+            layoutRow()
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
         override var isFlipped: Bool { true }
+
+        override func layout() {
+            super.layout()
+            layoutRow()
+        }
+
+        func layoutRow() {
+            let minTarget = DesignTokens.minPointerTarget
+            checkbox.frame = NSRect(
+                x: 8,
+                y: round((bounds.height - minTarget) / 2),
+                width: minTarget,
+                height: minTarget
+            )
+
+            let sizeW = max(DesignTokens.scaledDimension(74), ceil(sizeLabel.intrinsicContentSize.width) + 6)
+            sizeLabel.frame = NSRect(x: bounds.width - 12 - sizeW, y: 0, width: sizeW, height: bounds.height)
+
+            let textX = checkbox.frame.maxX + 4
+            let maxTextW = max(120, sizeLabel.frame.minX - 8 - textX)
+
+            let titleLineH = max(DesignTokens.scaledDimension(18), ceil(titleLabel.intrinsicContentSize.height))
+            let pathLineH = max(DesignTokens.scaledDimension(16), ceil(pathLabel.intrinsicContentSize.height))
+            let verticalGap: CGFloat = DesignTokens.activeTextScale <= 1.0 ? 0 : 2
+            let totalTextH = titleLineH + verticalGap + pathLineH
+            let topY = max(4, floor((bounds.height - totalTextH) / 2))
+
+            if !badgeView.isHidden {
+                let badgeSize = badgeView.intrinsicContentSize
+                let badgeW = min(max(44, ceil(badgeSize.width)), max(44, floor(maxTextW * 0.45)))
+                let badgeH = ceil(badgeSize.height)
+                let titleW = min(max(60, maxTextW - badgeW - 6), ceil(titleLabel.intrinsicContentSize.width) + 2)
+                titleLabel.frame = NSRect(x: textX, y: topY, width: titleW, height: titleLineH)
+                badgeView.frame = NSRect(
+                    x: titleLabel.frame.maxX + 6,
+                    y: round(topY + (titleLineH - badgeH) / 2),
+                    width: badgeW,
+                    height: badgeH
+                )
+            } else {
+                let titleW = min(maxTextW, ceil(titleLabel.intrinsicContentSize.width) + 2)
+                titleLabel.frame = NSRect(x: textX, y: topY, width: titleW, height: titleLineH)
+            }
+
+            pathLabel.frame = NSRect(x: textX, y: titleLabel.frame.maxY + verticalGap, width: maxTextW, height: pathLineH)
+
+            if showsDivider {
+                dividerView.frame = NSRect(
+                    x: textX,
+                    y: bounds.height - 0.5,
+                    width: max(0, bounds.width - textX - 10),
+                    height: 0.5
+                )
+            }
+        }
+
+        func applyTextScale() {
+            sizeLabel.font = DesignTokens.fontSmall(11.5)
+            titleLabel.font = DesignTokens.fontBody(12)
+            pathLabel.font = DesignTokens.fontSmall(11)
+            badgeView.applyTextScale()
+            checkbox.applyTextScale()
+            layoutRow()
+        }
 
         override func mouseUp(with event: NSEvent) {
             let local = convert(event.locationInWindow, from: nil)
@@ -774,11 +1112,11 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
             pathLabel.textColor = theme.inkSecondary
             sizeLabel.textColor = theme.inkSecondary
             dividerView.layer?.backgroundColor = theme.hairline.cgColor
-            if !badgeContainer.isHidden {
+            if let badgeText {
                 let tone = trace.isSharedWithOtherApps ? theme.warning : theme.accent
-                badgeContainer.layer?.backgroundColor = tone.withAlphaComponent(theme.isDark ? 0.22 : 0.14).cgColor
-                badgeLabel.textColor = tone
+                badgeView.configure(text: badgeText, tint: tone, opaqueSurface: true)
             }
+            badgeView.applyTheme()
             checkbox.needsDisplay = true
         }
     }
