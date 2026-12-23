@@ -134,14 +134,14 @@ struct ProgressiveDisclosureDefaultsTests {
         }
 
         state.refreshTailscaleAndSSHAsync(force: true)
-        try await Task.sleep(nanoseconds: 80_000_000)
+        try await Task.sleep(for: .milliseconds(80))
         #expect(tailscaleCalls.count == 0)
         #expect(sshCalls.count == 0)
         #expect(state.isRefreshingTailscale == false)
 
         // Enabling only SSH hosts runs SSH config load without Tailscale CLI probe
         state.activateSidebarIntegration(.remoteServer)
-        try await Task.sleep(nanoseconds: 120_000_000)
+        try await Task.sleep(for: .milliseconds(120))
         #expect(sshCalls.count == 1)
         #expect(tailscaleCalls.count == 0)
         #expect(state.settings.showRemoteLocations == true)
@@ -149,7 +149,7 @@ struct ProgressiveDisclosureDefaultsTests {
 
         // Enabling Tailscale runs Tailscale fetch on demand and persists settings.json
         state.activateSidebarIntegration(.tailscale)
-        try await Task.sleep(nanoseconds: 120_000_000)
+        try await Task.sleep(for: .milliseconds(120))
         #expect(tailscaleCalls.count == 1)
         #expect(state.settings.showTailscaleInSidebar == true)
 
@@ -208,9 +208,9 @@ struct ProgressiveDisclosureDefaultsTests {
         sidebar.activateFooterIntegration(.workspace, in: state)
         sidebar.activateFooterIntegration(.cloudDrive, in: state)
         sidebar.activateFooterIntegration(.remoteServer, in: state)
-        try await Task.sleep(nanoseconds: 120_000_000)
+        try await Task.sleep(for: .milliseconds(120))
         sidebar.activateFooterIntegration(.tailscale, in: state)
-        try await Task.sleep(nanoseconds: 120_000_000)
+        try await Task.sleep(for: .milliseconds(120))
 
         #expect(workspaceOpened == 1)
         #expect(cloudOpened == 1)

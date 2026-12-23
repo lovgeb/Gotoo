@@ -6,7 +6,7 @@ import Foundation
 /// - 将匹配动作封装为可审阅的 `PendingInboxItem` + `AIActionPlan`，或按配置自动记入事务日志执行。
 public final class AutoInboxEngine: Sendable {
 
-    private static let transientDownloadExtensions: Set<String> = [
+    public static let transientDownloadExtensions: Set<String> = [
         "crdownload", "download", "part", "partial", "tmp",
     ]
     private static let sqlVariableChunkSize = 500

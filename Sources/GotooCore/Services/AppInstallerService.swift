@@ -268,10 +268,6 @@ public final class AppInstallerService {
         self.backend = backend
     }
 
-    public var isInstalling: Bool {
-        !activeSourcePaths.isEmpty
-    }
-
     /// 快速判定路径是否为可安装的应用包 / 安装镜像 / 归档（`.dmg`、`.app`、`.zip`）。
     public nonisolated static func isInstallablePackage(_ url: URL) -> Bool {
         guard url.isFileURL else { return false }

@@ -28,4 +28,13 @@ disabled_rules:
   - unneeded_synthesized_initializer
   - unused_setter_value
 
+custom_rules:
+  no_legacy_task_sleep:
+    name: "Legacy Task.sleep(nanoseconds:)"
+    regex: '\bTask\.sleep\s*\(\s*nanoseconds\s*:'
+    match_kinds:
+      - identifier
+    message: "Use Duration-based Task.sleep(for:) instead of legacy Task.sleep(nanoseconds:)."
+    severity: error
+
 reporter: xcode

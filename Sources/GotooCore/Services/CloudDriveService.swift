@@ -1299,6 +1299,7 @@ public enum RemoteTransferConflictPlanner {
         entryForItem: (Item) -> FileEntry,
         existingByName: [String: FileEntry],
         policyOption: ConflictPolicyOption,
+        allowResume: Bool = false,
         askHandler: ((FileEntry, FileEntry, Int, Bool) -> (decision: ConflictDecision, applyToAll: Bool))? = nil
     ) -> [PlannedItem<Item>]? {
         guard !items.isEmpty else { return [] }
@@ -1344,6 +1345,7 @@ public enum RemoteTransferConflictPlanner {
                 srcEntry: srcEntry,
                 existing: existing,
                 policy: policy,
+                allowResume: allowResume,
                 reservedNames: &reservedNames,
                 planned: &planned
             )
@@ -1360,6 +1362,7 @@ public enum RemoteTransferConflictPlanner {
         entryForItem: (Item) -> FileEntry,
         existingByName: [String: FileEntry],
         policyOption: ConflictPolicyOption,
+        allowResume: Bool = false,
         askHandler: ((FileEntry, FileEntry, Int, Bool) async -> (decision: ConflictDecision, applyToAll: Bool))? = nil
     ) async -> [PlannedItem<Item>]? {
         guard !items.isEmpty else { return [] }
@@ -1372,12 +1375,14 @@ public enum RemoteTransferConflictPlanner {
 
         let prompt: (FileEntry, FileEntry, Int, Bool) async -> (decision: ConflictDecision, applyToAll: Bool) =
             askHandler ?? { srcEntry, existingEntry, remaining, allowMerge in
-                await ConflictResolutionWindowController.presentSheet(
+                let canResume = allowResume && !srcEntry.isDirectory && !existingEntry.isDirectory
+                return await ConflictResolutionWindowController.presentSheet(
                     in: hostWindow,
                     sourceEntry: srcEntry,
                     existingEntry: existingEntry,
                     remainingCount: remaining,
-                    allowMerge: allowMerge
+                    allowMerge: allowMerge,
+                    allowResume: canResume
                 )
             }
 
@@ -1413,6 +1418,7 @@ public enum RemoteTransferConflictPlanner {
                 srcEntry: srcEntry,
                 existing: existing,
                 policy: policy,
+                allowResume: allowResume,
                 reservedNames: &reservedNames,
                 planned: &planned
             )
@@ -1424,6 +1430,7 @@ public enum RemoteTransferConflictPlanner {
         switch decision {
         case .cancel: return nil
         case .overwrite: return .overwrite
+        case .resume: return .resume
         case .keepBoth: return .keepBoth
         case .skip: return .skip
         case .merge: return .merge
@@ -1436,6 +1443,7 @@ public enum RemoteTransferConflictPlanner {
         srcEntry: FileEntry,
         existing: FileEntry,
         policy: ConflictPolicy,
+        allowResume: Bool,
         reservedNames: inout Set<String>,
         planned: inout [PlannedItem<Item>]
     ) {
@@ -1445,6 +1453,11 @@ public enum RemoteTransferConflictPlanner {
         case .overwrite:
             reservedNames.insert(rawName)
             planned.append(PlannedItem(item: item, resolvedName: rawName, policy: .overwrite))
+        case .resume:
+            let effectivePolicy: ConflictPolicy =
+                (allowResume && !srcEntry.isDirectory && !existing.isDirectory) ? .resume : .overwrite
+            reservedNames.insert(rawName)
+            planned.append(PlannedItem(item: item, resolvedName: rawName, policy: effectivePolicy))
         case .keepBoth:
             let unique = uniqueRemoteName(rawName, existingNames: reservedNames)
             reservedNames.insert(unique)

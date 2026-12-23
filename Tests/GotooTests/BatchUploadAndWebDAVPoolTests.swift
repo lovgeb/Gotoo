@@ -463,7 +463,7 @@ struct BatchUploadAndWebDAVPoolTests {
         }
 
         while started.currentValue == 0 && Date().timeIntervalSince(startTime) < 5.0 {
-            try await Task.sleep(nanoseconds: 10_000_000)
+            try await Task.sleep(for: .milliseconds(10))
         }
         #expect(started.currentValue > 0)
         taskItem.isCancelled = true
@@ -729,7 +729,7 @@ struct BatchUploadAndWebDAVPoolTests {
             )
         }
 
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await Task.sleep(for: .milliseconds(150))
         cancelTaskItem.isCancelled = true
         cancelTaskItem.cancelHook?()
 

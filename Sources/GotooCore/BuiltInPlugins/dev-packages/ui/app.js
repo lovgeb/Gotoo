@@ -1,0 +1,465 @@
+(function () {
+  "use strict";
+
+  const i18n = window.GotooPackagesI18n;
+  if (!i18n) {
+    return;
+  }
+
+  const els = {
+    app: document.getElementById("app"),
+    searchInput: document.getElementById("search-input"),
+    sortBtn: document.getElementById("sort-btn"),
+    sortLabel: document.getElementById("sort-label"),
+    refreshBtn: document.getElementById("refresh-btn"),
+    summaryStrip: document.getElementById("summary-strip"),
+    managerChips: document.getElementById("manager-chips"),
+    cacheSection: document.getElementById("cache-section"),
+    cacheChips: document.getElementById("cache-chips"),
+    packageList: document.getElementById("package-list"),
+    toast: document.getElementById("toast")
+  };
+
+  const state = {
+    loading: false,
+    error: null,
+    report: null,
+    selectedManager: "all",
+    searchQuery: "",
+    sortBy: "size",
+    toastTimer: null
+  };
+
+  function getBridge() {
+    return typeof window !== "undefined" && window.gotoo ? window.gotoo : null;
+  }
+
+  function t(key, vars) {
+    return i18n.t(key, vars);
+  }
+
+  function formatBytes(bytes) {
+    if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
+      return t("pkg.sizeUnknown");
+    }
+    if (bytes < 1024) return bytes + " B";
+    const units = ["KB", "MB", "GB", "TB"];
+    let value = bytes / 1024;
+    let idx = 0;
+    while (value >= 1024 && idx < units.length - 1) {
+      value /= 1024;
+      idx += 1;
+    }
+    return (value >= 100 ? Math.round(value) : value.toFixed(1)) + " " + units[idx];
+  }
+
+  function showToast(message, isError) {
+    if (!els.toast) return;
+    if (state.toastTimer) {
+      clearTimeout(state.toastTimer);
+      state.toastTimer = null;
+    }
+    els.toast.textContent = message;
+    els.toast.classList.toggle("is-error", Boolean(isError));
+    els.toast.hidden = false;
+    state.toastTimer = setTimeout(function () {
+      els.toast.hidden = true;
+    }, 2600);
+  }
+
+  async function copyCommand(command) {
+    if (!command) return;
+    const bridge = getBridge();
+    try {
+      if (bridge && bridge.clipboard && typeof bridge.clipboard.writeText === "function") {
+        await bridge.clipboard.writeText(command);
+      } else if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(command);
+      }
+      showToast(t("toast.copied", { command: command }), false);
+      if (bridge && bridge.ui && typeof bridge.ui.showStatus === "function") {
+        bridge.ui.showStatus(t("status.copiedCommand", { command: command }), "success").catch(function () {});
+      }
+    } catch (_) {
+      showToast(t("toast.copyFailed"), true);
+    }
+  }
+
+  async function revealPath(path) {
+    if (!path) return;
+    const bridge = getBridge();
+    if (!bridge || !bridge.workspace || typeof bridge.workspace.revealInGotoo !== "function") {
+      return;
+    }
+    try {
+      await bridge.workspace.revealInGotoo(path);
+    } catch (_) {
+      showToast(t("toast.revealFailed"), true);
+    }
+  }
+
+  function applyLayoutClasses() {
+    if (!els.app) return;
+    const width = els.app.clientWidth || window.innerWidth || 280;
+    let tier = "medium";
+    if (width >= 340) tier = "wide";
+    else if (width < 246) tier = "compact";
+    const isIconOnly = width < 246;
+    els.app.classList.toggle("tier-wide", tier === "wide");
+    els.app.classList.toggle("tier-medium", tier === "medium");
+    els.app.classList.toggle("tier-compact", tier === "compact");
+    els.app.classList.toggle("tier-icon-only", isIconOnly);
+  }
+
+  function localizedReason(reason) {
+    const key = "pkg.reason." + String(reason || "installed");
+    const translated = t(key);
+    return translated === key ? String(reason || "") : translated;
+  }
+
+  function renderSummary() {
+    els.summaryStrip.replaceChildren();
+    if (!state.report) return;
+    const items = [
+      t("summary.packages", { count: state.report.totalPackageCount || 0 }),
+      t("summary.disk", { size: formatBytes(state.report.totalSizeBytes || 0) }),
+      t("summary.cache", { size: formatBytes(state.report.totalCacheBytes || 0) })
+    ];
+    items.forEach(function (label) {
+      const span = document.createElement("span");
+      span.className = "summary-pill";
+      span.textContent = label;
+      els.summaryStrip.appendChild(span);
+    });
+  }
+
+  function renderManagerChips() {
+    els.managerChips.replaceChildren();
+    if (!state.report || !Array.isArray(state.report.managers)) return;
+
+    const available = state.report.managers.filter(function (m) {
+      return m && m.available;
+    });
+
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "chip-btn" + (state.selectedManager === "all" ? " is-active" : "");
+    allBtn.textContent = t("filter.all") + " (" + (state.report.totalPackageCount || 0) + ")";
+    allBtn.addEventListener("click", function () {
+      state.selectedManager = "all";
+      renderAll();
+    });
+    els.managerChips.appendChild(allBtn);
+
+    available.forEach(function (mgr) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip-btn" + (state.selectedManager === mgr.id ? " is-active" : "");
+      btn.textContent = mgr.displayName + " (" + (mgr.packageCount || 0) + ")";
+      btn.addEventListener("click", function () {
+        state.selectedManager = mgr.id;
+        renderAll();
+      });
+      els.managerChips.appendChild(btn);
+    });
+  }
+
+  function renderCaches() {
+    els.cacheChips.replaceChildren();
+    if (!state.report || !Array.isArray(state.report.managers)) {
+      els.cacheSection.hidden = true;
+      return;
+    }
+    const withCaches = state.report.managers.filter(function (m) {
+      return m && m.available && typeof m.cacheSizeBytes === "number" && m.cacheSizeBytes > 0;
+    });
+    if (withCaches.length === 0) {
+      els.cacheSection.hidden = true;
+      return;
+    }
+    els.cacheSection.hidden = false;
+    withCaches.forEach(function (mgr) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip-btn";
+      btn.textContent = mgr.displayName + " · " + formatBytes(mgr.cacheSizeBytes);
+      btn.title = t("cache.chipTitle", { command: mgr.cacheCleanupCommand });
+      btn.addEventListener("click", function () {
+        copyCommand(mgr.cacheCleanupCommand);
+      });
+      els.cacheChips.appendChild(btn);
+    });
+  }
+
+  function filteredPackages() {
+    if (!state.report || !Array.isArray(state.report.packages)) return [];
+    const q = state.searchQuery.trim().toLowerCase();
+    const list = state.report.packages.filter(function (pkg) {
+      if (state.selectedManager !== "all" && pkg.manager !== state.selectedManager) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        String(pkg.name || "").toLowerCase().includes(q) ||
+        String(pkg.managerDisplayName || pkg.manager || "").toLowerCase().includes(q) ||
+        String(pkg.description || "").toLowerCase().includes(q)
+      );
+    });
+    list.sort(function (a, b) {
+      if (state.sortBy === "size") {
+        const sa = typeof a.sizeBytes === "number" ? a.sizeBytes : -1;
+        const sb = typeof b.sizeBytes === "number" ? b.sizeBytes : -1;
+        if (sa !== sb) return sb - sa;
+      }
+      return String(a.name || "").localeCompare(String(b.name || ""));
+    });
+    return list;
+  }
+
+  function createCopyIconSVG() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "icon-svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    const rect1 = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    rect1.setAttribute("x", "5.5");
+    rect1.setAttribute("y", "5.5");
+    rect1.setAttribute("width", "7.5");
+    rect1.setAttribute("height", "7.5");
+    rect1.setAttribute("rx", "1.5");
+    rect1.setAttribute("fill", "none");
+    rect1.setAttribute("stroke", "currentColor");
+    rect1.setAttribute("stroke-width", "1.3");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M10.5 5.5V3.8A1.3 1.3 0 0 0 9.2 2.5H3.8A1.3 1.3 0 0 0 2.5 3.8v5.4a1.3 1.3 0 0 0 1.3 1.3h1.7");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.3");
+    svg.appendChild(rect1);
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function renderPackageList() {
+    els.packageList.replaceChildren();
+    if (state.loading) {
+      const box = document.createElement("div");
+      box.className = "state-box";
+      box.textContent = t("state.loading");
+      els.packageList.appendChild(box);
+      return;
+    }
+    if (state.error) {
+      const box = document.createElement("div");
+      box.className = "state-box is-error";
+      box.textContent = t("state.error", { detail: state.error });
+      els.packageList.appendChild(box);
+      return;
+    }
+    const items = filteredPackages();
+    if (items.length === 0) {
+      const box = document.createElement("div");
+      box.className = "state-box";
+      const hasAnyManager =
+        state.report &&
+        Array.isArray(state.report.managers) &&
+        state.report.managers.some(function (m) {
+          return m && m.available;
+        });
+      box.textContent = hasAnyManager ? t("state.empty") : t("state.noManagers");
+      els.packageList.appendChild(box);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    items.forEach(function (pkg) {
+      const card = document.createElement("article");
+      card.className = "pkg-card";
+      card.setAttribute("role", "listitem");
+
+      const top = document.createElement("div");
+      top.className = "pkg-row-top";
+
+      const nameWrap = document.createElement("div");
+      nameWrap.className = "pkg-name-wrap";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "pkg-name";
+      nameEl.textContent = pkg.name || "";
+      nameEl.title = pkg.description ? pkg.name + " — " + pkg.description : pkg.name || "";
+
+      const verEl = document.createElement("span");
+      verEl.className = "pkg-version";
+      verEl.textContent = pkg.version || "";
+      verEl.title = pkg.version || "";
+
+      nameWrap.appendChild(nameEl);
+      nameWrap.appendChild(verEl);
+
+      const sizeEl = document.createElement("span");
+      sizeEl.className = "pkg-size";
+      sizeEl.textContent = formatBytes(pkg.sizeBytes);
+
+      top.appendChild(nameWrap);
+      top.appendChild(sizeEl);
+      card.appendChild(top);
+
+      const meta = document.createElement("div");
+      meta.className = "pkg-meta";
+
+      const badges = document.createElement("div");
+      badges.className = "pkg-badges";
+
+      const mgrBadge = document.createElement("span");
+      mgrBadge.className = "meta-badge";
+      mgrBadge.textContent = pkg.managerDisplayName || pkg.manager || "";
+      badges.appendChild(mgrBadge);
+
+      if (pkg.installReason) {
+        const reasonBadge = document.createElement("span");
+        reasonBadge.className = "meta-badge";
+        reasonBadge.textContent = localizedReason(pkg.installReason);
+        badges.appendChild(reasonBadge);
+      }
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "row-action-btn";
+      copyBtn.title = t("pkg.copyUninstallTitle", { command: pkg.uninstallCommand || "" });
+      copyBtn.setAttribute("aria-label", copyBtn.title);
+      copyBtn.appendChild(createCopyIconSVG());
+      const lbl = document.createElement("span");
+      lbl.className = "btn-label";
+      lbl.textContent = t("pkg.copyUninstall");
+      copyBtn.appendChild(lbl);
+      copyBtn.addEventListener("click", function () {
+        copyCommand(pkg.uninstallCommand);
+      });
+
+      meta.appendChild(badges);
+      meta.appendChild(copyBtn);
+      card.appendChild(meta);
+
+      if (pkg.installPath) {
+        const pathBtn = document.createElement("button");
+        pathBtn.type = "button";
+        pathBtn.className = "path-btn";
+        pathBtn.textContent = pkg.installPath;
+        pathBtn.title = t("pkg.revealPathTitle", { path: pkg.installPath });
+        pathBtn.addEventListener("click", function () {
+          revealPath(pkg.installPath);
+        });
+        card.appendChild(pathBtn);
+      }
+
+      frag.appendChild(card);
+    });
+    els.packageList.appendChild(frag);
+  }
+
+  function renderAll() {
+    if (els.sortLabel) {
+      els.sortLabel.textContent = state.sortBy === "size" ? t("sort.size") : t("sort.name");
+    }
+    renderSummary();
+    renderManagerChips();
+    renderCaches();
+    renderPackageList();
+  }
+
+  async function refreshPackages() {
+    state.loading = true;
+    state.error = null;
+    renderAll();
+
+    const bridge = getBridge();
+    if (!bridge || !bridge.packages || typeof bridge.packages.inspect !== "function") {
+      state.loading = false;
+      state.report = {
+        scannedAt: new Date().toISOString(),
+        managers: [],
+        packages: [],
+        totalPackageCount: 0,
+        totalSizeBytes: 0,
+        totalCacheBytes: 0
+      };
+      renderAll();
+      return;
+    }
+
+    try {
+      const report = await bridge.packages.inspect({});
+      state.report = report || null;
+      state.loading = false;
+      renderAll();
+    } catch (err) {
+      state.loading = false;
+      state.error = err && err.message ? err.message : String(err);
+      renderAll();
+    }
+  }
+
+  function applyLocale(nextLocale) {
+    i18n.setLocale(nextLocale);
+    document.documentElement.lang = i18n.getLocale();
+    i18n.applyDOM(document);
+    renderAll();
+  }
+
+  function init() {
+    const bridge = getBridge();
+    const initialLocale =
+      (bridge && bridge.i18n && typeof bridge.i18n.getLocale === "function" && bridge.i18n.getLocale()) ||
+      (bridge && bridge.locale) ||
+      document.documentElement.dataset.gotooLocale ||
+      navigator.language ||
+      "en";
+    applyLocale(initialLocale);
+
+    if (bridge && bridge.i18n && typeof bridge.i18n.onChange === "function") {
+      bridge.i18n.onChange(function (loc) {
+        applyLocale(loc);
+      });
+    }
+    window.addEventListener("gotoo-locale", function (ev) {
+      if (ev && ev.detail && ev.detail.locale) {
+        applyLocale(ev.detail.locale);
+      }
+    });
+
+    if (els.searchInput) {
+      els.searchInput.addEventListener("input", function () {
+        state.searchQuery = els.searchInput.value || "";
+        renderPackageList();
+      });
+    }
+    if (els.sortBtn) {
+      els.sortBtn.addEventListener("click", function () {
+        state.sortBy = state.sortBy === "size" ? "name" : "size";
+        renderAll();
+      });
+    }
+    if (els.refreshBtn) {
+      els.refreshBtn.addEventListener("click", function () {
+        refreshPackages();
+      });
+    }
+
+    applyLayoutClasses();
+    if (typeof ResizeObserver === "function" && els.app) {
+      const ro = new ResizeObserver(function () {
+        applyLayoutClasses();
+      });
+      ro.observe(els.app);
+    }
+    window.addEventListener("resize", applyLayoutClasses);
+
+    refreshPackages();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init, { once: true });
+  } else {
+    init();
+  }
+})();
