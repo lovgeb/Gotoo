@@ -6679,6 +6679,7 @@ public final class GotooAccessibilityProxyElement: NSAccessibilityElement {
     public var enabledProvider: () -> Bool
     public var selectedProvider: (() -> Bool)?
     public var pressHandler: (() -> Bool)?
+    public var customActionsProvider: (() -> [NSAccessibilityCustomAction])?
 
     public init(
         hostView: NSView,
@@ -6690,7 +6691,8 @@ public final class GotooAccessibilityProxyElement: NSAccessibilityElement {
         value: (() -> Any?)? = nil,
         isEnabled: @escaping () -> Bool = { true },
         isSelected: (() -> Bool)? = nil,
-        onPress: (() -> Bool)? = nil
+        onPress: (() -> Bool)? = nil,
+        customActions: (() -> [NSAccessibilityCustomAction])? = nil
     ) {
         self.hostView = hostView
         self.roleValue = role
@@ -6702,6 +6704,7 @@ public final class GotooAccessibilityProxyElement: NSAccessibilityElement {
         self.enabledProvider = isEnabled
         self.selectedProvider = isSelected
         self.pressHandler = onPress
+        self.customActionsProvider = customActions
         super.init()
         setAccessibilityParent(hostView)
     }
@@ -6724,6 +6727,10 @@ public final class GotooAccessibilityProxyElement: NSAccessibilityElement {
     public override func accessibilityPerformPress() -> Bool {
         guard enabledProvider(), let pressHandler else { return false }
         return pressHandler()
+    }
+
+    public override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        customActionsProvider?()
     }
 }
 
