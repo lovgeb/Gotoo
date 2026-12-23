@@ -1075,6 +1075,7 @@ public struct ResolvedTheme: Sendable {
 
     public let sliderTrack: NSColor
     public let sliderTrackDisabled: NSColor
+    public let progressTrack: NSColor
     public let sliderKnobFill: NSColor
     public let sliderKnobFillDisabled: NSColor
     public let sliderKnobStroke: NSColor
@@ -1156,6 +1157,7 @@ public struct ResolvedTheme: Sendable {
         controlBorderDisabled: NSColor? = nil,
         sliderTrack: NSColor? = nil,
         sliderTrackDisabled: NSColor? = nil,
+        progressTrack: NSColor? = nil,
         sliderKnobFill: NSColor? = nil,
         sliderKnobFillDisabled: NSColor? = nil,
         sliderKnobStroke: NSColor? = nil,
@@ -1176,6 +1178,12 @@ public struct ResolvedTheme: Sendable {
         let resolvedControlBorderDisabled = controlBorderDisabled ?? (isDark ? hairline.scalingAlpha(by: 0.65) : inkPrimary.withAlphaComponent(0.08))
         let resolvedSliderTrack = sliderTrack ?? inkPrimary.withAlphaComponent(isDark ? 0.22 : 0.16)
         let resolvedSliderTrackDisabled = sliderTrackDisabled ?? inkPrimary.withAlphaComponent(isDark ? 0.18 : 0.12)
+        let baseProgressTrack = progressTrack ?? controlBg.composited(over: surfaceRaised)
+        let resolvedProgressTrack = baseProgressTrack.blendedToEnsureContrast(
+            over: surfaceRaised,
+            minimumRatio: 3.0,
+            target: inkPrimary.composited(over: surfaceRaised)
+        )
         let resolvedSliderKnobFill = sliderKnobFill ?? (isDark ? inkPrimary : resolvedInputBg)
         let resolvedSliderKnobFillDisabled = sliderKnobFillDisabled ?? (isDark ? surfaceRaised : surfaceBackground)
         let resolvedSliderKnobStroke = sliderKnobStroke ?? inkPrimary.withAlphaComponent(isDark ? 0.35 : 0.24)
@@ -1221,6 +1229,7 @@ public struct ResolvedTheme: Sendable {
         self.controlBorderDisabled = resolvedControlBorderDisabled
         self.sliderTrack = resolvedSliderTrack
         self.sliderTrackDisabled = resolvedSliderTrackDisabled
+        self.progressTrack = resolvedProgressTrack
         self.sliderKnobFill = resolvedSliderKnobFill
         self.sliderKnobFillDisabled = resolvedSliderKnobFillDisabled
         self.sliderKnobStroke = resolvedSliderKnobStroke
@@ -1750,6 +1759,7 @@ public struct ResolvedTheme: Sendable {
                 controlBorderDisabled: controlBorderDisabled,
                 sliderTrack: sliderTrack,
                 sliderTrackDisabled: sliderTrackDisabled,
+                progressTrack: progressTrack,
                 sliderKnobFill: sliderKnobFill,
                 sliderKnobFillDisabled: sliderKnobFillDisabled,
                 sliderKnobStroke: sliderKnobStroke,
@@ -1809,6 +1819,7 @@ public struct ResolvedTheme: Sendable {
             controlBorderDisabled: NSColor(white: borderWhite, alpha: 0.28),
             sliderTrack: sliderTrack,
             sliderTrackDisabled: sliderTrackDisabled,
+            progressTrack: progressTrack,
             sliderKnobFill: sliderKnobFill,
             sliderKnobFillDisabled: sliderKnobFillDisabled,
             sliderKnobStroke: NSColor(white: borderWhite, alpha: 0.48),

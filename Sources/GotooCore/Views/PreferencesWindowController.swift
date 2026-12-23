@@ -14,6 +14,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public var onOpenRightPanelPlugin: ((String) -> Void)?
     public var onUserDidMove: (() -> Void)?
     public var defaultFileManagerService: DefaultFileManagerService = .shared
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public var mcpProbeRunnerForTesting: (() async -> SystemIntegrationService.MCPProbeResult)?
     public var openURLHandlerForTesting: ((URL) -> Void)?
     public var revealURLsHandlerForTesting: (([URL]) -> Void)?
@@ -224,6 +225,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var pullProgressFraction: Double?
     private var lastPullProgressUIUpdate = Date.distantPast
     private var ollamaPullTask: Task<Void, Never>?
+    private weak var activePullProgressTrack: BackgroundView?
+    private weak var activePullProgressFill: BackgroundView?
+    private weak var activePullProgressLabel: NSTextField?
+    private var activePullProgressEntryID: String?
+    private var lastPullAccessibilityPercent: Int?
+    private var lastAnnouncedPullMilestoneBucket: Int?
+    private var lastAnnouncedPullPhase: String?
     private var localRuntimeActionMessage: String?
     private var localRuntimeActionIsError = false
     private var isLaunchingLocalRuntime = false
@@ -1030,6 +1038,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         ollamaModelField = nil
         discoverLocalModelsBtn = nil
         localDiscoveryStatusLabel = nil
+        activePullProgressTrack = nil
+        activePullProgressFill = nil
+        activePullProgressLabel = nil
+        activePullProgressEntryID = nil
         cloudURLField = nil
         cloudModelField = nil
         cloudKeyField = nil
@@ -7873,11 +7885,27 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cmdMeasured = Self.measuredTextHeight(installCmd, font: cmdFont, width: cmdTextW, maxLines: 0, baseLineHeight: 16)
         let cmdBoxH = max(DesignTokens.scaledDimension(32), cmdMeasured.height + 12)
 
-        let actionMsg = localRuntimeActionMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawActionMsg = localRuntimeActionMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let actionErrorCue = localRuntimeActionIsError ? DesignTokens.statusCue(for: .error) : nil
+        let actionMsg: String
+        if let actionErrorCue, !rawActionMsg.isEmpty {
+            actionMsg =
+                rawActionMsg.hasPrefix(actionErrorCue.textPrefix)
+                ? rawActionMsg
+                : "\(actionErrorCue.textPrefix)\(rawActionMsg)"
+        } else {
+            actionMsg = rawActionMsg
+        }
+        let actionErrorIconSize = DesignTokens.scaledDimension(12)
+        let actionErrorIconGap: CGFloat = 5
+        let actionMsgMeasureW =
+            actionErrorCue != nil
+            ? max(120, fullTextW - actionErrorIconSize - actionErrorIconGap)
+            : fullTextW
         let actionMsgMeasured =
             actionMsg.isEmpty
             ? (height: CGFloat(0), wraps: false)
-            : Self.measuredTextHeight(actionMsg, font: subFont, width: fullTextW, maxLines: 0, baseLineHeight: 15)
+            : Self.measuredTextHeight(actionMsg, font: subFont, width: actionMsgMeasureW, maxLines: 0, baseLineHeight: 15)
 
         let topPad: CGFloat = 12
         var curY = topPad + titleMeasured.height + 5
@@ -7998,16 +8026,39 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
 
             if !actionMsg.isEmpty {
+                let availMsgW = max(140, rowW - padX * 2)
+                var msgX = padX
+                var msgW = availMsgW
+                if let actionErrorCue {
+                    let iconView = GotooCenteredSymbolView(
+                        symbol: actionErrorCue.symbolName,
+                        pointSize: DesignTokens.scaledDimension(11),
+                        weight: .medium
+                    )
+                    iconView.identifier = NSUserInterfaceItemIdentifier("localruntime.actionErrorIcon")
+                    iconView.tintColor = t.danger
+                    iconView.setAccessibilityElement(false)
+                    iconView.frame = NSRect(
+                        x: padX,
+                        y: actionMsgY,
+                        width: actionErrorIconSize,
+                        height: DesignTokens.scaledDimension(15)
+                    )
+                    rowView.addSubview(iconView)
+                    msgX = padX + actionErrorIconSize + actionErrorIconGap
+                    msgW = max(120, availMsgW - actionErrorIconSize - actionErrorIconGap)
+                }
                 let msgLbl = actionMsgMeasured.wraps ? NSTextField(wrappingLabelWithString: actionMsg) : NSTextField(labelWithString: actionMsg)
+                msgLbl.identifier = NSUserInterfaceItemIdentifier("localruntime.actionMessage")
                 msgLbl.font = subFont
                 msgLbl.textColor = self.localRuntimeActionIsError ? t.danger : t.inkSecondary
                 if actionMsgMeasured.wraps {
                     msgLbl.maximumNumberOfLines = 0
                     msgLbl.usesSingleLineMode = false
                     msgLbl.cell?.wraps = true
-                    msgLbl.preferredMaxLayoutWidth = max(140, rowW - padX * 2)
+                    msgLbl.preferredMaxLayoutWidth = msgW
                 }
-                msgLbl.frame = NSRect(x: padX, y: actionMsgY, width: max(140, rowW - padX * 2), height: actionMsgMeasured.height)
+                msgLbl.frame = NSRect(x: msgX, y: actionMsgY, width: msgW, height: actionMsgMeasured.height)
                 rowView.addSubview(msgLbl)
             }
         }
@@ -8328,24 +8379,57 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             if isPulling {
                 innerY += 8
                 let track = BackgroundView(frame: NSRect(x: padX, y: innerY, width: availTextW, height: 4))
-                track.backgroundColor = t.controlBg
+                track.identifier = NSUserInterfaceItemIdentifier("localmodel.progress:\(entry.id)")
+                track.backgroundColor = t.progressTrack
                 track.cornerRadius = 2
+                if t.isIncreasedContrast {
+                    track.borderColor = t.controlBorder
+                    track.borderWidth = DesignTokens.strokeRegular
+                } else {
+                    track.borderColor = .clear
+                    track.borderWidth = 0
+                }
+                track.setAccessibilityElement(true)
+                track.setAccessibilityRole(.progressIndicator)
+                track.setAccessibilityLabel(
+                    String(
+                        format: GotooL10n.text("prefs.ai.models.pullProgressA11yLabel", defaultValue: "%@ download progress"),
+                        entry.displayName
+                    )
+                )
+                track.setAccessibilityMinValue(0)
+                track.setAccessibilityMaxValue(100)
+                if let actualFraction = self.pullProgressFraction {
+                    let pct = max(0, min(100, Int(round(actualFraction * 100))))
+                    track.setAccessibilityValue(pct)
+                } else {
+                    track.setAccessibilityValue(nil)
+                }
+                track.setAccessibilityValueDescription(progressLabelText)
                 rowView.addSubview(track)
 
                 let fraction = CGFloat(max(0.05, min(1.0, self.pullProgressFraction ?? 0.12)))
                 let fill = BackgroundView(frame: NSRect(x: 0, y: 0, width: max(8, availTextW * fraction), height: 4))
+                fill.identifier = NSUserInterfaceItemIdentifier("localmodel.progressFill:\(entry.id)")
                 fill.backgroundColor = t.accent
                 fill.cornerRadius = 2
+                fill.setAccessibilityElement(false)
                 track.addSubview(fill)
 
                 innerY += 8
                 let pLbl = NSTextField(labelWithString: progressLabelText)
+                pLbl.identifier = NSUserInterfaceItemIdentifier("localmodel.progressLabel:\(entry.id)")
                 pLbl.font = DesignTokens.fontSmall(10.5)
                 pLbl.textColor = t.inkSecondary
                 pLbl.lineBreakMode = .byTruncatingTail
                 pLbl.frame = NSRect(x: padX, y: innerY, width: availTextW, height: progressMeasured.height)
                 rowView.addSubview(pLbl)
                 innerY += progressMeasured.height
+
+                self.activePullProgressTrack = track
+                self.activePullProgressFill = fill
+                self.activePullProgressLabel = pLbl
+                self.activePullProgressEntryID = entry.id
             }
 
             if shouldStack {
@@ -8398,14 +8482,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             guard let self, self.localRuntimeDetectGeneration == gen else { return }
             self.isDetectingLocalRuntimes = false
             let wasInitial = !self.hasCompletedInitialLocalRuntimeDetect
+            let previousActiveStatus = self.localRuntimeStatuses[self.activeLocalRuntime]
             let changed = (detected != self.localRuntimeStatuses)
             self.hasCompletedInitialLocalRuntimeDetect = true
             self.localRuntimeStatuses = detected
-            if let activeStatus = detected[self.activeLocalRuntime], activeStatus.installState == .running {
+            let activeStatus = detected[self.activeLocalRuntime]
+            if let activeStatus, activeStatus.installState == .running {
                 self.discoveredLocalModels = activeStatus.discoveredModels
             }
             if self.selectedPage == .ai && (force || wasInitial || changed) {
                 self.showPage(.ai, preserveScroll: true)
+            }
+            let activeStatusChanged = (activeStatus != previousActiveStatus)
+            if self.selectedPage == .ai, let activeStatus, force || (!wasInitial && activeStatusChanged) {
+                self.announceLocalRuntimeStatus(activeStatus)
             }
         }
     }
@@ -8420,10 +8510,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let runtime = activeLocalRuntime
         openExternalURL(runtime.officialDownloadURL)
         localRuntimeActionIsError = false
-        localRuntimeActionMessage = String(
+        let message = String(
             format: GotooL10n.text("prefs.ai.runtime.openedDownload", defaultValue: "Opened %@ download page"),
             runtime.displayName
         )
+        localRuntimeActionMessage = message
+        announcementService.announce(message, priority: .medium, channel: .aiActivity, element: window)
         showPage(.ai, preserveScroll: true)
     }
 
@@ -8451,10 +8543,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let runtime = activeLocalRuntime
         LocalRuntimeActionService.shared.stopManagedRuntime(runtime)
         localRuntimeActionIsError = false
-        localRuntimeActionMessage = String(
+        let message = String(
             format: GotooL10n.text("prefs.ai.runtime.stoppedMsg", defaultValue: "Stopped managed %@ runtime"),
             runtime.displayName
         )
+        localRuntimeActionMessage = message
+        announcementService.announce(message, priority: .medium, channel: .aiActivity, element: window)
         detectLocalRuntimesAsync(force: true)
     }
 
@@ -8511,8 +8605,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             pullingModelID = nil
             pullProgressText = nil
             pullProgressFraction = nil
+            lastPullAccessibilityPercent = nil
+            lastAnnouncedPullMilestoneBucket = nil
+            lastAnnouncedPullPhase = nil
             localRuntimeActionIsError = false
-            localRuntimeActionMessage = GotooL10n.text("prefs.ai.models.pullCancelled", defaultValue: "Model download cancelled")
+            let cancelMessage = GotooL10n.text("prefs.ai.models.pullCancelled", defaultValue: "Model download cancelled")
+            localRuntimeActionMessage = cancelMessage
+            announcementService.announce(cancelMessage, priority: .medium, channel: .aiActivity, element: window)
             showPage(.ai, preserveScroll: true)
             return
         }
@@ -8524,10 +8623,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 s.ai.ollamaModel = modelID
             }
             localRuntimeActionIsError = false
-            localRuntimeActionMessage = String(
+            let selectedMessage = String(
                 format: GotooL10n.text("prefs.ai.models.selectedMsg", defaultValue: "Active local model set to %@"),
                 modelID
             )
+            localRuntimeActionMessage = selectedMessage
+            announcementService.announce(selectedMessage, priority: .medium, channel: .aiActivity, element: window)
             probeEnginesAsync()
             showPage(.ai, preserveScroll: true)
             return
@@ -8561,11 +8662,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private func startOllamaPull(entry: LocalModelCatalogEntry, baseURL: String) {
         ollamaPullTask?.cancel()
+        let startStatus = GotooL10n.text("prefs.ai.models.pulling", defaultValue: "Downloading…")
         pullingModelID = entry.id
-        pullProgressText = GotooL10n.text("prefs.ai.models.pulling", defaultValue: "Downloading…")
-        pullProgressFraction = 0.05
+        pullProgressText = startStatus
+        pullProgressFraction = nil
+        lastPullAccessibilityPercent = nil
+        lastAnnouncedPullMilestoneBucket = 0
+        lastAnnouncedPullPhase = startStatus
         localRuntimeActionMessage = nil
         localRuntimeActionIsError = false
+        announcementService.announce(
+            "\(entry.displayName) · \(startStatus)",
+            priority: .medium,
+            channel: .aiActivity,
+            element: window
+        )
         showPage(.ai, preserveScroll: true)
 
         let tag = entry.ollamaTag
@@ -8575,28 +8686,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let progressHandler: @Sendable (OllamaPullProgress) -> Void = { [weak self] progress in
                 Task { @MainActor [weak self] in
                     guard let self, self.pullingModelID == entry.id else { return }
-                    let now = Date()
+                    let now = self.announcementService.now()
                     if !progress.isComplete && now.timeIntervalSince(self.lastPullProgressUIUpdate) < 0.12 {
                         return
                     }
                     self.lastPullProgressUIUpdate = now
-                    if let frac = progress.fraction {
-                        let pct = Int(round(frac * 100))
-                        self.pullProgressFraction = frac
-                        let baseStatus =
-                            progress.status.isEmpty
-                            ? GotooL10n.text("prefs.ai.models.pulling", defaultValue: "Downloading…")
-                            : progress.status
-                        self.pullProgressText = "\(baseStatus) · \(pct)%"
-                    } else {
-                        self.pullProgressText =
-                            progress.status.isEmpty
-                            ? GotooL10n.text("prefs.ai.models.pulling", defaultValue: "Downloading…")
-                            : progress.status
-                    }
-                    if self.selectedPage == .ai {
-                        self.showPage(.ai, preserveScroll: true)
-                    }
+                    self.updateActivePullProgressInPlace(entry: entry, progress: progress)
                 }
             }
 
@@ -8611,6 +8706,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 self.pullingModelID = nil
                 self.pullProgressText = nil
                 self.pullProgressFraction = nil
+                self.lastPullAccessibilityPercent = nil
+                self.lastAnnouncedPullMilestoneBucket = nil
+                self.lastAnnouncedPullPhase = nil
                 if !OpenAICompatibleProvider.isModelInstalled(tag, in: self.discoveredLocalModels) {
                     self.discoveredLocalModels.append(tag)
                 }
@@ -8635,9 +8733,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 self.pullingModelID = nil
                 self.pullProgressText = nil
                 self.pullProgressFraction = nil
+                self.lastPullAccessibilityPercent = nil
+                self.lastAnnouncedPullMilestoneBucket = nil
+                self.lastAnnouncedPullPhase = nil
                 if case OllamaPullError.cancelled = error {
                     self.localRuntimeActionIsError = false
                     self.localRuntimeActionMessage = error.localizedDescription
+                    self.announcementService.announce(
+                        error.localizedDescription,
+                        priority: .medium,
+                        channel: .aiActivity,
+                        element: self.window
+                    )
                 } else {
                     self.localRuntimeActionIsError = true
                     self.localRuntimeActionMessage = error.localizedDescription
@@ -8647,6 +8754,121 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self.showPage(.ai, preserveScroll: true)
                 }
             }
+        }
+    }
+
+    private func announceLocalRuntimeStatus(_ status: LocalRuntimeStatus) {
+        let message: String
+        switch status.installState {
+        case .running:
+            message = String(
+                format: GotooL10n.text("prefs.ai.runtime.runningTitle", defaultValue: "%@ Runtime Running"),
+                status.runtime.displayName
+            )
+        case .installedStopped:
+            message = String(
+                format: GotooL10n.text("prefs.ai.runtime.installedTitle", defaultValue: "%@ Runtime Installed"),
+                status.runtime.displayName
+            )
+        case .notInstalled:
+            message = String(
+                format: GotooL10n.text("prefs.ai.runtime.missingTitle", defaultValue: "%@ Runtime Not Installed"),
+                status.runtime.displayName
+            )
+        }
+        announcementService.announce(message, priority: .medium, channel: .aiActivity, element: window)
+    }
+
+    private func updateActivePullProgressInPlace(
+        entry: LocalModelCatalogEntry,
+        progress: OllamaPullProgress
+    ) {
+        let fallbackStatus = GotooL10n.text("prefs.ai.models.pulling", defaultValue: "Downloading…")
+        let rawStatus = progress.status.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseStatus = rawStatus.isEmpty ? fallbackStatus : rawStatus
+
+        let newPercent: Int?
+        if let frac = progress.fraction {
+            let clamped = max(0.0, min(1.0, frac))
+            let pct = Int(round(clamped * 100))
+            pullProgressFraction = clamped
+            pullProgressText = "\(baseStatus) · \(pct)%"
+            newPercent = pct
+        } else {
+            pullProgressFraction = nil
+            pullProgressText = baseStatus
+            newPercent = nil
+        }
+
+        let labelText = pullProgressText ?? fallbackStatus
+        if selectedPage == .ai {
+            if let track = activePullProgressTrack,
+                let fill = activePullProgressFill,
+                let label = activePullProgressLabel,
+                activePullProgressEntryID == entry.id,
+                track.superview != nil,
+                label.superview != nil
+            {
+                let visualFraction = CGFloat(max(0.05, min(1.0, pullProgressFraction ?? 0.12)))
+                let trackWidth = track.bounds.width
+                fill.frame = NSRect(x: 0, y: 0, width: max(8, trackWidth * visualFraction), height: track.bounds.height)
+                label.stringValue = labelText
+
+                track.setAccessibilityValue(newPercent)
+                track.setAccessibilityValueDescription(labelText)
+                if newPercent != lastPullAccessibilityPercent {
+                    lastPullAccessibilityPercent = newPercent
+                    NSAccessibility.post(element: track, notification: .valueChanged)
+                }
+            } else {
+                lastPullAccessibilityPercent = newPercent
+                showPage(.ai, preserveScroll: true)
+            }
+        }
+
+        announcePullProgressIfNeeded(
+            entry: entry,
+            baseStatus: baseStatus,
+            percent: newPercent,
+            isComplete: progress.isComplete
+        )
+    }
+
+    private func announcePullProgressIfNeeded(
+        entry: LocalModelCatalogEntry,
+        baseStatus: String,
+        percent: Int?,
+        isComplete: Bool
+    ) {
+        guard !isComplete else { return }
+        if let percent {
+            let bucket = (percent / 25) * 25
+            if bucket >= 25 && bucket != lastAnnouncedPullMilestoneBucket {
+                lastAnnouncedPullMilestoneBucket = bucket
+                lastAnnouncedPullPhase = baseStatus
+                announcementService.announce(
+                    "\(entry.displayName) · \(baseStatus) · \(bucket)%",
+                    priority: .medium,
+                    channel: .aiActivity,
+                    element: window
+                )
+                return
+            }
+        }
+        if baseStatus != lastAnnouncedPullPhase {
+            lastAnnouncedPullPhase = baseStatus
+            let message: String
+            if let percent {
+                message = "\(entry.displayName) · \(baseStatus) · \(percent)%"
+            } else {
+                message = "\(entry.displayName) · \(baseStatus)"
+            }
+            announcementService.announce(
+                message,
+                priority: .medium,
+                channel: .aiActivity,
+                element: window
+            )
         }
     }
 
