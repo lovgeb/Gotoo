@@ -1234,4 +1234,111 @@ struct RemoteAndTailscaleTests {
         #expect(retryChallenge?.0 == .cancelAuthenticationChallenge)
         #expect(retryChallenge?.1 == nil)
     }
+
+    @Test("TailscaleEmbeddedManager restricts helper discovery to trusted bundle paths and validates executable regular files")
+    func embeddedTailscaleHelperPathDiscoveryAndValidation() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("gotoo-tsnet-discovery-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        func makeExecutable(at url: URL, contents: String = "#!/bin/sh\nexit 0\n") throws {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(contents.utf8).write(to: url)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+
+        let bundleURL = root.appendingPathComponent("Gotoo.app", isDirectory: true)
+        let bundleHelpersDir = bundleURL.appendingPathComponent("Contents/Helpers", isDirectory: true)
+        let bundleExecutableURL = bundleURL.appendingPathComponent("Contents/MacOS/Gotoo")
+        let installedHelpersDir = root.appendingPathComponent("Applications/Gotoo.app/Contents/Helpers", isDirectory: true)
+        let cwdDir = root.appendingPathComponent("workspace", isDirectory: true)
+        let cwdHelper = cwdDir.appendingPathComponent(".build/gotoo-tsnet")
+
+        try makeExecutable(at: cwdHelper)
+
+        // 1. Release configuration (allowDebugCurrentDirectoryFallback == false) never uses CWD .build/gotoo-tsnet
+        let releaseDiscoveryWithoutBundle = TailscaleEmbeddedManager.discoverHelperBinaryPath(
+            bundleURL: bundleURL,
+            executableURL: bundleExecutableURL,
+            installedAppHelpersDirectoryURL: installedHelpersDir,
+            currentDirectoryURL: cwdDir,
+            allowDebugCurrentDirectoryFallback: false
+        )
+        #expect(releaseDiscoveryWithoutBundle == nil)
+
+        // 2. Debug configuration allows CWD .build/gotoo-tsnet only as a last fallback after installed app Helpers
+        let debugFallbackPath = TailscaleEmbeddedManager.discoverHelperBinaryPath(
+            bundleURL: bundleURL,
+            executableURL: bundleExecutableURL,
+            installedAppHelpersDirectoryURL: installedHelpersDir,
+            currentDirectoryURL: cwdDir,
+            allowDebugCurrentDirectoryFallback: true
+        )
+        #expect(debugFallbackPath == cwdHelper.resolvingSymlinksInPath().standardizedFileURL.path)
+
+        let installedHelper = installedHelpersDir.appendingPathComponent("gotoo-tsnet")
+        try makeExecutable(at: installedHelper)
+        let debugPrefersInstalledPath = TailscaleEmbeddedManager.discoverHelperBinaryPath(
+            bundleURL: bundleURL,
+            executableURL: bundleExecutableURL,
+            installedAppHelpersDirectoryURL: installedHelpersDir,
+            currentDirectoryURL: cwdDir,
+            allowDebugCurrentDirectoryFallback: true
+        )
+        #expect(debugPrefersInstalledPath == installedHelper.resolvingSymlinksInPath().standardizedFileURL.path)
+
+        // 3. Reject directory, non-executable file, broken symlink, escaping symlink, and symlinked Helpers dir
+        let bundleHelper = bundleHelpersDir.appendingPathComponent("gotoo-tsnet")
+        try fm.createDirectory(at: bundleHelper, withIntermediateDirectories: true)
+        #expect(TailscaleEmbeddedManager.validateHelperBinaryPath(bundleHelper.path, trustedDirectoryURL: bundleHelpersDir) == nil)
+        try fm.removeItem(at: bundleHelper)
+
+        try Data("#!/bin/sh\n".utf8).write(to: bundleHelper)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: bundleHelper.path)
+        #expect(TailscaleEmbeddedManager.validateHelperBinaryPath(bundleHelper.path, trustedDirectoryURL: bundleHelpersDir) == nil)
+        try fm.removeItem(at: bundleHelper)
+
+        let brokenTarget = root.appendingPathComponent("does-not-exist")
+        try fm.createSymbolicLink(at: bundleHelper, withDestinationURL: brokenTarget)
+        #expect(TailscaleEmbeddedManager.validateHelperBinaryPath(bundleHelper.path, trustedDirectoryURL: bundleHelpersDir) == nil)
+        try fm.removeItem(at: bundleHelper)
+
+        let outsideHelper = root.appendingPathComponent("outside/gotoo-tsnet")
+        try makeExecutable(at: outsideHelper)
+        try fm.createSymbolicLink(at: bundleHelper, withDestinationURL: outsideHelper)
+        #expect(TailscaleEmbeddedManager.validateHelperBinaryPath(bundleHelper.path, trustedDirectoryURL: bundleHelpersDir) == nil)
+        try fm.removeItem(at: bundleHelper)
+
+        let symlinkedHelpersDir = root.appendingPathComponent("SymlinkBundle.app/Contents/Helpers", isDirectory: true)
+        try fm.createDirectory(at: symlinkedHelpersDir.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: symlinkedHelpersDir, withDestinationURL: outsideHelper.deletingLastPathComponent())
+        let helperViaSymlinkedDir = symlinkedHelpersDir.appendingPathComponent("gotoo-tsnet")
+        #expect(TailscaleEmbeddedManager.validateHelperBinaryPath(helperViaSymlinkedDir.path, trustedDirectoryURL: symlinkedHelpersDir) == nil)
+
+        // 4. Valid regular executable inside bundle Contents/Helpers is accepted and takes priority over installed app
+        try makeExecutable(at: bundleHelper)
+        let validatedBundlePath = TailscaleEmbeddedManager.validateHelperBinaryPath(bundleHelper.path, trustedDirectoryURL: bundleHelpersDir)
+        let canonicalBundleHelper = bundleHelper.resolvingSymlinksInPath().standardizedFileURL.path
+        #expect(validatedBundlePath == canonicalBundleHelper)
+
+        let discoveredBundlePath = TailscaleEmbeddedManager.discoverHelperBinaryPath(
+            bundleURL: bundleURL,
+            executableURL: bundleExecutableURL,
+            installedAppHelpersDirectoryURL: installedHelpersDir,
+            currentDirectoryURL: cwdDir,
+            allowDebugCurrentDirectoryFallback: false
+        )
+        #expect(discoveredBundlePath == canonicalBundleHelper)
+
+        // 5. Defense-in-depth: ensureDaemonStarted rejects an untrusted path before spawning Process
+        let markerFile = root.appendingPathComponent("untrusted-ran.marker")
+        let untrustedHelper = root.appendingPathComponent("untrusted/gotoo-tsnet")
+        try makeExecutable(at: untrustedHelper, contents: "#!/bin/sh\ntouch '\(markerFile.path)'\nexit 0\n")
+        let manager = TailscaleEmbeddedManager(stateRootURL: root.appendingPathComponent("state", isDirectory: true))
+        let launchErr = await manager.ensureDaemonStarted(helperPath: untrustedHelper.path)
+        #expect(launchErr != nil)
+        #expect(!fm.fileExists(atPath: markerFile.path))
+    }
 }

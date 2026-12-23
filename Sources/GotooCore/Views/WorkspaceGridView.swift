@@ -387,6 +387,10 @@ public final class PaneView: GotooFocusableView {
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
     public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?
+    public var onHomeQuickLookEntry: ((UUID, FileEntry) -> Void)?
+    public var onHomeTrashEntry: ((UUID, FileEntry) -> Void)?
+    public var onHomePerformSearch: ((UUID, String) -> Void)?
+    public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?
     public var onEndPaneDrag: ((NSPoint) -> Void)?
@@ -396,11 +400,36 @@ public final class PaneView: GotooFocusableView {
     public var onSelectPaneTab: ((UUID, UUID) -> Void)?
     public var onClosePaneTab: ((UUID, UUID) -> Void)?
     public var onCloseOtherPaneTabs: ((UUID, UUID) -> Void)?
+    public var onClosePaneTabsToRight: ((UUID, UUID) -> Void)?
+    public var onDuplicatePaneTab: ((UUID, UUID) -> Void)?
+    public var onTogglePinPaneTab: ((UUID, UUID) -> Void)?
+    public var onToggleLockPaneTab: ((UUID, UUID) -> Void)?
+    public var onDetachPaneTabToNewWindow: ((UUID, UUID) -> Void)?
     public var onMovePaneTab: ((UUID, Int, Int) -> Void)?
+    public var onRenamePaneTab: ((UUID, UUID, String?) -> Void)?
+    public var onRequestRenamePaneTab: ((UUID, UUID) -> Void)?
+    public var onSetPaneTabTint: ((UUID, UUID, TabTintColor?) -> Void)?
+    public var onDownloadsGroupBySelected: ((UUID, GroupByKey) -> Void)?
+    public var onDownloadsTidyRequested: ((UUID) -> Void)?
+    public var onDownloadsTidyBarDismissed: ((UUID) -> Void)?
+    public var onBeginPaneTabDrag: ((UUID, UUID, Int, NSRect, NSPoint, NSPoint) -> Void)?
+    public var onUpdatePaneTabDrag: ((NSPoint) -> Void)?
+    public var onEndPaneTabDrag: ((NSPoint) -> Void)?
+    public var onOpenHubItem: ((UUID, ProjectHubItem) -> Void)?
+    public var onSelectHubItem: ((UUID, ProjectHubItem?) -> Void)?
+    public var onDropURLsToHub: ((UUID, [URL]) -> Void)?
+    public var onRemoveHubItem: ((UUID, UUID) -> Void)?
+    public var onToggleHubItemStar: ((UUID, UUID) -> Void)?
+    public var onPasteLinkToHub: ((UUID) -> Void)?
 
     public let paneTabStrip = PaneTabStripView(frame: .zero)
     public let header = PaneHeaderBar(frame: .zero)
     public let browserView = FileBrowserView(frame: .zero)
+    public var disableLiveQuickLookView: Bool = false {
+        didSet {
+            browserView.disableLiveQuickLookView = disableLiveQuickLookView
+        }
+    }
     public let topDragHandle = PaneTopDragHandleView(frame: .zero)
     private let shadowHost = NSView(frame: .zero)
     private let cardContainer = NSView(frame: .zero)
@@ -517,6 +546,9 @@ public final class PaneView: GotooFocusableView {
         header.onClosePane = { [weak self] in
             guard let self else { return }; self.onClosePane?(self.paneID)
         }
+        header.onNewPaneTab = { [weak self] in
+            guard let self else { return }; self.onNewPaneTab?(self.paneID)
+        }
         header.onRequestSplitLayoutMenu = { [weak self] in
             guard let self else { return nil }; return self.onRequestSplitLayoutMenu?(self.paneID)
         }
@@ -622,6 +654,18 @@ public final class PaneView: GotooFocusableView {
             guard let self else { return }
             self.onSaveSmartFolderRequested?(self.paneID)
         }
+        browserView.onDownloadsGroupBySelected = { [weak self] groupBy in
+            guard let self else { return }
+            self.onDownloadsGroupBySelected?(self.paneID, groupBy)
+        }
+        browserView.onDownloadsTidyRequested = { [weak self] in
+            guard let self else { return }
+            self.onDownloadsTidyRequested?(self.paneID)
+        }
+        browserView.onDownloadsTidyBarDismissed = { [weak self] in
+            guard let self else { return }
+            self.onDownloadsTidyBarDismissed?(self.paneID)
+        }
         browserView.onRetryRemoteLoad = { [weak self] in
             guard let self else { return }
             self.onRetryRemoteLoad?(self.paneID)
@@ -634,8 +678,48 @@ public final class PaneView: GotooFocusableView {
             guard let self else { return }
             self.onLoadStateAction?(self.paneID, action)
         }
+        browserView.onOpenHubItem = { [weak self] item in
+            guard let self else { return }
+            self.onOpenHubItem?(self.paneID, item)
+        }
+        browserView.onSelectHubItem = { [weak self] item in
+            guard let self else { return }
+            self.onSelectHubItem?(self.paneID, item)
+        }
+        browserView.onDropURLsToHub = { [weak self] hubID, urls in
+            self?.onDropURLsToHub?(hubID, urls)
+        }
+        browserView.onRemoveHubItem = { [weak self] hubID, itemID in
+            self?.onRemoveHubItem?(hubID, itemID)
+        }
+        browserView.onToggleHubItemStar = { [weak self] hubID, itemID in
+            self?.onToggleHubItemStar?(hubID, itemID)
+        }
+        browserView.onPasteLinkToHub = { [weak self] hubID in
+            self?.onPasteLinkToHub?(hubID)
+        }
+        browserView.onEmptyStateAction = { [weak self] action in
+            guard let self else { return }
+            self.onEmptyStateAction?(self.paneID, action)
+        }
         browserView.onKeyViewLoopNeedsRebuild = { [weak self] in
             self?.onKeyViewLoopNeedsRebuild?()
+        }
+        browserView.onHomeNavigateURL = { [weak self] url in
+            guard let self else { return }
+            self.onNavigate?(self.paneID, url)
+        }
+        browserView.onHomeQuickLookEntry = { [weak self] entry in
+            guard let self else { return }
+            self.onHomeQuickLookEntry?(self.paneID, entry)
+        }
+        browserView.onHomeTrashEntry = { [weak self] entry in
+            guard let self else { return }
+            self.onHomeTrashEntry?(self.paneID, entry)
+        }
+        browserView.onHomePerformSearch = { [weak self] query in
+            guard let self else { return }
+            self.onHomePerformSearch?(self.paneID, query)
         }
 
         watcher.onChange = { [weak self] in
@@ -684,9 +768,51 @@ public final class PaneView: GotooFocusableView {
             guard let self else { return }
             self.onCloseOtherPaneTabs?(self.paneID, tabID)
         }
+        paneTabStrip.onClosePaneTabsToRight = { [weak self] tabID in
+            guard let self else { return }
+            self.onClosePaneTabsToRight?(self.paneID, tabID)
+        }
+        paneTabStrip.onDuplicatePaneTab = { [weak self] tabID in
+            guard let self else { return }
+            self.onDuplicatePaneTab?(self.paneID, tabID)
+        }
+        paneTabStrip.onTogglePinPaneTab = { [weak self] tabID in
+            guard let self else { return }
+            self.onTogglePinPaneTab?(self.paneID, tabID)
+        }
+        paneTabStrip.onToggleLockPaneTab = { [weak self] tabID in
+            guard let self else { return }
+            self.onToggleLockPaneTab?(self.paneID, tabID)
+        }
+        paneTabStrip.onDetachPaneTabToNewWindow = { [weak self] tabID in
+            guard let self else { return }
+            self.onDetachPaneTabToNewWindow?(self.paneID, tabID)
+        }
         paneTabStrip.onMovePaneTab = { [weak self] from, to in
             guard let self else { return }
             self.onMovePaneTab?(self.paneID, from, to)
+        }
+        paneTabStrip.onRenamePaneTab = { [weak self] tabID, title in
+            guard let self else { return }
+            self.onRenamePaneTab?(self.paneID, tabID, title)
+        }
+        paneTabStrip.onRequestRenamePaneTab = { [weak self] tabID in
+            guard let self else { return }
+            self.onRequestRenamePaneTab?(self.paneID, tabID)
+        }
+        paneTabStrip.onSetPaneTabTint = { [weak self] tabID, tintColor in
+            guard let self else { return }
+            self.onSetPaneTabTint?(self.paneID, tabID, tintColor)
+        }
+        paneTabStrip.onBeginPaneTabDrag = { [weak self] tabID, index, rectInWin, winPt, screenPt in
+            guard let self else { return }
+            self.onBeginPaneTabDrag?(self.paneID, tabID, index, rectInWin, winPt, screenPt)
+        }
+        paneTabStrip.onUpdatePaneTabDrag = { [weak self] screenPt in
+            self?.onUpdatePaneTabDrag?(screenPt)
+        }
+        paneTabStrip.onEndPaneTabDrag = { [weak self] screenPt in
+            self?.onEndPaneTabDrag?(screenPt)
         }
 
         addSubview(shadowHost)
@@ -714,7 +840,7 @@ public final class PaneView: GotooFocusableView {
         shadowHost.frame = bounds
         cardContainer.frame = shadowHost.bounds
         let hh: CGFloat = headerVisible ? DesignTokens.scaledPaneHeaderHeight : 0
-        let tabStripH: CGFloat = paneTabStripVisible ? PaneTabStripView.preferredHeight : 0
+        let tabStripH: CGFloat = paneTabStripVisible ? PaneTabStripView.scaledPreferredHeight : 0
         paneTabStrip.isHidden = !paneTabStripVisible
         paneTabStrip.frame = NSRect(x: 0, y: max(0, bounds.height - tabStripH), width: bounds.width, height: tabStripH)
         header.isHidden = !headerVisible
@@ -759,8 +885,13 @@ public final class PaneView: GotooFocusableView {
     ) {
         self.isActivePane = isActive
         self.headerVisible = true
-        self.paneTabStripVisible = pane.paneTabs.count > 1
+        let wasPaneTabStripVisible = self.paneTabStripVisible
+        self.paneTabStripVisible = PaneTabStripView.shouldShowStrip(for: pane.paneTabs)
+        paneTabStrip.canDetachSingleTab = isMultiPane || AppState.activeWindowState.tabs.count > 1
         paneTabStrip.update(tabs: pane.paneTabs, activeID: pane.activePaneTabID)
+        if wasPaneTabStripVisible != self.paneTabStripVisible {
+            onKeyViewLoopNeedsRebuild?()
+        }
 
         let state = AppState.shared
         let pathInfo = PanePathDisplayInfo.resolve(for: pane, state: state)
@@ -791,6 +922,7 @@ public final class PaneView: GotooFocusableView {
             locationSymbol: pathInfo.locationSymbol,
             activeServerID: pathInfo.activeServerID,
             isReadOnlyArchive: pathInfo.isReadOnlyArchive,
+            isWritableArchive: pathInfo.isWritableArchive,
             itemSummary: itemSummary,
             canShowAIOrganize: canShowAIOrganize
         )
@@ -1022,7 +1154,7 @@ public final class PaneView: GotooFocusableView {
     }
 }
 
-/// 窗格底部栏：左侧展示当前目录项目统计/AI 简报，右侧展示「AI 整理」按钮与多窗格控制条。
+/// 窗格底部栏：多窗格模式下左侧展示当前位置图标与目录名，随后展示项目统计/AI 简报，右侧展示「AI 整理」按钮与多窗格控制条。
 @MainActor
 public final class PaneHeaderBar: GotooFocusableView {
 
@@ -1030,18 +1162,35 @@ public final class PaneHeaderBar: GotooFocusableView {
     public var onMoveOther: (() -> Void)?
     public var onToggleMaximize: (() -> Void)?
     public var onClosePane: (() -> Void)?
+    public var onNewPaneTab: (() -> Void)?
     public var onRequestSplitLayoutMenu: (() -> NSMenu?)?
     public var onOrganizeFolder: (() -> Void)?
     public var onActivatePane: (() -> Void)?
 
+    private let locationIconView = GotooCenteredSymbolView(
+        symbol: "folder",
+        pointSize: 10.5,
+        weight: .medium
+    )
+    private let locationLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "", font: DesignTokens.fontMedium(11), alignment: .left, lineBreakMode: .byTruncatingTail, centerByInkContent: true)
     private let statsLabel = NSTextField.gotooOpticallyCenteredLabel(
         "", font: DesignTokens.fontMonoDigits(11), alignment: .left, lineBreakMode: .byTruncatingTail)
     private let aiOrganizeBtn = GotooPillButton(
         title: "AI 整理", symbol: "sparkles", style: .ghost, compactIconOnly: false, tooltip: "AI 整理当前目录 (⌥⌘O)")
     private let readOnlyArchiveBadge = NSTextField.gotooOpticallyCenteredLabel("只读归档", font: DesignTokens.fontMicro(10), alignment: .center)
+    private let writableArchiveBadge = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("archive.badge.writableZip", defaultValue: "Writable ZIP"),
+        font: DesignTokens.fontMicro(10),
+        alignment: .center
+    )
     private let syncBadge = NSTextField.gotooOpticallyCenteredLabel("同步", alignment: .center)
     private let copyOtherBtn = IconToolButton(symbol: "doc.on.doc", tooltip: "复制到另一窗格")
     private let moveOtherBtn = IconToolButton(symbol: "arrow.right.doc.on.clipboard", tooltip: "移动到另一窗格")
+    private let newPaneTabBtn = IconToolButton(
+        symbol: "plus.rectangle.on.rectangle",
+        tooltip: GotooL10n.text("paneTab.new.title", defaultValue: "New Tab in This Pane")
+    )
     private let splitLayoutBtn = IconToolButton(symbol: "rectangle.split.2x1", tooltip: "调整分栏比例")
     private let maxBtn = IconToolButton(symbol: "arrow.up.left.and.arrow.down.right", tooltip: "最大化/还原窗格 (⇧⌘M)")
     private let closeBtn = IconToolButton(symbol: "xmark", tooltip: "关闭当前窗格 (⌘W)")
@@ -1056,27 +1205,123 @@ public final class PaneHeaderBar: GotooFocusableView {
     private var isMultiPane = false
     private var syncOn = false
     private var isReadOnlyArchive = false
+    private var locationSeparatorX: CGFloat?
+    private var isWritableArchive = false
     public private(set) var currentDisplayPath: String = ""
     public var isShowingReadOnlyArchiveBadge: Bool { !readOnlyArchiveBadge.isHidden }
+    public var isShowingWritableArchiveBadge: Bool { !writableArchiveBadge.isHidden }
     public var locationColorHex: String?
     public var isExternalOrRemoteLocation: Bool = false
 
+    public var visibleLocationIconFrame: NSRect { locationIconView.isHidden ? .zero : locationIconView.frame }
+    public var visibleLocationLabelFrame: NSRect { locationLabel.isHidden ? .zero : locationLabel.frame }
+    public var visibleLocationTextForTesting: String { locationLabel.isHidden ? "" : locationLabel.stringValue }
+    public var locationSymbolForTesting: String { locationIconView.symbolName }
+    public var locationTooltipForTesting: String? { locationLabel.toolTip }
+    public var locationLabelForTesting: NSTextField { locationLabel }
+    public var locationIconViewForTesting: GotooCenteredSymbolView { locationIconView }
     public var visibleStatsLabelFrame: NSRect { statsLabel.isHidden ? .zero : statsLabel.frame }
     public var visibleAIOrganizeButtonFrame: NSRect { aiOrganizeBtn.isHidden ? .zero : aiOrganizeBtn.frame }
     public var visibleStatsTextForTesting: String { statsLabel.stringValue }
     public var aiOrganizeButtonForTesting: GotooPillButton { aiOrganizeBtn }
+    public var newPaneTabButtonForTesting: IconToolButton { newPaneTabBtn }
     public var splitLayoutButtonForTesting: IconToolButton { splitLayoutBtn }
     public var maxButtonForTesting: IconToolButton { maxBtn }
     public var closeButtonForTesting: IconToolButton { closeBtn }
     internal var copyOtherButtonFrameForTesting: NSRect { copyOtherBtn.frame }
     internal var moveOtherButtonFrameForTesting: NSRect { moveOtherBtn.frame }
+    internal var newPaneTabButtonFrameForTesting: NSRect { newPaneTabBtn.frame }
     internal var maxButtonFrameForTesting: NSRect { maxBtn.frame }
     internal var closeButtonFrameForTesting: NSRect { closeBtn.frame }
+
+    /// 从完整 `displayPath` 与 `url` 提取适合在多窗格底栏展示的紧凑叶目录或位置名称。
+    public static func compactLocationTitle(displayPath: String, url: URL) -> String {
+        let trimmed = displayPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            if url.isFileURL {
+                let name = url.standardizedFileURL.lastPathComponent
+                return name.isEmpty ? url.standardizedFileURL.path : name
+            }
+            let name = url.lastPathComponent
+            return name.isEmpty ? url.absoluteString : name
+        }
+
+        // Cloud breadcrumbs ("Google Drive / Projects / Q4") or archive paths ("release.zip / docs/assets")
+        if trimmed.contains(" / ") {
+            let segments = trimmed.components(separatedBy: " / ")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if let lastSegment = segments.last {
+                let stripped = lastSegment.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if stripped.contains("/") {
+                    let parts = stripped.split(separator: "/").filter { !$0.isEmpty }
+                    if let leaf = parts.last {
+                        return String(leaf)
+                    }
+                }
+                if !stripped.isEmpty {
+                    return stripped
+                }
+                if let first = segments.first, !first.isEmpty {
+                    return first
+                }
+            }
+        }
+
+        // Named remote server path ("Prod:/var/www/app" or "Prod:/")
+        if !trimmed.contains("://"), let colonSlashRange = trimmed.range(of: ":/") {
+            let serverName = String(trimmed[..<colonSlashRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let remotePathStart = trimmed.index(after: colonSlashRange.lowerBound)
+            let remotePath = String(trimmed[remotePathStart...]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if remotePath.isEmpty {
+                return serverName.isEmpty ? "/" : serverName
+            }
+            let parts = remotePath.split(separator: "/").filter { !$0.isEmpty }
+            if let leaf = parts.last {
+                return String(leaf)
+            }
+            return serverName.isEmpty ? "/" : serverName
+        }
+
+        // Fallback URL string ("gotoo-cloud://...", "sftp://...")
+        if trimmed.contains("://"), let parsedURL = URL(string: trimmed) {
+            let leaf = parsedURL.lastPathComponent
+            if !leaf.isEmpty && leaf != "/" {
+                return leaf
+            }
+            if let host = parsedURL.host, !host.isEmpty {
+                return host
+            }
+            return trimmed
+        }
+
+        // POSIX local path or unnamed remote path ("/Users/alice/Reports", "/")
+        if trimmed.hasPrefix("/") {
+            let stripped = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if stripped.isEmpty {
+                return "/"
+            }
+            let parts = stripped.split(separator: "/").filter { !$0.isEmpty }
+            if let leaf = parts.last {
+                return String(leaf)
+            }
+            return "/"
+        }
+
+        let stripped = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return stripped.isEmpty ? trimmed : stripped
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         clipsToBounds = true
+
+        locationIconView.isHidden = true
+        locationLabel.font = DesignTokens.fontMedium(11)
+        locationLabel.lineBreakMode = .byTruncatingTail
+        locationLabel.isHidden = true
+        locationLabel.setAccessibilityLabel(GotooL10n.text("workspace.paneHeader.location", defaultValue: "Pane Location"))
 
         statsLabel.font = DesignTokens.fontMonoDigits(11)
         statsLabel.lineBreakMode = .byTruncatingTail
@@ -1094,6 +1339,13 @@ public final class PaneHeaderBar: GotooFocusableView {
 
         copyOtherBtn.onClick = { [weak self] in self?.onCopyOther?() }
         moveOtherBtn.onClick = { [weak self] in self?.onMoveOther?() }
+        newPaneTabBtn.acceptsKeyboardFocus = true
+        newPaneTabBtn.symbolPointSize = 11.0
+        newPaneTabBtn.setAccessibilityLabel(GotooL10n.text("paneTab.new.accessibility", defaultValue: "New Tab in This Pane"))
+        newPaneTabBtn.onClick = { [weak self] in
+            self?.onActivatePane?()
+            self?.onNewPaneTab?()
+        }
         splitLayoutBtn.acceptsKeyboardFocus = true
         splitLayoutBtn.symbolPointSize = 11.5
         splitLayoutBtn.setAccessibilityLabel("调整分栏比例")
@@ -1113,12 +1365,24 @@ public final class PaneHeaderBar: GotooFocusableView {
         readOnlyArchiveBadge.isHidden = true
         readOnlyArchiveBadge.setAccessibilityLabel("只读归档")
         readOnlyArchiveBadge.toolTip = "当前正在只读浏览压缩包内容"
+
+        writableArchiveBadge.wantsLayer = true
+        writableArchiveBadge.layer?.cornerRadius = 5
+        writableArchiveBadge.layer?.borderWidth = DesignTokens.strokeHairline
+        writableArchiveBadge.isHidden = true
+        writableArchiveBadge.setAccessibilityLabel(
+            GotooL10n.text("archive.badge.writableZip", defaultValue: "Writable ZIP")
+        )
+        writableArchiveBadge.toolTip = GotooL10n.text(
+            "archive.badge.writableZip.tooltip",
+            defaultValue: "Writable ZIP archive: drop files to add or press ⌘⌫ to delete entries"
+        )
         syncBadge.font = DesignTokens.fontMicro(10)
         syncBadge.isHidden = true
 
         for v: NSView in [
-            statsLabel, aiOrganizeBtn, readOnlyArchiveBadge, syncBadge, copyOtherBtn, moveOtherBtn,
-            splitLayoutBtn, maxBtn, closeBtn,
+            locationIconView, locationLabel, statsLabel, aiOrganizeBtn, readOnlyArchiveBadge, writableArchiveBadge, syncBadge,
+            copyOtherBtn, moveOtherBtn, newPaneTabBtn, splitLayoutBtn, maxBtn, closeBtn,
         ] {
             addSubview(v)
         }
@@ -1145,19 +1409,64 @@ public final class PaneHeaderBar: GotooFocusableView {
 
     public func refreshShortcutTooltips() {
         aiOrganizeBtn.toolTip = GotooTooltipController.tooltipText("AI 整理当前目录", action: .aiOrganize)
+        newPaneTabBtn.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("paneTab.new.title", defaultValue: "New Tab in This Pane"),
+            action: .newPaneTab
+        )
         closeBtn.toolTip = GotooTooltipController.tooltipText("关闭当前窗格", action: .closeTab)
+        copyOtherBtn.toolTip = GotooTooltipController.tooltipText(
+            isReadOnlyArchive
+                ? GotooL10n.text("paneHeader.tooltip.extractToOtherPane", defaultValue: "Extract to Other Pane")
+                : GotooL10n.text("paneHeader.tooltip.copyToOtherPane", defaultValue: "Copy to Other Pane"),
+            action: .copyToOtherPane
+        )
+        moveOtherBtn.toolTip =
+            isReadOnlyArchive
+            ? GotooL10n.text("paneHeader.tooltip.archiveReadOnlyMove", defaultValue: "Archive is read-only and cannot be moved")
+            : GotooTooltipController.tooltipText(
+                GotooL10n.text("paneHeader.tooltip.moveToOtherPane", defaultValue: "Move to Other Pane"),
+                action: .moveToOtherPane
+            )
         needsLayout = true
         needsDisplay = true
     }
 
+    private func updateLocationColors() {
+        let theme = AppState.shared.resolvedTheme
+        let nextLabelColor = isActive ? theme.inkPrimary : theme.inkSecondary
+        if locationLabel.textColor != nextLabelColor {
+            locationLabel.textColor = nextLabelColor
+        }
+
+        let baseAccent =
+            locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
+            ?? theme.accent.withAlphaComponent(isActive ? 0.85 : 0.45)
+        let nextTint: NSColor
+        if isReadOnlyArchive {
+            nextTint = theme.warning.withAlphaComponent(isActive ? 0.95 : 0.65)
+        } else if isExternalOrRemoteLocation {
+            nextTint = baseAccent.withAlphaComponent(isActive ? 0.95 : 0.65)
+        } else {
+            nextTint = isActive ? theme.inkSecondary : theme.inkTertiary
+        }
+        if locationIconView.tintColor != nextTint {
+            locationIconView.tintColor = nextTint
+        }
+    }
+
     public func applyTheme() {
         let scale = DesignTokens.typography(for: typographyTier)
+        locationLabel.font = DesignTokens.fontMedium(typographyTier == .standard ? 11.0 : 10.0)
+        locationIconView.pointSize = (typographyTier == .standard) ? 10.5 : 9.5
         statsLabel.font = DesignTokens.fontMonoDigits(typographyTier == .standard ? 11.0 : 10.0)
         aiOrganizeBtn.font = (typographyTier == .standard) ? DesignTokens.fontMicro(10.5) : scale.microFont
         readOnlyArchiveBadge.font = scale.microFont
+        writableArchiveBadge.font = scale.microFont
         syncBadge.font = scale.microFont
+        updateLocationColors()
+        locationIconView.needsDisplay = true
         aiOrganizeBtn.needsDisplay = true
-        for btn in [copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn, closeBtn] {
+        for btn in [copyOtherBtn, moveOtherBtn, newPaneTabBtn, splitLayoutBtn, maxBtn, closeBtn] {
             btn.needsDisplay = true
         }
         needsLayout = true
@@ -1173,6 +1482,7 @@ public final class PaneHeaderBar: GotooFocusableView {
     public func updateLocationAppearance(colorHex: String?, isExternalOrRemote: Bool) {
         self.locationColorHex = colorHex
         self.isExternalOrRemoteLocation = isExternalOrRemote
+        updateLocationColors()
         needsDisplay = true
     }
 
@@ -1207,7 +1517,7 @@ public final class PaneHeaderBar: GotooFocusableView {
         copyOtherBtn.isHidden = !showTransferBtns
         moveOtherBtn.isHidden = !showTransferBtns
         copyOtherBtn.isEnabled = hasSelection
-        moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive
+        moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive && !isWritableArchive
         refreshStatsDisplay()
         needsLayout = true
         needsDisplay = true
@@ -1228,10 +1538,12 @@ public final class PaneHeaderBar: GotooFocusableView {
         locationSymbol: String = "folder",
         activeServerID: UUID? = nil,
         isReadOnlyArchive: Bool = false,
+        isWritableArchive: Bool = false,
         itemSummary: String = "",
         canShowAIOrganize: Bool? = nil
     ) {
-        let resolvedCanShowOrganize = canShowAIOrganize ?? (!isReadOnlyArchive && activeServerID == nil && url.isFileURL)
+        let isArchive = isReadOnlyArchive || isWritableArchive
+        let resolvedCanShowOrganize = canShowAIOrganize ?? (!isArchive && activeServerID == nil && url.isFileURL)
         if url != currentURL || !resolvedCanShowOrganize {
             currentBrief = nil
         }
@@ -1240,6 +1552,7 @@ public final class PaneHeaderBar: GotooFocusableView {
         self.isMultiPane = isMultiPane
         self.syncOn = syncOn
         self.isReadOnlyArchive = isReadOnlyArchive
+        self.isWritableArchive = isWritableArchive
         self.hasSelection = hasSelection
         self.baseItemSummary = itemSummary
         self.canShowAIOrganize = resolvedCanShowOrganize
@@ -1252,9 +1565,22 @@ public final class PaneHeaderBar: GotooFocusableView {
             currentDisplayPath = url.standardizedFileURL.path
         }
 
+        locationIconView.symbolName = locationSymbol.isEmpty ? "folder" : locationSymbol
+        let compactTitle = Self.compactLocationTitle(displayPath: currentDisplayPath, url: url)
+        locationLabel.stringValue = compactTitle
+        let fullPathTooltip = currentDisplayPath.isEmpty ? nil : currentDisplayPath
+        locationIconView.toolTip = fullPathTooltip
+        locationLabel.toolTip = fullPathTooltip
+        locationLabel.setAccessibilityHelp(fullPathTooltip)
+        updateLocationColors()
+
         refreshStatsDisplay()
 
         aiOrganizeBtn.toolTip = GotooTooltipController.tooltipText("AI 整理当前目录", action: .aiOrganize)
+        newPaneTabBtn.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("paneTab.new.title", defaultValue: "New Tab in This Pane"),
+            action: .newPaneTab
+        )
         maxBtn.toolTip = GotooTooltipController.tooltipText(isMaximized ? "还原窗格" : "最大化窗格", action: .maximizePane)
         closeBtn.toolTip = GotooTooltipController.tooltipText("关闭当前窗格", action: .closeTab)
 
@@ -1262,17 +1588,39 @@ public final class PaneHeaderBar: GotooFocusableView {
         copyOtherBtn.isHidden = !showTransferBtns
         moveOtherBtn.isHidden = !showTransferBtns
         copyOtherBtn.isEnabled = hasSelection
-        copyOtherBtn.toolTip = isReadOnlyArchive ? "解压到另一窗格" : "复制到另一窗格"
-        moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive
-        moveOtherBtn.toolTip = isReadOnlyArchive ? "压缩包只读，无法移动" : "移动到另一窗格"
+        copyOtherBtn.toolTip = GotooTooltipController.tooltipText(
+            isArchive
+                ? GotooL10n.text("paneHeader.tooltip.extractToOtherPane", defaultValue: "Extract to Other Pane")
+                : GotooL10n.text("paneHeader.tooltip.copyToOtherPane", defaultValue: "Copy to Other Pane"),
+            action: .copyToOtherPane
+        )
+        moveOtherBtn.isEnabled = hasSelection && !isArchive
+        if isReadOnlyArchive {
+            moveOtherBtn.toolTip = GotooL10n.text(
+                "paneHeader.tooltip.archiveReadOnlyMove",
+                defaultValue: "Archive is read-only and cannot be moved"
+            )
+        } else if isWritableArchive {
+            moveOtherBtn.toolTip = GotooL10n.text(
+                "archive.header.moveDisabledWritableTooltip",
+                defaultValue: "Direct move from a ZIP archive is not supported; extract or delete entries instead"
+            )
+        } else {
+            moveOtherBtn.toolTip = GotooTooltipController.tooltipText(
+                GotooL10n.text("paneHeader.tooltip.moveToOtherPane", defaultValue: "Move to Other Pane"),
+                action: .moveToOtherPane
+            )
+        }
         readOnlyArchiveBadge.isHidden = !isReadOnlyArchive
+        writableArchiveBadge.isHidden = !isWritableArchive
+        newPaneTabBtn.isHidden = !isMultiPane
         splitLayoutBtn.isHidden = !isMultiPane || isMaximized
         maxBtn.isHidden = !isMultiPane
         closeBtn.isHidden = !isMultiPane
         syncBadge.isHidden = !(isMultiPane && syncOn)
         maxBtn.symbolName = isMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
         let ctrlAlpha: CGFloat = isActive ? 1.0 : 0.55
-        for b in [splitLayoutBtn, maxBtn, closeBtn] {
+        for b in [newPaneTabBtn, splitLayoutBtn, maxBtn, closeBtn] {
             b.alphaValue = ctrlAlpha
         }
         aiOrganizeBtn.alphaValue = isActive ? 1.0 : 0.65
@@ -1300,7 +1648,7 @@ public final class PaneHeaderBar: GotooFocusableView {
         guard !isHidden, let superview else { return nil }
         let local = convert(point, from: superview)
         guard bounds.contains(local) else { return nil }
-        for btn: NSView in [aiOrganizeBtn, copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn, closeBtn]
+        for btn: NSView in [aiOrganizeBtn, copyOtherBtn, moveOtherBtn, newPaneTabBtn, splitLayoutBtn, maxBtn, closeBtn]
         where !btn.isHidden && btn.frame.contains(local) {
             return super.hitTest(point)
         }
@@ -1322,32 +1670,65 @@ public final class PaneHeaderBar: GotooFocusableView {
         )
         let btnGap: CGFloat = 2
         let btnY = round(((h - btnSize) / 2) * 2) / 2
+        locationSeparatorX = nil
 
+        let leftPad = DesignTokens.listPillInset + DesignTokens.listInnerPadding
+        let shouldShowOrganize = canShowAIOrganize || currentBrief != nil
+        let hasLocation = isMultiPane && !locationLabel.stringValue.isEmpty
         var rx = bounds.width - 10
         if isMultiPane {
+            let minLocReserve: CGFloat = hasLocation ? 54 : 0
+            let minOrgReserve: CGFloat = shouldShowOrganize ? (btnSize + 4) : 0
+            let secondaryFloor = leftPad + minLocReserve + minOrgReserve
+
             rx -= btnSize
-            closeBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
-            rx -= (btnGap + btnSize)
-            maxBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
-            if !splitLayoutBtn.isHidden {
+            closeBtn.isHidden = false
+            closeBtn.frame = NSRect(x: max(0, rx), y: btnY, width: btnSize, height: btnSize)
+            if rx - (btnGap + btnSize) >= leftPad {
+                rx -= (btnGap + btnSize)
+                maxBtn.isHidden = false
+                maxBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
+            } else {
+                maxBtn.isHidden = true
+                maxBtn.frame = .zero
+            }
+            if !splitLayoutBtn.isHidden && rx - (btnGap + btnSize) >= leftPad {
                 rx -= (btnGap + btnSize)
                 splitLayoutBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
             } else {
                 splitLayoutBtn.frame = .zero
             }
-            if isActive {
+            if rx - (btnGap + btnSize) >= leftPad {
                 rx -= (btnGap + btnSize)
+                newPaneTabBtn.isHidden = false
+                newPaneTabBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
+            } else {
+                newPaneTabBtn.isHidden = true
+                newPaneTabBtn.frame = .zero
+            }
+            if isActive && rx - (btnGap + btnSize) * 2 >= secondaryFloor {
+                rx -= (btnGap + btnSize)
+                moveOtherBtn.isHidden = false
                 moveOtherBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
                 rx -= (btnGap + btnSize)
+                copyOtherBtn.isHidden = false
                 copyOtherBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
             } else {
+                moveOtherBtn.isHidden = true
+                copyOtherBtn.isHidden = true
                 moveOtherBtn.frame = .zero
                 copyOtherBtn.frame = .zero
             }
             if syncOn {
                 let badgeW = max(26, ceil(26 * DesignTokens.activeTextScale))
-                rx -= (badgeW + 4)
-                syncBadge.frame = NSRect(x: rx, y: 0, width: badgeW, height: h)
+                if rx - (badgeW + 4) >= leftPad {
+                    rx -= (badgeW + 4)
+                    syncBadge.isHidden = false
+                    syncBadge.frame = NSRect(x: rx, y: 0, width: badgeW, height: h)
+                } else {
+                    syncBadge.isHidden = true
+                    syncBadge.frame = .zero
+                }
             } else {
                 syncBadge.frame = .zero
             }
@@ -1355,41 +1736,123 @@ public final class PaneHeaderBar: GotooFocusableView {
             closeBtn.frame = .zero
             maxBtn.frame = .zero
             splitLayoutBtn.frame = .zero
+            newPaneTabBtn.isHidden = true
+            newPaneTabBtn.frame = .zero
             moveOtherBtn.frame = .zero
             copyOtherBtn.frame = .zero
             syncBadge.frame = .zero
         }
 
+        let activeArchiveBadge: NSTextField?
         if isReadOnlyArchive {
-            let badgeFont = readOnlyArchiveBadge.font ?? DesignTokens.typography(for: typographyTier).microFont
-            let textW = ceil((readOnlyArchiveBadge.stringValue as NSString).size(withAttributes: [.font: badgeFont]).width)
+            activeArchiveBadge = readOnlyArchiveBadge
+            writableArchiveBadge.isHidden = true
+            writableArchiveBadge.frame = .zero
+        } else if isWritableArchive {
+            activeArchiveBadge = writableArchiveBadge
+            readOnlyArchiveBadge.isHidden = true
+            readOnlyArchiveBadge.frame = .zero
+        } else {
+            activeArchiveBadge = nil
+            readOnlyArchiveBadge.isHidden = true
+            readOnlyArchiveBadge.frame = .zero
+            writableArchiveBadge.isHidden = true
+            writableArchiveBadge.frame = .zero
+        }
+
+        if let badge = activeArchiveBadge {
+            let badgeFont = badge.font ?? DesignTokens.typography(for: typographyTier).microFont
+            let textW = ceil((badge.stringValue as NSString).size(withAttributes: [.font: badgeFont]).width)
             let badgeW = max(52, textW + 14)
             let badgeH = min(20, max(16, h - 8))
             rx -= (badgeW + 4)
-            readOnlyArchiveBadge.isHidden = false
-            readOnlyArchiveBadge.frame = NSRect(x: rx, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
-        } else {
-            readOnlyArchiveBadge.isHidden = true
-            readOnlyArchiveBadge.frame = .zero
+            badge.isHidden = false
+            badge.frame = NSRect(x: rx, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
         }
 
-        let leftPad = DesignTokens.listPillInset + DesignTokens.listInnerPadding
-        let shouldShowOrganize = canShowAIOrganize || currentBrief != nil
-        if shouldShowOrganize {
-            if rx < bounds.width - 10 {
-                rx -= 4
+        let hasStats = !statsLabel.stringValue.isEmpty
+        let aiOrganizeTitle = "AI 整理"
+
+        if !isMultiPane {
+            locationIconView.isHidden = true
+            locationIconView.frame = .zero
+            locationLabel.isHidden = true
+            locationLabel.frame = .zero
+
+            if shouldShowOrganize {
+                let orgGap: CGFloat = (rx < bounds.width - 10) ? 4 : 0
+                aiOrganizeBtn.compactIconOnly = false
+                aiOrganizeBtn.horizontalPadding = 6
+                aiOrganizeBtn.title = aiOrganizeTitle
+                let fullBtnW = max(62, ceil(aiOrganizeBtn.intrinsicContentSize.width))
+                let availForOrganize = rx - orgGap - leftPad
+                let minStatsReserve: CGFloat = hasStats ? 48 : 0
+                if availForOrganize >= fullBtnW + minStatsReserve {
+                    rx -= orgGap
+                    aiOrganizeBtn.isHidden = false
+                    aiOrganizeBtn.frame = NSRect(x: rx - fullBtnW, y: btnY, width: fullBtnW, height: btnSize)
+                    rx -= fullBtnW
+                } else if availForOrganize >= btnSize {
+                    rx -= orgGap
+                    aiOrganizeBtn.compactIconOnly = true
+                    aiOrganizeBtn.horizontalPadding = 5
+                    aiOrganizeBtn.title = ""
+                    aiOrganizeBtn.isHidden = false
+                    aiOrganizeBtn.frame = NSRect(x: rx - btnSize, y: btnY, width: btnSize, height: btnSize)
+                    rx -= btnSize
+                } else {
+                    aiOrganizeBtn.isHidden = true
+                    aiOrganizeBtn.frame = .zero
+                }
+            } else {
+                aiOrganizeBtn.isHidden = true
+                aiOrganizeBtn.frame = .zero
             }
+
+            let statsRightLimit = rx - (rx < bounds.width - 10 ? 8 : 0)
+            let statsW = max(0, statsRightLimit - leftPad)
+            if hasStats && statsW >= 32 {
+                statsLabel.isHidden = false
+                statsLabel.frame = NSRect(x: leftPad, y: 0, width: statsW, height: h)
+            } else {
+                statsLabel.isHidden = true
+                statsLabel.frame = .zero
+            }
+            return
+        }
+
+        // Multi-pane mode: reserve leading location indicator before statsLabel / full aiOrganizeBtn
+        let locIconW: CGFloat = 13
+        let locIconGap: CGFloat = 4
+        let locGapAfter: CGFloat = 10
+        let locRightGap: CGFloat = 8
+        let minStatsVisibleW: CGFloat = 32
+
+        let locFont = locationLabel.font ?? DesignTokens.fontMedium(typographyTier == .standard ? 11.0 : 10.0)
+        let idealLocTextW: CGFloat =
+            hasLocation
+            ? ceil((locationLabel.stringValue as NSString).size(withAttributes: [.font: locFont]).width) + 2
+            : 0
+        let idealLocTotalW: CGFloat = hasLocation ? (locIconW + locIconGap + idealLocTextW) : 0
+        let minLocTextW: CGFloat = min(idealLocTextW, 36)
+        let minLocTotalW: CGFloat = hasLocation ? (locIconW + locIconGap + minLocTextW) : 0
+
+        if shouldShowOrganize {
+            let orgGap: CGFloat = (rx < bounds.width - 10) ? 4 : 0
             aiOrganizeBtn.compactIconOnly = false
             aiOrganizeBtn.horizontalPadding = 6
-            aiOrganizeBtn.title = "AI 整理"
+            aiOrganizeBtn.title = aiOrganizeTitle
             let fullBtnW = max(62, ceil(aiOrganizeBtn.intrinsicContentSize.width))
-            let availForOrganize = rx - leftPad
-            let minStatsReserve: CGFloat = statsLabel.stringValue.isEmpty ? 0 : 48
-            if availForOrganize >= fullBtnW + minStatsReserve {
+            let availForOrganize = rx - orgGap - leftPad
+            let locReserveForFull: CGFloat = hasLocation ? (minLocTotalW + locRightGap) : 0
+            let statsReserveForFull: CGFloat = hasStats ? ((hasLocation ? locGapAfter : 0) + 48) : 0
+            if availForOrganize >= fullBtnW + locReserveForFull + statsReserveForFull {
+                rx -= orgGap
                 aiOrganizeBtn.isHidden = false
                 aiOrganizeBtn.frame = NSRect(x: rx - fullBtnW, y: btnY, width: fullBtnW, height: btnSize)
                 rx -= fullBtnW
             } else if availForOrganize >= btnSize {
+                rx -= orgGap
                 aiOrganizeBtn.compactIconOnly = true
                 aiOrganizeBtn.horizontalPadding = 5
                 aiOrganizeBtn.title = ""
@@ -1405,14 +1868,74 @@ public final class PaneHeaderBar: GotooFocusableView {
             aiOrganizeBtn.frame = .zero
         }
 
-        let statsRightLimit = rx - (rx < bounds.width - 10 ? 8 : 0)
-        let statsW = max(0, statsRightLimit - leftPad)
-        if !statsLabel.stringValue.isEmpty && statsW >= 32 {
-            statsLabel.isHidden = false
-            statsLabel.frame = NSRect(x: leftPad, y: 0, width: statsW, height: h)
+        let leftRightLimit = rx - (rx < bounds.width - 10 ? locRightGap : 0)
+        let leftBudget = max(0, leftRightLimit - leftPad)
+
+        if hasLocation {
+            let statsFont = statsLabel.font ?? DesignTokens.fontMonoDigits(typographyTier == .standard ? 11.0 : 10.0)
+            let idealStatsW: CGFloat =
+                hasStats
+                ? ceil((statsLabel.stringValue as NSString).size(withAttributes: [.font: statsFont]).width) + 2
+                : 0
+            let canShowStatsWithLoc = hasStats && leftBudget >= minLocTotalW + locGapAfter + minStatsVisibleW
+
+            if canShowStatsWithLoc {
+                let locW: CGFloat
+                if idealLocTotalW + locGapAfter + idealStatsW <= leftBudget {
+                    locW = idealLocTotalW
+                } else {
+                    let reservedForStats = min(idealStatsW, max(minStatsVisibleW, floor((leftBudget - locGapAfter) * 0.35)))
+                    let maxLocW = max(minLocTotalW, leftBudget - locGapAfter - reservedForStats)
+                    locW = min(idealLocTotalW, maxLocW)
+                }
+                let locTextW = max(0, locW - locIconW - locIconGap)
+                locationIconView.isHidden = false
+                locationIconView.frame = NSRect(x: leftPad, y: 0, width: locIconW, height: h)
+                locationLabel.isHidden = false
+                locationLabel.frame = NSRect(x: leftPad + locIconW + locIconGap, y: 0, width: locTextW, height: h)
+
+                let statsX = leftPad + locW + locGapAfter
+                let statsW = max(0, leftRightLimit - statsX)
+                statsLabel.isHidden = false
+                statsLabel.frame = NSRect(x: statsX, y: 0, width: statsW, height: h)
+                locationSeparatorX = floor(statsX - locGapAfter / 2)
+            } else {
+                statsLabel.isHidden = true
+                statsLabel.frame = .zero
+
+                let minReadableLocTextW = min(idealLocTextW, 18)
+                if leftBudget >= locIconW + locIconGap + minReadableLocTextW {
+                    let locW = min(idealLocTotalW, leftBudget)
+                    let locTextW = max(0, locW - locIconW - locIconGap)
+                    locationIconView.isHidden = false
+                    locationIconView.frame = NSRect(x: leftPad, y: 0, width: locIconW, height: h)
+                    locationLabel.isHidden = false
+                    locationLabel.frame = NSRect(x: leftPad + locIconW + locIconGap, y: 0, width: locTextW, height: h)
+                } else if leftBudget >= locIconW {
+                    locationIconView.isHidden = false
+                    locationIconView.frame = NSRect(x: leftPad, y: 0, width: locIconW, height: h)
+                    locationLabel.isHidden = true
+                    locationLabel.frame = .zero
+                } else {
+                    locationIconView.isHidden = true
+                    locationIconView.frame = .zero
+                    locationLabel.isHidden = true
+                    locationLabel.frame = .zero
+                }
+            }
         } else {
-            statsLabel.isHidden = true
-            statsLabel.frame = .zero
+            locationIconView.isHidden = true
+            locationIconView.frame = .zero
+            locationLabel.isHidden = true
+            locationLabel.frame = .zero
+
+            if hasStats && leftBudget >= minStatsVisibleW {
+                statsLabel.isHidden = false
+                statsLabel.frame = NSRect(x: leftPad, y: 0, width: leftBudget, height: h)
+            } else {
+                statsLabel.isHidden = true
+                statsLabel.frame = .zero
+            }
         }
     }
 
@@ -1421,19 +1944,34 @@ public final class PaneHeaderBar: GotooFocusableView {
         (isActive ? theme.surfaceBackground : theme.surfaceBackground.withAlphaComponent(0.65)).setFill()
         bounds.fill()
 
+        updateLocationColors()
         statsLabel.textColor = isActive ? theme.inkSecondary : theme.inkTertiary
         syncBadge.textColor = theme.accent
         if !readOnlyArchiveBadge.isHidden {
             readOnlyArchiveBadge.textColor = theme.inkSecondary
             readOnlyArchiveBadge.layer?.backgroundColor = theme.warning.withAlphaComponent(theme.isDark ? 0.18 : 0.12).cgColor
             readOnlyArchiveBadge.layer?.borderColor = theme.warning.withAlphaComponent(theme.isDark ? 0.38 : 0.28).cgColor
+            readOnlyArchiveBadge.layer?.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        }
+        if !writableArchiveBadge.isHidden {
+            writableArchiveBadge.textColor = theme.inkSecondary
+            writableArchiveBadge.layer?.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.16 : 0.10).cgColor
+            writableArchiveBadge.layer?.borderColor = theme.accent.withAlphaComponent(theme.isDark ? 0.34 : 0.24).cgColor
+            writableArchiveBadge.layer?.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        }
+
+        if let sepX = locationSeparatorX {
+            let sepH = min(11, max(8, bounds.height - 18))
+            let sepY = round(((bounds.height - sepH) / 2) * 2) / 2
+            theme.hairline.setFill()
+            NSRect(x: sepX, y: sepY, width: DesignTokens.strokeHairline, height: sepH).fill()
         }
 
         let baseAccent =
             locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
             ?? theme.accent.withAlphaComponent(isActive ? 0.85 : 0.45)
 
-        if isReadOnlyArchive {
+        if isReadOnlyArchive || isWritableArchive {
             if isMultiPane && isActive {
                 theme.accent.withAlphaComponent(theme.isDark ? 0.65 : 0.68).setFill()
                 NSRect(x: 0, y: 0, width: bounds.width, height: 2.0).fill()
@@ -1454,12 +1992,388 @@ public final class PaneHeaderBar: GotooFocusableView {
     }
 }
 
+@MainActor
+private final class DualPaneFooterActionButton: NSView {
+    var symbolName: String { didSet { needsDisplay = true } }
+    var title: String = "" { didSet { needsDisplay = true } }
+    var font: NSFont = DesignTokens.fontMedium(10.5) { didSet { needsDisplay = true } }
+    var symbolPointSize: CGFloat = 10.0 { didSet { needsDisplay = true } }
+    var isEnabled: Bool = true {
+        didSet {
+            if !isEnabled {
+                isHovered = false
+                isPressed = false
+            }
+            needsDisplay = true
+        }
+    }
+    var onClick: (() -> Void)?
+
+    private var isHovered = false
+    private var isPressed = false
+    private var hoverTrackingArea: NSTrackingArea?
+
+    init(symbolName: String, title: String = "") {
+        self.symbolName = symbolName
+        self.title = title
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func preferredWidth() -> CGFloat {
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        let textW = (title as NSString).size(withAttributes: attrs).width
+        let symbolW: CGFloat = symbolPointSize + 2
+        return ceil(6 + symbolW + 4 + textW + 6)
+    }
+
+    func triggerActionIfEnabled() {
+        guard isEnabled else { return }
+        onClick?()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = hoverTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isEnabled else { return }
+        isHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        isPressed = false
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        isPressed = true
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let wasPressed = isPressed
+        isPressed = false
+        needsDisplay = true
+        guard isEnabled, wasPressed else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        if bounds.contains(pt) {
+            onClick?()
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        if isEnabled && (isPressed || isHovered) {
+            let pillRect = bounds.insetBy(dx: 0.5, dy: 2)
+            let path = NSBezierPath(roundedRect: pillRect, xRadius: 4, yRadius: 4)
+            (isPressed ? theme.controlPressed : theme.controlHover).setFill()
+            path.fill()
+            if theme.isIncreasedContrast {
+                theme.controlBorderHover.setStroke()
+                path.lineWidth = DesignTokens.strokeRegular
+                path.stroke()
+            }
+        }
+
+        let inkColor: NSColor
+        if !isEnabled {
+            inkColor = theme.inkTertiary.withAlphaComponent(0.55)
+        } else if isHovered || isPressed {
+            inkColor = theme.inkPrimary
+        } else {
+            inkColor = theme.inkSecondary
+        }
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: inkColor,
+        ]
+        GotooTextMetrics.drawOpticallyCenteredIconAndText(
+            symbolName: symbolName,
+            symbolPointSize: symbolPointSize,
+            symbolWeight: .medium,
+            title: title,
+            attributes: attrs,
+            tint: inkColor,
+            in: bounds,
+            horizontalInset: 6,
+            spacing: 4,
+            accessibilityDescription: title,
+            isFlipped: false,
+            backingScale: window?.backingScaleFactor ?? 2.0
+        )
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityTitle() -> String? { title }
+    override func isAccessibilityEnabled() -> Bool { isEnabled }
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        onClick?()
+        return true
+    }
+}
+
+/// Subtle multi-pane footer hint bar showing live F5/F6/switch shortcuts and the opposite pane's target folder name.
+@MainActor
+public final class DualPaneHintFooterView: NSView {
+    public static let barHeight: CGFloat = 24
+
+    public var onCopyToOtherPane: (() -> Void)?
+    public var onMoveToOtherPane: (() -> Void)?
+    public var onCyclePane: (() -> Void)?
+
+    private let copyButton = DualPaneFooterActionButton(symbolName: "doc.on.doc")
+    private let moveButton = DualPaneFooterActionButton(symbolName: "arrow.right.doc.on.clipboard")
+    private let switchButton = DualPaneFooterActionButton(symbolName: "arrow.right.square")
+    private let targetArrowView = GotooCenteredSymbolView(symbol: "arrow.right", pointSize: 9.5, weight: .semibold)
+    private let targetFolderLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontMedium(10.5),
+        alignment: .right,
+        lineBreakMode: .byTruncatingMiddle,
+        centerByInkContent: true
+    )
+
+    private var typographyTier: TypographyTier = .standard
+    private var sourceIsReadOnlyArchive = false
+    private var targetIsReadOnlyArchive = false
+    private var targetFolderName: String = ""
+
+    internal var copyButtonFrameForTesting: NSRect { copyButton.frame }
+    internal var moveButtonFrameForTesting: NSRect { moveButton.frame }
+    internal var switchButtonFrameForTesting: NSRect { switchButton.isHidden ? .zero : switchButton.frame }
+    internal var targetArrowFrameForTesting: NSRect { targetArrowView.isHidden ? .zero : targetArrowView.frame }
+    internal var targetLabelFrameForTesting: NSRect { targetFolderLabel.isHidden ? .zero : targetFolderLabel.frame }
+    internal var isCopyEnabledForTesting: Bool { copyButton.isEnabled }
+    internal var isMoveEnabledForTesting: Bool { moveButton.isEnabled }
+    internal var targetFolderNameForTesting: String { targetFolderLabel.stringValue }
+    internal var copyButtonTitleForTesting: String { copyButton.title }
+    internal var moveButtonTitleForTesting: String { moveButton.title }
+    internal var switchButtonTitleForTesting: String { switchButton.title }
+    internal var targetLabelLineBreakModeForTesting: NSLineBreakMode { targetFolderLabel.lineBreakMode }
+    internal func simulateCopyClickForTesting() { copyButton.triggerActionIfEnabled() }
+    internal func simulateMoveClickForTesting() { moveButton.triggerActionIfEnabled() }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        clipsToBounds = true
+
+        copyButton.onClick = { [weak self] in self?.onCopyToOtherPane?() }
+        moveButton.onClick = { [weak self] in self?.onMoveToOtherPane?() }
+        switchButton.onClick = { [weak self] in self?.onCyclePane?() }
+
+        for view: NSView in [copyButton, moveButton, switchButton, targetArrowView, targetFolderLabel] {
+            addSubview(view)
+        }
+        applyTheme()
+        refreshShortcuts()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        applyTheme()
+    }
+
+    public func configure(
+        targetFolderName: String,
+        hasSelection: Bool,
+        sourceIsReadOnlyArchive: Bool,
+        targetIsReadOnlyArchive: Bool,
+        targetIsLocal: Bool
+    ) {
+        self.targetFolderName = targetFolderName
+        self.sourceIsReadOnlyArchive = sourceIsReadOnlyArchive
+        self.targetIsReadOnlyArchive = targetIsReadOnlyArchive
+
+        let canCopy: Bool
+        if !hasSelection || targetIsReadOnlyArchive {
+            canCopy = false
+        } else if sourceIsReadOnlyArchive {
+            canCopy = targetIsLocal
+        } else {
+            canCopy = true
+        }
+        let canMove = hasSelection && !sourceIsReadOnlyArchive && !targetIsReadOnlyArchive
+
+        copyButton.isEnabled = canCopy
+        moveButton.isEnabled = canMove
+        switchButton.isEnabled = true
+
+        targetArrowView.symbolName = targetIsReadOnlyArchive ? "lock.fill" : "arrow.right"
+        targetFolderLabel.stringValue = targetFolderName
+        if targetIsReadOnlyArchive {
+            targetFolderLabel.toolTip = String(
+                format: GotooL10n.text("dualPaneFooter.readOnlyTarget", defaultValue: "Target pane: %@ (read-only archive)"),
+                targetFolderName
+            )
+        } else {
+            targetFolderLabel.toolTip = String(
+                format: GotooL10n.text("dualPaneFooter.targetTooltip", defaultValue: "Target pane: %@"),
+                targetFolderName
+            )
+        }
+
+        refreshShortcuts()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func refreshShortcuts() {
+        let state = AppState.shared
+        let copyKey = state.binding(for: .copyToOtherPane).displayString
+        let moveKey = state.binding(for: .moveToOtherPane).displayString
+        let switchKey = state.binding(for: .cyclePane).displayString
+
+        let copyWord =
+            sourceIsReadOnlyArchive
+            ? GotooL10n.text("dualPaneFooter.extract", defaultValue: "Extract")
+            : GotooL10n.text("dualPaneFooter.copy", defaultValue: "Copy")
+        let moveWord = GotooL10n.text("dualPaneFooter.move", defaultValue: "Move")
+        let switchWord = GotooL10n.text("dualPaneFooter.switchPane", defaultValue: "Switch")
+
+        copyButton.title = copyKey.isEmpty ? copyWord : "\(copyKey) \(copyWord)"
+        moveButton.title = moveKey.isEmpty ? moveWord : "\(moveKey) \(moveWord)"
+        switchButton.title = switchKey.isEmpty ? switchWord : "\(switchKey) \(switchWord)"
+
+        copyButton.toolTip = GotooTooltipController.tooltipText(
+            sourceIsReadOnlyArchive
+                ? GotooL10n.text("paneHeader.tooltip.extractToOtherPane", defaultValue: "Extract to Other Pane")
+                : GotooL10n.text("paneHeader.tooltip.copyToOtherPane", defaultValue: "Copy to Other Pane"),
+            action: .copyToOtherPane
+        )
+        moveButton.toolTip =
+            sourceIsReadOnlyArchive
+            ? GotooL10n.text("paneHeader.tooltip.archiveReadOnlyMove", defaultValue: "Archive is read-only and cannot be moved")
+            : GotooTooltipController.tooltipText(
+                GotooL10n.text("paneHeader.tooltip.moveToOtherPane", defaultValue: "Move to Other Pane"),
+                action: .moveToOtherPane
+            )
+        switchButton.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("shortcuts.action.cyclePane", defaultValue: "Switch Active Pane"),
+            action: .cyclePane
+        )
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        let fontSize: CGFloat = typographyTier == .standard ? 10.5 : 10.0
+        let font = DesignTokens.fontMedium(fontSize)
+        let symbolSize: CGFloat = typographyTier == .standard ? 10.0 : 9.5
+
+        copyButton.font = font
+        copyButton.symbolPointSize = symbolSize
+        moveButton.font = font
+        moveButton.symbolPointSize = symbolSize
+        switchButton.font = font
+        switchButton.symbolPointSize = symbolSize
+
+        targetArrowView.pointSize = typographyTier == .standard ? 9.5 : 9.0
+        targetArrowView.tintColor = theme.inkTertiary
+        targetFolderLabel.font = font
+        targetFolderLabel.textColor = theme.inkSecondary
+
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public override func layout() {
+        super.layout()
+        let h = bounds.height
+        let leftPad: CGFloat = 6
+        let rightPad: CGFloat = 8
+        let gap: CGFloat = 4
+        let switchGap: CGFloat = 8
+        let arrowW: CGFloat = 12
+        let arrowGap: CGFloat = 4
+
+        let copyW = copyButton.preferredWidth()
+        let moveW = moveButton.preferredWidth()
+        let switchW = switchButton.preferredWidth()
+
+        copyButton.frame = NSRect(x: leftPad, y: 0, width: copyW, height: h)
+        moveButton.frame = NSRect(x: copyButton.frame.maxX + gap, y: 0, width: moveW, height: h)
+
+        let minTargetForSwitch: CGFloat = 84
+        let neededForSwitch = moveButton.frame.maxX + switchGap + switchW + 8 + arrowW + arrowGap + minTargetForSwitch + rightPad
+        let leftMaxX: CGFloat
+        if bounds.width >= neededForSwitch {
+            switchButton.isHidden = false
+            switchButton.frame = NSRect(x: moveButton.frame.maxX + switchGap, y: 0, width: switchW, height: h)
+            leftMaxX = switchButton.frame.maxX
+        } else {
+            switchButton.isHidden = true
+            switchButton.frame = .zero
+            leftMaxX = moveButton.frame.maxX
+        }
+
+        let targetAvailW = bounds.width - rightPad - (leftMaxX + 8) - arrowW - arrowGap
+        if targetAvailW >= 24 && !targetFolderName.isEmpty {
+            let labelAttrs: [NSAttributedString.Key: Any] = [
+                .font: targetFolderLabel.font ?? DesignTokens.fontMedium(10.5)
+            ]
+            let naturalW = ceil((targetFolderName as NSString).size(withAttributes: labelAttrs).width) + 4
+            let targetW = min(targetAvailW, naturalW)
+            let labelX = bounds.width - rightPad - targetW
+            targetFolderLabel.isHidden = false
+            targetFolderLabel.frame = NSRect(x: labelX, y: 0, width: targetW, height: h)
+            targetArrowView.isHidden = false
+            targetArrowView.frame = NSRect(x: labelX - arrowGap - arrowW, y: 0, width: arrowW, height: h)
+        } else {
+            targetArrowView.isHidden = true
+            targetArrowView.frame = .zero
+            targetFolderLabel.isHidden = true
+            targetFolderLabel.frame = .zero
+        }
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let strokeW: CGFloat = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        let inset = strokeW / 2
+        let bgRect = bounds.insetBy(dx: inset, dy: inset)
+        let path = NSBezierPath(roundedRect: bgRect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
+        theme.surfaceRaised.withAlphaComponent(theme.isDark ? 0.72 : 0.85).setFill()
+        path.fill()
+        (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline).setStroke()
+        path.lineWidth = strokeW
+        path.stroke()
+    }
+}
+
 /// 统一工作区多窗格容器（使用 GotooCanvasSplitView 实现 1 / 垂直2 / 水平2 / 三分屏（左一右二 / 左二右一 / 上一下二 / 上二下一） / 四分屏 可拖拽圆角卡片布局 + 最大化）。
 @MainActor
 public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
 
     public var paneActionProxy: PaneViewActionProxy?
     public var onLayoutTreeDidRebuild: (() -> Void)?
+    public var onCyclePaneFromFooter: (() -> Void)?
     public private(set) var paneViews: [UUID: PaneView] = [:]
     public private(set) var maximizedPaneID: UUID?
 
@@ -1475,20 +2389,32 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
     }
 
     private let dockOverlayView = WorkspaceDockOverlayView(frame: .zero)
+    private let dualPaneHintFooter = DualPaneHintFooterView(frame: .zero)
     private var rootSplit: GotooCanvasSplitView?
     private var secondarySplits: [GotooCanvasSplitView] = []
     private var pendingCustomTreeForLayout: PaneSplitNode?
     internal var rootSplitForTesting: GotooCanvasSplitView? { rootSplit }
     internal var dockOverlayViewForTesting: WorkspaceDockOverlayView { dockOverlayView }
+    internal var dualPaneHintFooterForTesting: DualPaneHintFooterView { dualPaneHintFooter }
+    private var activePaneIDForFooter: UUID?
     private var layoutSignature: String = ""
     private var needsInitialDividerBalance = false
     private var hasSidebar = true
     private var hasPreview = true
     public private(set) var typographyTier: TypographyTier = .standard
 
+    public var disableLiveQuickLookView: Bool = false {
+        didSet {
+            for pv in paneViews.values {
+                pv.disableLiveQuickLookView = disableLiveQuickLookView
+            }
+        }
+    }
+
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
+        dualPaneHintFooter.setTypographyTier(tier)
         for pv in paneViews.values {
             pv.setTypographyTier(tier)
         }
@@ -1498,6 +2424,19 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         super.init(frame: frameRect)
         wantsLayer = true
         clipsToBounds = false
+        dualPaneHintFooter.isHidden = true
+        dualPaneHintFooter.onCopyToOtherPane = { [weak self] in
+            guard let self, let pid = self.activePaneIDForFooter else { return }
+            self.paneActionProxy?.onCopyToOtherPane?(pid)
+        }
+        dualPaneHintFooter.onMoveToOtherPane = { [weak self] in
+            guard let self, let pid = self.activePaneIDForFooter else { return }
+            self.paneActionProxy?.onMoveToOtherPane?(pid)
+        }
+        dualPaneHintFooter.onCyclePane = { [weak self] in
+            self?.onCyclePaneFromFooter?()
+        }
+        addSubview(dualPaneHintFooter)
         dockOverlayView.frame = bounds
         dockOverlayView.autoresizingMask = [.width, .height]
         addSubview(dockOverlayView)
@@ -1518,12 +2457,33 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         )
     }
 
+    private var paneGridContentFrame: NSRect {
+        let inset = contentInsetFrame
+        guard !dualPaneHintFooter.isHidden else { return inset }
+        let footerH = DesignTokens.scaledDimension(DualPaneHintFooterView.barHeight)
+        let footerGap: CGFloat = 4
+        let reserved = footerH + footerGap
+        return NSRect(
+            x: inset.minX,
+            y: inset.minY + reserved,
+            width: inset.width,
+            height: max(80, inset.height - reserved)
+        )
+    }
+
     public override func layout() {
         super.layout()
-        let gridFrame = contentInsetFrame
+        let inset = contentInsetFrame
+        let gridFrame = paneGridContentFrame
+        if !dualPaneHintFooter.isHidden {
+            let footerH = DesignTokens.scaledDimension(DualPaneHintFooterView.barHeight)
+            dualPaneHintFooter.frame = NSRect(x: inset.minX, y: inset.minY, width: inset.width, height: footerH)
+        }
         for sub in subviews {
             if sub === dockOverlayView {
                 sub.frame = bounds
+            } else if sub === dualPaneHintFooter {
+                continue
             } else {
                 sub.frame = gridFrame
             }
@@ -1540,7 +2500,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
     }
 
     public func contentDropBounds() -> NSRect {
-        contentInsetFrame
+        paneGridContentFrame
     }
 
     public func visiblePaneRectsInGrid() -> [(paneID: UUID, rect: NSRect)] {
@@ -1697,13 +2657,17 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         menu.addItem(balance)
 
         let newPaneTabItem = NSMenuItem(
-            title: "在此窗格新建标签页",
+            title: GotooL10n.text("paneTab.menu.new", defaultValue: "New Tab in This Pane"),
             action: #selector(handleGridSplitMenuAction(_:)),
             keyEquivalent: ""
         )
         newPaneTabItem.target = self
+        newPaneTabItem.applyShortcut(.newPaneTab)
         newPaneTabItem.representedObject = GridSplitMenuAction.newPaneTab(paneID: paneID)
-        newPaneTabItem.toolTip = "仅在此窗格内新建独立标签页，不影响其他分栏"
+        newPaneTabItem.toolTip = GotooL10n.text(
+            "paneTab.menu.new.tooltip",
+            defaultValue: "Open an independent tab inside this pane without affecting other panes"
+        )
         menu.addItem(newPaneTabItem)
 
         if paneViews.count > 1 {
@@ -1949,6 +2913,8 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             maximizedPaneID = nil
         }
 
+        updateDualPaneFooter(tab: tab)
+
         let splitTree = tab.effectiveSplitTree
         let sig = "\(splitTree.signature)|\(maximizedPaneID?.uuidString ?? "")"
         if sig != layoutSignature {
@@ -1969,13 +2935,78 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         }
     }
 
+    public func updateDualPaneFooter(tab: WindowTab?) {
+        let shouldShow: Bool
+        if let tab, tab.isMultiPane, maximizedPaneID == nil {
+            let panes = tab.visiblePanes
+            let activeID = tab.activePaneID
+            if let srcIdx = panes.firstIndex(where: { $0.id == activeID }),
+                panes.count >= 2
+            {
+                let src = panes[srcIdx]
+                let dst = panes[(srcIdx + 1) % panes.count]
+                activePaneIDForFooter = src.id
+                let targetName = Self.resolvedFolderDisplayName(for: dst)
+                let targetIsLocal = dst.activeServerID == nil && dst.activeCloudAccountID == nil && dst.currentURL.isFileURL
+                dualPaneHintFooter.configure(
+                    targetFolderName: targetName,
+                    hasSelection: !src.selectedEntries.isEmpty,
+                    sourceIsReadOnlyArchive: src.isBrowsingArchive,
+                    targetIsReadOnlyArchive: dst.isBrowsingArchive,
+                    targetIsLocal: targetIsLocal
+                )
+                shouldShow = true
+            } else {
+                activePaneIDForFooter = nil
+                shouldShow = false
+            }
+        } else {
+            activePaneIDForFooter = nil
+            shouldShow = false
+        }
+
+        let visibilityChanged = dualPaneHintFooter.isHidden == shouldShow
+        dualPaneHintFooter.isHidden = !shouldShow
+        if visibilityChanged {
+            needsLayout = true
+        }
+    }
+
+    private static func resolvedFolderDisplayName(for pane: PaneState) -> String {
+        if pane.activeCloudAccountID != nil, let last = pane.cloudBreadcrumbs.last?.name, !last.isEmpty {
+            return last
+        }
+        if pane.activeServerID != nil {
+            let remotePath = pane.remotePath ?? "/"
+            if remotePath == "/" { return "/" }
+            let name = URL(fileURLWithPath: remotePath).lastPathComponent
+            return name.isEmpty ? remotePath : name
+        }
+        if let archiveURL = pane.activeArchiveURL {
+            if pane.archiveInternalPath.isEmpty {
+                return archiveURL.lastPathComponent
+            }
+            let inner = URL(fileURLWithPath: pane.archiveInternalPath).lastPathComponent
+            return inner.isEmpty ? archiveURL.lastPathComponent : inner
+        }
+        if pane.currentURL.isFileURL {
+            let stdPath = pane.currentURL.standardizedFileURL.path
+            if stdPath == "/" { return "/" }
+            let name = pane.currentURL.lastPathComponent
+            return name.isEmpty ? stdPath : name
+        }
+        return PanePathDisplayInfo.resolve(for: pane, state: .shared).displayPath
+    }
+
     public func refreshShortcutTooltips() {
+        dualPaneHintFooter.refreshShortcuts()
         for pv in paneViews.values {
             pv.refreshShortcutTooltips()
         }
     }
 
     public func applyTheme(isMultiPane: Bool) {
+        dualPaneHintFooter.applyTheme()
         for pv in paneViews.values {
             pv.applyTheme(isMultiPane: isMultiPane)
         }
@@ -2001,16 +3032,16 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             pv.removeFromSuperview()
             pv.translatesAutoresizingMaskIntoConstraints = true
         }
-        subviews.filter { $0 !== dockOverlayView }.forEach { $0.removeFromSuperview() }
+        subviews.filter { $0 !== dockOverlayView && $0 !== dualPaneHintFooter }.forEach { $0.removeFromSuperview() }
         rootSplit = nil
         secondarySplits.removeAll()
         pendingCustomTreeForLayout = nil
 
-        let gridFrame = contentInsetFrame
+        let gridFrame = paneGridContentFrame
         if let maxID = maximizedPaneID, let maxView = paneViews[maxID] {
             maxView.frame = gridFrame
             maxView.autoresizingMask = [.width, .height]
-            addSubview(maxView)
+            addSubview(maxView, positioned: .below, relativeTo: dualPaneHintFooter)
             ensureDockOverlayTopmost()
             return
         }
@@ -2030,7 +3061,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             if let first = orderedViews.first {
                 first.frame = gridFrame
                 first.autoresizingMask = [.width, .height]
-                addSubview(first)
+                addSubview(first, positioned: .below, relativeTo: dualPaneHintFooter)
             }
 
         case .vertical:
@@ -2044,7 +3075,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             split.addArrangedSubview(orderedViews[1])
             split.frame = gridFrame
             split.autoresizingMask = [.width, .height]
-            addSubview(split)
+            addSubview(split, positioned: .below, relativeTo: dualPaneHintFooter)
             rootSplit = split
             needsInitialDividerBalance = true
             split.adjustSubviews()
@@ -2061,7 +3092,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             split.addArrangedSubview(orderedViews[1])
             split.frame = gridFrame
             split.autoresizingMask = [.width, .height]
-            addSubview(split)
+            addSubview(split, positioned: .below, relativeTo: dualPaneHintFooter)
             rootSplit = split
             needsInitialDividerBalance = true
             split.adjustSubviews()
@@ -2087,7 +3118,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             outer.addArrangedSubview(right)
             outer.frame = gridFrame
             outer.autoresizingMask = [.width, .height]
-            addSubview(outer)
+            addSubview(outer, positioned: .below, relativeTo: dualPaneHintFooter)
 
             rootSplit = outer
             secondarySplits = [right]
@@ -2117,7 +3148,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             outer.addArrangedSubview(orderedViews[2])
             outer.frame = gridFrame
             outer.autoresizingMask = [.width, .height]
-            addSubview(outer)
+            addSubview(outer, positioned: .below, relativeTo: dualPaneHintFooter)
 
             rootSplit = outer
             secondarySplits = [left]
@@ -2147,7 +3178,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             outer.addArrangedSubview(bottom)
             outer.frame = gridFrame
             outer.autoresizingMask = [.width, .height]
-            addSubview(outer)
+            addSubview(outer, positioned: .below, relativeTo: dualPaneHintFooter)
 
             rootSplit = outer
             secondarySplits = [bottom]
@@ -2177,7 +3208,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             outer.addArrangedSubview(orderedViews[2])
             outer.frame = gridFrame
             outer.autoresizingMask = [.width, .height]
-            addSubview(outer)
+            addSubview(outer, positioned: .below, relativeTo: dualPaneHintFooter)
 
             rootSplit = outer
             secondarySplits = [top]
@@ -2211,7 +3242,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             outer.addArrangedSubview(bottom)
             outer.frame = gridFrame
             outer.autoresizingMask = [.width, .height]
-            addSubview(outer)
+            addSubview(outer, positioned: .below, relativeTo: dualPaneHintFooter)
 
             rootSplit = outer
             secondarySplits = [top, bottom]
@@ -2237,7 +3268,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         }
         rootView.frame = gridFrame
         rootView.autoresizingMask = [.width, .height]
-        addSubview(rootView)
+        addSubview(rootView, positioned: .below, relativeTo: dualPaneHintFooter)
 
         if let split = rootView as? GotooCanvasSplitView {
             rootSplit = split
@@ -2325,6 +3356,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
 
     private func makePaneView(for id: UUID) -> PaneView {
         let pv = PaneView(paneID: id)
+        pv.disableLiveQuickLookView = disableLiveQuickLookView
         pv.onActivated = { [weak self] pid in self?.paneActionProxy?.onActivated?(pid) }
         pv.onNavigate = { [weak self] pid, url in self?.paneActionProxy?.onNavigate?(pid, url) }
         pv.onBack = { [weak self] pid in self?.paneActionProxy?.onBack?(pid) }
@@ -2370,9 +3402,28 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             self?.paneActionProxy?.onSearchFilterMatchContentChanged?(pid, matchContent)
         }
         pv.onSaveSmartFolderRequested = { [weak self] pid in self?.paneActionProxy?.onSaveSmartFolderRequested?(pid) }
+        pv.onDownloadsGroupBySelected = { [weak self] pid, groupBy in
+            self?.paneActionProxy?.onDownloadsGroupBySelected?(pid, groupBy)
+        }
+        pv.onDownloadsTidyRequested = { [weak self] pid in
+            self?.paneActionProxy?.onDownloadsTidyRequested?(pid)
+        }
+        pv.onDownloadsTidyBarDismissed = { [weak self] pid in
+            self?.paneActionProxy?.onDownloadsTidyBarDismissed?(pid)
+        }
         pv.onRetryRemoteLoad = { [weak self] pid in self?.paneActionProxy?.onRetryRemoteLoad?(pid) }
         pv.onReconnectRemote = { [weak self] pid in self?.paneActionProxy?.onReconnectRemote?(pid) }
         pv.onLoadStateAction = { [weak self] pid, action in self?.paneActionProxy?.onLoadStateAction?(pid, action) }
+        pv.onOpenHubItem = { [weak self] pid, item in self?.paneActionProxy?.onOpenHubItem?(pid, item) }
+        pv.onSelectHubItem = { [weak self] pid, item in self?.paneActionProxy?.onSelectHubItem?(pid, item) }
+        pv.onDropURLsToHub = { [weak self] hubID, urls in self?.paneActionProxy?.onDropURLsToHub?(hubID, urls) }
+        pv.onRemoveHubItem = { [weak self] hubID, itemID in self?.paneActionProxy?.onRemoveHubItem?(hubID, itemID) }
+        pv.onToggleHubItemStar = { [weak self] hubID, itemID in self?.paneActionProxy?.onToggleHubItemStar?(hubID, itemID) }
+        pv.onPasteLinkToHub = { [weak self] hubID in self?.paneActionProxy?.onPasteLinkToHub?(hubID) }
+        pv.onHomeQuickLookEntry = { [weak self] pid, entry in self?.paneActionProxy?.onHomeQuickLookEntry?(pid, entry) }
+        pv.onHomeTrashEntry = { [weak self] pid, entry in self?.paneActionProxy?.onHomeTrashEntry?(pid, entry) }
+        pv.onHomePerformSearch = { [weak self] pid, query in self?.paneActionProxy?.onHomePerformSearch?(pid, query) }
+        pv.onEmptyStateAction = { [weak self] pid, action in self?.paneActionProxy?.onEmptyStateAction?(pid, action) }
         pv.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
             self?.paneActionProxy?.onBeginPaneDrag?(pid, winPt, screenPt)
         }
@@ -2399,7 +3450,24 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onSelectPaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onSelectPaneTab?(pid, tid) }
         pv.onClosePaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onClosePaneTab?(pid, tid) }
         pv.onCloseOtherPaneTabs = { [weak self] pid, tid in self?.paneActionProxy?.onCloseOtherPaneTabs?(pid, tid) }
+        pv.onClosePaneTabsToRight = { [weak self] pid, tid in self?.paneActionProxy?.onClosePaneTabsToRight?(pid, tid) }
+        pv.onDuplicatePaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onDuplicatePaneTab?(pid, tid) }
+        pv.onTogglePinPaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onTogglePinPaneTab?(pid, tid) }
+        pv.onToggleLockPaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onToggleLockPaneTab?(pid, tid) }
+        pv.onDetachPaneTabToNewWindow = { [weak self] pid, tid in self?.paneActionProxy?.onDetachPaneTabToNewWindow?(pid, tid) }
         pv.onMovePaneTab = { [weak self] pid, from, to in self?.paneActionProxy?.onMovePaneTab?(pid, from, to) }
+        pv.onRenamePaneTab = { [weak self] pid, tid, title in self?.paneActionProxy?.onRenamePaneTab?(pid, tid, title) }
+        pv.onRequestRenamePaneTab = { [weak self] pid, tid in self?.paneActionProxy?.onRequestRenamePaneTab?(pid, tid) }
+        pv.onSetPaneTabTint = { [weak self] pid, tid, tint in self?.paneActionProxy?.onSetPaneTabTint?(pid, tid, tint) }
+        pv.onBeginPaneTabDrag = { [weak self] pid, tid, idx, rectInWin, winPt, screenPt in
+            self?.paneActionProxy?.onBeginPaneTabDrag?(pid, tid, idx, rectInWin, winPt, screenPt)
+        }
+        pv.onUpdatePaneTabDrag = { [weak self] screenPt in
+            self?.paneActionProxy?.onUpdatePaneTabDrag?(screenPt)
+        }
+        pv.onEndPaneTabDrag = { [weak self] screenPt in
+            self?.paneActionProxy?.onEndPaneTabDrag?(screenPt)
+        }
         pv.setTypographyTier(typographyTier)
         return pv
     }
@@ -2453,9 +3521,16 @@ public final class PaneViewActionProxy {
     public var onSearchFilterMatchContentChanged: ((UUID, Bool) -> Void)?
     public var onSearchFilterMenuDidClose: ((UUID) -> Void)?
     public var onSaveSmartFolderRequested: ((UUID) -> Void)?
+    public var onDownloadsGroupBySelected: ((UUID, GroupByKey) -> Void)?
+    public var onDownloadsTidyRequested: ((UUID) -> Void)?
+    public var onDownloadsTidyBarDismissed: ((UUID) -> Void)?
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
     public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?
+    public var onHomeQuickLookEntry: ((UUID, FileEntry) -> Void)?
+    public var onHomeTrashEntry: ((UUID, FileEntry) -> Void)?
+    public var onHomePerformSearch: ((UUID, String) -> Void)?
+    public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?
     public var onEndPaneDrag: ((NSPoint) -> Void)?
@@ -2465,7 +3540,24 @@ public final class PaneViewActionProxy {
     public var onSelectPaneTab: ((UUID, UUID) -> Void)?
     public var onClosePaneTab: ((UUID, UUID) -> Void)?
     public var onCloseOtherPaneTabs: ((UUID, UUID) -> Void)?
+    public var onClosePaneTabsToRight: ((UUID, UUID) -> Void)?
+    public var onDuplicatePaneTab: ((UUID, UUID) -> Void)?
+    public var onTogglePinPaneTab: ((UUID, UUID) -> Void)?
+    public var onToggleLockPaneTab: ((UUID, UUID) -> Void)?
+    public var onDetachPaneTabToNewWindow: ((UUID, UUID) -> Void)?
     public var onMovePaneTab: ((UUID, Int, Int) -> Void)?
+    public var onRenamePaneTab: ((UUID, UUID, String?) -> Void)?
+    public var onRequestRenamePaneTab: ((UUID, UUID) -> Void)?
+    public var onSetPaneTabTint: ((UUID, UUID, TabTintColor?) -> Void)?
+    public var onBeginPaneTabDrag: ((UUID, UUID, Int, NSRect, NSPoint, NSPoint) -> Void)?
+    public var onUpdatePaneTabDrag: ((NSPoint) -> Void)?
+    public var onEndPaneTabDrag: ((NSPoint) -> Void)?
+    public var onOpenHubItem: ((UUID, ProjectHubItem) -> Void)?
+    public var onSelectHubItem: ((UUID, ProjectHubItem?) -> Void)?
+    public var onDropURLsToHub: ((UUID, [URL]) -> Void)?
+    public var onRemoveHubItem: ((UUID, UUID) -> Void)?
+    public var onToggleHubItemStar: ((UUID, UUID) -> Void)?
+    public var onPasteLinkToHub: ((UUID) -> Void)?
 
     public init() {}
 }

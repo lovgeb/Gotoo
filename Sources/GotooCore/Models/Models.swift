@@ -969,6 +969,70 @@ public enum ArchiveLocationURL {
     }
 }
 
+public enum ProjectHubLocationURL {
+    public static let scheme = "gotoo-hub"
+
+    public static func make(hubID: UUID) -> URL {
+        var comps = URLComponents()
+        comps.scheme = scheme
+        comps.host = hubID.uuidString.lowercased()
+        if let url = comps.url {
+            return url
+        }
+        return URL(string: "\(scheme)://\(hubID.uuidString.lowercased())") ?? URL(fileURLWithPath: "/")
+    }
+
+    public static func parse(_ url: URL) -> UUID? {
+        guard url.scheme?.lowercased() == scheme else { return nil }
+        if let host = url.host, let id = UUID(uuidString: host) {
+            return id
+        }
+        let comps = url.pathComponents.filter { $0 != "/" }
+        if let first = comps.first, let id = UUID(uuidString: first) {
+            return id
+        }
+        return nil
+    }
+
+    public static func isHubURL(_ url: URL) -> Bool {
+        parse(url) != nil
+    }
+}
+
+public enum HomeLocationURL {
+    public static let scheme = "gotoo-home"
+    public static let startHost = "start"
+
+    public static let startURL: URL = make()
+
+    public static func make(section: String = startHost) -> URL {
+        let cleaned = section.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let host = cleaned.isEmpty ? startHost : cleaned
+        var comps = URLComponents()
+        comps.scheme = scheme
+        comps.host = host
+        if let url = comps.url {
+            return url
+        }
+        return URL(string: "\(scheme)://\(host)") ?? URL(fileURLWithPath: "/")
+    }
+
+    public static func parse(_ url: URL) -> String? {
+        guard url.scheme?.lowercased() == scheme else { return nil }
+        let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        guard !host.isEmpty else { return nil }
+        return host
+    }
+
+    public static func isHomeURL(_ url: URL) -> Bool {
+        parse(url) != nil
+    }
+
+    public static var localizedTitle: String {
+        GotooL10n.text("home.title", defaultValue: "Home")
+    }
+}
+
 public enum VolumeSpaceDisplayMode: String, CaseIterable, LegacyRawValueDecodable {
     case inline
     case usageBar
@@ -1130,6 +1194,10 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public let mimeType: String?
     public let cloudSyncState: CloudSyncState?
     public let sizeOnDisk: Int64?
+    public let posixPermissions: Int?
+    public let ownerName: String?
+    public let groupName: String?
+    public let symlinkTarget: String?
 
     public init(
         url: URL,
@@ -1152,7 +1220,11 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         remoteParentIDs: [String]? = nil,
         mimeType: String? = nil,
         cloudSyncState: CloudSyncState? = nil,
-        sizeOnDisk: Int64? = nil
+        sizeOnDisk: Int64? = nil,
+        posixPermissions: Int? = nil,
+        ownerName: String? = nil,
+        groupName: String? = nil,
+        symlinkTarget: String? = nil
     ) {
         let resolvedName = name ?? url.lastPathComponent
         let isVirtual = isRemote || !url.isFileURL
@@ -1183,24 +1255,31 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         self.mimeType = mimeType
         self.cloudSyncState = cloudSyncState
         self.sizeOnDisk = sizeOnDisk
+        self.posixPermissions = posixPermissions
+        self.ownerName = ownerName
+        self.groupName = groupName
+        self.symlinkTarget = symlinkTarget
     }
 
     public var isEffectiveFolder: Bool { isDirectory && !isPackage }
     public var isArchiveMember: Bool { ArchiveLocationURL.isArchiveURL(url) }
 
+    internal static func archiveLocalizedKind(for entry: ArchiveEntry, fileExtension: String) -> String {
+        if entry.isDirectory {
+            return "文件夹"
+        } else if entry.linkKind == .symlink {
+            return "替身"
+        } else if fileExtension.isEmpty {
+            return "归档文稿"
+        } else {
+            return "\(fileExtension.uppercased()) 文件"
+        }
+    }
+
     public static func fromArchiveEntry(_ entry: ArchiveEntry, in archiveURL: URL) -> FileEntry {
         let memberURL = ArchiveLocationURL.make(archiveURL: archiveURL, internalPath: entry.path)
         let ext = (entry.name as NSString).pathExtension.lowercased()
-        let kind: String
-        if entry.isDirectory {
-            kind = "文件夹"
-        } else if entry.linkKind == .symlink {
-            kind = "替身"
-        } else if ext.isEmpty {
-            kind = "归档文稿"
-        } else {
-            kind = "\(ext.uppercased()) 文件"
-        }
+        let kind = archiveLocalizedKind(for: entry, fileExtension: ext)
         let modDate = ArchiveBrowseService.parseModifiedDate(entry.modifiedText)
         return FileEntry(
             url: memberURL,
@@ -1385,17 +1464,544 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
 
 // MARK: - 持久化收藏 / 工作区 / 标签页组 / 服务器
 
+public struct WebLinkMetadata: Codable, Hashable, Sendable {
+    public var urlString: String
+    public var title: String?
+    public var siteName: String?
+    public var host: String?
+    public var previewImagePath: String?
+    public var fetchedAt: Date?
+
+    public init(
+        urlString: String,
+        title: String? = nil,
+        siteName: String? = nil,
+        host: String? = nil,
+        previewImagePath: String? = nil,
+        fetchedAt: Date? = nil
+    ) {
+        self.urlString = urlString
+        self.title = title
+        self.siteName = siteName
+        self.host = host ?? URL(string: urlString)?.host
+        self.previewImagePath = previewImagePath
+        self.fetchedAt = fetchedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case urlString, title, siteName, host, previewImagePath, fetchedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        urlString = try c.decodeIfPresent(String.self, forKey: .urlString) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        siteName = try c.decodeIfPresent(String.self, forKey: .siteName)
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? URL(string: urlString)?.host
+        previewImagePath = try c.decodeIfPresent(String.self, forKey: .previewImagePath)
+        fetchedAt = try c.decodeIfPresent(Date.self, forKey: .fetchedAt)
+    }
+
+    public var displayTitle: String {
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            return title
+        }
+        if let siteName = siteName?.trimmingCharacters(in: .whitespacesAndNewlines), !siteName.isEmpty {
+            return siteName
+        }
+        if let host = host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty {
+            return host
+        }
+        return urlString
+    }
+
+    public var displayDomain: String {
+        if let host = host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty {
+            return host
+        }
+        if let urlHost = URL(string: urlString)?.host, !urlHost.isEmpty {
+            return urlHost
+        }
+        return urlString
+    }
+}
+
+public enum SavedBookmarkKind: String, Codable, Hashable, Sendable {
+    case localFolder
+    case localFile
+    case webLink
+    case cloudItem
+    case remoteItem
+}
+
+public struct BookmarkCollection: Codable, Identifiable, Hashable, Sendable {
+    public static let defaultIconName = "books.vertical"
+
+    public var id: UUID
+    public var name: String
+    public var iconName: String
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        iconName: String = BookmarkCollection.defaultIconName,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        let trimmedIcon = iconName.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.iconName = trimmedIcon.isEmpty ? Self.defaultIconName : trimmedIcon
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, iconName, createdAt, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        let decodedIcon = try c.decodeIfPresent(String.self, forKey: .iconName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        iconName = decodedIcon.isEmpty ? Self.defaultIconName : decodedIcon
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+}
+
 public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
     public var title: String
     public var path: String
     public var iconName: String
+    public var kind: SavedBookmarkKind
+    public var webURL: String?
+    public var collectionID: UUID?
+    public var isStarred: Bool
+    public var tags: [String]
+    public var linkMetadata: WebLinkMetadata?
+    public var linkedHubID: UUID?
 
-    public init(id: UUID = UUID(), title: String, path: String, iconName: String = "bookmark.fill") {
+    public init(
+        id: UUID = UUID(),
+        title: String,
+        path: String,
+        iconName: String = "bookmark.fill",
+        kind: SavedBookmarkKind = .localFolder,
+        webURL: String? = nil,
+        collectionID: UUID? = nil,
+        isStarred: Bool = false,
+        tags: [String] = [],
+        linkMetadata: WebLinkMetadata? = nil,
+        linkedHubID: UUID? = nil
+    ) {
         self.id = id
         self.title = title
         self.path = path
         self.iconName = iconName
+        self.kind = kind
+        self.webURL = webURL
+        self.collectionID = collectionID
+        self.isStarred = isStarred
+        self.tags = tags
+        self.linkMetadata = linkMetadata
+        self.linkedHubID = linkedHubID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, path, iconName, kind, webURL, collectionID, isStarred, tags, linkMetadata, linkedHubID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        let decodedIcon = try c.decodeIfPresent(String.self, forKey: .iconName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        iconName = decodedIcon.isEmpty ? "bookmark.fill" : decodedIcon
+        let decodedWebURL = try c.decodeIfPresent(String.self, forKey: .webURL)
+        webURL = decodedWebURL
+        if let explicitKind = try c.decodeIfPresent(SavedBookmarkKind.self, forKey: .kind) {
+            kind = explicitKind
+        } else if let decodedWebURL, !decodedWebURL.isEmpty {
+            kind = .webLink
+        } else {
+            kind = .localFolder
+        }
+        collectionID = try c.decodeIfPresent(UUID.self, forKey: .collectionID)
+        isStarred = try c.decodeIfPresent(Bool.self, forKey: .isStarred) ?? false
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        linkMetadata = try c.decodeIfPresent(WebLinkMetadata.self, forKey: .linkMetadata)
+        linkedHubID = try c.decodeIfPresent(UUID.self, forKey: .linkedHubID)
+    }
+
+    public var isWebLink: Bool {
+        kind == .webLink || (webURL != nil && !(webURL ?? "").isEmpty)
+    }
+
+    public var resolvedWebURL: URL? {
+        let raw = (webURL?.isEmpty == false ? webURL : nil) ?? (isWebLink ? path : nil)
+        guard let raw, let url = URL(string: raw),
+            let scheme = url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https"
+        else {
+            return nil
+        }
+        return url
+    }
+
+    public var displayTitle: String {
+        if isWebLink, let metaTitle = linkMetadata?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !metaTitle.isEmpty {
+            return metaTitle
+        }
+        if !title.isEmpty {
+            return title
+        }
+        if let host = resolvedWebURL?.host, !host.isEmpty {
+            return host
+        }
+        return path
+    }
+
+    public var displaySubtitle: String? {
+        if isWebLink {
+            if let site = linkMetadata?.siteName?.trimmingCharacters(in: .whitespacesAndNewlines), !site.isEmpty {
+                return site
+            }
+            return linkMetadata?.displayDomain ?? resolvedWebURL?.host
+        }
+        return nil
+    }
+}
+
+public enum ProjectHubItemKind: String, Codable, Hashable, Sendable {
+    case folder
+    case file
+    case image
+    case document
+    case webLink
+    case cloudItem
+    case remoteItem
+}
+
+public enum ProjectHubCategoryFilter: String, CaseIterable, Hashable, Sendable {
+    case all
+    case folders
+    case files
+    case images
+    case documents
+    case links
+
+    public func matches(_ item: ProjectHubItem) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .folders:
+            return item.kind == .folder || (item.isDirectory && item.kind != .webLink)
+        case .files:
+            return !item.isDirectory && item.kind != .folder && item.kind != .webLink
+        case .images:
+            return item.kind == .image || item.isImageFile
+        case .documents:
+            return item.kind == .document || item.isDocumentFile
+        case .links:
+            return item.kind == .webLink
+        }
+    }
+}
+
+public struct ProjectHubItem: Codable, Identifiable, Hashable, Sendable {
+    public static let imageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp", "svg", "ico", "psd", "raw", "dng",
+    ]
+    public static let documentExtensions: Set<String> = [
+        "pdf", "doc", "docx", "pages", "rtf", "txt", "md", "markdown", "xls", "xlsx", "numbers", "csv",
+        "ppt", "pptx", "key", "epub", "odt", "ods", "odp", "json", "yaml", "yml", "xml",
+    ]
+
+    public var id: UUID
+    public var kind: ProjectHubItemKind
+    public var title: String
+    public var target: String
+    public var isDirectory: Bool
+    public var isStarred: Bool
+    public var tags: [String]
+    public var linkMetadata: WebLinkMetadata?
+    public var addedAt: Date
+    public var note: String?
+
+    public init(
+        id: UUID = UUID(),
+        kind: ProjectHubItemKind,
+        title: String,
+        target: String,
+        isDirectory: Bool = false,
+        isStarred: Bool = false,
+        tags: [String] = [],
+        linkMetadata: WebLinkMetadata? = nil,
+        addedAt: Date = Date(),
+        note: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.target = target
+        self.isDirectory = isDirectory
+        self.isStarred = isStarred
+        self.tags = tags
+        self.linkMetadata = linkMetadata
+        self.addedAt = addedAt
+        self.note = note
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, title, target, isDirectory, isStarred, tags, linkMetadata, addedAt, note
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        kind = try c.decodeIfPresent(ProjectHubItemKind.self, forKey: .kind) ?? .file
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        target = try c.decodeIfPresent(String.self, forKey: .target) ?? ""
+        isDirectory = try c.decodeIfPresent(Bool.self, forKey: .isDirectory) ?? (kind == .folder)
+        isStarred = try c.decodeIfPresent(Bool.self, forKey: .isStarred) ?? false
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        linkMetadata = try c.decodeIfPresent(WebLinkMetadata.self, forKey: .linkMetadata)
+        addedAt = try c.decodeIfPresent(Date.self, forKey: .addedAt) ?? Date()
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+    }
+
+    public var resolvedURL: URL? {
+        switch kind {
+        case .webLink, .cloudItem, .remoteItem:
+            return URL(string: target)
+        case .folder, .file, .image, .document:
+            guard !target.isEmpty else { return nil }
+            return URL(fileURLWithPath: target).standardizedFileURL
+        }
+    }
+
+    public var fileExtension: String {
+        switch kind {
+        case .webLink:
+            return ""
+        default:
+            return ((target as NSString).pathExtension).lowercased()
+        }
+    }
+
+    public var isImageFile: Bool {
+        !isDirectory && Self.imageExtensions.contains(fileExtension)
+    }
+
+    public var isDocumentFile: Bool {
+        !isDirectory && Self.documentExtensions.contains(fileExtension)
+    }
+
+    public var isLocalDiskReference: Bool {
+        switch kind {
+        case .folder, .file, .image, .document:
+            return true
+        case .webLink, .cloudItem, .remoteItem:
+            return false
+        }
+    }
+
+    public var isAvailableLocally: Bool {
+        guard isLocalDiskReference else { return true }
+        guard !target.isEmpty else { return false }
+        return FileManager.default.fileExists(atPath: target)
+    }
+
+    public var displayTitle: String {
+        if kind == .webLink {
+            if let metaTitle = linkMetadata?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !metaTitle.isEmpty {
+                return metaTitle
+            }
+            if !title.isEmpty { return title }
+            return linkMetadata?.displayDomain ?? resolvedURL?.host ?? target
+        }
+        return title.isEmpty ? (target as NSString).lastPathComponent : title
+    }
+
+    public var displaySubtitle: String {
+        switch kind {
+        case .webLink:
+            if let site = linkMetadata?.siteName?.trimmingCharacters(in: .whitespacesAndNewlines), !site.isEmpty,
+                let host = linkMetadata?.host ?? resolvedURL?.host, !host.isEmpty,
+                site.caseInsensitiveCompare(host) != .orderedSame
+            {
+                return "\(site) · \(host)"
+            }
+            return linkMetadata?.displayDomain ?? resolvedURL?.host ?? target
+        case .cloudItem:
+            return GotooL10n.text("hub.item.source.cloud", defaultValue: "Cloud Drive")
+        case .remoteItem:
+            return GotooL10n.text("hub.item.source.remote", defaultValue: "Remote Server")
+        case .folder, .file, .image, .document:
+            return (target as NSString).abbreviatingWithTildeInPath
+        }
+    }
+
+    public var symbolName: String {
+        switch kind {
+        case .folder:
+            return "folder.fill"
+        case .image:
+            return "photo.fill"
+        case .document:
+            return "doc.text.fill"
+        case .webLink:
+            return "globe"
+        case .cloudItem:
+            return isDirectory ? "icloud.fill" : "icloud.and.arrow.down"
+        case .remoteItem:
+            return "server.rack"
+        case .file:
+            return "doc.fill"
+        }
+    }
+
+    public static func from(url: URL, titleOverride: String? = nil) -> ProjectHubItem? {
+        if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+            let host = url.host, !host.isEmpty
+        {
+            let cleanTitle = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackTitle = (cleanTitle?.isEmpty == false ? cleanTitle : nil) ?? host
+            let meta = WebLinkMetadata(urlString: url.absoluteString, title: cleanTitle, siteName: host, host: host)
+            return ProjectHubItem(
+                kind: .webLink,
+                title: fallbackTitle,
+                target: url.absoluteString,
+                isDirectory: false,
+                linkMetadata: meta
+            )
+        }
+        if let parsedCloud = CloudLocationURL.parse(url) {
+            let name = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTitle =
+                (name?.isEmpty == false ? name : nil)
+                ?? (parsedCloud.remoteID.isEmpty ? parsedCloud.provider.displayName : parsedCloud.remoteID)
+            return ProjectHubItem(
+                kind: .cloudItem,
+                title: resolvedTitle,
+                target: url.absoluteString,
+                isDirectory: true
+            )
+        }
+        if let parsedRemote = RemoteLocationURL.parse(url) {
+            let last = (parsedRemote.remotePath as NSString).lastPathComponent
+            let name = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTitle = (name?.isEmpty == false ? name : nil) ?? (last.isEmpty || last == "/" ? parsedRemote.remotePath : last)
+            let isDir = parsedRemote.remotePath.hasSuffix("/") || ((last as NSString).pathExtension.isEmpty)
+            return ProjectHubItem(
+                kind: .remoteItem,
+                title: resolvedTitle,
+                target: url.absoluteString,
+                isDirectory: isDir
+            )
+        }
+        if url.isFileURL {
+            let std = url.standardizedFileURL
+            let path = std.path
+            var isDirObj: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDirObj)
+            let isDir = exists ? isDirObj.boolValue : std.hasDirectoryPath
+            let ext = std.pathExtension.lowercased()
+            let kind: ProjectHubItemKind
+            if isDir {
+                kind = .folder
+            } else if imageExtensions.contains(ext) {
+                kind = .image
+            } else if documentExtensions.contains(ext) {
+                kind = .document
+            } else {
+                kind = .file
+            }
+            let name = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTitle = (name?.isEmpty == false ? name : nil) ?? (std.lastPathComponent.isEmpty ? path : std.lastPathComponent)
+            return ProjectHubItem(
+                kind: kind,
+                title: resolvedTitle,
+                target: path,
+                isDirectory: isDir
+            )
+        }
+        return nil
+    }
+}
+
+public struct ProjectHub: Codable, Identifiable, Hashable, Sendable {
+    public static let defaultIconName = "square.grid.2x2"
+    public static let iconChoices: [String] = [
+        "square.grid.2x2",
+        "briefcase.fill",
+        "hammer.fill",
+        "folder.fill",
+        "globe",
+        "sparkles",
+        "book.closed.fill",
+        "tray.full.fill",
+    ]
+
+    public var id: UUID
+    public var name: String
+    public var iconName: String
+    public var items: [ProjectHubItem]
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        iconName: String = ProjectHub.defaultIconName,
+        items: [ProjectHubItem] = [],
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        let trimmedIcon = iconName.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.iconName = trimmedIcon.isEmpty ? Self.defaultIconName : trimmedIcon
+        self.items = items
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, iconName, items, createdAt, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        let decodedIcon = try c.decodeIfPresent(String.self, forKey: .iconName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        iconName = decodedIcon.isEmpty ? Self.defaultIconName : decodedIcon
+        items = try c.decodeIfPresent([ProjectHubItem].self, forKey: .items) ?? []
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    public var hubURL: URL {
+        ProjectHubLocationURL.make(hubID: id)
+    }
+
+    public func filteredItems(category: ProjectHubCategoryFilter, query: String) -> [ProjectHubItem] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return items.filter { item in
+            guard category.matches(item) else { return false }
+            guard !q.isEmpty else { return true }
+            return item.displayTitle.localizedCaseInsensitiveContains(q)
+                || item.displaySubtitle.localizedCaseInsensitiveContains(q)
+                || item.target.localizedCaseInsensitiveContains(q)
+                || item.tags.contains(where: { $0.localizedCaseInsensitiveContains(q) })
+        }
     }
 }
 
@@ -1564,13 +2170,155 @@ public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
     }
 }
 
+public enum TabTintColor: String, CaseIterable, Codable, Hashable, Sendable {
+    case red
+    case orange
+    case yellow
+    case green
+    case blue
+    case purple
+    case gray
+
+    public var localizedName: String {
+        switch self {
+        case .red:
+            return GotooL10n.text("tabTint.color.red", defaultValue: "Red")
+        case .orange:
+            return GotooL10n.text("tabTint.color.orange", defaultValue: "Orange")
+        case .yellow:
+            return GotooL10n.text("tabTint.color.yellow", defaultValue: "Yellow")
+        case .green:
+            return GotooL10n.text("tabTint.color.green", defaultValue: "Green")
+        case .blue:
+            return GotooL10n.text("tabTint.color.blue", defaultValue: "Blue")
+        case .purple:
+            return GotooL10n.text("tabTint.color.purple", defaultValue: "Purple")
+        case .gray:
+            return GotooL10n.text("tabTint.color.gray", defaultValue: "Gray")
+        }
+    }
+
+    public var nsColor: NSColor {
+        switch self {
+        case .red: return .systemRed
+        case .orange: return .systemOrange
+        case .yellow: return .systemYellow
+        case .green: return .systemGreen
+        case .blue: return .systemBlue
+        case .purple: return .systemPurple
+        case .gray: return .systemGray
+        }
+    }
+
+    public func dotColor(for theme: ResolvedTheme) -> NSColor {
+        switch self {
+        case .yellow:
+            return theme.isDark ? NSColor.systemYellow : NSColor.systemYellow.blended(withFraction: 0.18, of: .systemOrange) ?? .systemYellow
+        default:
+            return nsColor
+        }
+    }
+
+    public func pillFillColor(for theme: ResolvedTheme, isActive: Bool, isHovered: Bool) -> NSColor {
+        let base = nsColor
+        let alpha: CGFloat
+        if isActive {
+            alpha = theme.isDark ? 0.18 : 0.12
+        } else if isHovered {
+            alpha = theme.isDark ? 0.14 : 0.10
+        } else {
+            alpha = theme.isDark ? 0.09 : 0.07
+        }
+        return base.withAlphaComponent(alpha)
+    }
+
+    public func pillBorderColor(for theme: ResolvedTheme, isActive: Bool) -> NSColor {
+        if theme.isIncreasedContrast {
+            return dotColor(for: theme).withAlphaComponent(isActive ? 0.85 : 0.65)
+        }
+        if isActive {
+            return dotColor(for: theme).withAlphaComponent(theme.isDark ? 0.34 : 0.26)
+        }
+        return dotColor(for: theme).withAlphaComponent(theme.isDark ? 0.20 : 0.16)
+    }
+
+    public func menuSwatchImage(diameter: CGFloat = 10) -> NSImage {
+        let size = NSSize(width: diameter, height: diameter)
+        let img = NSImage(size: size, flipped: false) { rect in
+            let inset = rect.insetBy(dx: 0.75, dy: 0.75)
+            let path = NSBezierPath(ovalIn: inset)
+            self.nsColor.setFill()
+            path.fill()
+            NSColor.labelColor.withAlphaComponent(0.16).setStroke()
+            path.lineWidth = 0.5
+            path.stroke()
+            return true
+        }
+        img.isTemplate = false
+        return img
+    }
+}
+
+public struct FolderNote: Codable, Hashable, Sendable {
+    public var text: String
+    public var color: TabTintColor?
+
+    public init(text: String, color: TabTintColor? = nil) {
+        self.text = text
+        self.color = color
+    }
+
+    public var isEmpty: Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var firstLine: String {
+        for rawLine in text.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return ""
+    }
+}
+
 public struct SavedPaneTab: Codable, Hashable, Sendable {
     public var path: String
     public var customTitle: String?
+    public var tintColor: TabTintColor?
+    public var isPinned: Bool
+    public var isLocked: Bool
 
-    public init(path: String, customTitle: String? = nil) {
+    public init(
+        path: String,
+        customTitle: String? = nil,
+        tintColor: TabTintColor? = nil,
+        isPinned: Bool = false,
+        isLocked: Bool = false
+    ) {
         self.path = path
         self.customTitle = customTitle
+        self.tintColor = tintColor
+        self.isPinned = isPinned
+        self.isLocked = isLocked
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path
+        case customTitle
+        case tintColor
+        case isPinned
+        case isLocked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
+        tintColor = try c.decodeIfPresent(TabTintColor.self, forKey: .tintColor)
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
     }
 }
 
@@ -1578,6 +2326,7 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
     public var layout: PaneLayout
     public var panePaths: [String]
     public var customTitle: String?
+    public var tintColor: TabTintColor?
     public var viewModes: [ViewMode]
     public var isPinned: Bool
     public var syncBrowsing: Bool
@@ -1589,6 +2338,7 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
         layout: PaneLayout,
         panePaths: [String],
         customTitle: String? = nil,
+        tintColor: TabTintColor? = nil,
         viewModes: [ViewMode] = [],
         isPinned: Bool = false,
         syncBrowsing: Bool = false,
@@ -1599,6 +2349,7 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
         self.layout = layout
         self.panePaths = panePaths
         self.customTitle = customTitle
+        self.tintColor = tintColor
         self.viewModes = viewModes
         self.isPinned = isPinned
         self.syncBrowsing = syncBrowsing
@@ -1608,7 +2359,7 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case layout, panePaths, customTitle, viewModes, isPinned, syncBrowsing, activePaneIndex, paneTabs, activePaneTabIndices
+        case layout, panePaths, customTitle, tintColor, viewModes, isPinned, syncBrowsing, activePaneIndex, paneTabs, activePaneTabIndices
     }
 
     public init(from decoder: Decoder) throws {
@@ -1616,6 +2367,7 @@ public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
         layout = try c.decode(PaneLayout.self, forKey: .layout)
         panePaths = try c.decode([String].self, forKey: .panePaths)
         customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
+        tintColor = try c.decodeIfPresent(TabTintColor.self, forKey: .tintColor)
         viewModes = try c.decodeIfPresent([ViewMode].self, forKey: .viewModes) ?? []
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         syncBrowsing = try c.decodeIfPresent(Bool.self, forKey: .syncBrowsing) ?? false
@@ -1646,6 +2398,7 @@ public struct SavedWorkspace: Codable, Identifiable, Hashable, Sendable {
     public var updatedAt: Date
     public var iconName: String
     public var windowLayout: WorkspaceWindowLayout?
+    public var linkedHubID: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -1653,7 +2406,8 @@ public struct SavedWorkspace: Codable, Identifiable, Hashable, Sendable {
         tabs: [SavedWorkspaceTab],
         updatedAt: Date = Date(),
         iconName: String = SavedWorkspace.defaultIconName,
-        windowLayout: WorkspaceWindowLayout? = nil
+        windowLayout: WorkspaceWindowLayout? = nil,
+        linkedHubID: UUID? = nil
     ) {
         self.id = id
         self.name = name
@@ -1661,10 +2415,11 @@ public struct SavedWorkspace: Codable, Identifiable, Hashable, Sendable {
         self.updatedAt = updatedAt
         self.iconName = iconName
         self.windowLayout = windowLayout
+        self.linkedHubID = linkedHubID
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, tabs, updatedAt, iconName, windowLayout
+        case id, name, tabs, updatedAt, iconName, windowLayout, linkedHubID
     }
 
     public init(from decoder: Decoder) throws {
@@ -1676,6 +2431,7 @@ public struct SavedWorkspace: Codable, Identifiable, Hashable, Sendable {
         let decodedIcon = try c.decodeIfPresent(String.self, forKey: .iconName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         iconName = decodedIcon.isEmpty ? SavedWorkspace.defaultIconName : decodedIcon
         windowLayout = try c.decodeIfPresent(WorkspaceWindowLayout.self, forKey: .windowLayout)
+        linkedHubID = try c.decodeIfPresent(UUID.self, forKey: .linkedHubID)
     }
 
     public var layoutSummaryText: String {
@@ -1773,6 +2529,21 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public var sshIdentityFile: String?
     public var proxyJump: String?
     public var useTailscaleSSH: Bool
+    public var groupPath: [String]
+
+    public static func normalizeGroupPath(_ path: [String]) -> [String] {
+        path.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    public static func parseGroupPath(_ raw: String) -> [String] {
+        let separators = CharacterSet(charactersIn: "/>\\")
+        return normalizeGroupPath(raw.components(separatedBy: separators))
+    }
+
+    public var groupPathDisplayString: String {
+        groupPath.joined(separator: " / ")
+    }
 
     public init(
         id: UUID = UUID(),
@@ -1786,7 +2557,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         allowInsecureTLS: Bool = false,
         sshIdentityFile: String? = nil,
         proxyJump: String? = nil,
-        useTailscaleSSH: Bool = false
+        useTailscaleSSH: Bool = false,
+        groupPath: [String] = []
     ) {
         self.id = id
         self.name = name
@@ -1800,6 +2572,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.sshIdentityFile = sshIdentityFile
         self.proxyJump = proxyJump
         self.useTailscaleSSH = useTailscaleSSH
+        self.groupPath = Self.normalizeGroupPath(groupPath)
     }
 
     public init(from decoder: Decoder) throws {
@@ -1816,6 +2589,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         sshIdentityFile = try c.decodeIfPresent(String.self, forKey: .sshIdentityFile)
         proxyJump = try c.decodeIfPresent(String.self, forKey: .proxyJump)
         useTailscaleSSH = try c.decodeIfPresent(Bool.self, forKey: .useTailscaleSSH) ?? false
+        let decodedGroupPath = try c.decodeIfPresent([String].self, forKey: .groupPath) ?? []
+        groupPath = Self.normalizeGroupPath(decodedGroupPath)
     }
 
     public var displayURL: String {
@@ -1884,8 +2659,10 @@ public enum SidebarItemKind: String, Codable, Sendable {
     case cloud
     case cloudAccount
     case workspace
+    case projectHub
     case tag
     case server
+    case serverGroup
     case sshConfigHost
     case tailscaleNode
     case tailscaleStatus
@@ -1894,6 +2671,7 @@ public enum SidebarItemKind: String, Codable, Sendable {
     case aiInbox
     case aiDedupe
     case aiTimeline
+    case smartClean
 }
 
 /// 远程服务器或云端账号的连接健康状态，用于侧栏状态徽标与低打扰异常提示。
@@ -1913,10 +2691,13 @@ public final class SidebarNode: Identifiable {
     public var tagColor: NSColor?
     public var subtitle: String?
     public var workspaceID: UUID?
+    public var projectHubID: UUID?
     public var bookmarkID: UUID?
+    public var bookmark: SavedBookmark?
     public var smartFolderID: UUID?
     public var smartFolder: SmartFolder?
     public var serverID: UUID?
+    public var serverGroupPath: [String]?
     public var children: [SidebarNode]
     public var cloudAccountID: UUID?
     public var volumeInfo: VolumeInfo?
@@ -1945,10 +2726,13 @@ public final class SidebarNode: Identifiable {
         tagColor: NSColor? = nil,
         subtitle: String? = nil,
         workspaceID: UUID? = nil,
+        projectHubID: UUID? = nil,
         bookmarkID: UUID? = nil,
+        bookmark: SavedBookmark? = nil,
         smartFolderID: UUID? = nil,
         smartFolder: SmartFolder? = nil,
         serverID: UUID? = nil,
+        serverGroupPath: [String]? = nil,
         children: [SidebarNode] = [],
         cloudAccountID: UUID? = nil,
         volumeInfo: VolumeInfo? = nil,
@@ -1976,10 +2760,13 @@ public final class SidebarNode: Identifiable {
         self.tagColor = tagColor
         self.subtitle = subtitle
         self.workspaceID = workspaceID
+        self.projectHubID = projectHubID
         self.bookmarkID = bookmarkID
+        self.bookmark = bookmark
         self.smartFolderID = smartFolderID
         self.smartFolder = smartFolder
         self.serverID = serverID
+        self.serverGroupPath = serverGroupPath
         self.children = children
         self.cloudAccountID = cloudAccountID
         self.volumeInfo = volumeInfo
@@ -2000,7 +2787,7 @@ public final class SidebarNode: Identifiable {
         self.statusTooltip = statusTooltip
     }
 
-    public var isSelectable: Bool { kind != .section }
+    public var isSelectable: Bool { kind != .section && kind != .serverGroup }
 
     /// 远程服务器与 Tailscale 节点采用两行堆叠布局（名称在上、IP/地址在下），节省侧栏横向空间。
     public var usesStackedSubtitleLayout: Bool {
@@ -2055,6 +2842,8 @@ public enum PaneLoadSource: Equatable, Sendable {
     case webdav(serverID: UUID, path: String)
     case sftp(serverID: UUID, path: String)
     case ftp(serverID: UUID, path: String)
+    case archiveDirectory(archiveURL: URL, internalPath: String)
+    case archiveSearch(archiveURL: URL, internalPath: String, query: String)
 }
 
 public enum PaneLoadAction: Equatable, Sendable {
@@ -2163,6 +2952,7 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
     public var backStack: [URL]
     public var forwardStack: [URL]
     public var customTitle: String?
+    public var tintColor: TabTintColor?
     public var activeServerID: UUID?
     public var remotePath: String?
     public var activeCloudAccountID: UUID?
@@ -2170,6 +2960,12 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
     public var cloudBreadcrumbs: [CloudBreadcrumb]
     public var activeArchiveURL: URL?
     public var archiveInternalPath: String
+    public var isPinned: Bool
+    public var isLocked: Bool
+
+    public var isProtected: Bool {
+        isPinned || isLocked
+    }
 
     public init(
         id: UUID = UUID(),
@@ -2177,19 +2973,23 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
         backStack: [URL] = [],
         forwardStack: [URL] = [],
         customTitle: String? = nil,
+        tintColor: TabTintColor? = nil,
         activeServerID: UUID? = nil,
         remotePath: String? = nil,
         activeCloudAccountID: UUID? = nil,
         cloudFolderID: String? = nil,
         cloudBreadcrumbs: [CloudBreadcrumb] = [],
         activeArchiveURL: URL? = nil,
-        archiveInternalPath: String = ""
+        archiveInternalPath: String = "",
+        isPinned: Bool = false,
+        isLocked: Bool = false
     ) {
         self.id = id
         self.currentURL = currentURL
         self.backStack = backStack
         self.forwardStack = forwardStack
         self.customTitle = customTitle
+        self.tintColor = tintColor
         self.activeServerID = activeServerID
         self.remotePath = remotePath
         self.activeCloudAccountID = activeCloudAccountID
@@ -2197,10 +2997,18 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
         self.cloudBreadcrumbs = cloudBreadcrumbs
         self.activeArchiveURL = activeArchiveURL
         self.archiveInternalPath = archiveInternalPath
+        self.isPinned = isPinned
+        self.isLocked = isLocked
     }
 
     public var displayTitle: String {
         if let customTitle, !customTitle.isEmpty { return customTitle }
+        if ProjectHubLocationURL.isHubURL(currentURL) {
+            return GotooL10n.text("hub.defaultTitle", defaultValue: "Project Hub")
+        }
+        if HomeLocationURL.isHomeURL(currentURL) {
+            return HomeLocationURL.localizedTitle
+        }
         if activeCloudAccountID != nil {
             return cloudBreadcrumbs.last?.name ?? currentURL.lastPathComponent
         }
@@ -2224,6 +3032,307 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
     }
 }
 
+public struct SearchContentSnippet: Equatable, Hashable, Sendable {
+    public let text: String
+    public let matchLocation: Int
+    public let matchLength: Int
+    public let matchedTerm: String
+
+    public var matchRange: NSRange {
+        NSRange(location: matchLocation, length: matchLength)
+    }
+
+    public init(text: String, matchRange: NSRange, matchedTerm: String) {
+        self.text = text
+        self.matchLocation = max(0, matchRange.location)
+        self.matchLength = max(0, matchRange.length)
+        self.matchedTerm = matchedTerm
+    }
+}
+
+public enum PaneEmptyAction: Equatable, Hashable, Sendable {
+    case newFolder
+    case newFile
+    case paste
+    case showHiddenFiles
+    case clearFilter
+    case searchThisMac
+    case enableContentSearch
+
+    public var title: String {
+        switch self {
+        case .newFolder:
+            return GotooL10n.text("emptyState.action.newFolder", defaultValue: "New Folder")
+        case .newFile:
+            return GotooL10n.text("emptyState.action.newFile", defaultValue: "New File")
+        case .paste:
+            return GotooL10n.text("emptyState.action.paste", defaultValue: "Paste")
+        case .showHiddenFiles:
+            return GotooL10n.text("emptyState.action.showHiddenFiles", defaultValue: "Show Hidden Files")
+        case .clearFilter:
+            return GotooL10n.text("emptyState.action.clearFilter", defaultValue: "Clear Filter")
+        case .searchThisMac:
+            return GotooL10n.text("emptyState.action.searchThisMac", defaultValue: "Search This Mac")
+        case .enableContentSearch:
+            return GotooL10n.text("emptyState.action.enableContentSearch", defaultValue: "Enable Content Search")
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .newFolder:
+            return "folder.badge.plus"
+        case .newFile:
+            return "doc.badge.plus"
+        case .paste:
+            return "doc.on.clipboard"
+        case .showHiddenFiles:
+            return "eye"
+        case .clearFilter:
+            return "xmark.circle"
+        case .searchThisMac:
+            return "magnifyingglass"
+        case .enableContentSearch:
+            return "doc.text.magnifyingglass"
+        }
+    }
+
+    public var accessibilityDescription: String {
+        switch self {
+        case .newFolder:
+            return GotooL10n.text("emptyState.a11y.newFolder", defaultValue: "Create a new folder in this directory")
+        case .newFile:
+            return GotooL10n.text("emptyState.a11y.newFile", defaultValue: "Create a new empty file in this directory")
+        case .paste:
+            return GotooL10n.text("emptyState.a11y.paste", defaultValue: "Paste files from the clipboard into this directory")
+        case .showHiddenFiles:
+            return GotooL10n.text("emptyState.a11y.showHiddenFiles", defaultValue: "Show hidden files in this directory")
+        case .clearFilter:
+            return GotooL10n.text("emptyState.a11y.clearFilter", defaultValue: "Clear the active quick filter")
+        case .searchThisMac:
+            return GotooL10n.text("emptyState.a11y.searchThisMac", defaultValue: "Expand the current search to This Mac")
+        case .enableContentSearch:
+            return GotooL10n.text("emptyState.a11y.enableContentSearch", defaultValue: "Search inside file contents for the current query")
+        }
+    }
+
+    public var tooltipText: String {
+        switch self {
+        case .newFolder:
+            return "\(title) ⇧⌘N"
+        case .newFile:
+            return title
+        case .paste:
+            return "\(title) ⌘V"
+        case .showHiddenFiles:
+            return "\(title) ⇧⌘."
+        case .clearFilter:
+            return "\(title) Esc"
+        case .searchThisMac:
+            return title
+        case .enableContentSearch:
+            return title
+        }
+    }
+
+    public var isPrimary: Bool {
+        switch self {
+        case .showHiddenFiles, .clearFilter, .searchThisMac:
+            return true
+        case .newFolder, .newFile, .paste, .enableContentSearch:
+            return false
+        }
+    }
+}
+
+public enum PaneEmptyState: Equatable, Hashable, Sendable {
+    case emptyFolder(canPaste: Bool)
+    case hiddenOnly(hiddenCount: Int)
+    case emptyTrash
+    case quickFilterNoMatch(query: String)
+    case searchNoMatch(query: String, canSearchThisMac: Bool, canEnableContentSearch: Bool)
+    case readOnlyEmpty
+
+    public var symbolName: String {
+        switch self {
+        case .emptyFolder:
+            return "folder"
+        case .hiddenOnly:
+            return "eye.slash"
+        case .emptyTrash:
+            return "trash"
+        case .quickFilterNoMatch:
+            return "line.3.horizontal.decrease.circle"
+        case .searchNoMatch:
+            return "magnifyingglass"
+        case .readOnlyEmpty:
+            return "lock.doc"
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .emptyFolder:
+            return GotooL10n.text("emptyState.emptyFolder.title", defaultValue: "This Folder Is Empty")
+        case .hiddenOnly(let hiddenCount):
+            if hiddenCount == 1 {
+                return GotooL10n.text("emptyState.hiddenOnly.title.one", defaultValue: "1 Hidden Item")
+            }
+            return String(
+                format: GotooL10n.text("emptyState.hiddenOnly.title.other", defaultValue: "%lld Hidden Items"),
+                Int64(hiddenCount)
+            )
+        case .emptyTrash:
+            return GotooL10n.text("emptyState.emptyTrash.title", defaultValue: "Trash Is Empty")
+        case .quickFilterNoMatch(let query):
+            return String(
+                format: GotooL10n.text("emptyState.quickFilterNoMatch.title", defaultValue: "No Items Matching \"%@\""),
+                query
+            )
+        case .searchNoMatch(let query, _, _):
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                return GotooL10n.text("emptyState.searchNoMatch.title.generic", defaultValue: "No Search Results")
+            }
+            return String(
+                format: GotooL10n.text("emptyState.searchNoMatch.title", defaultValue: "No Results for \"%@\""),
+                trimmed
+            )
+        case .readOnlyEmpty:
+            return GotooL10n.text("emptyState.readOnlyEmpty.title", defaultValue: "Read-Only Folder Is Empty")
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .emptyFolder:
+            return GotooL10n.text(
+                "emptyState.emptyFolder.subtitle",
+                defaultValue: "Create a folder or file, or drag items here to get started."
+            )
+        case .hiddenOnly(let hiddenCount):
+            if hiddenCount == 1 {
+                return GotooL10n.text(
+                    "emptyState.hiddenOnly.subtitle.one",
+                    defaultValue: "There is 1 hidden item in this folder while hidden files are turned off."
+                )
+            }
+            return String(
+                format: GotooL10n.text(
+                    "emptyState.hiddenOnly.subtitle.other",
+                    defaultValue: "There are %lld hidden items in this folder while hidden files are turned off."
+                ),
+                Int64(hiddenCount)
+            )
+        case .emptyTrash:
+            return GotooL10n.text(
+                "emptyState.emptyTrash.subtitle",
+                defaultValue: "Items you move to Trash will appear here."
+            )
+        case .quickFilterNoMatch:
+            return GotooL10n.text(
+                "emptyState.quickFilterNoMatch.subtitle",
+                defaultValue: "Clear the quick filter or try a different keyword."
+            )
+        case .searchNoMatch(_, let canSearchThisMac, let canEnableContentSearch):
+            if canSearchThisMac && canEnableContentSearch {
+                return GotooL10n.text(
+                    "emptyState.searchNoMatch.subtitle.both",
+                    defaultValue: "Try searching This Mac or enabling content search to match inside files."
+                )
+            }
+            if canSearchThisMac {
+                return GotooL10n.text(
+                    "emptyState.searchNoMatch.subtitle.thisMac",
+                    defaultValue: "No matches in this folder. Try expanding the search to This Mac."
+                )
+            }
+            if canEnableContentSearch {
+                return GotooL10n.text(
+                    "emptyState.searchNoMatch.subtitle.content",
+                    defaultValue: "No filename matches found. Try enabling content search."
+                )
+            }
+            return GotooL10n.text(
+                "emptyState.searchNoMatch.subtitle.generic",
+                defaultValue: "Try broadening your query or adjusting search filters."
+            )
+        case .readOnlyEmpty:
+            return GotooL10n.text(
+                "emptyState.readOnlyEmpty.subtitle",
+                defaultValue: "This location does not contain any items and cannot be modified."
+            )
+        }
+    }
+
+    public var actions: [PaneEmptyAction] {
+        switch self {
+        case .emptyFolder(let canPaste):
+            return canPaste ? [.newFolder, .newFile, .paste] : [.newFolder, .newFile]
+        case .hiddenOnly:
+            return [.showHiddenFiles]
+        case .emptyTrash:
+            return []
+        case .quickFilterNoMatch:
+            return [.clearFilter]
+        case .searchNoMatch(_, let canSearchThisMac, let canEnableContentSearch):
+            var result: [PaneEmptyAction] = []
+            if canSearchThisMac {
+                result.append(.searchThisMac)
+            }
+            if canEnableContentSearch {
+                result.append(.enableContentSearch)
+            }
+            return result
+        case .readOnlyEmpty:
+            return []
+        }
+    }
+
+    public var accessibilityLabel: String {
+        "\(title). \(subtitle)"
+    }
+
+    public static func resolve(
+        quickFilterQuery: String = "",
+        isSearching: Bool = false,
+        searchQuery: String = "",
+        searchScope: SearchScope = .currentFolder,
+        searchMatchContent: Bool = false,
+        allowsMatchContent: Bool = true,
+        allowsSpotlightScope: Bool = true,
+        isTrashDirectory: Bool = false,
+        hiddenItemCount: Int = 0,
+        showHiddenFiles: Bool = false,
+        isReadOnly: Bool = false,
+        canPaste: Bool = false
+    ) -> PaneEmptyState {
+        let trimmedFilter = quickFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedFilter.isEmpty {
+            return .quickFilterNoMatch(query: trimmedFilter)
+        }
+        if isSearching {
+            let canSearchThisMac = allowsSpotlightScope && searchScope != .spotlight
+            let canEnableContentSearch = allowsMatchContent && !searchMatchContent
+            return .searchNoMatch(
+                query: searchQuery,
+                canSearchThisMac: canSearchThisMac,
+                canEnableContentSearch: canEnableContentSearch
+            )
+        }
+        if isTrashDirectory {
+            return .emptyTrash
+        }
+        if !showHiddenFiles && hiddenItemCount > 0 {
+            return .hiddenOnly(hiddenCount: hiddenItemCount)
+        }
+        if isReadOnly {
+            return .readOnlyEmpty
+        }
+        return .emptyFolder(canPaste: canPaste)
+    }
+}
+
 public struct PaneState: Identifiable, Sendable {
     public let id: UUID
     public var paneTabs: [PaneTabItem]
@@ -2242,10 +3351,11 @@ public struct PaneState: Identifiable, Sendable {
     public var activeRawSpotlightPredicate: String? = nil
     public var activeRawSpotlightScopes: [String]? = nil
     public var entries: [FileEntry] = []
+    public var hiddenItemCount: Int = 0
+    public var searchSnippets: [URL: SearchContentSnippet] = [:]
     public var selection: Set<URL> = []
     public var resolvedSelectedEntries: [FileEntry] = []
     public var archiveAllEntries: [ArchiveEntry] = []
-    public var archiveErrorMessage: String? = nil
     public var loadState: PaneLoadState = .idle
 
     private var activePaneTabIndex: Int {
@@ -2354,6 +3464,10 @@ public struct PaneState: Identifiable, Sendable {
         activeArchiveURL != nil || ArchiveLocationURL.isArchiveURL(currentURL)
     }
 
+    public var isShowingHome: Bool {
+        HomeLocationURL.isHomeURL(currentURL)
+    }
+
     public var searchBackend: PaneSearchBackend {
         if activeCloudAccountID != nil {
             return .cloud
@@ -2387,6 +3501,7 @@ public struct PaneState: Identifiable, Sendable {
         isSearching = false
         searchQuery = ""
         searchMatchContent = false
+        searchSnippets = [:]
         isSearchFilterBarVisible = false
         activeSmartFolderID = nil
         activeSmartFolderName = nil
@@ -2401,7 +3516,7 @@ public struct PaneState: Identifiable, Sendable {
         get {
             guard case .failed(let source, _, let message, _) = loadState else { return nil }
             switch source {
-            case .localDirectory:
+            case .localDirectory, .archiveDirectory, .archiveSearch:
                 return nil
             case .cloudDirectory, .cloudSearch:
                 return message
@@ -2431,7 +3546,7 @@ public struct PaneState: Identifiable, Sendable {
             switch source {
             case .webdav, .sftp, .ftp:
                 return message
-            case .localDirectory, .cloudDirectory, .cloudSearch:
+            case .localDirectory, .cloudDirectory, .cloudSearch, .archiveDirectory, .archiveSearch:
                 return nil
             }
         }
@@ -2475,7 +3590,6 @@ public struct PaneState: Identifiable, Sendable {
         activeArchiveURL: URL? = nil,
         archiveInternalPath: String = "",
         archiveAllEntries: [ArchiveEntry] = [],
-        archiveErrorMessage: String? = nil,
         loadState: PaneLoadState = .idle,
         paneTabs: [PaneTabItem]? = nil,
         activePaneTabID: UUID? = nil
@@ -2507,7 +3621,6 @@ public struct PaneState: Identifiable, Sendable {
         self.sortAscending = sortAscending
         self.groupBy = groupBy
         self.archiveAllEntries = archiveAllEntries
-        self.archiveErrorMessage = archiveErrorMessage
         if loadState != .idle {
             self.loadState = loadState
         } else if let localLoadError {
@@ -2709,6 +3822,7 @@ public struct WindowTab: Identifiable, Sendable {
 
     public let id: UUID
     public var customTitle: String?
+    public var tintColor: TabTintColor?
     public var isPinned: Bool = false
     public var layout: PaneLayout
     public var panes: [PaneState]
@@ -2720,6 +3834,7 @@ public struct WindowTab: Identifiable, Sendable {
     public init(
         id: UUID = UUID(),
         customTitle: String? = nil,
+        tintColor: TabTintColor? = nil,
         isPinned: Bool = false,
         layout: PaneLayout = .single,
         panes: [PaneState],
@@ -2730,6 +3845,7 @@ public struct WindowTab: Identifiable, Sendable {
     ) {
         self.id = id
         self.customTitle = customTitle
+        self.tintColor = tintColor
         self.isPinned = isPinned
         self.layout = layout
         self.panes = panes
@@ -2781,8 +3897,17 @@ public struct WindowTab: Identifiable, Sendable {
         if let smartName = active.activeSmartFolderName, !smartName.isEmpty {
             return smartName
         }
+        if ProjectHubLocationURL.isHubURL(active.currentURL) {
+            if let title = active.activePaneTab.customTitle, !title.isEmpty {
+                return title
+            }
+            return GotooL10n.text("hub.defaultTitle", defaultValue: "Project Hub")
+        }
         if active.isSearching && !active.searchQuery.isEmpty {
             return "搜索: \(active.searchQuery)"
+        }
+        if HomeLocationURL.isHomeURL(active.currentURL) {
+            return HomeLocationURL.localizedTitle
         }
         if active.activeCloudAccountID != nil {
             return active.cloudBreadcrumbs.last?.name ?? active.currentURL.lastPathComponent

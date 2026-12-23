@@ -97,15 +97,19 @@ public struct SearchQuery: Sendable {
         "swift", "py", "js", "ts", "tsx", "jsx", "json", "yaml", "yml", "xml", "html", "css", "c", "cpp", "h", "hpp", "rs", "go", "java", "kt", "sh", "zsh",
     ]
 
-    /// Lightweight candidate built from a URL and minimal prefetched `URLResourceValues`.
-    /// Mirrors `FileService.makeEntry` and `FileEntry.init` derivation rules without hydrating full entries.
+    /// Lightweight candidate built from either a URL + minimal `URLResourceValues` or an `ArchiveEntry`.
+    /// Mirrors `FileService.makeEntry` / `FileEntry.fromArchiveEntry` derivation rules without hydrating full entries.
     internal struct Candidate {
-        let url: URL
+        private enum Source {
+            case fileSystem(URLResourceValues?)
+            case archive(ArchiveEntry)
+        }
+
         let name: String
         let fileExtension: String
         let isDirectory: Bool
         let isPackage: Bool
-        private let resourceValues: URLResourceValues?
+        private let source: Source
 
         init(url: URL, resourceValues: URLResourceValues?) {
             let resolvedName = url.lastPathComponent
@@ -113,12 +117,20 @@ public struct SearchQuery: Sendable {
                 url.pathExtension.isEmpty
                 ? (resolvedName as NSString).pathExtension.lowercased()
                 : url.pathExtension.lowercased()
-            self.url = url
             self.name = resolvedName
             self.fileExtension = resolvedExt
             self.isDirectory = resourceValues?.isDirectory ?? false
             self.isPackage = resourceValues?.isPackage ?? false
-            self.resourceValues = resourceValues
+            self.source = .fileSystem(resourceValues)
+        }
+
+        init(archiveEntry: ArchiveEntry) {
+            let resolvedExt = (archiveEntry.name as NSString).pathExtension.lowercased()
+            self.name = archiveEntry.name
+            self.fileExtension = resolvedExt
+            self.isDirectory = archiveEntry.isDirectory
+            self.isPackage = false
+            self.source = .archive(archiveEntry)
         }
 
         var isImage: Bool {
@@ -130,22 +142,42 @@ public struct SearchQuery: Sendable {
         }
 
         var fileSize: Int64? {
-            if isDirectory && !isPackage { return nil }
-            let rawSize = resourceValues?.fileSize ?? resourceValues?.totalFileSize
-            return rawSize.map { Int64($0) }
+            switch source {
+            case .fileSystem(let resourceValues):
+                if isDirectory && !isPackage { return nil }
+                let rawSize = resourceValues?.fileSize ?? resourceValues?.totalFileSize
+                return rawSize.map { Int64($0) }
+            case .archive(let entry):
+                return entry.isDirectory ? nil : entry.uncompressedSize
+            }
         }
 
         var modificationDate: Date? {
-            resourceValues?.contentModificationDate
+            switch source {
+            case .fileSystem(let resourceValues):
+                return resourceValues?.contentModificationDate
+            case .archive(let entry):
+                return ArchiveBrowseService.parseModifiedDate(entry.modifiedText)
+            }
         }
 
         var localizedKind: String {
-            resourceValues?.localizedTypeDescription
-                ?? (isDirectory ? "文件夹" : (fileExtension.isEmpty ? "文稿" : "\(fileExtension.uppercased()) 文件"))
+            switch source {
+            case .fileSystem(let resourceValues):
+                return resourceValues?.localizedTypeDescription
+                    ?? (isDirectory ? "文件夹" : (fileExtension.isEmpty ? "文稿" : "\(fileExtension.uppercased()) 文件"))
+            case .archive(let entry):
+                return FileEntry.archiveLocalizedKind(for: entry, fileExtension: fileExtension)
+            }
         }
 
         var tagNames: [String] {
-            resourceValues?.tagNames ?? []
+            switch source {
+            case .fileSystem(let resourceValues):
+                return resourceValues?.tagNames ?? []
+            case .archive:
+                return []
+            }
         }
     }
 
@@ -244,10 +276,10 @@ public struct SearchQuery: Sendable {
         }
     }
 
-    internal func matches(_ candidate: Candidate, now: Date = Date()) -> Bool {
+    internal func matches(_ candidate: Candidate, supplementaryText: String? = nil, now: Date = Date()) -> Bool {
         guard !isEmpty else { return true }
         return evaluationGroups.contains { andTerms in
-            !andTerms.isEmpty && andTerms.allSatisfy { matchesTerm($0, candidate: candidate, now: now) }
+            !andTerms.isEmpty && andTerms.allSatisfy { matchesTerm($0, candidate: candidate, supplementaryText: supplementaryText, now: now) }
         }
     }
 
@@ -297,12 +329,13 @@ public struct SearchQuery: Sendable {
         }
     }
 
-    private func matchesTerm(_ term: Term, candidate: Candidate, now: Date) -> Bool {
+    private func matchesTerm(_ term: Term, candidate: Candidate, supplementaryText: String?, now: Date) -> Bool {
         switch term {
         case .text(let needle, let neg):
             let hit =
                 candidate.name.localizedCaseInsensitiveContains(needle)
                 || candidate.localizedKind.localizedCaseInsensitiveContains(needle)
+                || (supplementaryText?.localizedCaseInsensitiveContains(needle) ?? false)
             return neg ? !hit : hit
 
         case .regex(let pattern, let neg):
@@ -777,19 +810,22 @@ public struct SearchResultPage: Sendable {
     public let totalAvailableCount: Int?
     public let reachedLimit: Bool
     public let reachedDepthLimit: Bool
+    public let contentSnippets: [URL: SearchContentSnippet]
 
     public init(
         entries: [FileEntry],
         isTruncated: Bool = false,
         totalAvailableCount: Int? = nil,
         reachedLimit: Bool = false,
-        reachedDepthLimit: Bool = false
+        reachedDepthLimit: Bool = false,
+        contentSnippets: [URL: SearchContentSnippet] = [:]
     ) {
         self.entries = entries
         self.isTruncated = isTruncated || reachedLimit || reachedDepthLimit
         self.totalAvailableCount = totalAvailableCount
         self.reachedLimit = reachedLimit
         self.reachedDepthLimit = reachedDepthLimit
+        self.contentSnippets = contentSnippets
     }
 }
 
@@ -818,7 +854,30 @@ public enum SearchService {
         now: Date = Date(),
         isCancelled: @Sendable () -> Bool = { false }
     ) -> [FileEntry] {
-        guard !entries.isEmpty, limit > 0, !isCancelled() else { return [] }
+        searchArchiveEntriesInternal(
+            entries,
+            in: archiveURL,
+            internalPath: internalPath,
+            query: query,
+            showHidden: showHidden,
+            limit: limit,
+            now: now,
+            isCancelled: isCancelled
+        ).entries
+    }
+
+    internal static func searchArchiveEntriesInternal(
+        _ entries: [ArchiveEntry],
+        in archiveURL: URL,
+        internalPath: String = "",
+        query: SearchQuery,
+        showHidden: Bool,
+        limit: Int = 400,
+        now: Date = Date(),
+        isCancelled: @Sendable () -> Bool = { false }
+    ) -> (entries: [FileEntry], diagnostics: SearchDiagnostics) {
+        let emptyDiagnostics = SearchDiagnostics(prefetchedKeys: [], visitedItemCount: 0, hydratedEntryCount: 0)
+        guard !entries.isEmpty, limit > 0, !isCancelled() else { return ([], emptyDiagnostics) }
         let trimmedPrefix = internalPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let normalizedPrefix: String
         if trimmedPrefix.isEmpty {
@@ -826,15 +885,20 @@ public enum SearchService {
         } else if let sanitized = ArchiveBrowseService.sanitizeRelativePath(trimmedPrefix) {
             normalizedPrefix = sanitized
         } else {
-            return []
+            return ([], emptyDiagnostics)
         }
         let subdirPrefix = normalizedPrefix.isEmpty ? "" : "\(normalizedPrefix)/"
         let stdArchive = archiveURL.standardizedFileURL
+        let isQueryEmpty = query.isEmpty
+        var visitedItemCount = 0
+        var hydratedEntryCount = 0
         var results: [FileEntry] = []
         results.reserveCapacity(min(entries.count, limit))
 
         for entry in entries {
-            if isCancelled() { return [] }
+            if isCancelled() {
+                return ([], SearchDiagnostics(prefetchedKeys: [], visitedItemCount: visitedItemCount, hydratedEntryCount: hydratedEntryCount))
+            }
             guard !entry.path.isEmpty else { continue }
 
             let relativePath: String
@@ -851,15 +915,30 @@ public enum SearchService {
                 if isHiddenInSubtree { continue }
             }
 
-            let fileEntry = FileEntry.fromArchiveEntry(entry, in: stdArchive)
-            if query.matches(fileEntry, supplementaryText: entry.path, now: now) {
-                results.append(fileEntry)
+            visitedItemCount += 1
+
+            let matched: Bool
+            if isQueryEmpty {
+                matched = true
+            } else {
+                let candidate = SearchQuery.Candidate(archiveEntry: entry)
+                matched = query.matches(candidate, supplementaryText: entry.path, now: now)
+            }
+
+            if matched {
+                results.append(FileEntry.fromArchiveEntry(entry, in: stdArchive))
+                hydratedEntryCount += 1
                 if results.count >= limit {
                     break
                 }
             }
         }
-        return results
+        let diagnostics = SearchDiagnostics(
+            prefetchedKeys: [],
+            visitedItemCount: visitedItemCount,
+            hydratedEntryCount: hydratedEntryCount
+        )
+        return (results, diagnostics)
     }
 
     /// Cancellable recursive folder search supporting full SearchQuery syntax.
@@ -1098,6 +1177,26 @@ public enum SearchService {
         }
     }
 
+    /// Returns protocol-aware bounded worker limits for concurrent remote directory traversal.
+    public static func defaultRemoteSearchConcurrency(for kind: ServerProtocolKind) -> Int {
+        switch kind {
+        case .webdav:
+            return 4
+        case .sftp:
+            return 3
+        case .ftp:
+            return 2
+        case .ssh, .smb:
+            return 1
+        }
+    }
+
+    private struct RemoteListingTaskResult: Sendable {
+        let dirPath: String
+        let depth: Int
+        let listing: Result<[FileEntry], FileOpError>
+    }
+
     /// 可取消的远程 SFTP / WebDAV 递归目录搜索，完整支持 `SearchQuery` 结构化语法。
     public static func searchRemoteDirectory(
         config: ServerConnectionConfig,
@@ -1107,8 +1206,9 @@ public enum SearchService {
         tailscaleRoute: TailscaleDialRoute? = nil,
         maxDepth: Int = 4,
         limit: Int = 300,
+        maxConcurrency: Int? = nil,
         isCancelled: @Sendable @escaping () -> Bool,
-        listDirectory: RemoteDirectoryLister = defaultRemoteDirectoryLister
+        listDirectory: @escaping RemoteDirectoryLister = defaultRemoteDirectoryLister
     ) async -> Result<[FileEntry], FileOpError> {
         let res = await searchRemoteDirectoryPage(
             config: config,
@@ -1118,6 +1218,7 @@ public enum SearchService {
             tailscaleRoute: tailscaleRoute,
             maxDepth: maxDepth,
             limit: limit,
+            maxConcurrency: maxConcurrency,
             isCancelled: isCancelled,
             listDirectory: listDirectory
         )
@@ -1133,62 +1234,163 @@ public enum SearchService {
         tailscaleRoute: TailscaleDialRoute? = nil,
         maxDepth: Int = 4,
         limit: Int = 300,
+        maxConcurrency: Int? = nil,
         isCancelled: @Sendable @escaping () -> Bool,
-        listDirectory: RemoteDirectoryLister = defaultRemoteDirectoryLister
+        listDirectory: @escaping RemoteDirectoryLister = defaultRemoteDirectoryLister
     ) async -> Result<SearchResultPage, FileOpError> {
         let normalizedRoot = normalizeRemotePath(rootPath)
+        let workerLimit = max(1, maxConcurrency ?? defaultRemoteSearchConcurrency(for: config.kind))
         var results: [FileEntry] = []
         var visitedPaths = Set<String>([normalizedRoot])
-        var queue: [(path: String, depth: Int)] = [(normalizedRoot, 0)]
+        var queue: [(path: String, depth: Int)] = []
+        var headIndex = 0
         let searchNow = Date()
         var firstError: FileOpError?
         var succeededAtLeastOnce = false
         var reachedLimit = false
         var reachedDepthLimit = false
 
-        while !queue.isEmpty {
-            if isCancelled() || Task.isCancelled {
-                break
+        func processEntries(_ entries: [FileEntry], dirPath: String, depth: Int) {
+            for entry in entries {
+                if isCancelled() || Task.isCancelled {
+                    break
+                }
+                if results.count >= limit {
+                    reachedLimit = true
+                    break
+                }
+                if query.matches(entry, now: searchNow) {
+                    results.append(entry)
+                }
+                if entry.isDirectory && !entry.isPackage {
+                    let childPath = remotePathForEntry(entry, parentPath: dirPath)
+                    if depth < maxDepth {
+                        if visitedPaths.insert(childPath).inserted {
+                            queue.append((childPath, depth + 1))
+                        }
+                    } else if !visitedPaths.contains(childPath) {
+                        reachedDepthLimit = true
+                    }
+                }
             }
-            if results.count >= limit {
-                reachedLimit = true
-                break
-            }
-            let (dirPath, depth) = queue.removeFirst()
-            let listing = await listDirectory(config, dirPath, password, tailscaleRoute)
-            if isCancelled() || Task.isCancelled {
-                break
-            }
+        }
 
-            switch listing {
+        if isCancelled() || Task.isCancelled {
+            return .success(
+                SearchResultPage(
+                    entries: results,
+                    isTruncated: false,
+                    totalAvailableCount: nil,
+                    reachedLimit: false,
+                    reachedDepthLimit: false
+                )
+            )
+        }
+        if results.count >= limit {
+            return .success(
+                SearchResultPage(
+                    entries: results,
+                    isTruncated: true,
+                    totalAvailableCount: nil,
+                    reachedLimit: true,
+                    reachedDepthLimit: false
+                )
+            )
+        }
+
+        // List depth 0 first so root errors fail immediately and SFTP ControlMaster warms up before fan-out.
+        let rootListing = await listDirectory(config, normalizedRoot, password, tailscaleRoute)
+        if !isCancelled() && !Task.isCancelled {
+            switch rootListing {
             case .failure(let err):
-                if firstError == nil {
-                    firstError = err
-                }
-                if !succeededAtLeastOnce && depth == 0 {
-                    return .failure(err)
-                }
+                return .failure(err)
             case .success(let entries):
                 succeededAtLeastOnce = true
-                for entry in entries {
-                    if isCancelled() || Task.isCancelled {
-                        break
-                    }
-                    if results.count >= limit {
-                        reachedLimit = true
-                        break
-                    }
-                    if query.matches(entry, now: searchNow) {
-                        results.append(entry)
-                    }
-                    if entry.isDirectory && !entry.isPackage {
-                        let childPath = remotePathForEntry(entry, parentPath: dirPath)
-                        if depth < maxDepth {
-                            if visitedPaths.insert(childPath).inserted {
-                                queue.append((childPath, depth + 1))
+                processEntries(entries, dirPath: normalizedRoot, depth: 0)
+            }
+        }
+
+        if !reachedLimit && headIndex < queue.count && !isCancelled() && !Task.isCancelled {
+            if results.count >= limit {
+                reachedLimit = true
+            } else {
+                await withTaskGroup(of: RemoteListingTaskResult.self) { group in
+                    var inFlight = 0
+
+                    while true {
+                        while inFlight < workerLimit,
+                            headIndex < queue.count,
+                            !reachedLimit,
+                            results.count < limit,
+                            !isCancelled(),
+                            !Task.isCancelled
+                        {
+                            let next = queue[headIndex]
+                            headIndex += 1
+                            if headIndex >= 256 && headIndex * 2 >= queue.count {
+                                queue.removeFirst(headIndex)
+                                headIndex = 0
                             }
-                        } else if !visitedPaths.contains(childPath) {
-                            reachedDepthLimit = true
+                            inFlight += 1
+                            group.addTask {
+                                if isCancelled() || Task.isCancelled {
+                                    return RemoteListingTaskResult(
+                                        dirPath: next.path,
+                                        depth: next.depth,
+                                        listing: .success([])
+                                    )
+                                }
+                                let listing = await listDirectory(config, next.path, password, tailscaleRoute)
+                                return RemoteListingTaskResult(
+                                    dirPath: next.path,
+                                    depth: next.depth,
+                                    listing: listing
+                                )
+                            }
+                        }
+
+                        guard let taskResult = await group.next() else {
+                            break
+                        }
+                        inFlight -= 1
+
+                        if isCancelled() || Task.isCancelled {
+                            group.cancelAll()
+                            break
+                        }
+
+                        if results.count >= limit {
+                            reachedLimit = true
+                            group.cancelAll()
+                            break
+                        }
+
+                        switch taskResult.listing {
+                        case .failure(let err):
+                            if firstError == nil {
+                                firstError = err
+                            }
+                        case .success(let entries):
+                            succeededAtLeastOnce = true
+                            processEntries(entries, dirPath: taskResult.dirPath, depth: taskResult.depth)
+                        }
+
+                        if isCancelled() || Task.isCancelled {
+                            group.cancelAll()
+                            break
+                        }
+
+                        if reachedLimit {
+                            group.cancelAll()
+                            break
+                        }
+
+                        if results.count >= limit {
+                            if headIndex < queue.count || inFlight > 0 {
+                                reachedLimit = true
+                            }
+                            group.cancelAll()
+                            break
                         }
                     }
                 }
@@ -1234,11 +1436,13 @@ public final class SpotlightSearchSession {
 
     nonisolated(unsafe) private var metadataQuery: NSMetadataQuery?
     nonisolated(unsafe) private var observer: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var activeHydrationCancellation: CancellationToken?
     private var activeToken = UUID()
 
     public init() {}
 
     deinit {
+        activeHydrationCancellation?.cancel()
         if let observer {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -1253,6 +1457,8 @@ public final class SpotlightSearchSession {
 
     public func stop() {
         activeToken = UUID()
+        activeHydrationCancellation?.cancel()
+        activeHydrationCancellation = nil
         if let observer {
             NotificationCenter.default.removeObserver(observer)
             self.observer = nil
@@ -1380,18 +1586,44 @@ public final class SpotlightSearchSession {
                     }
                 }
                 self.stop()
+                let hydrationCancel = CancellationToken()
+                self.activeHydrationCancellation = hydrationCancel
                 let capturedPaths = paths
+                let snippetTerms: [String] =
+                    matchContent
+                    ? SearchContentSnippetExtractor.positiveTextTerms(from: searchQuery ?? SearchQuery(rawQuery: queryText))
+                    : []
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    if hydrationCancel.isCancelled { return }
                     let keys = Set(FileService.standardResourceKeys)
-                    let entries = capturedPaths.map { FileService.makeEntry(for: URL(fileURLWithPath: $0), keys: keys) }
+                    var entries: [FileEntry] = []
+                    entries.reserveCapacity(capturedPaths.count)
+                    for path in capturedPaths {
+                        if hydrationCancel.isCancelled { return }
+                        entries.append(FileService.makeEntry(for: URL(fileURLWithPath: path), keys: keys))
+                    }
+                    let snippets: [URL: SearchContentSnippet]
+                    if !snippetTerms.isEmpty && !hydrationCancel.isCancelled {
+                        snippets = SearchContentSnippetExtractor.extractSnippets(
+                            for: entries,
+                            terms: snippetTerms,
+                            maxEntries: SearchContentSnippetExtractor.defaultBatchLimit,
+                            isCancelled: { hydrationCancel.isCancelled }
+                        )
+                    } else {
+                        snippets = [:]
+                    }
+                    if hydrationCancel.isCancelled { return }
                     let page = SearchResultPage(
                         entries: entries,
                         isTruncated: reachedLimit,
                         totalAvailableCount: totalCount,
                         reachedLimit: reachedLimit,
-                        reachedDepthLimit: false
+                        reachedDepthLimit: false,
+                        contentSnippets: snippets
                     )
                     DispatchQueue.main.async {
+                        guard !hydrationCancel.isCancelled else { return }
                         onComplete(page)
                         _ = self
                     }

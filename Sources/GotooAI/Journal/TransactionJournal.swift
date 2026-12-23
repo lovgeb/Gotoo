@@ -11,9 +11,16 @@ public final class TransactionJournal: @unchecked Sendable {
 
     private let db: SQLiteDatabase
     private let rollbackLock = NSLock()
+    private let trashItemHandler: @Sendable (URL) throws -> Void
 
-    public init(database: SQLiteDatabase) {
+    public init(
+        database: SQLiteDatabase,
+        trashItemHandler: @escaping @Sendable (URL) throws -> Void = { url in
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        }
+    ) {
         self.db = database
+        self.trashItemHandler = trashItemHandler
     }
 
     @discardableResult
@@ -310,7 +317,7 @@ public final class TransactionJournal: @unchecked Sendable {
                 }
                 do {
                     if srcExists && op.prevMetadataJSON == "replaced_by_overwrite" {
-                        try fm.trashItem(at: srcURL, resultingItemURL: nil)
+                        try trashItemHandler(srcURL)
                     } else {
                         try fm.createDirectory(at: srcURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                     }

@@ -903,7 +903,7 @@ struct GotooTests {
         // Poll up to 3s until all 4 finish cleanly
         for _ in 0..<60 {
             if q.activeCount == 0 { break }
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
         #expect(q.activeCount == 0)
         #expect(q.tasks.count == 4)
@@ -3258,8 +3258,8 @@ struct GotooTests {
     }
 
     @MainActor
-    @Test("FileColumnsView omits inline preview card, expands >960pt for ultra-long filenames, and scrolls horizontally")
-    func columnsViewOmitsInlinePreviewAndScrollsHorizontally() throws {
+    @Test("FileColumnsView appends inline preview column for single file, expands >960pt for ultra-long filenames, and scrolls horizontally")
+    func columnsViewAppendsInlinePreviewAndScrollsHorizontally() throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -3270,6 +3270,7 @@ struct GotooTests {
         try Data("pdf".utf8).write(to: fileURL)
 
         let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        colView.disableLiveQuickLookView = true
         let entries = FileService.loadEntries(at: dir)
         colView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
         colView.layoutSubtreeIfNeeded()
@@ -3279,11 +3280,13 @@ struct GotooTests {
         #expect((colView.columnWidths.first ?? 0) >= textW + 40)
         #expect(colView.horizontalContentWidth > colView.frame.width)
 
-        // 选中普通文件后不再插入内置预览卡片
+        // 选中普通文件后在末列追加内联预览卡片
         colView.selectURLs([fileURL])
         colView.layoutSubtreeIfNeeded()
-        #expect(colView.displayedColumnContainerSubviewCount == 1)
+        #expect(colView.isPreviewColumnVisible == true)
+        #expect(colView.displayedColumnContainerSubviewCount == 2)
         #expect(colView.selectedEntries.first?.name == ultraLongName)
+        #expect(colView.previewColumnForTesting?.displayedFilenameForTesting == ultraLongName)
 
         // 验证可自由横向左右滚动及边界夹紧
         colView.scrollHorizontally(to: 240)
@@ -4005,7 +4008,7 @@ struct GotooTests {
             if snap.text.contains(dir.lastPathComponent) && snap.exited {
                 break
             }
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
 
         let finalOutput = capture.snapshot().text
@@ -4332,7 +4335,9 @@ struct GotooTests {
         grid.toggleMaximize(paneID: tab2T1B.panes[2].id)
         grid.sync(tab: tab2T1B, alwaysShowHeaders: false, hasSidebar: true, hasPreview: true)
         grid.layoutSubtreeIfNeeded()
-        let maximizedContentSubviews = grid.subviews.filter { $0 !== grid.dockOverlayViewForTesting }
+        let maximizedContentSubviews = grid.subviews.filter {
+            $0 !== grid.dockOverlayViewForTesting && $0 !== grid.dualPaneHintFooterForTesting
+        }
         #expect(maximizedContentSubviews.count == 1)
         #expect((maximizedContentSubviews.first as? PaneView)?.paneID == tab2T1B.panes[2].id)
 
@@ -6464,10 +6469,12 @@ struct GotooTests {
         #expect(multiTitles.contains(openWithTitle))
         #expect(multiTitles.contains(GotooL10n.text("contextMenu.batchRename", defaultValue: "Batch Rename…")))
         #expect(multiTitles.contains(String(format: GotooL10n.text("contextMenu.showMultipleInfo", defaultValue: "Get Info (%lld Items)"), Int64(2))))
+        #expect(multiTitles.contains(GotooL10n.text("contextMenu.share", defaultValue: "Share…")))
+        #expect(multiTitles.contains(GotooL10n.text("contextMenu.quickActions", defaultValue: "Quick Actions")))
         if let moreSub = multiMenu.items.first(where: { $0.title == moreActionsTitle })?.submenu {
             let moreTitles = moreSub.items.map(\.title)
             #expect(moreTitles.contains(GotooL10n.text("contextMenu.copyTo", defaultValue: "Copy To…")))
-            #expect(moreTitles.contains(GotooL10n.text("contextMenu.share", defaultValue: "Share…")))
+            #expect(!moreTitles.contains(GotooL10n.text("contextMenu.share", defaultValue: "Share…")))
         } else {
             Issue.record("Expected More Actions submenu for multi-file selection")
         }
@@ -6706,7 +6713,7 @@ struct GotooTests {
         let singleMenu = menuBuilder.buildMenu(for: [fileEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
         assertCleanSeparators(singleMenu)
         let singleNonSep = singleMenu.items.filter { !$0.isSeparatorItem }
-        #expect(singleNonSep.count <= 14)
+        #expect(singleNonSep.count <= 16)
 
         let openTitle = GotooL10n.text("contextMenu.open", defaultValue: "Open")
         let quickLookTitle = GotooL10n.text("contextMenu.quickLook", defaultValue: "Quick Look")
@@ -8861,7 +8868,7 @@ struct GotooTests {
 
         let deadline = Date().addingTimeInterval(2.0)
         while state.stashEntries.isEmpty && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
 
         #expect(state.stashEntries.contains(where: { $0.url.standardizedFileURL.path == downloaded.standardizedFileURL.path }))
@@ -10136,13 +10143,13 @@ struct GotooTests {
 
         ctrl.handleBubbleHoverChanged(true)
         #expect(ctrl.isPointerInsideBubble == true)
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await Task.sleep(for: .milliseconds(100))
         #expect(ctrl.isVisible == true)
 
         // 2. Exiting bubble after exiting anchor hides after grace period
         ctrl.handleBubbleHoverChanged(false)
         #expect(ctrl.isPointerInsideBubble == false)
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await Task.sleep(for: .milliseconds(250))
         #expect(ctrl.isVisible == false)
 
         // 3. Plain Escape consumes event only when tooltip is visible
@@ -10362,6 +10369,37 @@ struct GotooTests {
         let encoded = try JSONEncoder().encode(custom)
         let decoded = try JSONDecoder().decode(UserSettings.self, from: encoded)
         #expect(decoded.textScale == 1.75)
+    }
+
+    @Test("UserSettings decodes, clamps, sanitizes, and persists upload and download bandwidth limits")
+    func userSettingsBandwidthLimitDecodingAndSanitization() throws {
+        let legacy = try JSONDecoder().decode(UserSettings.self, from: Data("{}".utf8))
+        #expect(legacy.uploadBandwidthLimitKBps == 0)
+        #expect(legacy.downloadBandwidthLimitKBps == 0)
+
+        let negativeJSON = #"{"uploadBandwidthLimitKBps": -128, "downloadBandwidthLimitKBps": -1}"#
+        let clamped = try JSONDecoder().decode(UserSettings.self, from: Data(negativeJSON.utf8))
+        #expect(clamped.uploadBandwidthLimitKBps == 0)
+        #expect(clamped.downloadBandwidthLimitKBps == 0)
+
+        var custom = UserSettings()
+        custom.uploadBandwidthLimitKBps = 512
+        custom.downloadBandwidthLimitKBps = 2048
+        let encoded = try JSONEncoder().encode(custom)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: encoded)
+        #expect(decoded.uploadBandwidthLimitKBps == 512)
+        #expect(decoded.downloadBandwidthLimitKBps == 2048)
+
+        var imported = UserSettings()
+        imported.uploadBandwidthLimitKBps = -40
+        imported.downloadBandwidthLimitKBps = -99
+        let sanitizedNegative = SettingsStore.sanitizeImportedSettings(imported)
+        #expect(sanitizedNegative.uploadBandwidthLimitKBps == 0)
+        #expect(sanitizedNegative.downloadBandwidthLimitKBps == 0)
+
+        let sanitizedPositive = SettingsStore.sanitizeImportedSettings(custom)
+        #expect(sanitizedPositive.uploadBandwidthLimitKBps == 512)
+        #expect(sanitizedPositive.downloadBandwidthLimitKBps == 2048)
     }
 
     @MainActor
@@ -11417,7 +11455,7 @@ struct GotooTests {
         AppState.shared.addTab(url: dir)
 
         controller.aiIntentPlannerOverrideForTesting = { intent, _, _ in
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(for: .milliseconds(300))
             return AIActionPlan(
                 origin: .intentOmnibar,
                 title: intent,
@@ -11434,7 +11472,7 @@ struct GotooTests {
         #expect(controller.isAIIntentRunning == false)
 
         // Wait past the cancelled task's sleep to verify no stale Ghost-Diff window opens
-        try await Task.sleep(nanoseconds: 400_000_000)
+        try await Task.sleep(for: .milliseconds(400))
         #expect(controller.activeGhostDiffWindowForTesting == nil)
     }
 
@@ -12249,5 +12287,169 @@ struct GotooTests {
         #expect(uniformTable.rowHeight == 38)
         #expect(spy.lastQueriedHeights[0] == 24)
         #expect(spy.lastQueriedHeights[1] == 44)
+    }
+
+    @MainActor
+    @Test("F5/F6 dual-pane shortcuts register conflict-free, parse in tooltips, bind menus, and gate keyDown interception")
+    func dualPaneF5F6ShortcutsMenusTooltipsAndInterceptGating() throws {
+        let prevPreset = AppState.shared.settings.shortcutPreset
+        let prevCustom = AppState.shared.settings.customShortcuts
+        defer {
+            AppState.shared.updateSettings {
+                $0.shortcutPreset = prevPreset
+                $0.customShortcuts = prevCustom
+            }
+        }
+        AppState.shared.updateSettings {
+            $0.shortcutPreset = .gotooDefault
+            $0.customShortcuts.removeAll()
+        }
+
+        // 1. Default F5/F6 bindings and conflict freedom across all presets
+        let copyBinding = ShortcutRegistry.defaultBinding(for: .copyToOtherPane)
+        let moveBinding = ShortcutRegistry.defaultBinding(for: .moveToOtherPane)
+        #expect(copyBinding == KeyBinding(key: "\u{F708}", modifiers: []))
+        #expect(moveBinding == KeyBinding(key: "\u{F709}", modifiers: []))
+        #expect(copyBinding.displayString == "F5")
+        #expect(moveBinding.displayString == "F6")
+
+        for preset in ShortcutPreset.allCases {
+            #expect(
+                ShortcutRegistry.findConflict(
+                    for: ShortcutRegistry.defaultBinding(for: .copyToOtherPane, preset: preset),
+                    excluding: .copyToOtherPane,
+                    preset: preset,
+                    custom: [:]
+                ) == nil
+            )
+            #expect(
+                ShortcutRegistry.findConflict(
+                    for: ShortcutRegistry.defaultBinding(for: .moveToOtherPane, preset: preset),
+                    excluding: .moveToOtherPane,
+                    preset: preset,
+                    custom: [:]
+                ) == nil
+            )
+        }
+
+        // 2. Tooltip parsing for F1-F12, ⇥, and non-shortcut false-positive safety
+        let f5Parsed = GotooTooltipController.parseTooltipLine("Copy to Other Pane (F5)")
+        #expect(f5Parsed.label == "Copy to Other Pane" && f5Parsed.shortcut == "F5")
+        let f6Parsed = GotooTooltipController.parseTooltipLine("Move to Other Pane (F6)")
+        #expect(f6Parsed.label == "Move to Other Pane" && f6Parsed.shortcut == "F6")
+        let f12Parsed = GotooTooltipController.parseTooltipLine("Inspect (F12)")
+        #expect(f12Parsed.label == "Inspect" && f12Parsed.shortcut == "F12")
+        let tabParsed = GotooTooltipController.parseTooltipLine("Switch Active Pane (⌃⇥)")
+        #expect(tabParsed.label == "Switch Active Pane" && tabParsed.shortcut == "⌃⇥")
+        let spaceF5 = GotooTooltipController.parseTooltipLine("Copy to Other Pane F5")
+        #expect(spaceF5.label == "Copy to Other Pane" && spaceF5.shortcut == "F5")
+        let nonShortcutUTF16 = GotooTooltipController.parseTooltipLine("Export (UTF16)")
+        #expect(nonShortcutUTF16.label == "Export (UTF16)" && nonShortcutUTF16.shortcut == nil)
+
+        // 3. View menu and FileContextMenu expose live F5/F6 key equivalents
+        let delegate = AppDelegate()
+        let mainMenu = delegate.buildMainMenuForTesting()
+        func findMenuItem(in menu: NSMenu, keyEquivalent: String) -> NSMenuItem? {
+            for item in menu.items {
+                if item.keyEquivalent == keyEquivalent && item.keyEquivalentModifierMask.isEmpty {
+                    return item
+                }
+                if let sub = item.submenu, let found = findMenuItem(in: sub, keyEquivalent: keyEquivalent) {
+                    return found
+                }
+            }
+            return nil
+        }
+        let viewCopyItem = findMenuItem(in: mainMenu, keyEquivalent: "\u{F708}")
+        let viewMoveItem = findMenuItem(in: mainMenu, keyEquivalent: "\u{F709}")
+        #expect(viewCopyItem?.title == GotooL10n.text("menu.view.copyToOtherPane", defaultValue: "Copy to Other Pane"))
+        #expect(viewMoveItem?.title == GotooL10n.text("menu.view.moveToOtherPane", defaultValue: "Move to Other Pane"))
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent("sample.txt")
+        try Data("hello".utf8).write(to: fileURL)
+        let entry = FileService.makeEntry(for: fileURL)
+
+        let ctxMenu = FileContextMenu().buildMenu(for: [entry], directory: dir, hasClipboard: false, hasOtherPane: true)
+        let moreTitle = GotooL10n.text("contextMenu.moreActions", defaultValue: "More Actions")
+        let moreSub = try #require(ctxMenu.items.first { $0.title == moreTitle }?.submenu)
+        let ctxCopy = moreSub.items.first { $0.title == GotooL10n.text("contextMenu.copyToOtherPane", defaultValue: "Copy to Other Pane") }
+        let ctxMove = moreSub.items.first { $0.title == GotooL10n.text("contextMenu.moveToOtherPane", defaultValue: "Move to Other Pane") }
+        #expect(ctxCopy?.keyEquivalent == "\u{F708}" && ctxCopy?.keyEquivalentModifierMask.isEmpty == true)
+        #expect(ctxMove?.keyEquivalent == "\u{F709}" && ctxMove?.keyEquivalentModifierMask.isEmpty == true)
+
+        // 4. handleWindowKeyDownIntercept gating across single-pane, dual-pane, maximized, text input, and terminal focus
+        let f5Event = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.function],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{F708}",
+                charactersIgnoringModifiers: "\u{F708}",
+                isARepeat: false,
+                keyCode: 96
+            )
+        )
+        let f6Event = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.function],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{F709}",
+                charactersIgnoringModifiers: "\u{F709}",
+                isARepeat: false,
+                keyCode: 97
+            )
+        )
+
+        let controller = MainWindowController()
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+
+        // Single-pane: F5/F6 ignored and footer hidden
+        controller.setPaneLayout(.single)
+        #expect(controller.workspaceGrid.dualPaneHintFooterForTesting.isHidden == true)
+        #expect(controller.handleWindowKeyDownIntercept(f5Event) == false)
+        #expect(controller.handleWindowKeyDownIntercept(f6Event) == false)
+
+        // Dual-pane: footer visible and F5/F6 intercepted
+        controller.setPaneLayout(.vertical)
+        #expect(controller.workspaceGrid.dualPaneHintFooterForTesting.isHidden == false)
+        #expect(controller.handleWindowKeyDownIntercept(f5Event) == true)
+        #expect(controller.handleWindowKeyDownIntercept(f6Event) == true)
+
+        // Maximized pane: footer hidden and F5/F6 ignored
+        controller.toggleMaximizeActivePane()
+        #expect(controller.workspaceGrid.dualPaneHintFooterForTesting.isHidden == true)
+        #expect(controller.handleWindowKeyDownIntercept(f5Event) == false)
+        #expect(controller.handleWindowKeyDownIntercept(f6Event) == false)
+        controller.toggleMaximizeActivePane()
+        #expect(controller.workspaceGrid.dualPaneHintFooterForTesting.isHidden == false)
+
+        // Text field / inline editor focus: F5/F6 ignored
+        let textField = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
+        controller.window?.contentView?.addSubview(textField)
+        defer { textField.removeFromSuperview() }
+        controller.window?.makeFirstResponder(textField)
+        #expect(controller.handleWindowKeyDownIntercept(f5Event) == false)
+        #expect(controller.handleWindowKeyDownIntercept(f6Event) == false)
+
+        // Embedded terminal focus: F5/F6 ignored
+        controller.toggleRightTerminal()
+        if !controller.isRightTerminalVisibleForTesting {
+            controller.toggleRightTerminal()
+        }
+        controller.terminalPanel.focusTerminal()
+        #expect(controller.handleWindowKeyDownIntercept(f5Event) == false)
+        #expect(controller.handleWindowKeyDownIntercept(f6Event) == false)
     }
 }

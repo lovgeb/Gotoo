@@ -241,7 +241,7 @@ struct FTPBatchTransferTests {
         )
     }
 
-    @Test("FTPBatchProgressAggregator emits monotonic byte progress across concurrent workers")
+    @Test("BatchTransferProgressAggregator emits monotonic byte progress across concurrent workers")
     func batchProgressAggregatorMonotonicity() {
         final class SamplesBox: @unchecked Sendable {
             private let lock = NSLock()
@@ -254,7 +254,7 @@ struct FTPBatchTransferTests {
             }
         }
         let samplesBox = SamplesBox()
-        let aggregator = FTPBatchProgressAggregator(itemSizes: [100, 200, 300]) { ratio, done, total in
+        let aggregator = BatchTransferProgressAggregator(itemSizes: [100, 200, 300]) { ratio, done, total in
             samplesBox.append((ratio, done, total))
         }
 
@@ -276,6 +276,166 @@ struct FTPBatchTransferTests {
         #expect(snapshot.last?.done == 600)
         #expect(snapshot.last?.total == 600)
         #expect(snapshot.last?.ratio == 1.0)
+    }
+
+    @Test("BatchTransferProgressAggregator tracks zero-byte completion idempotently")
+    func batchProgressAggregatorZeroByteIdempotency() {
+        final class SamplesBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [(ratio: Double, done: Int64, total: Int64)] = []
+            func append(_ item: (ratio: Double, done: Int64, total: Int64)) {
+                lock.withLock { items.append(item) }
+            }
+            func snapshot() -> [(ratio: Double, done: Int64, total: Int64)] {
+                lock.withLock { items }
+            }
+        }
+        let samplesBox = SamplesBox()
+        let aggregator = BatchTransferProgressAggregator(itemSizes: [0, 0, 0]) { ratio, done, total in
+            samplesBox.append((ratio, done, total))
+        }
+
+        aggregator.markCompleted(index: 0)
+        aggregator.markCompleted(index: 0)
+        aggregator.markCompleted(index: 0)
+        let afterDuplicates = samplesBox.snapshot()
+        #expect(afterDuplicates.count == 1)
+        #expect(abs((afterDuplicates.last?.ratio ?? 0) - (1.0 / 3.0)) < 0.0001)
+        #expect(afterDuplicates.last?.done == 0)
+        #expect(afterDuplicates.last?.total == 0)
+
+        aggregator.markCompleted(index: 1)
+        aggregator.markCompleted(index: 1)
+        let afterSecond = samplesBox.snapshot()
+        #expect(afterSecond.count == 2)
+        #expect(abs((afterSecond.last?.ratio ?? 0) - (2.0 / 3.0)) < 0.0001)
+
+        aggregator.markCompleted(index: 2)
+        let afterThird = samplesBox.snapshot()
+        #expect(afterThird.count == 3)
+        #expect(afterThird.last?.ratio == 0.99)
+
+        aggregator.finishAll()
+        let finalSnapshot = samplesBox.snapshot()
+        #expect(finalSnapshot.count == 4)
+        #expect(finalSnapshot.last?.ratio == 1.0)
+        #expect(finalSnapshot.last?.done == 0)
+        #expect(finalSnapshot.last?.total == 0)
+    }
+
+    @Test("ActiveTransferRegistry with retainOnPause false drops handles on pause and preserves hook order")
+    func activeTransferRegistryDropOnPausePolicy() {
+        final class EventLog: @unchecked Sendable {
+            private let lock = NSLock()
+            private var events: [String] = []
+            func record(_ event: String) {
+                lock.withLock { events.append(event) }
+            }
+            func snapshot() -> [String] {
+                lock.withLock { events }
+            }
+        }
+
+        let log = EventLog()
+        let registry = ActiveTransferRegistry<Int, String>(
+            retainOnPause: false,
+            onCancel: { log.record("cancel:\($0)") },
+            onPause: { log.record("pause:\($0)") }
+        )
+
+        let taskItem = TaskQueue.TaskItem(kind: .upload, title: "FTP Batch", destination: URL(fileURLWithPath: "/tmp"))
+        taskItem.cancelHook = { log.record("prevCancel") }
+        taskItem.pauseHook = { log.record("prevPause") }
+        taskItem.resumeHook = { log.record("prevResume") }
+        registry.bind(to: taskItem)
+
+        registry.register("p1", key: 1)
+        registry.register("p2", key: 2)
+        registry.unregister(key: 2)
+
+        // Pause terminates active handle p1 and drops it; registry runs before previous hook
+        taskItem.pauseHook?()
+        #expect(log.snapshot() == ["pause:p1", "prevPause"])
+
+        // Registering while paused triggers onPause immediately without retaining
+        registry.register("p3", key: 3)
+        #expect(log.snapshot() == ["pause:p1", "prevPause", "pause:p3"])
+
+        // Resume clears paused state and chains to previous hook
+        taskItem.resumeHook?()
+        #expect(log.snapshot() == ["pause:p1", "prevPause", "pause:p3", "prevResume"])
+
+        // New handle after resume is stored normally and cancelled on cancelHook
+        registry.register("p4", key: 4)
+        taskItem.cancelHook?()
+        #expect(log.snapshot() == ["pause:p1", "prevPause", "pause:p3", "prevResume", "cancel:p4", "prevCancel"])
+
+        // Once cancelled, pause/resume are no-ops and new registrations cancel immediately
+        registry.pauseAll()
+        registry.resumeAll()
+        registry.register("p5", key: 5)
+        #expect(log.snapshot() == ["pause:p1", "prevPause", "pause:p3", "prevResume", "cancel:p4", "prevCancel", "cancel:p5"])
+    }
+
+    @Test("ActiveTransferRegistry with retainOnPause true suspends, retains, and resumes active handles")
+    func activeTransferRegistryRetainOnPausePolicy() {
+        final class EventLog: @unchecked Sendable {
+            private let lock = NSLock()
+            private var events: [String] = []
+            func record(_ event: String) {
+                lock.withLock { events.append(event) }
+            }
+            func snapshot() -> [String] {
+                lock.withLock { events }
+            }
+        }
+
+        let log = EventLog()
+        let registry = ActiveTransferRegistry<Int, String>(
+            retainOnPause: true,
+            onCancel: { log.record("cancel:\($0)") },
+            onPause: { log.record("pause:\($0)") },
+            onResume: { log.record("resume:\($0)") }
+        )
+
+        let taskItem = TaskQueue.TaskItem(kind: .upload, title: "WebDAV Batch", destination: URL(fileURLWithPath: "/tmp"))
+        taskItem.cancelHook = { log.record("prevCancel") }
+        taskItem.pauseHook = { log.record("prevPause") }
+        taskItem.resumeHook = { log.record("prevResume") }
+        registry.bind(to: taskItem)
+
+        registry.register("t1", key: 1)
+
+        // Pause suspends t1 and retains it; registry action runs before previous hook
+        taskItem.pauseHook?()
+        #expect(log.snapshot() == ["pause:t1", "prevPause"])
+
+        // Registering while paused suspends t2 immediately and retains it for resume
+        registry.register("t2", key: 2)
+        #expect(log.snapshot() == ["pause:t1", "prevPause", "pause:t2"])
+
+        // Resume resumes both retained handles before running previous hook
+        let beforeResumeCount = log.snapshot().count
+        taskItem.resumeHook?()
+        let resumeEvents = Array(log.snapshot().dropFirst(beforeResumeCount))
+        #expect(resumeEvents.count == 3)
+        #expect(Set(resumeEvents.prefix(2)) == Set(["resume:t1", "resume:t2"]))
+        #expect(resumeEvents.last == "prevResume")
+
+        // Unregistering t1 leaves only t2 to cancel
+        registry.unregister(key: 1)
+        let beforeCancelCount = log.snapshot().count
+        taskItem.cancelHook?()
+        #expect(Array(log.snapshot().dropFirst(beforeCancelCount)) == ["cancel:t2", "prevCancel"])
+
+        // Once cancelled, pause/resume are no-ops and new registrations cancel immediately
+        let afterCancelCount = log.snapshot().count
+        registry.pauseAll()
+        registry.resumeAll()
+        #expect(log.snapshot().count == afterCancelCount)
+
+        registry.register("t3", key: 3)
+        #expect(log.snapshot().last == "cancel:t3")
     }
 
     @Test("isFTPConnectionLimitError identifies server concurrency limit rejections without false positives")
