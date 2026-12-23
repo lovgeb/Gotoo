@@ -53,7 +53,6 @@ public final class SpatialCanvasView: NSView {
     private var clusters: [SemanticCluster] = []
     private var selectedEntriesList: [FileEntry] = []
     private var focusEntry: FileEntry?
-    private var relations: [RelationEdge] = []
     public private(set) var submode: Submode = .smartClusters
 
     private let headerBar = BackgroundView(frame: .zero)
@@ -90,11 +89,14 @@ public final class SpatialCanvasView: NSView {
         relationCanvas.nodeCardTextLayoutForTesting(atZoom: zoom, isFocus: isFocus)
     }
 
+    public var onEmptyStateAction: ((PaneEmptyAction) -> Void)?
+    internal var emptyStateViewForTesting: EmptyFolderView { emptyView }
     private let clusterScroll = GotooScrollView(frame: .zero)
     private let clusterDoc = FlippedView(frame: .zero)
     private let clusterBottomFade = BottomFadeScrimView(frame: .zero)
     private var clusterCardViews: [ClusterCardView] = []
     private let emptyView = EmptyFolderView(frame: .zero)
+    private var lastEmptyState: PaneEmptyState?
 
     private let relationCanvas = RelationMapCanvasView(frame: .zero)
 
@@ -213,6 +215,9 @@ public final class SpatialCanvasView: NSView {
         addSubview(storageNoticeBar)
         addSubview(headerBar)
         emptyView.isHidden = true
+        emptyView.onAction = { [weak self] action in
+            self?.onEmptyStateAction?(action)
+        }
         applyTheme()
     }
 
@@ -378,15 +383,17 @@ public final class SpatialCanvasView: NSView {
         needsLayout = true
     }
 
-    public func setEntries(_ newEntries: [FileEntry], directory: URL) {
+    public func setEntries(_ newEntries: [FileEntry], directory: URL, emptyState: PaneEmptyState? = nil) {
         if hasLoadedOnce,
             currentDirectory.standardizedFileURL == directory.standardizedFileURL,
-            FileEntry.listContentEquals(newEntries, entries)
+            FileEntry.listContentEquals(newEntries, entries),
+            lastEmptyState == emptyState
         {
             return
         }
         hasLoadedOnce = true
         currentDirectory = directory
+        lastEmptyState = emptyState
         entries = newEntries
         entryByPath = Dictionary(
             newEntries.map { ($0.url.standardizedFileURL.path, $0) },
@@ -409,7 +416,7 @@ public final class SpatialCanvasView: NSView {
         relationCanvas.isHidden = !hasEntries || (submode != .relationMap)
         emptyView.isHidden = hasEntries
         if !hasEntries {
-            emptyView.setTitle("此文件夹为空", subtitle: "按 ⇧⌘N 新建文件夹，或切换至其他视图模式")
+            emptyView.configure(state: emptyState ?? .emptyFolder(canPaste: false))
         }
         if submode == .relationMap {
             if let focus = focusEntry {
@@ -431,7 +438,6 @@ public final class SpatialCanvasView: NSView {
     public func applyAsyncRelations(_ edges: [RelationEdge], for targetURL: URL) {
         guard focusEntry?.url.standardizedFileURL == targetURL.standardizedFileURL else { return }
         guard !edges.isEmpty else { return }
-        relations = edges
         let pairs: [(FileEntry, RelationEdge)] = edges.compactMap { edge in
             let entry = entryByPath[edge.targetURL.standardizedFileURL.path] ?? FileService.makeEntry(for: edge.targetURL)
             return (entry, edge)

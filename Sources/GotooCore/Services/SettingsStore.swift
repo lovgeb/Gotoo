@@ -386,6 +386,8 @@ public struct UserSettings: Codable, Sendable {
 
     public var defaultConflictPolicy: ConflictPolicyOption = .ask
     public var maxConcurrentTasks: Int = 2
+    public var uploadBandwidthLimitKBps: Int = 0
+    public var downloadBandwidthLimitKBps: Int = 0
     public var customHiddenPatterns: [String] = []
     public static let defaultCustomTerminalApp = "/System/Applications/Utilities/Terminal.app"
     public var customTerminalApp: String = UserSettings.defaultCustomTerminalApp
@@ -412,6 +414,8 @@ public struct UserSettings: Codable, Sendable {
 
     public var defaultViewMode: ViewMode = .list
     public var defaultIconScaleLevel: Int = 0
+    public var openHomeOnNewWindow: Bool = false
+    public var openHomeOnNewTab: Bool = false
     public var sidebarWidth: Double = Double(DesignTokens.sidebarDefaultWidth)
     public var sidebarCompactRail: Bool = false
     public var previewWidth: Double = Double(DesignTokens.previewDefaultWidth)
@@ -423,6 +427,8 @@ public struct UserSettings: Codable, Sendable {
     public var bottomAIPanelMode: BottomAIPanelMode = .inbox
 
     public var bookmarks: [SavedBookmark] = []
+    public var bookmarkCollections: [BookmarkCollection] = []
+    public var projectHubs: [ProjectHub] = []
     public var smartFolders: [SmartFolder] = []
     public var workspaces: [SavedWorkspace] = []
     public var activeWorkspaceID: UUID? = nil
@@ -477,6 +483,8 @@ public struct UserSettings: Codable, Sendable {
         case defaultIconScaleLevel
         case showFileExtensions, confirmDelete, promptAppUninstallCleanup, sameVolumeMove, openArchivesInline
         case defaultConflictPolicy, maxConcurrentTasks, customHiddenPatterns, customTerminalApp
+        case uploadBandwidthLimitKBps
+        case downloadBandwidthLimitKBps
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
         case embeddedTerminalAutocompleteEnabled, embeddedTerminalShowSuggestionPopup, embeddedTerminalImportShellHistory, embeddedTerminalCursorBlink
         case showTailscaleInSidebar, showSSHConfigHosts, sshDefaultUsername, sshPreferredUsernames, customTailscaleCLIPath
@@ -485,7 +493,9 @@ public struct UserSettings: Codable, Sendable {
         case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, previewCompactWidth, showSidebar, showPreview, alwaysShowPaneHeaders,
             bottomAIPanelHeight,
             bottomAIPanelMode
-        case bookmarks, smartFolders, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths, savedServers, shortcutPreset,
+        case openHomeOnNewWindow, openHomeOnNewTab
+        case bookmarks, bookmarkCollections, projectHubs, smartFolders, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths,
+            savedServers, shortcutPreset,
             customShortcuts, ai
         case cloudAccounts, locationColors, volumeSpaceDisplay, locationIndicationMode
         case showCloudLocations, showVolumesSection, showRemoteLocations
@@ -573,6 +583,8 @@ public struct UserSettings: Codable, Sendable {
 
         defaultConflictPolicy = try c.decodeIfPresent(ConflictPolicyOption.self, forKey: .defaultConflictPolicy) ?? .ask
         maxConcurrentTasks = max(1, min(6, try c.decodeIfPresent(Int.self, forKey: .maxConcurrentTasks) ?? 2))
+        uploadBandwidthLimitKBps = max(0, try c.decodeIfPresent(Int.self, forKey: .uploadBandwidthLimitKBps) ?? 0)
+        downloadBandwidthLimitKBps = max(0, try c.decodeIfPresent(Int.self, forKey: .downloadBandwidthLimitKBps) ?? 0)
         customHiddenPatterns = try c.decodeIfPresent([String].self, forKey: .customHiddenPatterns) ?? []
         customTerminalApp = try c.decodeIfPresent(String.self, forKey: .customTerminalApp) ?? Self.defaultCustomTerminalApp
         terminalLaunchMode = try c.decodeIfPresent(TerminalLaunchMode.self, forKey: .terminalLaunchMode) ?? .embedded
@@ -605,6 +617,8 @@ public struct UserSettings: Codable, Sendable {
         defaultViewMode = try c.decodeIfPresent(ViewMode.self, forKey: .defaultViewMode) ?? .list
         let decodedIconScale = try c.decodeIfPresent(Int.self, forKey: .defaultIconScaleLevel) ?? 0
         defaultIconScaleLevel = max(-2, min(4, decodedIconScale))
+        openHomeOnNewWindow = try c.decodeIfPresent(Bool.self, forKey: .openHomeOnNewWindow) ?? false
+        openHomeOnNewTab = try c.decodeIfPresent(Bool.self, forKey: .openHomeOnNewTab) ?? false
         sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? Double(DesignTokens.sidebarDefaultWidth)
         sidebarCompactRail = try c.decodeIfPresent(Bool.self, forKey: .sidebarCompactRail) ?? false
         previewWidth = try c.decodeIfPresent(Double.self, forKey: .previewWidth) ?? Double(DesignTokens.previewDefaultWidth)
@@ -617,6 +631,8 @@ public struct UserSettings: Codable, Sendable {
         bottomAIPanelMode = try c.decodeIfPresent(BottomAIPanelMode.self, forKey: .bottomAIPanelMode) ?? .inbox
 
         bookmarks = try c.decodeIfPresent([SavedBookmark].self, forKey: .bookmarks) ?? []
+        bookmarkCollections = try c.decodeIfPresent([BookmarkCollection].self, forKey: .bookmarkCollections) ?? []
+        projectHubs = try c.decodeIfPresent([ProjectHub].self, forKey: .projectHubs) ?? []
         smartFolders = try c.decodeIfPresent([SmartFolder].self, forKey: .smartFolders) ?? []
         workspaces = try c.decodeIfPresent([SavedWorkspace].self, forKey: .workspaces) ?? []
         activeWorkspaceID = try c.decodeIfPresent(UUID.self, forKey: .activeWorkspaceID)
@@ -668,12 +684,18 @@ public struct UserSettings: Codable, Sendable {
         hasCompletedPermissionOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedPermissionOnboarding) ?? false
     }
 
-    public mutating func recordRecent(path: String, maxCount: Int = 12) {
-        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+    public static let maxRecentLocationsCount: Int = 50
+
+    public mutating func recordRecent(path: String, maxCount: Int = UserSettings.maxRecentLocationsCount) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        let standardized = URL(fileURLWithPath: expanded).standardizedFileURL.path
         recentLocations.removeAll { $0 == standardized }
         recentLocations.insert(standardized, at: 0)
-        if recentLocations.count > maxCount {
-            recentLocations = Array(recentLocations.prefix(maxCount))
+        let effectiveMax = max(1, maxCount)
+        if recentLocations.count > effectiveMax {
+            recentLocations = Array(recentLocations.prefix(effectiveMax))
         }
     }
 
@@ -1050,6 +1072,8 @@ public enum SettingsStore {
     public static func sanitizeImportedSettings(_ settings: UserSettings) -> UserSettings {
         var sanitized = settings
         sanitized.maxConcurrentTasks = max(1, min(6, sanitized.maxConcurrentTasks))
+        sanitized.uploadBandwidthLimitKBps = max(0, sanitized.uploadBandwidthLimitKBps)
+        sanitized.downloadBandwidthLimitKBps = max(0, sanitized.downloadBandwidthLimitKBps)
         sanitized.textScale = UserSettings.clampTextScale(sanitized.textScale)
         sanitized.uiFontFamily = sanitized.uiFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
         sanitized.terminalFontFamily = sanitized.terminalFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)

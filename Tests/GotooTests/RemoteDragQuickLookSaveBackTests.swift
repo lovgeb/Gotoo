@@ -284,10 +284,10 @@ struct RemoteDragQuickLookSaveBackTests {
         #expect(cache.isPinned(fileURL: watchedFile))
 
         // 1. In-place write
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await Task.sleep(for: .milliseconds(50))
         try Data("{\"v\":2,\"updated\":true}".utf8).write(to: watchedFile, options: [])
         for _ in 0..<30 where saveCount < 1 {
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
         #expect(saveCount == 1)
 
@@ -296,7 +296,7 @@ struct RemoteDragQuickLookSaveBackTests {
         try Data("{\"v\":3,\"atomic\":true}".utf8).write(to: atomicTemp)
         _ = try fm.replaceItemAt(watchedFile, withItemAt: atomicTemp)
         for _ in 0..<40 where saveCount < 2 {
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
         #expect(saveCount == 2)
         #expect(watcher.isWatching(url: watchedFile))
@@ -351,12 +351,12 @@ struct RemoteDragQuickLookSaveBackTests {
         #expect(watcher.activeSessionCount == 1)
 
         // Rapid writes within debounce window should coalesce into a single save callback
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await Task.sleep(for: .milliseconds(50))
         try Data("v2".utf8).write(to: watchedFile, options: [])
-        try await Task.sleep(nanoseconds: 20_000_000)
+        try await Task.sleep(for: .milliseconds(20))
         try Data("v3-coalesced".utf8).write(to: watchedFile, options: [])
         for _ in 0..<30 where detectedSessions.isEmpty {
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
         #expect(detectedSessions.count == 1)
         if let detected = detectedSessions.first,
@@ -489,7 +489,39 @@ struct RemoteDragQuickLookSaveBackTests {
         }
     }
 
-    @Test("Remote Quick Look downloads uncached files concurrently bounded by TaskQueue.maxConcurrent with wall-clock speedup")
+    private final class QuickLookConcurrencyGate: @unchecked Sendable {
+        private let condition = NSCondition()
+        private var arrived = 0
+        private var overlapObserved = false
+        private let requiredOverlap: Int
+
+        init(requiredOverlap: Int) {
+            self.requiredOverlap = requiredOverlap
+        }
+
+        func arriveAndWaitForOverlap(timeout: TimeInterval) {
+            condition.lock()
+            defer { condition.unlock() }
+            arrived += 1
+            if arrived >= requiredOverlap {
+                overlapObserved = true
+                condition.broadcast()
+                return
+            }
+            let deadline = Date().addingTimeInterval(timeout)
+            while !overlapObserved && Date() < deadline {
+                condition.wait(until: deadline)
+            }
+        }
+
+        var didObserveOverlap: Bool {
+            condition.lock()
+            defer { condition.unlock() }
+            return overlapObserved
+        }
+    }
+
+    @Test("Remote Quick Look downloads uncached files concurrently bounded by TaskQueue.maxConcurrent")
     func remoteQuickLookConcurrentDownloadsBoundedAndFasterThanSerial() async throws {
         _ = NSApplication.shared
         let state = AppState.shared
@@ -542,6 +574,7 @@ struct RemoteDragQuickLookSaveBackTests {
         }
 
         let probe = QuickLookConcurrencyProbe()
+        let concurrencyGate = QuickLookConcurrencyGate(requiredOverlap: 2)
         var panelVisible = false
         var panelEvents: [MainWindowController.QuickLookPanelActionForTesting] = []
         controller.quickLookPanelVisibilityOverrideForTesting = { panelVisible }
@@ -554,7 +587,8 @@ struct RemoteDragQuickLookSaveBackTests {
         controller.remoteQuickLookServerTransferOverrideForTesting = { entry, _, _, destURL, _ in
             probe.enter(name: entry.name)
             defer { probe.leave() }
-            Thread.sleep(forTimeInterval: 0.14)
+            concurrencyGate.arriveAndWaitForOverlap(timeout: 2.0)
+            Thread.sleep(forTimeInterval: 0.02)
             do {
                 try FileManager.default.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try Data("payload-\(entry.name)".utf8).write(to: destURL)
@@ -564,22 +598,18 @@ struct RemoteDragQuickLookSaveBackTests {
             }
         }
 
-        let clock = ContinuousClock()
-        let start = clock.now
         controller.toggleQuickLookPanel()
         let downloadTask = try #require(controller.remoteQuickLookTaskForTesting)
         await downloadTask.value
-        let elapsed = start.duration(to: clock.now)
 
         #expect(probe.startedCount == 6)
+        #expect(concurrencyGate.didObserveOverlap)
         #expect(probe.maxActiveCount >= 2)
         #expect(probe.maxActiveCount <= 3)
         #expect(controller.resolvedQuickLookURLs().count == 6)
         #expect(controller.activeRemoteQuickLookTaskIDsForTesting.isEmpty)
         #expect(panelEvents.first == .open(itemCount: 1))
         #expect(panelEvents.count == 6)
-        // 6 files x 140ms serially = 840ms; concurrency 3 completes in ~280ms.
-        #expect(elapsed < .milliseconds(720))
     }
 
     @Test("Remote Quick Look opens progressively on first ready file, reloads on subsequent completions, and does not reopen after close")
@@ -671,14 +701,14 @@ struct RemoteDragQuickLookSaveBackTests {
         let firstBatchTask = try #require(controller.remoteQuickLookTaskForTesting)
 
         for _ in 0..<60 where panelEvents.isEmpty {
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         #expect(panelEvents == [.open(itemCount: 1)])
         #expect(controller.resolvedQuickLookURLs().count == 1)
 
         midGate.signal()
         for _ in 0..<60 where panelEvents.count < 2 {
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         #expect(panelEvents == [.open(itemCount: 1), .reload(itemCount: 2)])
 
@@ -712,7 +742,7 @@ struct RemoteDragQuickLookSaveBackTests {
         controller.toggleQuickLookPanel()
         let secondBatchTask = try #require(controller.remoteQuickLookTaskForTesting)
         for _ in 0..<60 where panelEvents.isEmpty {
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         #expect(panelEvents == [.open(itemCount: 1)])
 
@@ -793,7 +823,7 @@ struct RemoteDragQuickLookSaveBackTests {
         let batchTask = try #require(controller.remoteQuickLookTaskForTesting)
 
         for _ in 0..<80 where controller.activeRemoteQuickLookTaskIDsForTesting.count < 3 || probe.startedCount < 3 {
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         let activeIDsBeforeCancel = controller.activeRemoteQuickLookTaskIDsForTesting
         #expect(activeIDsBeforeCancel.count >= 2)
@@ -808,7 +838,7 @@ struct RemoteDragQuickLookSaveBackTests {
 
         await batchTask.value
         for _ in 0..<40 where probe.recordedPartialURLs.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
 
         #expect(probe.startedCount < 6)

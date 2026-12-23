@@ -32,6 +32,10 @@ public enum PluginPermission: String, CaseIterable, Codable, Hashable, Sendable 
     case aiChat = "ai.chat"
     case mcpInvoke = "mcp.invoke"
     case networkOutbound = "network.outbound"
+    case systemPackagesRead = "system.packages.read"
+    case systemLocalhostRead = "system.localhost.read"
+    case systemLocalhostStop = "system.localhost.stop"
+    case agentsConfigRead = "agents.config.read"
 
     public var displayTitle: String {
         switch self {
@@ -57,12 +61,26 @@ public enum PluginPermission: String, CaseIterable, Codable, Hashable, Sendable 
             return GotooL10n.text("plugin.permission.mcpInvoke", defaultValue: "Invoke MCP tools")
         case .networkOutbound:
             return GotooL10n.text("plugin.permission.networkOutbound", defaultValue: "Access external network")
+        case .systemPackagesRead:
+            return GotooL10n.text("plugin.permission.systemPackagesRead", defaultValue: "Inspect installed CLI packages and caches")
+        case .systemLocalhostRead:
+            return GotooL10n.text("plugin.permission.systemLocalhostRead", defaultValue: "Inspect active localhost servers")
+        case .systemLocalhostStop:
+            return GotooL10n.text("plugin.permission.systemLocalhostStop", defaultValue: "Stop user-owned localhost dev servers")
+        case .agentsConfigRead:
+            return GotooL10n.text("plugin.permission.agentsConfigRead", defaultValue: "Inspect AI agent and MCP configurations")
         }
     }
 
     public var isSensitive: Bool {
         switch self {
-        case .networkOutbound, .workspaceSaveFile, .workspaceReadMetadata:
+        case .networkOutbound,
+            .workspaceSaveFile,
+            .workspaceReadMetadata,
+            .systemPackagesRead,
+            .systemLocalhostRead,
+            .systemLocalhostStop,
+            .agentsConfigRead:
             return true
         case .themeRead, .workspaceChooseFolder, .storageLocal, .clipboardWrite, .uiStatus, .remindersSchedule, .aiChat, .mcpInvoke:
             return false

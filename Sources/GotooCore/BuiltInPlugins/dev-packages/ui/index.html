@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title data-i18n="app.title">Installed Packages</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="pkg-toolbar" role="toolbar" data-i18n-aria-label="toolbar.ariaLabel" aria-label="Packages toolbar">
+      <div class="search-wrap">
+        <svg class="icon-svg search-icon" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4" />
+          <line x1="10.4" y1="10.4" x2="13.8" y2="13.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+        <input
+          id="search-input"
+          class="search-input"
+          type="search"
+          spellcheck="false"
+          autocomplete="off"
+          data-i18n-placeholder="search.placeholder"
+          data-i18n-aria-label="search.ariaLabel"
+          placeholder="Filter packages…"
+          aria-label="Filter installed packages"
+        />
+      </div>
+
+      <button
+        id="sort-btn"
+        type="button"
+        class="tool-btn"
+        data-i18n-title="sort.title"
+        data-i18n-aria-label="sort.ariaLabel"
+        title="Toggle sort order (Size / Name)"
+        aria-label="Toggle sort order"
+      >
+        <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M3 4.5h10M3 8h7M3 11.5h4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+        <span id="sort-label" class="btn-label" data-i18n="sort.size">Size</span>
+      </button>
+
+      <button
+        id="refresh-btn"
+        type="button"
+        class="tool-btn"
+        data-i18n-title="refresh.title"
+        data-i18n-aria-label="refresh.ariaLabel"
+        title="Rescan installed CLI packages"
+        aria-label="Rescan installed CLI packages"
+      >
+        <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M13 8a5 5 0 1 1-1.35-3.42M13 3.2v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span class="btn-label" data-i18n="refresh.label">Refresh</span>
+      </button>
+    </header>
+
+    <div id="summary-strip" class="summary-strip" aria-live="polite"></div>
+
+    <div id="manager-chips" class="chip-row" role="group" aria-label="Package managers"></div>
+
+    <section id="cache-section" class="cache-section" hidden>
+      <div class="section-heading" data-i18n="cache.sectionTitle">Caches (click to copy cleanup command)</div>
+      <div id="cache-chips" class="chip-row"></div>
+    </section>
+
+    <main id="package-list" class="package-list" role="list"></main>
+
+    <footer class="readonly-footer">
+      <span class="readonly-text" data-i18n="readonly.notice">Read-only inspector · Paste copied commands into Terminal to execute</span>
+    </footer>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -92,7 +92,7 @@ struct DragAndDropTests {
     private func waitForTaskCompletion(_ item: TaskQueue.TaskItem) async throws {
         for _ in 0..<200 {
             if !item.state.isActive { return }
-            try await Task.sleep(nanoseconds: 20_000_000)
+            try await Task.sleep(for: .milliseconds(20))
         }
         Issue.record("Timed out waiting for TaskQueue task completion")
     }
