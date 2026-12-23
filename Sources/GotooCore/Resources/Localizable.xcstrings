@@ -33260,6 +33260,22 @@
           }
         }
       }
+    },
+    "spatial.relation.action.focus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Focus on item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设为中心焦点"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

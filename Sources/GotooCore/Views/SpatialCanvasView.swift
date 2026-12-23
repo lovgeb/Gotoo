@@ -3,7 +3,7 @@ import GotooAI
 
 /// 第五视图（⌘5）：空间语义聚类 & 局部关系星图画布（物理 APFS 目录零锁定，支持一键物化为真实目录）。
 @MainActor
-public final class SpatialCanvasView: NSView {
+public final class SpatialCanvasView: NSView, TextScaleResponsive {
 
     public enum Submode: Int, CaseIterable, Sendable {
         case smartClusters = 0
@@ -74,8 +74,17 @@ public final class SpatialCanvasView: NSView {
     private let storageRetryBtn = GotooPillButton(title: "重试连接", style: .neutral)
     private var storageDegradedReason: String?
 
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public var isStorageNoticeHiddenForTesting: Bool { storageNoticeBar.isHidden }
 
+    internal var headerBarForTesting: NSView { headerBar }
+    internal var modeSegForTesting: GotooSegmentedPill { modeSeg }
+    internal var infoLabelForTesting: NSTextField { infoLabel }
+    internal var storageNoticeBarForTesting: NSView { storageNoticeBar }
+    internal var storageNoticeLabelForTesting: NSTextField { storageNoticeLabel }
+    internal var storageRetryButtonForTesting: GotooPillButton { storageRetryBtn }
+    internal var relationCanvasForTesting: RelationMapCanvasView { relationCanvas }
+    internal var clusterCardViewsForTesting: [ClusterCardView] { clusterCardViews }
     internal var zoomOutButtonForTesting: IconToolButton { zoomOutBtn }
     internal var zoomResetButtonForTesting: IconToolButton { zoomResetBtn }
     internal var zoomInButtonForTesting: IconToolButton { zoomInBtn }
@@ -218,16 +227,49 @@ public final class SpatialCanvasView: NSView {
 
     public func setStorageDegradedNotice(_ reason: String?) {
         let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
-        storageDegradedReason = (trimmed?.isEmpty == false) ? trimmed : nil
+        let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
+        let didChange = normalized != storageDegradedReason
+        storageDegradedReason = normalized
         if let msg = storageDegradedReason {
-            storageNoticeLabel.stringValue = "本地语义索引库不可用：\(msg)"
-            storageNoticeLabel.toolTip = storageNoticeLabel.stringValue
+            let fullMessage = "本地语义索引库不可用：\(msg)"
+            storageNoticeLabel.setAccessibleStatus(
+                fullMessage,
+                priority: .high,
+                channel: .status,
+                service: announcementService,
+                announce: didChange
+            )
+            storageNoticeLabel.toolTip = fullMessage
             storageNoticeBar.isHidden = false
         } else {
-            storageNoticeLabel.stringValue = ""
+            storageNoticeLabel.setAccessibleStatus(
+                "",
+                priority: .low,
+                channel: .status,
+                service: announcementService,
+                announce: false
+            )
             storageNoticeLabel.toolTip = nil
             storageNoticeBar.isHidden = true
         }
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func applyTextScale() {
+        modeSeg.applyTextScale()
+        infoLabel.font = DesignTokens.fontSmall(11)
+        infoLabel.invalidateIntrinsicContentSize()
+        zoomResetBtn.titleFont = DesignTokens.fontMonoDigits(10.5)
+        zoomResetBtn.invalidateIntrinsicContentSize()
+        storageNoticeLabel.font = DesignTokens.fontSmall(11.5)
+        storageNoticeLabel.invalidateIntrinsicContentSize()
+        storageRetryBtn.font = DesignTokens.fontMicro(11)
+        storageRetryBtn.invalidateIntrinsicContentSize()
+        for card in clusterCardViews {
+            card.applyTextScale()
+        }
+        relationCanvas.applyTextScale()
         needsLayout = true
         needsDisplay = true
     }
@@ -240,16 +282,29 @@ public final class SpatialCanvasView: NSView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        let hh: CGFloat = 34
+        let showZoomControls = submode == .relationMap && w >= 240
+        let zoomBtnSize: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? DesignTokens.minPointerTargetSize
+            : max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(24))
+        let zoomBtnGap = DesignTokens.compactControlGap
+        let zoomResetW: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? 44
+            : max(44, ceil(zoomResetBtn.intrinsicContentSize.width))
+        let zoomGroupW: CGFloat = showZoomControls ? (zoomBtnSize * 2 + zoomResetW + zoomBtnGap * 2) : 0
+
+        let segSize = modeSeg.intrinsicContentSize
+        let segH = max(DesignTokens.minPointerTargetSize, ceil(segSize.height))
+        let infoH = max(16, ceil(infoLabel.intrinsicContentSize.height))
+        let hh = max(DesignTokens.scaledDimension(34), segH + 10, infoH + 12, zoomBtnSize + 10)
         headerBar.frame = NSRect(x: 0, y: h - hh, width: w, height: hh)
         headerHairline.frame = NSRect(x: 0, y: 0, width: w, height: 0.5)
-        let segW: CGFloat = min(192, max(136, modeSeg.intrinsicContentSize.width))
-        modeSeg.frame = NSRect(x: 12, y: 5, width: segW, height: 24)
-        let showZoomControls = submode == .relationMap && w >= 240
-        let zoomBtnSize = DesignTokens.minPointerTargetSize
-        let zoomBtnGap = DesignTokens.compactControlGap
-        let zoomResetW: CGFloat = 44
-        let zoomGroupW: CGFloat = showZoomControls ? (zoomBtnSize * 2 + zoomResetW + zoomBtnGap * 2) : 0
+
+        let maxSegW = max(136, w - (showZoomControls ? zoomGroupW + 32 : 24))
+        let segW: CGFloat = min(maxSegW, max(136, ceil(segSize.width)))
+        modeSeg.frame = NSRect(x: 12, y: floor((hh - segH) / 2), width: segW, height: segH)
+
         for btn in [zoomOutBtn, zoomResetBtn, zoomInBtn] {
             btn.isHidden = !showZoomControls
         }
@@ -264,20 +319,26 @@ public final class SpatialCanvasView: NSView {
         let infoRight: CGFloat = zoomGroupW > 0 ? (zoomGroupW + 20) : 14
         let infoW = w - infoX - infoRight
         infoLabel.isHidden = infoW < 64
-        infoLabel.frame = NSRect(x: infoX, y: 8, width: max(40, infoW), height: 16)
+        infoLabel.frame = NSRect(x: infoX, y: floor((hh - infoH) / 2), width: max(40, infoW), height: infoH)
 
         let noticeMargin: CGFloat = 10
-        let noticeH: CGFloat = storageNoticeBar.isHidden ? 0 : 34
+        let retrySize = storageRetryBtn.intrinsicContentSize
+        let retryH = max(DesignTokens.minPointerTargetSize, ceil(retrySize.height))
+        let noticeLabelH = max(16, ceil(storageNoticeLabel.intrinsicContentSize.height))
+        let noticeH: CGFloat =
+            storageNoticeBar.isHidden
+            ? 0
+            : max(DesignTokens.scaledDimension(34), retryH + 10, noticeLabelH + 10)
         let noticeReserved: CGFloat = storageNoticeBar.isHidden ? 0 : (noticeH + 8)
         if !storageNoticeBar.isHidden {
             let barW = max(120, w - noticeMargin * 2)
             storageNoticeBar.frame = NSRect(x: noticeMargin, y: h - hh - noticeH - 6, width: barW, height: noticeH)
-            let retryW = max(68, ceil(storageRetryBtn.intrinsicContentSize.width))
-            let retryH: CGFloat = 22
+            let maxRetryW = max(48, floor(barW * 0.45))
+            let retryW = min(maxRetryW, max(68, ceil(retrySize.width)))
             storageRetryBtn.frame = NSRect(x: barW - 10 - retryW, y: floor((noticeH - retryH) / 2), width: retryW, height: retryH)
             storageNoticeIcon.frame = NSRect(x: 10, y: 0, width: 16, height: noticeH)
             let lblX: CGFloat = 32
-            let lblW = max(40, storageRetryBtn.frame.minX - lblX - 10)
+            let lblW = max(0, storageRetryBtn.frame.minX - lblX - 8)
             storageNoticeLabel.frame = NSRect(x: lblX, y: 0, width: lblW, height: noticeH)
         } else {
             storageNoticeBar.frame = .zero
@@ -713,7 +774,7 @@ public final class SpatialCanvasView: NSView {
 // MARK: - 语义聚类卡片
 
 @MainActor
-private final class ClusterCardView: NSView {
+final class ClusterCardView: NSView, TextScaleResponsive {
     let cluster: SemanticCluster
     let entries: [FileEntry]
 
@@ -729,10 +790,16 @@ private final class ClusterCardView: NSView {
     private let subLbl = NSTextField(labelWithString: "")
     private let moreLbl = NSTextField(labelWithString: "")
     private var rowButtons: [(btn: ClusterItemButton, entry: FileEntry)] = []
-    private var lastClickedTag: Int = -1
-    private var lastClickTimestamp: TimeInterval = 0
     private let stashBtn = GotooPillButton(title: "暂存", style: .neutral)
     private let materializeBtn = GotooPillButton(title: "物化目录", style: .neutral)
+
+    var rowButtonsForTesting: [ClusterItemButton] { rowButtons.map(\.btn) }
+    var stashButtonForTesting: GotooPillButton { stashBtn }
+    var materializeButtonForTesting: GotooPillButton { materializeBtn }
+    var titleLabelForTesting: NSTextField { titleLbl }
+    var subtitleLabelForTesting: NSTextField { subLbl }
+    var countLabelForTesting: NSTextField { countLbl }
+    var moreLabelForTesting: NSTextField { moreLbl }
 
     init(cluster: SemanticCluster, entries: [FileEntry]) {
         self.cluster = cluster
@@ -740,7 +807,7 @@ private final class ClusterCardView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         backdrop.cornerRadius = DesignTokens.paneCornerRadius
-        backdrop.borderWidth = 1.0
+        backdrop.borderWidth = DesignTokens.strokeHairline
         backdrop.autoresizingMask = [.width, .height]
         addSubview(backdrop)
         setupUI()
@@ -784,6 +851,9 @@ private final class ClusterCardView: NSView {
             btn.font = DesignTokens.fontSmall(11.5)
             btn.lineBreakMode = .byTruncatingMiddle
             btn.tag = idx
+            btn.onOpenAction = { [weak self] in
+                self?.onOpenEntry?(entry)
+            }
             addSubview(btn)
             rowButtons.append((btn, entry))
         }
@@ -811,10 +881,98 @@ private final class ClusterCardView: NSView {
         addSubview(materializeBtn)
     }
 
+    private struct CardMetrics {
+        let topPad: CGFloat
+        let headerRowH: CGFloat
+        let titleH: CGFloat
+        let countH: CGFloat
+        let headerSubGap: CGFloat
+        let subH: CGFloat
+        let subToRowsGap: CGFloat
+        let rowH: CGFloat
+        let rowGap: CGFloat
+        let rowPitch: CGFloat
+        let moreGap: CGFloat
+        let moreH: CGFloat
+        let rowsToActionsGap: CGFloat
+        let actionH: CGFloat
+        let bottomPad: CGFloat
+    }
+
+    private func computeCardMetrics() -> CardMetrics {
+        let topPad: CGFloat = 12
+        let titleH = max(18, ceil(titleLbl.intrinsicContentSize.height))
+        let countH = max(16, ceil(countLbl.intrinsicContentSize.height))
+        let headerRowH = max(18, titleH, countH)
+        let headerSubGap: CGFloat = 2
+        let subH = max(14, ceil(subLbl.intrinsicContentSize.height))
+        let subToRowsGap: CGFloat = 8
+        let rowFont = DesignTokens.fontSmall(11.5)
+        let rowTextH = ceil(rowFont.ascender - rowFont.descender + rowFont.leading)
+        let rowH = max(
+            DesignTokens.minPointerTargetSize,
+            DesignTokens.scaledRowHeight(DesignTokens.minPointerTargetSize),
+            rowTextH + 6
+        )
+        let rowGap: CGFloat = 2
+        let rowPitch = rowH + rowGap
+        let moreGap: CGFloat = 4
+        let moreH = max(15, ceil(moreLbl.intrinsicContentSize.height))
+        let rowsToActionsGap: CGFloat = 10
+        let actionH = max(
+            DesignTokens.minPointerTargetSize,
+            ceil(max(stashBtn.intrinsicContentSize.height, materializeBtn.intrinsicContentSize.height))
+        )
+        let bottomPad: CGFloat = 10
+        return CardMetrics(
+            topPad: topPad,
+            headerRowH: headerRowH,
+            titleH: titleH,
+            countH: countH,
+            headerSubGap: headerSubGap,
+            subH: subH,
+            subToRowsGap: subToRowsGap,
+            rowH: rowH,
+            rowGap: rowGap,
+            rowPitch: rowPitch,
+            moreGap: moreGap,
+            moreH: moreH,
+            rowsToActionsGap: rowsToActionsGap,
+            actionH: actionH,
+            bottomPad: bottomPad
+        )
+    }
+
+    func applyTextScale() {
+        titleLbl.font = DesignTokens.fontTitle(13)
+        countLbl.font = DesignTokens.fontMonoDigits(10.5)
+        subLbl.font = DesignTokens.fontSmall(10.5)
+        moreLbl.font = DesignTokens.fontSmall(10.5)
+        for pair in rowButtons {
+            pair.btn.font = DesignTokens.fontSmall(11.5)
+            pair.btn.invalidateIntrinsicContentSize()
+        }
+        stashBtn.font = DesignTokens.fontMedium(11)
+        stashBtn.invalidateIntrinsicContentSize()
+        materializeBtn.font = DesignTokens.fontMedium(11)
+        materializeBtn.invalidateIntrinsicContentSize()
+        for label in [titleLbl, countLbl, subLbl, moreLbl] {
+            label.invalidateIntrinsicContentSize()
+        }
+        needsLayout = true
+        needsDisplay = true
+    }
+
     var preferredHeight: CGFloat {
+        let m = computeCardMetrics()
         let visibleCount = min(5, entries.count)
         let hasOverflow = entries.count > 5
-        return max(108, 66 + CGFloat(visibleCount) * 21 + (hasOverflow ? 18 : 0) + 38)
+        let rowsBlockH: CGFloat = visibleCount > 0 ? (CGFloat(visibleCount) * m.rowPitch - m.rowGap) : 0
+        let overflowBlockH: CGFloat = hasOverflow ? (m.moreGap + m.moreH) : 0
+        let total =
+            m.topPad + m.headerRowH + m.headerSubGap + m.subH + m.subToRowsGap
+            + rowsBlockH + overflowBlockH + m.rowsToActionsGap + m.actionH + m.bottomPad
+        return max(108, ceil(total))
     }
 
     override func layout() {
@@ -822,23 +980,54 @@ private final class ClusterCardView: NSView {
         backdrop.frame = bounds
         let w = bounds.width
         let h = bounds.height
-        iconView.frame = NSRect(x: 12, y: h - 30, width: 16, height: 16)
-        countLbl.frame = NSRect(x: w - 108, y: h - 30, width: 96, height: 16)
-        titleLbl.frame = NSRect(x: 34, y: h - 31, width: max(60, w - 146), height: 18)
-        subLbl.frame = NSRect(x: 12, y: h - 49, width: max(60, w - 24), height: 14)
+        let m = computeCardMetrics()
 
-        var y = h - 74
+        let headerY = h - m.topPad - m.headerRowH
+        let iconSize: CGFloat = 16
+        iconView.frame = NSRect(x: 12, y: headerY + floor((m.headerRowH - iconSize) / 2), width: iconSize, height: iconSize)
+
+        let countW = min(max(64, ceil(countLbl.intrinsicContentSize.width) + 4), max(64, floor(w * 0.42)))
+        countLbl.frame = NSRect(x: w - 12 - countW, y: headerY + floor((m.headerRowH - m.countH) / 2), width: countW, height: m.countH)
+
+        let titleX = iconView.frame.maxX + 6
+        let titleW = max(40, countLbl.frame.minX - titleX - 8)
+        titleLbl.frame = NSRect(x: titleX, y: headerY + floor((m.headerRowH - m.titleH) / 2), width: titleW, height: m.titleH)
+
+        let subY = headerY - m.headerSubGap - m.subH
+        subLbl.frame = NSRect(x: 12, y: subY, width: max(40, w - 24), height: m.subH)
+
+        var rowY = subY - m.subToRowsGap - m.rowH
         for pair in rowButtons {
-            pair.btn.frame = NSRect(x: 10, y: y, width: max(60, w - 20), height: 20)
-            y -= 21
+            pair.btn.frame = NSRect(x: 10, y: rowY, width: max(60, w - 20), height: m.rowH)
+            rowY -= m.rowPitch
         }
         if !moreLbl.isHidden {
-            moreLbl.frame = NSRect(x: 16, y: y + 1, width: max(60, w - 32), height: 15)
+            let lastRowBottom = rowY + m.rowPitch
+            let moreY = max(m.bottomPad + m.actionH + 4, lastRowBottom - m.moreGap - m.moreH)
+            moreLbl.frame = NSRect(x: 16, y: moreY, width: max(60, w - 32), height: m.moreH)
         }
 
-        materializeBtn.frame = NSRect(x: w - 88, y: 10, width: 76, height: 22)
-        let stashX = materializeBtn.isHidden ? (w - 70) : (w - 154)
-        stashBtn.frame = NSRect(x: stashX, y: 10, width: 58, height: 22)
+        let buttonGap: CGFloat = 8
+        let desiredStashW = max(58, ceil(stashBtn.intrinsicContentSize.width))
+        if !materializeBtn.isHidden {
+            let desiredMatW = max(76, ceil(materializeBtn.intrinsicContentSize.width))
+            let availW = max(80, w - 24 - buttonGap)
+            let finalMatW: CGFloat
+            let finalStashW: CGFloat
+            if desiredMatW + desiredStashW <= availW {
+                finalMatW = desiredMatW
+                finalStashW = desiredStashW
+            } else {
+                let scale = availW / max(1, desiredMatW + desiredStashW)
+                finalMatW = max(40, floor(desiredMatW * scale))
+                finalStashW = max(36, availW - finalMatW)
+            }
+            materializeBtn.frame = NSRect(x: w - 12 - finalMatW, y: m.bottomPad, width: finalMatW, height: m.actionH)
+            stashBtn.frame = NSRect(x: materializeBtn.frame.minX - buttonGap - finalStashW, y: m.bottomPad, width: finalStashW, height: m.actionH)
+        } else {
+            let finalStashW = min(max(58, w - 24), desiredStashW)
+            stashBtn.frame = NSRect(x: w - 12 - finalStashW, y: m.bottomPad, width: finalStashW, height: m.actionH)
+        }
     }
 
     func updateSelection(selectedURLs: Set<URL>) {
@@ -854,6 +1043,7 @@ private final class ClusterCardView: NSView {
         let theme = AppState.shared.resolvedTheme
         backdrop.backgroundColor = theme.surfaceRaised
         backdrop.borderColor = theme.paneBorderOuter
+        backdrop.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         iconView.contentTintColor = theme.accent
         titleLbl.textColor = theme.inkPrimary
         countLbl.textColor = theme.inkTertiary
@@ -870,15 +1060,17 @@ private final class ClusterCardView: NSView {
 
     @objc private func itemClicked(_ sender: NSButton) {
         guard let item = rowButtons[safe: sender.tag] else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        let isDouble = (NSApp.currentEvent?.clickCount == 2) || (lastClickedTag == sender.tag && (now - lastClickTimestamp) <= NSEvent.doubleClickInterval)
-        lastClickedTag = sender.tag
-        lastClickTimestamp = now
-        if isDouble {
-            onOpenEntry?(item.entry)
-        } else {
-            onSelectEntry?(item.entry)
+        if let event = NSApp.currentEvent {
+            if (event.type == .leftMouseUp || event.type == .leftMouseDown) && event.clickCount == 2 {
+                onOpenEntry?(item.entry)
+                return
+            }
+            if event.type == .keyDown && (event.keyCode == 36 || event.keyCode == 76) {
+                onOpenEntry?(item.entry)
+                return
+            }
         }
+        onSelectEntry?(item.entry)
     }
 
     @objc private func stashClicked() { onStashCluster?(entries) }
@@ -888,7 +1080,7 @@ private final class ClusterCardView: NSView {
 // MARK: - 局部关系星图画布（支持 ⌘+滚轮缩放与贝塞尔语义关联线）
 
 @MainActor
-final class RelationMapCanvasView: NSView {
+final class RelationMapCanvasView: GotooFocusableView {
 
     var onSelectEntry: ((FileEntry) -> Void)?
     var onFocusEntry: ((FileEntry) -> Void)?
@@ -932,11 +1124,16 @@ final class RelationMapCanvasView: NSView {
 
     var currentZoom: CGFloat { zoom }
     var currentPanOffset: NSPoint { panOffset }
+    var panPadContainerForTesting: NSView { panPadContainer }
+    var unfocusedCardBorderWidthForTesting: CGFloat {
+        AppState.shared.resolvedTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+    }
 
     var displayedCount: Int {
         (focus != nil ? 1 : 0) + neighbors.count
     }
 
+    override var requiresFullKeyboardAccess: Bool { false }
     override var acceptsFirstResponder: Bool { true }
 
     override init(frame frameRect: NSRect) {
@@ -1000,6 +1197,12 @@ final class RelationMapCanvasView: NSView {
         for btn in [panUpBtn, panDownBtn, panLeftBtn, panRightBtn, panCenterBtn] {
             btn.needsDisplay = true
         }
+        needsDisplay = true
+    }
+
+    func applyTextScale() {
+        recomputeNodeRects()
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -1221,7 +1424,15 @@ final class RelationMapCanvasView: NSView {
         bounds.fill()
 
         nodeRects.removeAll()
-        guard let focus else { return }
+        guard let focus else {
+            if isKeyboardFocused {
+                let ringRect = bounds.insetBy(dx: 2, dy: 2)
+                if ringRect.width > 1, ringRect.height > 1 {
+                    Self.drawFocusRing(in: ringRect, cornerRadius: DesignTokens.radiusPanel, lineWidth: 1.5)
+                }
+            }
+            return
+        }
 
         let geom = computeNodeLayoutGeometry()
         let centerPt = geom.centerPt
@@ -1326,6 +1537,15 @@ final class RelationMapCanvasView: NSView {
             theme: theme
         )
         nodeRects.append((-1, focus, centerRect))
+
+        if isKeyboardFocused {
+            let selectedRect = nodeRects.first(where: { $0.index == selectedIndex })?.rect ?? centerRect
+            let selectedCornerRadius = cardGeometrySpec(forZoom: zoom, isFocus: selectedIndex == -1).cornerRadius
+            let focusRingTarget = selectedRect.insetBy(dx: -1.5, dy: -1.5)
+            if focusRingTarget.width > 1, focusRingTarget.height > 1 {
+                Self.drawFocusRing(in: focusRingTarget, cornerRadius: selectedCornerRadius + 1.5, lineWidth: 1.5)
+            }
+        }
     }
 
     private func drawNodeCard(rect: NSRect, icon: NSImage?, title: String, subtitle: String, isFocus: Bool, isSelected: Bool, theme: ResolvedTheme) {
@@ -1342,9 +1562,12 @@ final class RelationMapCanvasView: NSView {
         if isFocus || isSelected {
             theme.accent.withAlphaComponent(isFocus ? 0.72 : 0.60).setStroke()
             path.lineWidth = isFocus ? 1.2 : 1.0
+        } else if theme.isIncreasedContrast {
+            theme.strokeStrong.setStroke()
+            path.lineWidth = DesignTokens.strokeRegular
         } else {
             (theme.isDark ? theme.strokeStrong.withAlphaComponent(0.75) : theme.hairline).setStroke()
-            path.lineWidth = 0.75
+            path.lineWidth = DesignTokens.strokeHairline
         }
         path.stroke()
 
@@ -1383,6 +1606,7 @@ final class RelationMapCanvasView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        clearKeyboardFocusRing()
         let pt = convert(event.locationInWindow, from: nil)
         for node in nodeRects.reversed() where node.rect.contains(pt) {
             selectedIndex = node.index
@@ -1444,54 +1668,96 @@ final class RelationMapCanvasView: NSView {
     override func accessibilityLabel() -> String? { "文件关系星图" }
 
     override func accessibilityChildren() -> [Any]? {
-        guard let focus else { return [] }
-        if nodeRects.count != displayedCount {
-            recomputeNodeRects()
-        }
         var children: [Any] = []
-        let focusProxy = GotooAccessibilityProxyElement(
-            hostView: self,
-            role: .button,
-            localFrame: { [weak self] in
-                self?.nodeRects.first(where: { $0.index == -1 })?.rect ?? .zero
-            },
-            label: { "\(focus.name)，中心焦点，\(focus.localizedKind)" },
-            value: { [weak self] in (self?.selectedIndex == -1) ? 1 : 0 },
-            isSelected: { [weak self] in self?.selectedIndex == -1 },
-            onPress: { [weak self] in
-                guard let self else { return false }
-                self.selectedIndex = -1
-                self.needsDisplay = true
-                self.onSelectEntry?(focus)
-                NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
-                return true
+        if let focus {
+            if nodeRects.count != displayedCount {
+                recomputeNodeRects()
             }
-        )
-        children.append(focusProxy)
-
-        for (i, pair) in neighbors.enumerated() {
-            let entry = pair.entry
-            let edge = pair.edge
-            let affinityPercent = Int((edge.affinity * 100).rounded())
-            let neighborProxy = GotooAccessibilityProxyElement(
+            let openActionTitle = GotooL10n.text("menu.file.open", defaultValue: "Open")
+            let focusActionTitle = GotooL10n.text("spatial.relation.action.focus", defaultValue: "Focus on item")
+            let focusProxy = GotooAccessibilityProxyElement(
                 hostView: self,
                 role: .button,
                 localFrame: { [weak self] in
-                    self?.nodeRects.first(where: { $0.index == i })?.rect ?? .zero
+                    self?.nodeRects.first(where: { $0.index == -1 })?.rect ?? .zero
                 },
-                label: { "\(entry.name)，\(edge.relationLabel)，关联 \(affinityPercent)%" },
-                value: { [weak self] in (self?.selectedIndex == i) ? 1 : 0 },
-                isSelected: { [weak self] in self?.selectedIndex == i },
+                label: { "\(focus.name)，中心焦点，\(focus.localizedKind)" },
+                value: { [weak self] in (self?.selectedIndex == -1) ? 1 : 0 },
+                isSelected: { [weak self] in self?.selectedIndex == -1 },
                 onPress: { [weak self] in
                     guard let self else { return false }
-                    self.selectedIndex = i
+                    self.selectedIndex = -1
                     self.needsDisplay = true
-                    self.onSelectEntry?(entry)
+                    self.onSelectEntry?(focus)
                     NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
                     return true
+                },
+                customActions: { [weak self] in
+                    [
+                        NSAccessibilityCustomAction(name: openActionTitle) { [weak self] in
+                            MainActor.assumeIsolated {
+                                guard let self else { return false }
+                                self.selectedIndex = -1
+                                self.needsDisplay = true
+                                self.onOpenEntry?(focus)
+                                return true
+                            }
+                        }
+                    ]
                 }
             )
-            children.append(neighborProxy)
+            children.append(focusProxy)
+
+            for (i, pair) in neighbors.enumerated() {
+                let entry = pair.entry
+                let edge = pair.edge
+                let affinityPercent = Int((edge.affinity * 100).rounded())
+                let neighborProxy = GotooAccessibilityProxyElement(
+                    hostView: self,
+                    role: .button,
+                    localFrame: { [weak self] in
+                        self?.nodeRects.first(where: { $0.index == i })?.rect ?? .zero
+                    },
+                    label: { "\(entry.name)，\(edge.relationLabel)，关联 \(affinityPercent)%" },
+                    value: { [weak self] in (self?.selectedIndex == i) ? 1 : 0 },
+                    isSelected: { [weak self] in self?.selectedIndex == i },
+                    onPress: { [weak self] in
+                        guard let self else { return false }
+                        self.selectedIndex = i
+                        self.needsDisplay = true
+                        self.onSelectEntry?(entry)
+                        NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+                        return true
+                    },
+                    customActions: { [weak self] in
+                        [
+                            NSAccessibilityCustomAction(name: focusActionTitle) { [weak self] in
+                                MainActor.assumeIsolated {
+                                    guard let self else { return false }
+                                    self.selectedIndex = -1
+                                    self.needsDisplay = true
+                                    self.onFocusEntry?(entry)
+                                    return true
+                                }
+                            },
+                            NSAccessibilityCustomAction(name: openActionTitle) { [weak self] in
+                                MainActor.assumeIsolated {
+                                    guard let self else { return false }
+                                    self.selectedIndex = i
+                                    self.needsDisplay = true
+                                    self.onOpenEntry?(entry)
+                                    return true
+                                }
+                            },
+                        ]
+                    }
+                )
+                children.append(neighborProxy)
+            }
+        }
+
+        if !panPadContainer.isHidden {
+            children.append(panPadContainer)
         }
 
         return children
@@ -1500,6 +1766,7 @@ final class RelationMapCanvasView: NSView {
 
 @MainActor
 final class ClusterItemButton: NSButton {
+    var onOpenAction: (() -> Void)?
     var isRowSelected = false {
         didSet {
             if isRowSelected != oldValue {
@@ -1573,6 +1840,29 @@ final class ClusterItemButton: NSButton {
 
     override func accessibilityValue() -> Any? {
         isRowSelected ? 1 : 0
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if mods.isEmpty && (event.keyCode == 36 || event.keyCode == 76) {
+            onOpenAction?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        guard onOpenAction != nil else { return nil }
+        let openActionTitle = GotooL10n.text("menu.file.open", defaultValue: "Open")
+        return [
+            NSAccessibilityCustomAction(name: openActionTitle) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let onOpenAction = self.onOpenAction else { return false }
+                    onOpenAction()
+                    return true
+                }
+            }
+        ]
     }
 
     override func isAccessibilitySelected() -> Bool {
