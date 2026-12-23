@@ -522,6 +522,40 @@ public final class TaskQueue {
         didSet { pump() }
     }
 
+    public var uploadBandwidthLimitKBps: Int = 0 {
+        didSet {
+            let clamped = max(0, uploadBandwidthLimitKBps)
+            if uploadBandwidthLimitKBps != clamped {
+                uploadBandwidthLimitKBps = clamped
+            }
+            if self === Self.shared {
+                Self.sharedBandwidthLimits.setUpload(clamped)
+            }
+        }
+    }
+
+    public var downloadBandwidthLimitKBps: Int = 0 {
+        didSet {
+            let clamped = max(0, downloadBandwidthLimitKBps)
+            if downloadBandwidthLimitKBps != clamped {
+                downloadBandwidthLimitKBps = clamped
+            }
+            if self === Self.shared {
+                Self.sharedBandwidthLimits.setDownload(clamped)
+            }
+        }
+    }
+
+    nonisolated private static let sharedBandwidthLimits = LockedBandwidthLimits()
+
+    nonisolated public static var currentUploadBandwidthLimitKBps: Int {
+        sharedBandwidthLimits.uploadLimitKBps
+    }
+
+    nonisolated public static var currentDownloadBandwidthLimitKBps: Int {
+        sharedBandwidthLimits.downloadLimitKBps
+    }
+
     private var runningCount = 0
     private var changeListeners: [UUID: () -> Void] = [:]
     public var onDestinationUpdated: ((URL) -> Void)?
@@ -1771,5 +1805,27 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
         default: cell.textField?.textColor = theme.inkPrimary
         }
         return cell
+    }
+}
+
+private final class LockedBandwidthLimits: @unchecked Sendable {
+    private let lock = NSLock()
+    private var uploadKBps = 0
+    private var downloadKBps = 0
+
+    var uploadLimitKBps: Int {
+        lock.withLock { uploadKBps }
+    }
+
+    var downloadLimitKBps: Int {
+        lock.withLock { downloadKBps }
+    }
+
+    func setUpload(_ value: Int) {
+        lock.withLock { uploadKBps = max(0, value) }
+    }
+
+    func setDownload(_ value: Int) {
+        lock.withLock { downloadKBps = max(0, value) }
     }
 }

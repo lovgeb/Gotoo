@@ -1954,7 +1954,10 @@ public final class FloatingSurfaceView: NSView {
             gv.cornerRadius = cornerRadius
             gv.tintColor = theme.surfaceRaised.withAlphaComponent(theme.isDark ? 0.32 : 0.42)
             if #available(macOS 27.0, *) {
-                gv.effectIsInteractive = isInteractiveGlass
+                let selector = NSSelectorFromString("setEffectIsInteractive:")
+                if gv.responds(to: selector) {
+                    gv.setValue(isInteractiveGlass, forKey: "effectIsInteractive")
+                }
             }
             let isHostedInGlass = (gv.contentView === innerContentView) && innerContentView.isDescendant(of: gv)
             if !isHostedInGlass {

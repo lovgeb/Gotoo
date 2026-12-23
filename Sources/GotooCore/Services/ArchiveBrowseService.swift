@@ -67,8 +67,6 @@ public enum ArchiveKind: String, CaseIterable, Equatable, Hashable, Sendable {
             return false
         }
     }
-
-    public var usesTarBackend: Bool { isTarFamily || self == .sevenZ }
 }
 
 /// 仅驻留内存的会话级归档密码缓存（按窗口/窗格会话隔离，绝不落盘或写入日志）。
@@ -1014,65 +1012,6 @@ public enum ArchiveBrowseService {
         )
     }
 
-    public static func extractAllAsync(
-        from archiveURL: URL,
-        to destination: URL,
-        password: String? = nil
-    ) async -> OpResult {
-        if Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
-        }
-        let context: ArchiveInputContext
-        switch prepareArchiveContext(for: archiveURL, password: password) {
-        case .success(let ctx):
-            context = ctx
-        case .failure(let err):
-            return .failure(err)
-        }
-
-        if case .failure(let safetyErr) = await validateSafeExtractionAsync(of: archiveURL, to: destination, password: context.password) {
-            return .failure(safetyErr)
-        }
-        if Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
-        }
-
-        let stagingResult: Result<URL, FileOpError> = await BlockingIOExecutor.run(qos: .userInitiated) {
-            prepareExtractionStaging(destination: destination, destinationErrorAction: "创建解压目标目录")
-        }
-        let stagingDir: URL
-        switch stagingResult {
-        case .success(let dir):
-            stagingDir = dir
-        case .failure(let err):
-            return .failure(err)
-        }
-        defer { try? FileManager.default.removeItem(at: stagingDir) }
-
-        let command: ArchiveCommandSpec
-        switch buildFullExtractCommand(archiveURL: archiveURL, stagingDir: stagingDir, password: context.password) {
-        case .success(let spec):
-            command = spec
-        case .failure(let err):
-            return .failure(err)
-        }
-
-        let output = await executeAsync(command)
-        if case .failure(let err) = decodeExtractAllOutput(
-            output,
-            archiveURL: archiveURL,
-            kind: context.kind,
-            passwordProvided: context.password != nil,
-            mapLaunchErrorWithFileOpError: false
-        ) {
-            return .failure(err)
-        }
-
-        return await BlockingIOExecutor.run(qos: .userInitiated) {
-            finalizeExtraction(stagingDir: stagingDir, archiveURL: archiveURL, destination: destination)
-        }
-    }
-
     public static func children(of directoryPath: String, in allEntries: [ArchiveEntry]) -> [ArchiveEntry] {
         let normDir = directoryPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return
@@ -1099,7 +1038,7 @@ public enum ArchiveBrowseService {
         }
 
         let safePaths: [String]
-        switch prepareExtractionPaths(paths, for: archiveURL, passwordProvided: validPassword != nil) {
+        switch prepareExtractionPaths(paths, for: archiveURL) {
         case .success(let prepared):
             safePaths = prepared
         case .failure(let err):
@@ -1166,7 +1105,7 @@ public enum ArchiveBrowseService {
         }
 
         let safePaths: [String]
-        switch prepareExtractionPaths(paths, for: archiveURL, passwordProvided: validPassword != nil) {
+        switch prepareExtractionPaths(paths, for: archiveURL) {
         case .success(let prepared):
             safePaths = prepared
         case .failure(let err):
@@ -1225,10 +1164,34 @@ public enum ArchiveBrowseService {
         }
     }
 
+    private static func leadingDashPathError(for kind: ArchiveKind?) -> FileOpError {
+        switch kind {
+        case .zip:
+            return FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径")
+        case .rar:
+            return FileOpError(message: "不支持以 '-' 开头的 RAR 条目路径")
+        case .sevenZ:
+            return FileOpError(message: "不支持以 '-' 开头的 7Z 条目路径")
+        default:
+            return FileOpError(message: "不支持以 '-' 开头的归档条目路径")
+        }
+    }
+
+    private static func validateLeadingDashPaths(_ safePaths: [String], kind: ArchiveKind?) -> OpResult {
+        guard safePaths.contains(where: { $0.hasPrefix("-") }) else {
+            return .success(())
+        }
+        switch kind {
+        case .zip, .rar, .sevenZ:
+            return .failure(leadingDashPathError(for: kind))
+        default:
+            return .success(())
+        }
+    }
+
     private static func prepareExtractionPaths(
         _ paths: [String],
-        for archiveURL: URL,
-        passwordProvided: Bool
+        for archiveURL: URL
     ) -> Result<[String], FileOpError> {
         let safePaths = paths.compactMap(sanitizeRelativePath)
         guard !safePaths.isEmpty else {
@@ -1236,11 +1199,8 @@ public enum ArchiveBrowseService {
         }
 
         let kind = archiveKind(for: archiveURL)
-        if kind == .zip && passwordProvided && safePaths.contains(where: { $0.hasPrefix("-") }) {
-            return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
-        }
-        if kind == .rar && safePaths.contains(where: { $0.hasPrefix("-") }) {
-            return .failure(FileOpError(message: "不支持以 '-' 开头的 RAR 条目路径"))
+        if case .failure(let err) = validateLeadingDashPaths(safePaths, kind: kind) {
+            return .failure(err)
         }
         return .success(safePaths)
     }
@@ -1500,6 +1460,9 @@ public enum ArchiveBrowseService {
                     )
                 )
             case .unar(_, let unarPath):
+                if safePaths.contains(where: { $0.hasPrefix("-") }) {
+                    return .failure(leadingDashPathError(for: kind))
+                }
                 var args = ["-f", "-D"]
                 if nonEmptyPassword == nil {
                     args.append(contentsOf: ["-p", ""])
@@ -1546,6 +1509,9 @@ public enum ArchiveBrowseService {
                     )
                 )
             case .unar(_, let unarPath):
+                if safePaths.contains(where: { $0.hasPrefix("-") }) {
+                    return .failure(leadingDashPathError(for: kind))
+                }
                 return .success(
                     ArchiveCommandSpec(
                         executableURL: URL(fileURLWithPath: unarPath),
@@ -1574,6 +1540,9 @@ public enum ArchiveBrowseService {
     ) -> Result<URL, FileOpError> {
         guard let safePath = sanitizeRelativePath(entryPath) else {
             return .failure(FileOpError(message: "拒绝提取：无效的归档条目路径"))
+        }
+        if case .failure(let err) = validateLeadingDashPaths([safePath], kind: archiveKind(for: archiveURL)) {
+            return .failure(err)
         }
         let fm = FileManager.default
         let parentDir = destinationURL.deletingLastPathComponent()
@@ -1605,34 +1574,85 @@ public enum ArchiveBrowseService {
         }
     }
 
+    private static let modifiedDateParser = LockedArchiveModifiedDateParser()
+
     /// 将归档条目的修改时间文本解析为 `Date`（支持 `yyyy-MM-dd HH:mm`、`yyyy-MM-dd HH:mm:ss` 及 `bsdtar` 月日格式）。
     public static func parseModifiedDate(_ text: String) -> Date? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "—" else { return nil }
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.timeZone = .current
-        for fmt in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "MMM d yyyy", "MMM d HH:mm"] {
-            df.dateFormat = fmt
-            if let date = df.date(from: trimmed) {
-                if fmt == "MMM d HH:mm" {
-                    let cal = Calendar(identifier: .gregorian)
-                    let now = Date()
-                    var comps = cal.dateComponents([.month, .day, .hour, .minute], from: date)
-                    comps.year = cal.component(.year, from: now)
-                    if let adjusted = cal.date(from: comps) {
+        modifiedDateParser.parse(text, now: Date())
+    }
+
+    internal static func parseModifiedDate(_ text: String, now: Date) -> Date? {
+        modifiedDateParser.parse(text, now: now)
+    }
+
+    private final class LockedArchiveModifiedDateParser: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cachedTimeZone: TimeZone
+        private var gregorianCalendar: Calendar
+        private let fullDateFormatters: [DateFormatter]
+        private let monthDayTimeFormatter: DateFormatter
+
+        init() {
+            let tz = TimeZone.current
+            let posixLocale = Locale(identifier: "en_US_POSIX")
+            self.cachedTimeZone = tz
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = tz
+            self.gregorianCalendar = cal
+
+            func makeFormatter(_ format: String) -> DateFormatter {
+                let formatter = DateFormatter()
+                formatter.locale = posixLocale
+                formatter.timeZone = tz
+                formatter.dateFormat = format
+                return formatter
+            }
+
+            self.fullDateFormatters = [
+                makeFormatter("yyyy-MM-dd HH:mm:ss"),
+                makeFormatter("yyyy-MM-dd HH:mm"),
+                makeFormatter("MMM d yyyy"),
+            ]
+            self.monthDayTimeFormatter = makeFormatter("MMM d HH:mm")
+        }
+
+        func parse(_ text: String, now: Date) -> Date? {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed != "—" else { return nil }
+            return lock.withLock {
+                let currentTimeZone = TimeZone.current
+                if cachedTimeZone != currentTimeZone {
+                    cachedTimeZone = currentTimeZone
+                    gregorianCalendar.timeZone = currentTimeZone
+                    for formatter in fullDateFormatters {
+                        formatter.timeZone = currentTimeZone
+                    }
+                    monthDayTimeFormatter.timeZone = currentTimeZone
+                }
+
+                for formatter in fullDateFormatters {
+                    if let date = formatter.date(from: trimmed) {
+                        return date
+                    }
+                }
+
+                if let date = monthDayTimeFormatter.date(from: trimmed) {
+                    var comps = gregorianCalendar.dateComponents([.month, .day, .hour, .minute], from: date)
+                    comps.year = gregorianCalendar.component(.year, from: now)
+                    if let adjusted = gregorianCalendar.date(from: comps) {
                         if adjusted > now.addingTimeInterval(86400 * 30),
-                            let prevYear = cal.date(byAdding: .year, value: -1, to: adjusted)
+                            let prevYear = gregorianCalendar.date(byAdding: .year, value: -1, to: adjusted)
                         {
                             return prevYear
                         }
                         return adjusted
                     }
+                    return date
                 }
-                return date
+
+                return nil
             }
         }
-        return nil
     }
 
     public static func previewData(
@@ -1670,11 +1690,11 @@ public enum ArchiveBrowseService {
         case .failure(let err): return .failure(err)
         }
         let kind = archiveKind(for: archiveURL)
+        if case .failure(let err) = validateLeadingDashPaths([safe], kind: kind) {
+            return .failure(err)
+        }
 
         if kind == .rar {
-            guard !safe.hasPrefix("-") else {
-                return .failure(FileOpError(message: "不支持以 '-' 开头的 RAR 条目路径"))
-            }
             guard let rarTool = rarToolOverride ?? availableRarTool() else {
                 return .failure(FileOpError(message: missingRarToolMessage))
             }
@@ -1698,9 +1718,6 @@ public enum ArchiveBrowseService {
         }
 
         if kind == .zip {
-            guard !safe.hasPrefix("-") else {
-                return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
-            }
             if case .failure(let headerErr) = validateZipHeader(at: archiveURL) {
                 return .failure(headerErr)
             }
@@ -1827,6 +1844,9 @@ public enum ArchiveBrowseService {
         password: String?,
         kind: ArchiveKind?
     ) -> Result<Data, FileOpError> {
+        if safePath.hasPrefix("-") {
+            return .failure(leadingDashPathError(for: kind))
+        }
         let fm = FileManager.default
         let stagingDir: URL
         do {
@@ -3135,41 +3155,35 @@ public enum ArchiveBrowseService {
 public final class ArchivePreviewCache: @unchecked Sendable {
     public static let shared = ArchivePreviewCache()
 
-    private struct CacheKey: Hashable {
+    private struct CacheKey: Hashable, Sendable {
         let archivePath: String
         let archiveMTime: Int64
         let archiveSize: Int64
         let internalPath: String
     }
 
-    private struct CacheRecord {
-        let fileURL: URL
-        let sessionID: UUID
-        let byteSize: Int64
-        var lastAccess: Date
-    }
+    private let storage: SessionDiskLRUCache<CacheKey>
 
-    private let lock = NSLock()
-    public let rootDirectory: URL
-    public let maxCacheBytes: Int64
-    private var records: [CacheKey: CacheRecord] = [:]
+    public var rootDirectory: URL { storage.rootDirectory }
+    public var maxCacheBytes: Int64 { storage.maxCacheBytes }
 
     public init(
         rootDirectory: URL? = nil,
         maxCacheBytes: Int64 = 256 * 1024 * 1024
     ) {
-        self.rootDirectory =
+        let resolvedRoot =
             rootDirectory
             ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-archive-cache-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
-        self.maxCacheBytes = max(1024 * 1024, maxCacheBytes)
+        self.storage = SessionDiskLRUCache(
+            rootDirectory: resolvedRoot,
+            maxCacheBytes: maxCacheBytes,
+            minCacheBytes: 1024 * 1024,
+            evictedFileCleanup: .removeFileOnly
+        )
     }
 
-    public var currentTotalBytes: Int64 {
-        lock.withLock {
-            records.values.reduce(0) { $0 + $1.byteSize }
-        }
-    }
+    public var currentTotalBytes: Int64 { storage.currentTotalBytes }
 
     private static func archiveFingerprint(for archiveURL: URL) -> (path: String, mtime: Int64, size: Int64) {
         let std = archiveURL.standardizedFileURL
@@ -3183,16 +3197,7 @@ public final class ArchivePreviewCache: @unchecked Sendable {
         guard let safe = ArchiveBrowseService.sanitizeRelativePath(entryPath) else { return nil }
         let fp = Self.archiveFingerprint(for: archiveURL)
         let key = CacheKey(archivePath: fp.path, archiveMTime: fp.mtime, archiveSize: fp.size, internalPath: safe)
-        return lock.withLock {
-            guard var rec = records[key] else { return nil }
-            if FileManager.default.fileExists(atPath: rec.fileURL.path) {
-                rec.lastAccess = Date()
-                records[key] = rec
-                return rec.fileURL
-            }
-            records.removeValue(forKey: key)
-            return nil
-        }
+        return storage.cachedFileURL(for: key)
     }
 
     public func materializeAsync(
@@ -3237,53 +3242,16 @@ public final class ArchivePreviewCache: @unchecked Sendable {
                 return .failure(FileOpError(message: "解压后未找到目标文件：\(safe)"))
             }
             let size = Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-            let evictedURLs: [URL] = lock.withLock {
-                records[key] = CacheRecord(
-                    fileURL: fileURL,
-                    sessionID: sessionID,
-                    byteSize: max(0, size),
-                    lastAccess: Date()
-                )
-                return enforceCapLocked(preserving: key)
-            }
-            for oldURL in evictedURLs {
-                try? FileManager.default.removeItem(at: oldURL)
-            }
+            storage.insert(key: key, fileURL: fileURL, sessionID: sessionID, byteSize: size)
             return .success(fileURL)
         }
     }
 
     public func evictSession(_ sessionID: UUID) {
-        let sessionDir = rootDirectory.appendingPathComponent(sessionID.uuidString, isDirectory: true)
-        lock.withLock {
-            records = records.filter { $0.value.sessionID != sessionID }
-        }
-        try? FileManager.default.removeItem(at: sessionDir)
+        storage.evictSession(sessionID)
     }
 
     public func clearAll() {
-        lock.withLock {
-            records.removeAll()
-        }
-        try? FileManager.default.removeItem(at: rootDirectory)
-    }
-
-    private func enforceCapLocked(preserving keepKey: CacheKey) -> [URL] {
-        var total = records.values.reduce(Int64(0)) { $0 + $1.byteSize }
-        guard total > maxCacheBytes else { return [] }
-        let sortedKeys =
-            records
-            .filter { $0.key != keepKey }
-            .sorted { $0.value.lastAccess < $1.value.lastAccess }
-            .map(\.key)
-        var evicted: [URL] = []
-        for k in sortedKeys {
-            guard total > maxCacheBytes else { break }
-            if let removed = records.removeValue(forKey: k) {
-                total -= removed.byteSize
-                evicted.append(removed.fileURL)
-            }
-        }
-        return evicted
+        storage.clearAll()
     }
 }

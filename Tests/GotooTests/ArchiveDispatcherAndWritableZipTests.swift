@@ -677,13 +677,13 @@ struct ArchiveDispatcherAndWritableZipTests {
         }
         #expect(try Data(contentsOf: selOutAsync.appendingPathComponent("blob.bin")) == binaryPayload)
 
-        let fullOutAsync = root.appendingPathComponent("full-async", isDirectory: true)
-        let fullAsyncRes = await ArchiveBrowseService.extractAllAsync(from: zipURL, to: fullOutAsync, password: secret)
-        guard case .success = fullAsyncRes else {
-            Issue.record("extractAllAsync failed: \(fullAsyncRes)")
+        let fullOut = root.appendingPathComponent("full-sync", isDirectory: true)
+        let fullRes = ArchiveBrowseService.extractAll(from: zipURL, to: fullOut, password: secret)
+        guard case .success = fullRes else {
+            Issue.record("extractAll failed: \(fullRes)")
             return
         }
-        #expect(try Data(contentsOf: fullOutAsync.appendingPathComponent("blob.bin")) == binaryPayload)
-        #expect(try String(contentsOf: fullOutAsync.appendingPathComponent("docs/added.txt"), encoding: .utf8) == "added-over-pty")
+        #expect(try Data(contentsOf: fullOut.appendingPathComponent("blob.bin")) == binaryPayload)
+        #expect(try String(contentsOf: fullOut.appendingPathComponent("docs/added.txt"), encoding: .utf8) == "added-over-pty")
     }
 }

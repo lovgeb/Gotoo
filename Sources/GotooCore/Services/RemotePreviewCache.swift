@@ -37,42 +37,30 @@ public final class RemotePreviewCache: @unchecked Sendable {
         }
     }
 
-    private struct CacheRecord {
-        let fileURL: URL
-        let sessionID: UUID
-        let byteSize: Int64
-        var lastAccess: Date
-    }
+    private let storage: SessionDiskLRUCache<CacheKey>
 
-    private let lock = NSLock()
-    public let rootDirectory: URL
-    public let maxCacheBytes: Int64
-    private var records: [CacheKey: CacheRecord] = [:]
-    private var pinnedPaths: Set<String> = []
-    private var deferredEvictionSessionIDs: Set<UUID> = []
+    public var rootDirectory: URL { storage.rootDirectory }
+    public var maxCacheBytes: Int64 { storage.maxCacheBytes }
 
     public init(
         rootDirectory: URL? = nil,
         maxCacheBytes: Int64 = RemotePreviewCache.defaultMaxCacheBytes
     ) {
-        self.rootDirectory =
+        let resolvedRoot =
             rootDirectory
             ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-remote-preview-cache-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
-        self.maxCacheBytes = max(1024, maxCacheBytes)
+        self.storage = SessionDiskLRUCache(
+            rootDirectory: resolvedRoot,
+            maxCacheBytes: maxCacheBytes,
+            minCacheBytes: 1024,
+            evictedFileCleanup: .removeFileAndEmptyParent
+        )
     }
 
-    public var currentTotalBytes: Int64 {
-        lock.withLock {
-            records.values.reduce(0) { $0 + $1.byteSize }
-        }
-    }
+    public var currentTotalBytes: Int64 { storage.currentTotalBytes }
 
-    public var trackedSessionIDs: Set<UUID> {
-        lock.withLock {
-            Set(records.values.map(\.sessionID)).union(deferredEvictionSessionIDs)
-        }
-    }
+    public var trackedSessionIDs: Set<UUID> { storage.trackedSessionIDs }
 
     public static func sanitizeFilename(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -88,16 +76,7 @@ public final class RemotePreviewCache: @unchecked Sendable {
     }
 
     public func cachedFileURL(key: CacheKey) -> URL? {
-        lock.withLock {
-            guard var rec = records[key] else { return nil }
-            if FileManager.default.fileExists(atPath: rec.fileURL.path) {
-                rec.lastAccess = Date()
-                records[key] = rec
-                return rec.fileURL
-            }
-            records.removeValue(forKey: key)
-            return nil
-        }
+        storage.cachedFileURL(for: key)
     }
 
     public func allocateDestinationURL(
@@ -121,160 +100,33 @@ public final class RemotePreviewCache: @unchecked Sendable {
     ) -> URL {
         let stdURL = fileURL.standardizedFileURL
         let size = Int64((try? stdURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-        let evictedURLs: [URL] = lock.withLock {
-            records[key] = CacheRecord(
-                fileURL: stdURL,
-                sessionID: sessionID,
-                byteSize: max(0, size),
-                lastAccess: Date()
-            )
-            return enforceCapLocked(preserving: key)
-        }
-        for oldURL in evictedURLs {
-            removeFileAndEmptyParent(at: oldURL)
-        }
+        storage.insert(key: key, fileURL: stdURL, sessionID: sessionID, byteSize: size)
         return stdURL
     }
 
     public func cleanupPartialFile(at url: URL) {
         let stdURL = url.standardizedFileURL
-        let isPinnedPath = lock.withLock { pinnedPaths.contains(stdURL.path) }
-        guard !isPinnedPath else { return }
-        removeFileAndEmptyParent(at: stdURL)
+        guard !storage.isPinned(fileURL: stdURL) else { return }
+        storage.removeFile(at: stdURL)
     }
 
     public func pinForEditSession(fileURL: URL) {
-        let path = fileURL.standardizedFileURL.path
-        _ = lock.withLock {
-            pinnedPaths.insert(path)
-        }
+        storage.pin(fileURL: fileURL)
     }
 
     public func unpinEditSession(fileURL: URL) {
-        let stdURL = fileURL.standardizedFileURL
-        let path = stdURL.path
-        let (urlsToRemove, dirsToRemove): ([URL], [URL]) = lock.withLock {
-            pinnedPaths.remove(path)
-            var removeFiles: [URL] = []
-            var removeDirs: [URL] = []
-
-            let matchingDeferredKeys = records.compactMap { entry -> CacheKey? in
-                guard entry.value.fileURL.standardizedFileURL.path == path,
-                    deferredEvictionSessionIDs.contains(entry.value.sessionID)
-                else {
-                    return nil
-                }
-                return entry.key
-            }
-            var affectedSessions: Set<UUID> = []
-            for key in matchingDeferredKeys {
-                if let removed = records.removeValue(forKey: key) {
-                    removeFiles.append(removed.fileURL)
-                    affectedSessions.insert(removed.sessionID)
-                }
-            }
-            for sessionID in affectedSessions {
-                let stillHasRecords = records.values.contains { $0.sessionID == sessionID }
-                if !stillHasRecords {
-                    deferredEvictionSessionIDs.remove(sessionID)
-                    removeDirs.append(rootDirectory.appendingPathComponent(sessionID.uuidString, isDirectory: true))
-                }
-            }
-
-            removeFiles.append(contentsOf: enforceCapLocked(preserving: nil))
-            return (removeFiles, removeDirs)
-        }
-        for url in urlsToRemove {
-            removeFileAndEmptyParent(at: url)
-        }
-        for dir in dirsToRemove {
-            try? FileManager.default.removeItem(at: dir)
-        }
+        storage.unpin(fileURL: fileURL)
     }
 
     public func isPinned(fileURL: URL) -> Bool {
-        let path = fileURL.standardizedFileURL.path
-        return lock.withLock { pinnedPaths.contains(path) }
+        storage.isPinned(fileURL: fileURL)
     }
 
     public func evictSession(_ sessionID: UUID) {
-        let sessionDir = rootDirectory.appendingPathComponent(sessionID.uuidString, isDirectory: true)
-        let (evictedURLs, canRemoveSessionDir): ([URL], Bool) = lock.withLock {
-            var toRemove: [URL] = []
-            var hasPinned = false
-            var remaining: [CacheKey: CacheRecord] = [:]
-            remaining.reserveCapacity(records.count)
-            for (key, rec) in records {
-                if rec.sessionID == sessionID {
-                    if pinnedPaths.contains(rec.fileURL.standardizedFileURL.path) {
-                        hasPinned = true
-                        remaining[key] = rec
-                    } else {
-                        toRemove.append(rec.fileURL)
-                    }
-                } else {
-                    remaining[key] = rec
-                }
-            }
-            records = remaining
-            if hasPinned {
-                deferredEvictionSessionIDs.insert(sessionID)
-            } else {
-                deferredEvictionSessionIDs.remove(sessionID)
-            }
-            return (toRemove, !hasPinned)
-        }
-        if canRemoveSessionDir {
-            try? FileManager.default.removeItem(at: sessionDir)
-        } else {
-            for url in evictedURLs {
-                removeFileAndEmptyParent(at: url)
-            }
-        }
+        storage.evictSession(sessionID)
     }
 
     public func clearAll() {
-        lock.withLock {
-            records.removeAll()
-            pinnedPaths.removeAll()
-            deferredEvictionSessionIDs.removeAll()
-        }
-        try? FileManager.default.removeItem(at: rootDirectory)
-    }
-
-    private func enforceCapLocked(preserving keepKey: CacheKey?) -> [URL] {
-        var total = records.values.reduce(Int64(0)) { $0 + $1.byteSize }
-        guard total > maxCacheBytes else { return [] }
-        let sortedKeys =
-            records
-            .filter { entry in
-                if let keepKey, entry.key == keepKey {
-                    return false
-                }
-                return !pinnedPaths.contains(entry.value.fileURL.standardizedFileURL.path)
-            }
-            .sorted { $0.value.lastAccess < $1.value.lastAccess }
-            .map(\.key)
-        var evicted: [URL] = []
-        for k in sortedKeys {
-            guard total > maxCacheBytes else { break }
-            if let removed = records.removeValue(forKey: k) {
-                total -= removed.byteSize
-                evicted.append(removed.fileURL)
-            }
-        }
-        return evicted
-    }
-
-    private func removeFileAndEmptyParent(at fileURL: URL) {
-        let fm = FileManager.default
-        try? fm.removeItem(at: fileURL)
-        let parent = fileURL.deletingLastPathComponent()
-        if parent.standardizedFileURL.path != rootDirectory.standardizedFileURL.path,
-            let contents = try? fm.contentsOfDirectory(atPath: parent.path),
-            contents.isEmpty
-        {
-            try? fm.removeItem(at: parent)
-        }
+        storage.clearAll()
     }
 }

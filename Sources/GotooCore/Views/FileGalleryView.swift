@@ -43,24 +43,30 @@ public final class FileGalleryView: NSView {
     }
     private let typeAheadMatcher = TypeAheadMatcher()
 
+    public var disableLiveQuickLookView: Bool = false {
+        didSet {
+            heroSurface.disableLiveQuickLookView = disableLiveQuickLookView
+        }
+    }
+
     private let heroContainer = BackgroundView(frame: .zero)
-    private let heroImageView = NSImageView()
-    private let heroCodeScroll = GotooScrollView(frame: .zero)
-    private let heroCodeDocView = FlippedView(frame: .zero)
-    private let heroCodeLabel = NSTextField(wrappingLabelWithString: "")
+    private let heroSurface = InlineQuickLookSurface(frame: .zero)
     private let heroTitleLabel = NSTextField(labelWithString: "画廊视图")
     private let heroMetaLabel = NSTextField(labelWithString: "")
 
     private let stripScroll = GotooScrollView(frame: .zero)
+    public var onEmptyStateAction: ((PaneEmptyAction) -> Void)?
+    internal var emptyStateViewForTesting: EmptyFolderView { emptyView }
     private let stripCollection = GalleryFilmstripCollectionView(frame: .zero)
     private let stripTopHairline = HairlineView(frame: .zero)
     private let stripTrailingFade = GalleryTrailingFadeView(frame: .zero)
+    private let emptyView = EmptyFolderView(frame: .zero)
 
     private var entries: [FileEntry] = []
     private var hasLoadedOnce: Bool = false
     private var currentEmptyMessage: String?
+    private var currentEmptyState: PaneEmptyState?
     private var activeIndex: Int?
-    private var textPreviewToken = UUID()
     private var dropHighlightIndexPath: IndexPath?
     private var dropHighlightHero: Bool = false
     private weak var activeRenameField: InlineRenameOverlayField?
@@ -68,6 +74,8 @@ public final class FileGalleryView: NSView {
     private var effectiveGalleryTier: TypographyTier = .standard
     internal var heroTitleTextForTesting: String { heroTitleLabel.stringValue }
     internal var activeRenameFieldForTesting: InlineRenameOverlayField? { activeRenameField }
+    internal var heroSurfaceForTesting: InlineQuickLookSurface { heroSurface }
+    internal var heroDisplayModeForTesting: InlineQuickLookSurface.DisplayMode { heroSurface.displayMode }
 
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
@@ -95,7 +103,7 @@ public final class FileGalleryView: NSView {
         let scale = DesignTokens.typography(for: target)
         heroTitleLabel.font = scale.heroTitleFont
         heroMetaLabel.font = scale.listMetaFont
-        heroCodeLabel.font =
+        heroSurface.codeFont =
             (target == .standard)
             ? DesignTokens.fontMonospace(11.5)
             : scale.codeFont
@@ -118,17 +126,13 @@ public final class FileGalleryView: NSView {
 
         heroContainer.cornerRadius = DesignTokens.radiusPanel
         heroContainer.borderWidth = 0
-        heroImageView.imageScaling = .scaleProportionallyUpOrDown
-        heroCodeLabel.isEditable = false
-        heroCodeLabel.isSelectable = true
-        heroCodeLabel.font = DesignTokens.fontMonospace(11.5)
-        heroCodeLabel.lineBreakMode = .byWordWrapping
-        heroCodeDocView.addSubview(heroCodeLabel)
-        heroCodeScroll.documentView = heroCodeDocView
-        heroCodeScroll.hasVerticalScroller = true
-        heroCodeScroll.drawsBackground = false
-        heroCodeScroll.borderType = .noBorder
-        heroCodeScroll.isHidden = true
+        heroSurface.prefersHighResolutionThumbnailSize = 320
+        heroSurface.showsCodeHeader = false
+        heroSurface.codeFont = DesignTokens.fontMonospace(11.5)
+        heroSurface.onNavigationKeyDown = { [weak self] event in
+            self?.forwardKeyDown(event)
+            return true
+        }
 
         heroTitleLabel.font = DesignTokens.fontTitle(15)
         heroTitleLabel.alignment = .center
@@ -136,7 +140,7 @@ public final class FileGalleryView: NSView {
         heroMetaLabel.font = DesignTokens.fontMonoDigits(11.5)
         heroMetaLabel.alignment = .center
 
-        for v: NSView in [heroImageView, heroCodeScroll, heroTitleLabel, heroMetaLabel] {
+        for v: NSView in [heroSurface, heroTitleLabel, heroMetaLabel] {
             heroContainer.addSubview(v)
         }
 
@@ -249,6 +253,11 @@ public final class FileGalleryView: NSView {
         addSubview(stripScroll)
         addSubview(stripTopHairline)
         addSubview(stripTrailingFade)
+        emptyView.isHidden = true
+        emptyView.onAction = { [weak self] action in
+            self?.onEmptyStateAction?(action)
+        }
+        addSubview(emptyView)
         applyTheme()
     }
 
@@ -266,15 +275,14 @@ public final class FileGalleryView: NSView {
         stripTrailingFade.frame = NSRect(x: max(0, bounds.width - fadeW), y: 0, width: min(fadeW, bounds.width), height: stripH)
         let heroH = max(120, bounds.height - stripH - pad * 2)
         heroContainer.frame = NSRect(x: pad, y: stripH + pad, width: max(120, bounds.width - pad * 2), height: heroH)
+        emptyView.frame = bounds
 
         let hw = heroContainer.bounds.width
         let hh = heroContainer.bounds.height
         heroMetaLabel.frame = NSRect(x: 16, y: 12, width: hw - 32, height: 16)
         heroTitleLabel.frame = NSRect(x: 16, y: 30, width: hw - 32, height: 20)
         let heroContentFrame = NSRect(x: 20, y: 58, width: max(40, hw - 40), height: max(40, hh - 74))
-        heroImageView.frame = heroContentFrame
-        heroCodeScroll.frame = heroContentFrame
-        syncHeroCodeDocumentSize()
+        heroSurface.frame = heroContentFrame
 
         if let flow = stripCollection.collectionViewLayout as? NSCollectionViewFlowLayout {
             let contentW = max(stripScroll.contentSize.width, flow.collectionViewContentSize.width)
@@ -286,28 +294,19 @@ public final class FileGalleryView: NSView {
         }
     }
 
-    private func syncHeroCodeDocumentSize() {
-        let w = max(160, heroCodeScroll.contentSize.width > 20 ? heroCodeScroll.contentSize.width : heroCodeScroll.bounds.width)
-        heroCodeLabel.preferredMaxLayoutWidth = max(120, w - 20)
-        heroCodeLabel.sizeToFit()
-        let fitting = heroCodeLabel.fittingSize
-        let docH = max(heroCodeScroll.contentSize.height, fitting.height + 16)
-        heroCodeDocView.frame = NSRect(x: 0, y: 0, width: w, height: docH)
-        heroCodeLabel.frame = NSRect(x: 10, y: 8, width: max(120, w - 20), height: fitting.height)
-    }
-
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = theme.canvasBackground.cgColor
         heroContainer.backgroundColor = theme.canvasBackground
         heroContainer.borderColor = .clear
+        heroSurface.codeCardBackgroundColor = theme.canvasBackground
+        heroSurface.applyTheme()
         stripTopHairline.lineColor = theme.hairline
         stripTrailingFade.baseColor = theme.canvasBackground
         heroTitleLabel.textColor = theme.inkPrimary
         heroMetaLabel.textColor = theme.inkSecondary
-        heroCodeLabel.textColor = theme.inkPrimary
-        heroCodeScroll.applyThemeToScrollers()
         stripScroll.applyThemeToScrollers()
+        emptyView.applyTheme()
         stripCollection.reloadData()
     }
 
@@ -367,17 +366,25 @@ public final class FileGalleryView: NSView {
         return true
     }
 
-    public func setEntries(_ newEntries: [FileEntry], emptyMessage: String? = nil) {
-        if hasLoadedOnce && FileEntry.listContentEquals(newEntries, entries) && currentEmptyMessage == emptyMessage {
+    public func setEntries(_ newEntries: [FileEntry], emptyMessage: String? = nil, emptyState: PaneEmptyState? = nil) {
+        if hasLoadedOnce && FileEntry.listContentEquals(newEntries, entries) && currentEmptyMessage == emptyMessage
+            && currentEmptyState == emptyState
+        {
             return
         }
         hasLoadedOnce = true
         currentEmptyMessage = emptyMessage
+        currentEmptyState = emptyState
         entries = newEntries
         stripCollection.reloadData()
         needsLayout = true
         layoutSubtreeIfNeeded()
         if !entries.isEmpty {
+            emptyView.isHidden = true
+            heroContainer.isHidden = false
+            stripScroll.isHidden = false
+            stripTopHairline.isHidden = false
+            stripTrailingFade.isHidden = false
             let ip = IndexPath(item: 0, section: 0)
             stripCollection.selectionIndexPaths = [ip]
             updateHero(index: 0)
@@ -388,12 +395,30 @@ public final class FileGalleryView: NSView {
             activeRenameField = nil
             heroTitleLabel.isHidden = false
             activeIndex = nil
-            textPreviewToken = UUID()
-            heroCodeScroll.isHidden = true
-            heroImageView.isHidden = false
-            heroImageView.image = NSImage(systemSymbolName: "photo.on.rectangle.angled", accessibilityDescription: nil)
-            heroTitleLabel.stringValue = emptyMessage ?? "空目录"
+            heroSurface.showPlaceholderSymbol("photo.on.rectangle.angled")
+            heroTitleLabel.stringValue =
+                emptyState?.title
+                ?? emptyMessage
+                ?? GotooL10n.text("emptyState.emptyFolder.title", defaultValue: "This Folder Is Empty")
             heroMetaLabel.stringValue = ""
+            heroContainer.isHidden = true
+            stripScroll.isHidden = true
+            stripTopHairline.isHidden = true
+            stripTrailingFade.isHidden = true
+            emptyView.isHidden = false
+            if let emptyState {
+                emptyView.configure(state: emptyState)
+            } else if let emptyMessage {
+                emptyView.setTitle(
+                    emptyMessage,
+                    subtitle: GotooL10n.text(
+                        "emptyState.quickFilterNoMatch.subtitle",
+                        defaultValue: "Clear the quick filter or try a different keyword."
+                    )
+                )
+            } else {
+                emptyView.configure(state: .emptyFolder(canPaste: false))
+            }
             onSelectionChanged?([])
         }
     }
@@ -579,30 +604,8 @@ public final class FileGalleryView: NSView {
             sizeOrCountText = entry.formattedSize
         }
         heroMetaLabel.stringValue = "\(entry.localizedKind) · \(sizeOrCountText) · \(entry.formattedDate)"
-        let targetID = entry.id
-        let previewToken = UUID()
-        textPreviewToken = previewToken
-        heroCodeScroll.isHidden = true
-        heroImageView.isHidden = false
-        heroImageView.image = ThumbnailService.shared.immediateIcon(for: entry, size: 128)
-        ThumbnailService.shared.thumbnail(for: entry, size: 320) { [weak self] img in
-            guard let self, let idx = self.activeIndex, self.entries[safe: idx]?.id == targetID else { return }
-            self.heroImageView.image = img
-        }
-        if !entry.isDirectory && !entry.isRemote && FileService.isLikelyTextPreview(for: entry.url) {
-            let fileURL = entry.url
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let snippet = FileService.readTextSnippet(for: fileURL, maxBytes: 16 * 1024, maxLines: 120)
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.textPreviewToken == previewToken, let snippet else { return }
-                    self.heroCodeLabel.stringValue = snippet.text
-                    self.heroCodeLabel.textColor = AppState.shared.resolvedTheme.inkPrimary
-                    self.heroCodeScroll.isHidden = false
-                    self.heroImageView.isHidden = true
-                    self.syncHeroCodeDocumentSize()
-                }
-            }
-        }
+        heroSurface.disableLiveQuickLookView = disableLiveQuickLookView
+        heroSurface.display(entry: entry)
     }
 }
 
@@ -706,8 +709,7 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
     }
 }
 
-private final class GalleryFilmstripCollectionView: NSCollectionView {
-    var onDoubleClickItem: ((IndexPath) -> Void)?
+private final class GalleryFilmstripCollectionView: FileBrowserCollectionView {
     var onStep: ((Int, Bool) -> Void)?
     var onQuickLook: (() -> Void)?
     var onOpenSelected: (() -> Void)?
@@ -718,84 +720,6 @@ private final class GalleryFilmstripCollectionView: NSCollectionView {
     var onGoUp: (() -> Void)?
     var onDeleteRequested: (() -> Void)?
     var onRequestQuickFilter: (() -> Void)?
-    var onFocused: (() -> Void)?
-    var onSelectionDidChangeAfterMouse: (() -> Void)?
-    var onDropEnded: (() -> Void)?
-    var onEmptyDropValidate: ((NSDraggingInfo) -> NSDragOperation)?
-    var onEmptyDropPerform: ((NSDraggingInfo) -> Bool)?
-
-    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        if numberOfSections == 0 {
-            return onEmptyDropValidate?(sender) ?? []
-        }
-        return super.draggingEntered(sender)
-    }
-
-    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        if numberOfSections == 0 {
-            return onEmptyDropValidate?(sender) ?? []
-        }
-        return super.draggingUpdated(sender)
-    }
-
-    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        if numberOfSections == 0 {
-            return onEmptyDropPerform?(sender) ?? false
-        }
-        return super.performDragOperation(sender)
-    }
-
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingExited(_:))) == true {
-            super.draggingExited(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func draggingEnded(_ sender: any NSDraggingInfo) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:))) == true {
-            super.draggingEnded(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.concludeDragOperation(_:))) == true {
-            super.concludeDragOperation(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        onFocused?()
-        let before = selectionIndexPaths
-        super.mouseDown(with: event)
-        if selectionIndexPaths != before {
-            onSelectionDidChangeAfterMouse?()
-        }
-        if event.clickCount == 2 {
-            let pt = convert(event.locationInWindow, from: nil)
-            if let ip = indexPathForItem(at: pt) { onDoubleClickItem?(ip) }
-        }
-    }
-
-    override func menu(for event: NSEvent) -> NSMenu? {
-        onFocused?()
-        let pt = convert(event.locationInWindow, from: nil)
-        if let ip = indexPathForItem(at: pt) {
-            if !selectionIndexPaths.contains(ip) {
-                selectionIndexPaths = [ip]
-                delegate?.collectionView?(self, didSelectItemsAt: [ip])
-            }
-        } else {
-            let prev = selectionIndexPaths
-            deselectAll(nil)
-            if !prev.isEmpty {
-                delegate?.collectionView?(self, didDeselectItemsAt: prev)
-            }
-        }
-        return super.menu(for: event)
-    }
 
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])

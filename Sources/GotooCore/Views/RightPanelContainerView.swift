@@ -60,6 +60,122 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
 
     public var hasDirtyPluginHosts: Bool { !dirtyPluginHosts.isEmpty }
 
+    public func dirtyPluginHost(for pluginID: String) -> PluginWebViewHost? {
+        guard let cached = cachedPluginHosts[pluginID], cached.host.hasUnsavedBoundFileEdits else {
+            return nil
+        }
+        return cached.host
+    }
+
+    /// 在卸载指定插件前检查所有打开的右侧栏容器中该插件的未保存绑定文件更改。
+    /// 返回 `true` 表示无未保存更改，或用户已保存/放弃更改可继续卸载；返回 `false` 表示用户取消或保存失败。
+    public static func resolveDirtyPluginHostsBeforeUninstall(
+        for pluginID: String,
+        pluginName: String,
+        containers: [RightPanelContainerView],
+        in hostWindow: NSWindow?
+    ) async -> Bool {
+        let dirtyHosts = containers.compactMap { $0.dirtyPluginHost(for: pluginID) }
+        guard !dirtyHosts.isEmpty else { return true }
+
+        for host in dirtyHosts {
+            await host.flushDirtyDrafts(timeoutSeconds: 1.0)
+        }
+
+        let remainingDirtyHosts = dirtyHosts.filter(\.hasUnsavedBoundFileEdits)
+        guard !remainingDirtyHosts.isEmpty else { return true }
+
+        let summary = Self.formatDirtyFileSummary(for: remainingDirtyHosts)
+        let choice = await WindowSheetCoordinator.chooseSaveDiscardCancel(
+            in: hostWindow,
+            title: String(
+                format: GotooL10n.text(
+                    "plugin.dirtyGuard.uninstall.title",
+                    defaultValue: "Save unsaved changes in \"%@\" before uninstalling?"
+                ),
+                pluginName
+            ),
+            message: String(
+                format: GotooL10n.text(
+                    "plugin.dirtyGuard.uninstall.message",
+                    defaultValue:
+                        "The following files have unsaved changes: %@. Save or discard these changes before uninstalling the plugin."
+                ),
+                summary
+            )
+        )
+
+        switch choice {
+        case .cancel:
+            return false
+        case .discard:
+            for host in remainingDirtyHosts {
+                await host.discardDirtyBoundFiles()
+            }
+            return true
+        case .save:
+            for host in remainingDirtyHosts {
+                let result = await host.saveDirtyBoundFiles()
+                switch result {
+                case .saved:
+                    continue
+                case .conflict:
+                    let message = GotooL10n.text(
+                        "plugin.dirtyGuard.status.conflict",
+                        defaultValue: "Save aborted due to an external file conflict. Resolve the conflict in the calculator."
+                    )
+                    AppState.shared.setStatus(message, severity: .error)
+                    WindowSheetCoordinator.inform(
+                        in: hostWindow,
+                        title: GotooL10n.text(
+                            "prefs.plugins.error.saveBeforeUninstallTitle",
+                            defaultValue: "Could Not Save Unsaved Plugin Changes"
+                        ),
+                        message: message,
+                        okTitle: GotooL10n.text("prefs.common.ok", defaultValue: "OK"),
+                        style: .warning
+                    )
+                    return false
+                case .timedOut:
+                    let message = GotooL10n.text(
+                        "plugin.dirtyGuard.uninstall.timedOut",
+                        defaultValue: "Plugin save timed out; uninstall cancelled to protect unsaved changes"
+                    )
+                    AppState.shared.setStatus(message, severity: .error)
+                    WindowSheetCoordinator.inform(
+                        in: hostWindow,
+                        title: GotooL10n.text(
+                            "prefs.plugins.error.saveBeforeUninstallTitle",
+                            defaultValue: "Could Not Save Unsaved Plugin Changes"
+                        ),
+                        message: message,
+                        okTitle: GotooL10n.text("prefs.common.ok", defaultValue: "OK"),
+                        style: .warning
+                    )
+                    return false
+                case .failed(let errorMessage):
+                    let message = String(
+                        format: GotooL10n.text("plugin.dirtyGuard.status.failed", defaultValue: "Save failed: %@"),
+                        errorMessage
+                    )
+                    AppState.shared.setStatus(message, severity: .error)
+                    WindowSheetCoordinator.inform(
+                        in: hostWindow,
+                        title: GotooL10n.text(
+                            "prefs.plugins.error.saveBeforeUninstallTitle",
+                            defaultValue: "Could Not Save Unsaved Plugin Changes"
+                        ),
+                        message: message,
+                        okTitle: GotooL10n.text("prefs.common.ok", defaultValue: "OK"),
+                        style: .warning
+                    )
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
     public var dirtyPluginFileNames: [String] {
         var names: [String] = []
         var seen = Set<String>()
@@ -539,6 +655,14 @@ public final class RightPanelContainerView: NSView, TextScaleResponsive {
         let pluginID = plugin.id
         host.onDirtyStateChanged = { [weak self] dirtyState in
             self?.onPluginDirtyStateChanged?(pluginID, dirtyState)
+        }
+        host.onReloadRequested = { [weak self, weak host] in
+            guard let self, let host else { return }
+            if self.activePluginWebViewHost === host {
+                self.reloadActivePluginIfNeeded()
+            } else {
+                host.reload()
+            }
         }
         host.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.addSubview(host)

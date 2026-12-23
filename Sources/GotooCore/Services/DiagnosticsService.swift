@@ -5,7 +5,6 @@ import OSLog
 public enum DiagnosticsService {
     public static let subsystem = "com.gotoo.app"
 
-    public static let appLogger = Logger(subsystem: subsystem, category: "app")
     public static let settingsLogger = Logger(subsystem: subsystem, category: "settings")
     public static let pluginLogger = Logger(subsystem: subsystem, category: "plugin")
     public static let diagnosticsLogger = Logger(subsystem: subsystem, category: "diagnostics")
