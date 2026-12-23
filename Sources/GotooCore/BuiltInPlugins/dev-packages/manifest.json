@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "id": "com.gotoo.packages",
+  "name": "Packages",
+  "version": "1.0.0",
+  "minGotooVersion": "1.0.0",
+  "author": {
+    "name": "Gotoo Official",
+    "url": "https://github.com/gotoo-app/gotoo"
+  },
+  "description": "Read-only CLI package inspector across Homebrew, npm, pip, pipx, Cargo, RubyGems, and Go with disk sizes, cache chips, and copyable uninstall commands.",
+  "symbolName": "shippingbox",
+  "kind": [
+    "widget"
+  ],
+  "slots": [
+    "slot.rightPanel.tab",
+    "slot.commandPalette.actions"
+  ],
+  "widget": {
+    "entry": "ui/index.html",
+    "tabTitle": "Packages",
+    "symbolName": "shippingbox",
+    "preferredMinWidth": 220
+  },
+  "fileAssociations": [],
+  "permissions": [
+    "theme.read",
+    "workspace.read.metadata",
+    "storage.local",
+    "clipboard.write",
+    "ui.status",
+    "system.packages.read"
+  ],
+  "settingsSchema": [],
+  "localizations": {
+    "en": {
+      "name": "Packages",
+      "description": "Read-only CLI package inspector across Homebrew, npm, pip, pipx, Cargo, RubyGems, and Go with disk sizes, cache chips, and copyable uninstall commands.",
+      "widget": {
+        "tabTitle": "Packages"
+      }
+    },
+    "zh-Hans": {
+      "name": "软件包",
+      "description": "只读 CLI 软件包检查器：统一查看 Homebrew、npm、pip、pipx、Cargo、RubyGems 与 Go 的占用空间、缓存与可复制卸载命令。",
+      "widget": {
+        "tabTitle": "软件包"
+      }
+    }
+  }
+}

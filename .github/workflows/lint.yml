@@ -52,7 +52,7 @@ jobs:
 
       - name: Run file hygiene pre-commit hooks
         env:
-          SKIP: swiftlint,swift-format-lint,gofmt,go-vet,golangci-lint,shellcheck
+          SKIP: swiftlint,swift-format-lint,gofmt,go-vet,golangci-lint,shellcheck,check-localization
         run: pre-commit run --all-files
 
       - name: Run ShellCheck

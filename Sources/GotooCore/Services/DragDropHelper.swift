@@ -86,6 +86,12 @@ public enum RemotePromiseSource: Sendable {
         password: String?,
         tailscaleRoute: TailscaleDialRoute?
     )
+    case ftp(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?
+    )
     case cloud(account: CloudDriveAccount, entry: FileEntry)
 }
 
@@ -238,6 +244,49 @@ public final class RemoteFilePromiseProviderDelegate: NSObject, NSFilePromisePro
                 }
                 return res
             }
+        case .ftp(let config, let remotePath, let password, let tailscaleRoute):
+            taskItem = TaskQueue.shared.enqueueRemoteTransfer(
+                kind: .download,
+                title: title,
+                destination: destination
+            ) { item, onProgress in
+                let res = NetworkService.downloadFTP(
+                    config: config,
+                    remotePath: remotePath,
+                    to: destination,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    isCancelled: { item.isCancelled },
+                    isPaused: { item.isPaused },
+                    waitIfPaused: { item.pauseGate.waitIfPaused() },
+                    onProgress: onProgress,
+                    onProcessCreated: { proc in
+                        item.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                    }
+                )
+                let finalResult: OpResult
+                if case .success = res {
+                    let sourceURL = NetworkService.buildFTPURL(config: config, remotePath: remotePath)
+                    if case .failure(let quarantineError) = FileQuarantine.ensureQuarantined(at: destination, sourceURL: sourceURL) {
+                        finalResult = .failure(quarantineError)
+                    } else {
+                        finalResult = res
+                    }
+                } else {
+                    finalResult = res
+                }
+                Task { @MainActor in
+                    listenerHandle.clear()
+                    Self.completePromisedDownload(
+                        result: finalResult,
+                        isCancelled: item.isCancelled,
+                        fileName: payload.fileName,
+                        destination: destination,
+                        completionBox: completionBox
+                    )
+                }
+                return finalResult
+            }
         case .cloud(let account, let entry):
             let service = AppState.shared.cloudDriveService
             let remoteID = entry.remoteID ?? entry.url.lastPathComponent
@@ -332,6 +381,11 @@ public enum FileDragDrop {
         [.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
     }
 
+    /// 侧栏收藏与项目集线器可接收的拖拽类型（本地文件/文件夹、网页 URL 与文本链接）。
+    nonisolated public static var acceptedBookmarkAndHubDraggedTypes: [NSPasteboard.PasteboardType] {
+        [.fileURL, .URL, .string]
+    }
+
     /// 应用内拖拽支持的源操作掩码（含 `.link` 以支持拖入侧栏收藏/路径栏）。
     nonisolated public static let localSourceOperationMask: NSDragOperation = [.copy, .move, .link]
 
@@ -386,12 +440,24 @@ public enum FileDragDrop {
         case "http":
             targetKind = .webdav
             expectedTLS = false
+        case "ftp":
+            targetKind = .ftp
+            expectedTLS = nil
+        case "ftps":
+            targetKind = .ftp
+            expectedTLS = true
         default:
             return nil
         }
         let defaultPort: Int = {
-            if targetKind == .sftp { return ServerProtocolKind.sftp.defaultPort }
-            return (expectedTLS == false) ? 80 : 443
+            switch targetKind {
+            case .sftp:
+                return ServerProtocolKind.sftp.defaultPort
+            case .ftp:
+                return (scheme == "ftps") ? 990 : ServerProtocolKind.ftp.defaultPort
+            default:
+                return (expectedTLS == false) ? 80 : 443
+            }
         }()
         let entryPort = entry.url.port ?? defaultPort
         let entryUser = entry.url.user ?? ""
@@ -470,6 +536,13 @@ public enum FileDragDrop {
                     password: password,
                     tailscaleRoute: tailscaleRoute
                 )
+            case .ftp:
+                source = .ftp(
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
             default:
                 return nil
             }
@@ -511,6 +584,50 @@ public enum FileDragDrop {
         ) as? [URL]) ?? []
     }
 
+    /// 从拖拽信息读取文件、云端、远程以及 `http`/`https` 网页 URL（用于收藏栏与项目集线器）。
+    @MainActor
+    public static func droppedURLsIncludingWeb(from info: NSDraggingInfo) -> [URL] {
+        let pb = info.draggingPasteboard
+        var result: [URL] = []
+        var seen = Set<String>()
+
+        func appendIfUnique(_ url: URL) {
+            let key = url.isFileURL ? url.standardizedFileURL.path : url.absoluteString
+            if seen.insert(key).inserted {
+                result.append(url)
+            }
+        }
+
+        if let fileURLs = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+            for url in fileURLs {
+                appendIfUnique(url)
+            }
+        }
+        if let anyURLs = pb.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] {
+            for url in anyURLs {
+                if url.isFileURL
+                    || LinkMetadataService.isSupportedWebURL(url)
+                    || CloudLocationURL.parse(url) != nil
+                    || RemoteLocationURL.parse(url) != nil
+                {
+                    appendIfUnique(url)
+                }
+            }
+        }
+        if let urlStr = pb.string(forType: .URL),
+            let url = URL(string: urlStr.trimmingCharacters(in: .whitespacesAndNewlines)),
+            LinkMetadataService.isSupportedWebURL(url)
+        {
+            appendIfUnique(url)
+        }
+        if let text = pb.string(forType: .string) {
+            for url in ClipboardService.extractWebURLs(from: text) {
+                appendIfUnique(url)
+            }
+        }
+        return result
+    }
+
     /// 从拖拽信息读取 `NSFilePromiseReceiver` 列表（例如从归档窗格拖出）。
     @MainActor
     public static func filePromiseReceivers(from info: NSDraggingInfo) -> [NSFilePromiseReceiver] {
@@ -520,19 +637,113 @@ public enum FileDragDrop {
         ) as? [NSFilePromiseReceiver]) ?? []
     }
 
+    internal enum ArchivePromiseWriteOutcome: Equatable, Sendable {
+        case added
+        case cancelled
+        case failed(String)
+    }
+
+    @MainActor
+    private static func resolveArchiveSessionID(for archiveURL: URL) -> UUID? {
+        let stdPath = archiveURL.standardizedFileURL.path
+        if let matchingPane = AppState.activeWindowState.activeTab?.panes.first(where: {
+            $0.activeArchiveURL?.standardizedFileURL.path == stdPath
+        }) {
+            return matchingPane.id
+        }
+        if let matchingSharedPane = AppState.shared.activeTab?.panes.first(where: {
+            $0.activeArchiveURL?.standardizedFileURL.path == stdPath
+        }) {
+            return matchingSharedPane.id
+        }
+        return AppState.activeWindowState.activePane?.id ?? AppState.shared.activePane?.id
+    }
+
+    @MainActor
+    internal static func makeArchiveWritePasswordTaskIfNeeded(
+        for archiveURL: URL,
+        sessionID: UUID?,
+        parentWindow: NSWindow? = nil,
+        passwordStore: ArchiveSessionPasswordStore = .shared
+    ) -> (cachedPassword: String?, promptTask: Task<String?, Never>?) {
+        let stdArchive = archiveURL.standardizedFileURL
+        let resolvedSessionID = sessionID ?? resolveArchiveSessionID(for: stdArchive)
+        let cachedPassword = resolvedSessionID.flatMap {
+            passwordStore.password(for: stdArchive, sessionID: $0)
+        }
+        if cachedPassword == nil && ArchiveBrowseService.zipContainsEncryptedEntries(at: stdArchive) {
+            let hostWindow = parentWindow ?? NSApp?.keyWindow ?? NSApp?.mainWindow
+            let archiveName = stdArchive.lastPathComponent
+            let promptTask = Task { @MainActor in
+                let entered = await ArchivePasswordPromptSheetController.presentSheet(
+                    in: hostWindow,
+                    archiveName: archiveName,
+                    isRetry: false
+                )
+                if let entered, let resolvedSessionID {
+                    passwordStore.setPassword(entered, for: stdArchive, sessionID: resolvedSessionID)
+                }
+                return entered
+            }
+            return (nil, promptTask)
+        }
+        return (cachedPassword, nil)
+    }
+
+    internal static func addStagedFileToArchive(
+        _ fileURL: URL,
+        toZipArchive archiveURL: URL,
+        inInternalDirectory internalDir: String,
+        cachedPassword: String?,
+        promptTask: Task<String?, Never>?
+    ) async -> ArchivePromiseWriteOutcome {
+        let effectivePassword: String?
+        if let promptTask {
+            guard let entered = await promptTask.value else {
+                return .cancelled
+            }
+            effectivePassword = entered
+        } else {
+            effectivePassword = cachedPassword
+        }
+        let addResult = await ArchiveBrowseService.addEntriesAsync(
+            [fileURL],
+            toZipArchive: archiveURL,
+            inInternalDirectory: internalDir,
+            password: effectivePassword
+        )
+        switch addResult {
+        case .success:
+            return .added
+        case .failure(let err):
+            return .failed(err.message)
+        }
+    }
+
     /// 接收拖拽的 FilePromise 并解压至本地目标目录（或写入可写 `.zip` 归档），完成后发送刷新通知。
     @MainActor
     public static func receiveFilePromises(
         _ receivers: [NSFilePromiseReceiver],
-        to destination: URL
+        to destination: URL,
+        sessionID: UUID? = nil,
+        parentWindow: NSWindow? = nil,
+        passwordStore: ArchiveSessionPasswordStore = .shared
     ) -> Bool {
         guard !receivers.isEmpty else { return false }
         if let parsedArchive = ArchiveLocationURL.parse(destination) {
             guard ArchiveBrowseService.isWritableArchive(parsedArchive.archiveURL) else {
                 return false
             }
-            let archiveURL = parsedArchive.archiveURL
+            let archiveURL = parsedArchive.archiveURL.standardizedFileURL
             let internalDir = parsedArchive.internalPath
+            let passwordResolution = makeArchiveWritePasswordTaskIfNeeded(
+                for: archiveURL,
+                sessionID: sessionID,
+                parentWindow: parentWindow,
+                passwordStore: passwordStore
+            )
+            let cachedPassword = passwordResolution.cachedPassword
+            let promptTask = passwordResolution.promptTask
             for receiver in receivers {
                 let stageDir: URL
                 do {
@@ -548,19 +759,29 @@ public enum FileDragDrop {
                     Task {
                         defer { try? FileManager.default.removeItem(at: stageDir) }
                         var errorMessage = error?.localizedDescription
+                        var wasCancelled = false
                         if errorMessage == nil {
-                            let addResult = await ArchiveBrowseService.addEntriesAsync(
-                                [fileURL],
+                            let outcome = await addStagedFileToArchive(
+                                fileURL,
                                 toZipArchive: archiveURL,
-                                inInternalDirectory: internalDir
+                                inInternalDirectory: internalDir,
+                                cachedPassword: cachedPassword,
+                                promptTask: promptTask
                             )
-                            if case .failure(let err) = addResult {
-                                errorMessage = err.message
+                            switch outcome {
+                            case .added:
+                                break
+                            case .cancelled:
+                                wasCancelled = true
+                            case .failed(let message):
+                                errorMessage = message
                             }
                         }
                         await MainActor.run {
                             var userInfo: [String: Any] = ["destination": destination]
-                            if let errorMessage {
+                            if wasCancelled {
+                                userInfo["cancelled"] = true
+                            } else if let errorMessage {
                                 userInfo["error"] = errorMessage
                             }
                             NotificationCenter.default.post(

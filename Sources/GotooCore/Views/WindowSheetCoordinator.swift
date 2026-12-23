@@ -119,31 +119,34 @@ public final class WindowSheetCoordinator {
         guard let hostWindow = resolveHostWindow(preferred: window) else {
             return .cancel
         }
-        let alert = NSAlert()
-        alert.alertStyle = style
-        alert.messageText = title
-        alert.informativeText = message
+        return await withSerializedSheetPresentation(for: hostWindow) {
+            let alert = NSAlert()
+            alert.alertStyle = style
+            alert.messageText = title
+            alert.informativeText = message
 
-        let saveButton = alert.addButton(withTitle: saveTitle)
-        saveButton.keyEquivalent = "\r"
+            let saveButton = alert.addButton(withTitle: saveTitle)
+            saveButton.keyEquivalent = "\r"
 
-        let cancelButton = alert.addButton(withTitle: cancelTitle)
-        cancelButton.keyEquivalent = "\u{1b}"
+            let cancelButton = alert.addButton(withTitle: cancelTitle)
+            cancelButton.keyEquivalent = "\u{1b}"
 
-        let discardButton = alert.addButton(withTitle: discardTitle)
-        discardButton.hasDestructiveAction = true
+            let discardButton = alert.addButton(withTitle: discardTitle)
+            discardButton.hasDestructiveAction = true
 
-        alert.window.appearance = AppState.shared.resolvedTheme.appearance
+            alert.window.appearance = AppState.shared.resolvedTheme.appearance
 
-        return await withCheckedContinuation { continuation in
-            alert.beginSheetModal(for: hostWindow) { response in
-                switch response {
-                case .alertFirstButtonReturn:
-                    continuation.resume(returning: .save)
-                case .alertThirdButtonReturn:
-                    continuation.resume(returning: .discard)
-                default:
-                    continuation.resume(returning: .cancel)
+            return await withCheckedContinuation { continuation in
+                alert.beginSheetModal(for: hostWindow) { response in
+                    alert.window.orderOut(nil)
+                    switch response {
+                    case .alertFirstButtonReturn:
+                        continuation.resume(returning: .save)
+                    case .alertThirdButtonReturn:
+                        continuation.resume(returning: .discard)
+                    default:
+                        continuation.resume(returning: .cancel)
+                    }
                 }
             }
         }

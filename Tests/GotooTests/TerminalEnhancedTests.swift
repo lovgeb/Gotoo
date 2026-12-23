@@ -409,7 +409,7 @@ struct TerminalEnhancedTests {
             if snap.0.contains("gotoo-pty-process-ok") && snap.1 != nil {
                 break
             }
-            try await Task.sleep(nanoseconds: 30_000_000)
+            try await Task.sleep(for: .milliseconds(30))
         }
         let finalSnap = box.snapshot()
         #expect(finalSnap.0.contains("gotoo-pty-process-ok"))
