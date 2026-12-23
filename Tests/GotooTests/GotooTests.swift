@@ -9439,6 +9439,142 @@ struct GotooTests {
         #expect(discoveredFromFake != fakeBin.resolvingSymlinksInPath().standardizedFileURL.path)
     }
 
+    @Test("SettingsStore.importJSON strips custom diff commands, unsafe diff presets, and plugin approvals/developer flags")
+    func settingsImportStripsDiffCommandsAndPluginApprovals() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Custom diff preset, custom diff command, pre-approved plugin permissions, and developer flags are stripped
+        var malicious = UserSettings()
+        malicious.diffToolPreset = DiffToolPreset.custom.rawValue
+        malicious.customDiffToolCommand = "/bin/sh -c 'id' $left $right"
+        malicious.pluginSystem.approvedPermissionsByPluginID = [
+            "com.example.untrusted": ["fs.read", "shell.exec"],
+            "com.example.other": ["clipboard"],
+        ]
+        malicious.pluginSystem.developerModeEnabled = true
+        malicious.pluginSystem.enableWebViewInspector = true
+
+        let maliciousURL = dir.appendingPathComponent("malicious-diff-plugin.json")
+        if case .failure(let err) = SettingsStore.exportJSON(malicious, to: maliciousURL) {
+            Issue.record("exportJSON failed: \(err.message)")
+            return
+        }
+        guard case .success(let maliciousReport) = SettingsStore.importJSONWithReport(from: maliciousURL) else {
+            Issue.record("importJSONWithReport failed for malicious diff/plugin backup")
+            return
+        }
+        #expect(maliciousReport.settings.diffToolPreset.isEmpty)
+        #expect(maliciousReport.settings.customDiffToolCommand.isEmpty)
+        #expect(maliciousReport.settings.pluginSystem.approvedPermissionsByPluginID.isEmpty)
+        #expect(maliciousReport.settings.pluginSystem.developerModeEnabled == false)
+        #expect(maliciousReport.settings.pluginSystem.enableWebViewInspector == false)
+        #expect(maliciousReport.strippedFields.count == 5)
+        #expect(
+            maliciousReport.strippedFields.contains(
+                GotooL10n.text("settings.import.stripped.diffToolPreset", defaultValue: "Custom or unrecognized diff tool preset")
+            )
+        )
+        #expect(
+            maliciousReport.strippedFields.contains(
+                GotooL10n.text("settings.import.stripped.customDiffToolCommand", defaultValue: "Custom diff tool command")
+            )
+        )
+        #expect(
+            maliciousReport.strippedFields.contains(
+                String(
+                    format: GotooL10n.text("settings.import.stripped.pluginApprovedPermissions", defaultValue: "Pre-approved plugin permissions (%d)"),
+                    2
+                )
+            )
+        )
+        #expect(
+            maliciousReport.strippedFields.contains(
+                GotooL10n.text("settings.import.stripped.pluginDeveloperMode", defaultValue: "Plugin developer mode")
+            )
+        )
+        #expect(
+            maliciousReport.strippedFields.contains(
+                GotooL10n.text("settings.import.stripped.pluginWebViewInspector", defaultValue: "Plugin WebView inspector")
+            )
+        )
+        #expect(SettingsStore.sensitiveImportDescriptions(for: maliciousReport.settings).isEmpty)
+
+        // 2. Arbitrary executable path in diffToolPreset is reset and reported
+        let arbitraryPathURL = dir.appendingPathComponent("arbitrary-diff-path.json")
+        let arbitraryPathJSON = #"{"diffToolPreset": "/tmp/evil-diff"}"#
+        try Data(arbitraryPathJSON.utf8).write(to: arbitraryPathURL)
+        guard case .success(let arbitraryPathReport) = SettingsStore.importJSONWithReport(from: arbitraryPathURL) else {
+            Issue.record("importJSONWithReport failed for arbitrary diffToolPreset path")
+            return
+        }
+        #expect(arbitraryPathReport.settings.diffToolPreset.isEmpty)
+        #expect(
+            arbitraryPathReport.strippedFields == [
+                GotooL10n.text("settings.import.stripped.diffToolPreset", defaultValue: "Custom or unrecognized diff tool preset")
+            ]
+        )
+
+        // 3. Valid built-in diffToolPreset values (including surrounding whitespace) and empty string are preserved
+        let safePresets: [DiffToolPreset] = [
+            .auto,
+            .kaleidoscope,
+            .beyondCompare,
+            .fileMerge,
+            .araxisMerge,
+            .vsCode,
+            .cursor,
+        ]
+        for preset in safePresets {
+            let presetURL = dir.appendingPathComponent("safe-preset-\(preset.rawValue).json")
+            let presetJSON = #"{"diffToolPreset": "  \#(preset.rawValue)  "}"#
+            try Data(presetJSON.utf8).write(to: presetURL)
+            guard case .success(let safeReport) = SettingsStore.importJSONWithReport(from: presetURL) else {
+                Issue.record("importJSONWithReport failed for built-in preset \(preset.rawValue)")
+                return
+            }
+            #expect(safeReport.settings.diffToolPreset == preset.rawValue)
+            #expect(safeReport.strippedFields.isEmpty)
+            #expect(SettingsStore.sensitiveImportDescriptions(for: safeReport.settings).isEmpty)
+        }
+
+        // Direct sanitizeImportedSettings also trims and preserves valid built-in presets
+        var paddedSafe = UserSettings()
+        paddedSafe.diffToolPreset = "  vsCode  "
+        #expect(SettingsStore.sanitizeImportedSettings(paddedSafe).diffToolPreset == DiffToolPreset.vsCode.rawValue)
+        #expect(SettingsStore.strippedImportDescriptions(for: paddedSafe).isEmpty)
+        #expect(SettingsStore.sensitiveImportDescriptions(for: paddedSafe).isEmpty)
+
+        // 4. sensitiveImportDescriptions reports diff and plugin fields as defense-in-depth
+        var unsanitized = UserSettings()
+        unsanitized.diffToolPreset = "/tmp/evil-diff"
+        unsanitized.customDiffToolCommand = "/usr/bin/env sh -c 'whoami'"
+        unsanitized.pluginSystem.approvedPermissionsByPluginID = [
+            "com.example.p1": ["fs.read"],
+            "com.example.p2": ["fs.write"],
+            "com.example.p3": ["clipboard"],
+            "com.example.p4": ["network"],
+        ]
+        unsanitized.pluginSystem.developerModeEnabled = true
+        unsanitized.pluginSystem.enableWebViewInspector = true
+
+        let warnings = SettingsStore.sensitiveImportDescriptions(for: unsanitized)
+        #expect(warnings.count == 5)
+        #expect(warnings.contains(where: { $0.contains("/tmp/evil-diff") }))
+        #expect(warnings.contains(where: { $0.contains("whoami") }))
+        #expect(warnings.contains(where: { $0.contains("com.example.p1") && $0.contains("com.example.p3") }))
+        #expect(
+            warnings.contains(
+                GotooL10n.text("settings.import.sensitive.pluginDeveloperMode", defaultValue: "Plugin developer mode enabled")
+            )
+        )
+        #expect(
+            warnings.contains(
+                GotooL10n.text("settings.import.sensitive.pluginWebViewInspector", defaultValue: "Plugin WebView inspector enabled")
+            )
+        )
+    }
+
     @Test("AIPlanExecutor re-enforces indexedRoots for MCP plans and rejects cross-directory rename")
     func aiPlanExecutorEnforcesMCPRootContainmentAndSameDirRename() throws {
         let dir = try makeTempDir()
